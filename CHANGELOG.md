@@ -6,6 +6,11 @@
   version, current recording (size + warning count), enabled detectors and
   capture profile, retention caps, storage, and battery. Complements `orx check`
   (pass/fail health) with an at-a-glance operational view. (T-OR-079)
+- `bind_address` config (T-OR-082, patch 0028): the HTTP API/UI bind IP, default
+  `0.0.0.0` (all interfaces, upstream behavior). Restrict to a single interface
+  (e.g. the AP gateway `192.168.1.1`) or `127.0.0.1` where the network allows,
+  since the API has no authentication yet. An unparsable value falls back to
+  `0.0.0.0` with a warning.
 
 ## [1.4.0] - 2026-11-28
 

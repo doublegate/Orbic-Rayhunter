@@ -21,7 +21,8 @@ applies).
 | Key | Code default | Upstream template | Ours | Why |
 |---|---|---|---|---|
 | `qmdl_store_path` | `/data/rayhunter/qmdl` | same | same | resolves through the `/data/rayhunter` symlink into `/data/rayhunter-data` |
-| `port` | `8080` | `8080` | `8080` | unchanged; binds `0.0.0.0` with no authentication (bind restriction is T-OR-082) |
+| `port` | `8080` | `8080` | `8080` | unchanged; the API has no authentication yet (T-OR-081) |
+| `bind_address` | `0.0.0.0` | absent | `0.0.0.0` | v1.6.0 (patch 0028, T-OR-082): IP the HTTP API/UI binds to. `0.0.0.0` = all interfaces (upstream). Restrict to `192.168.1.1` (AP gateway) or `127.0.0.1` (device-local) where topology allows, since the API is unauthenticated. Unparsable -> falls back to `0.0.0.0` with a warning. Shipped `0.0.0.0` to keep USB/RNDIS access working |
 | `debug_mode` | `false` | `false` | `false` | `true` skips DIAG, display, keys, battery and Wi-Fi workers (PC runs only) |
 | `device` | `orbic` | `orbic` (installer rewrites the commented line) | `orbic` | explicit, so the file does not depend on installer rewriting |
 | `ui_level` | `1` | `1` | `1` | subtle status line: visible confirmation without drawing attention. Values: 0 invisible, 1 subtle line, 2 orca GIF, 3 EFF logo, 4 full-screen status |
