@@ -227,6 +227,16 @@ disk/memory/battery and recording status, and probes ports: the daemon port (`:8
 open, while the root shell (`:24`) and installer transfer port (`:8081`) should be closed on a
 settled device. It prints an `[ok]/[warn]/[fail]` line per item and exits non-zero on any failure.
 
+For an at-a-glance operational snapshot rather than a pass/fail gate, use `orx status` (T-OR-079):
+
+```sh
+orx status [--ip <addr>]
+```
+
+It reads the daemon API and prints the running version, the current recording (size and the number
+of warnings on it), the enabled detectors and `capture_profile`, the retention caps, storage and
+battery -- a quick "what is it doing right now" view. It does not probe ports or exit non-zero.
+
 Checks it does NOT cover yet (manual equivalents in parentheses) -- these need the `:24` root shell,
 which is not reboot-persistent:
 

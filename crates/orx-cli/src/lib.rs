@@ -14,6 +14,7 @@ pub mod pull;
 pub mod purge;
 pub mod rescue;
 pub mod sha256;
+pub mod status;
 pub mod transport;
 pub mod usb;
 pub mod verify;

@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+### Added
+
+- `orx status`: a concise live snapshot of the running daemon from its API --
+  version, current recording (size + warning count), enabled detectors and
+  capture profile, retention caps, storage, and battery. Complements `orx check`
+  (pass/fail health) with an at-a-glance operational view. (T-OR-079)
+
 ## [1.4.0] - 2026-11-28
 
 Performance and battery (Phase 6, Sprints 6.1-6.2). Baselines the v1.3 build on
