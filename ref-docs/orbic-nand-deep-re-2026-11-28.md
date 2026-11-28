@@ -11,7 +11,7 @@ gitignored `re/`.
 
 End-to-end request path (confirmed by shared-library linkage + symbols, not guessed):
 
-```
+```text
 browser -> GoAhead (/usr/bin/goahead)        auth + routing + param marshalling
         -> libipcs_msg.so.0                  local IPC message bus (36 KB, shared by both ends)
         -> QCMAP_ConnectionManager           backend daemon: QMI client + DIAG
