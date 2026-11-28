@@ -26,3 +26,4 @@
 0023-UPSTREAM-analysis-demote-bare-SIB8-CDMA2000-advert-t.patch
 0024-UPSTREAM-daemon-configurable-DIAG-capture-profile-T-.patch
 0025-UPSTREAM-daemon-on-device-recording-retention-T-OR-0.patch
+0026-UPSTREAM-dist-rotate-rayhunter.log-on-daemon-start-T.patch

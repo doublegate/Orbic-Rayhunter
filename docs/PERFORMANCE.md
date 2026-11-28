@@ -13,6 +13,25 @@ section 1, [ref-docs/rayhunter-upstream-overview.md](../ref-docs/rayhunter-upstr
 section 3.1). Storage exhaustion has wedged the daemon and the hotspot (#1192). The metrics follow
 those constraints.
 
+## Storage exhaustion (#1192): root cause and mitigations
+
+Measured on this unit (2026-11-28, v1.2.1, SIM inactive): rayhunter's own storage footprint is
+small -- the compressed QMDL grows ~0.17 MB/hr at idle (~4 MB/day), and the analysis NDJSON and
+`rayhunter.log` are negligible (single-digit KB). But `/data` (~214 MB total) is **shared with the
+stock firmware**, which writes its own logs and state there, and on-device `du` showed `/data` free
+space falling several MB/hr independent of rayhunter. So the root cause of #1192 is not rayhunter
+growth alone: rayhunter can only bound *its own* writes, and a shared `/data` can still be filled by
+the stock system. The layered mitigations:
+
+- **Free-space guards** (`min_space_to_start/continue_recording_mb`, 64/32 MB on the Orbic): the
+  daemon stops recording before `/data` is critically low, so rayhunter never *causes* the wedge.
+- **Retention** (T-OR-065, patch 0025): `max_recording_store_size_mb` caps rayhunter's own store by
+  deleting the oldest unflagged recordings, so long-term accumulation is self-limiting.
+- **Log rotation** (T-OR-066, patch 0026): `rayhunter.log` rotates to `.1` on start instead of
+  growing or being discarded, bounding log storage while preserving the last session for diagnosis.
+- **Recovery** when the wedge comes from outside rayhunter: `orx rescue` reads `df` and recordings
+  over the root shell when `:8080` is down ([BACKUP-AND-RECOVERY.md](BACKUP-AND-RECOVERY.md)).
+
 ## Metrics and method
 
 | Metric | Unit | Method |
@@ -46,9 +65,9 @@ Baseline target: the v1.0.0 build (T-OR-043), then re-baselined on the v1.3 buil
 | Daemon RSS | active LTE | | | | | |
 | Free RAM | daemon stopped | | | | | |
 | Free RAM | daemon running | | | | | |
-| Storage growth | idle LTE | | | | | |
-| Storage growth | active LTE | | | | | |
-| Log growth | idle LTE | | | | | |
+| Storage growth | idle LTE, 0 clients, SIM inactive | v1.2.1 daemon (patches 0001-0023, all detectors on) | 2026-11-28 | 1 (10 samples/27 min) | **~0.17 MB/hr (~4 MB/day)** compressed QMDL | `/api/qmdl-manifest` `qmdl_size_bytes` sampled every 3 min (T-OR-068). `/data` free-space dropped faster (~8 MB/hr) but on-device `du` showed QMDL 176 KB + analysis NDJSON 8 KB + log 2 KB -- the rest is shared stock-firmware activity, not rayhunter |
+| Storage growth | active LTE | | | | | needs a hotspot client passing traffic |
+| Log growth | idle LTE, SIM inactive | v1.2.1 daemon | 2026-11-28 | 1 (~1 h) | ~2 KB/hr (`rayhunter.log`) | `du -sk`; rotated to `.1` on restart since patch 0026 (T-OR-066) |
 | Battery drain | `ui_level = 1`, 0 clients | | | | | |
 | Battery drain | `ui_level = 0`, 0 clients | | | | | |
 | Battery drain | daemon not installed (stock reference) | | | | | |

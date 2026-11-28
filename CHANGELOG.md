@@ -1,5 +1,14 @@
 ## [Unreleased]
 
+### Changed
+
+- `rayhunter.log` is rotated to `rayhunter.log.1` on daemon start instead of
+  being truncated and discarded (T-OR-066, patch 0026), so the previous session
+  survives a restart for diagnosing a wedge (#1192) and log storage is bounded
+  to the last two sessions. `docs/PERFORMANCE.md` documents the #1192 root cause
+  (shared `/data`) and the layered mitigations, and records the measured idle
+  QMDL growth (~0.17 MB/hr; T-OR-068).
+
 ### Added
 
 - On-device recording retention (T-OR-065, patch 0025): `max_recording_store_size_mb`
