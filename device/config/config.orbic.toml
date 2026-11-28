@@ -34,6 +34,16 @@ clock_sync_mode = 2
 min_space_to_start_recording_mb = 64
 min_space_to_continue_recording_mb = 32
 
+# ORX: v1.3.0 T-OR-065. Retention caps so the recording store is self-limiting
+# rather than growing until the min-space guard stops recording. The oldest
+# recordings that did NOT flag anything are deleted first; a recording that
+# raised a warning, and the current recording, are never auto-deleted. 0 = off.
+# 128 MB leaves headroom on the ~214 MB /data (shared with stock firmware, minus
+# the ~6 MB daemon). Measured idle-LTE QMDL growth is ~0.17 MB/hr (~4 MB/day,
+# compressed; T-OR-068), so 128 MB is weeks of idle capture before pruning.
+max_recording_store_size_mb = 128
+max_recording_age_days = 0
+
 wifi_enabled = false
 
 # ORX: v1.3.0 T-OR-067. DIAG capture profile -- which log codes the modem is

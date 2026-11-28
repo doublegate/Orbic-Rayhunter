@@ -1,0 +1,472 @@
+From e8239c9d6637b41a1489381d49c8478b51a2582a Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Sat, 28 Nov 2026 10:45:10 -0500
+Subject: [PATCH] [UPSTREAM] daemon: on-device recording retention (T-OR-065)
+
+Adds size/age retention caps so the recording store is self-limiting
+instead of growing until the disk-space guard stops recording.
+
+- Config: max_recording_store_size_mb and max_recording_age_days (both 0 =
+  off, the default, so behavior is unchanged).
+- RecordingStore::prune_recordings deletes the oldest *unflagged* completed
+  recordings until the completed-recording QMDL total is under the size cap
+  and nothing unflagged is older than the age cap. Never deletes the current
+  recording or a flagged one.
+- ManifestEntry gains a flagged bool, set via mark_current_entry_flagged()
+  the first time an analyzer raises a warning.
+
+Fail-closed against deleting evidence (retention is in a security tool):
+- A missing flagged field (manifest written by an older daemon) defaults to
+  true (protected), not false.
+- prune_recordings is authoritative: before deleting any candidate it scans
+  the recording's analysis NDJSON and protects it if any event above
+  Informational is present, or if the file can't be read -- so a wrong or
+  stale manifest flag cannot cause a warned recording to be deleted.
+- A failed container analysis flags the recording (a container we could not
+  analyze might have carried a warning), rather than being treated as quiet.
+- Crash-recovered entries are conservatively flagged.
+
+Retention runs on the existing periodic disk-space-check cadence; a no-op
+unless a cap is configured. Tests cover size-first eviction, flagged +
+current protection, the analysis-file-warning protection, the can't-meet-cap
+case, age eviction, and the caps-disabled no-op.
+---
+ daemon/src/config.rs     |  10 ++
+ daemon/src/diag.rs       |  50 +++++++--
+ daemon/src/main.rs       |   2 +
+ daemon/src/qmdl_store.rs | 235 +++++++++++++++++++++++++++++++++++++++
+ 4 files changed, 290 insertions(+), 7 deletions(-)
+
+diff --git a/daemon/src/config.rs b/daemon/src/config.rs
+index caa200f..045f2ed 100644
+--- a/daemon/src/config.rs
++++ b/daemon/src/config.rs
+@@ -144,6 +144,14 @@ pub struct Config {
+     pub min_space_to_start_recording_mb: u64,
+     /// Minimum disk space required to continue a recording
+     pub min_space_to_continue_recording_mb: u64,
++    /// Retention cap on the total size of completed recordings, in MB. When the
++    /// completed-recording QMDL total exceeds this, the oldest *unflagged*
++    /// recordings are deleted until it is back under. 0 disables the size cap.
++    pub max_recording_store_size_mb: u64,
++    /// Retention cap on completed-recording age, in days. Unflagged recordings
++    /// older than this are deleted. 0 disables the age cap. Flagged recordings
++    /// (an analyzer warned) and the current recording are never auto-deleted.
++    pub max_recording_age_days: u64,
+     /// GPS mode
+     pub gps_mode: GpsMode,
+     /// Fixed latitude used when gps_mode=1
+@@ -222,6 +230,8 @@ impl Default for Config {
+             clock_sync_mode: ClockSyncMode::Prompt,
+             min_space_to_start_recording_mb: 1,
+             min_space_to_continue_recording_mb: 1,
++            max_recording_store_size_mb: 0,
++            max_recording_age_days: 0,
+             gps_mode: GpsMode::Disabled,
+             gps_fixed_latitude: None,
+             gps_fixed_longitude: None,
+diff --git a/daemon/src/diag.rs b/daemon/src/diag.rs
+index b671146..8d1f41b 100644
+--- a/daemon/src/diag.rs
++++ b/daemon/src/diag.rs
+@@ -8,6 +8,7 @@ use axum::extract::{Path, State};
+ use axum::http::StatusCode;
+ use axum::http::header::CONTENT_TYPE;
+ use axum::response::{IntoResponse, Response};
++use chrono::TimeDelta;
+ use futures::{StreamExt, TryStreamExt, future};
+ use log::{debug, error, info, warn};
+ use rayhunter::Device;
+@@ -65,6 +66,8 @@ pub struct DiagTask {
+     notification_channel: tokio::sync::mpsc::Sender<Notification>,
+     min_space_to_start_mb: u64,
+     min_space_to_continue_mb: u64,
++    max_recording_store_size_mb: u64,
++    max_recording_age_days: u64,
+     gps_mode: GpsMode,
+     gps_fixed_coords: Option<(f64, f64)>,
+     state: DiagState,
+@@ -118,6 +121,8 @@ impl DiagTask {
+         notification_channel: tokio::sync::mpsc::Sender<Notification>,
+         min_space_to_start_mb: u64,
+         min_space_to_continue_mb: u64,
++        max_recording_store_size_mb: u64,
++        max_recording_age_days: u64,
+         gps_mode: GpsMode,
+         gps_fixed_coords: Option<(f64, f64)>,
+     ) -> Self {
+@@ -129,6 +134,8 @@ impl DiagTask {
+             notification_channel,
+             min_space_to_start_mb,
+             min_space_to_continue_mb,
++            max_recording_store_size_mb,
++            max_recording_age_days,
+             gps_mode,
+             gps_fixed_coords,
+             state: DiagState::Stopped,
+@@ -386,6 +393,19 @@ impl DiagTask {
+                     }
+                     _ => {}
+                 }
++
++                // Retention (T-OR-065): same cadence as the disk check. No-op
++                // unless a cap is configured; never deletes the current or a
++                // flagged recording.
++                let max_bytes = (self.max_recording_store_size_mb > 0)
++                    .then(|| self.max_recording_store_size_mb * 1024 * 1024);
++                let max_age = (self.max_recording_age_days > 0)
++                    .then(|| TimeDelta::days(self.max_recording_age_days as i64));
++                if (max_bytes.is_some() || max_age.is_some())
++                    && let Err(e) = qmdl_store.prune_recordings(max_bytes, max_age).await
++                {
++                    warn!("retention prune failed: {e}");
++                }
+             }
+ 
+             if let Err(e) = qmdl_writer.write_container(&container).await {
+@@ -423,13 +443,14 @@ impl DiagTask {
+ 
+             let container_bytes: usize = container.messages.iter().map(|m| m.data.len()).sum();
+             self.bytes_since_space_check += container_bytes;
+-            let max_type = match analysis_writer.analyze_container(container).await {
+-                Ok(t) => t,
+-                Err(e) => {
+-                    warn!("failed to analyze container: {e}");
+-                    EventType::Informational
+-                }
+-            };
++            let (max_type, analysis_failed) =
++                match analysis_writer.analyze_container(container).await {
++                    Ok(t) => (t, false),
++                    Err(e) => {
++                        warn!("failed to analyze container: {e}");
++                        (EventType::Informational, true)
++                    }
++                };
+ 
+             if max_type > EventType::Informational {
+                 info!("a heuristic triggered on this run!");
+@@ -454,6 +475,17 @@ impl DiagTask {
+                         .expect("couldn't send ui update message: {}");
+                 }
+             }
++
++            // Mark the recording flagged so retention never auto-deletes a
++            // recording that raised a warning. A failed analysis also flags it
++            // (fail closed): a container we could not analyze might have carried
++            // a warning, so the recording must not be treated as quiet evidence.
++            // Idempotent and cheap.
++            if (max_type > EventType::Informational || analysis_failed)
++                && let Err(e) = qmdl_store.mark_current_entry_flagged().await
++            {
++                warn!("failed to flag recording for retention: {e}");
++            }
+         } else {
+             debug!("no qmdl_writer set, continuing...");
+         }
+@@ -473,6 +505,8 @@ pub fn run_diag_read_thread(
+     notification_channel: tokio::sync::mpsc::Sender<Notification>,
+     min_space_to_start_mb: u64,
+     min_space_to_continue_mb: u64,
++    max_recording_store_size_mb: u64,
++    max_recording_age_days: u64,
+     gps_mode: GpsMode,
+     gps_fixed_coords: Option<(f64, f64)>,
+     capture_profile: CaptureProfile,
+@@ -498,6 +532,8 @@ pub fn run_diag_read_thread(
+             notification_channel,
+             min_space_to_start_mb,
+             min_space_to_continue_mb,
++            max_recording_store_size_mb,
++            max_recording_age_days,
+             gps_mode,
+             gps_fixed_coords,
+         );
+diff --git a/daemon/src/main.rs b/daemon/src/main.rs
+index 8eca177..ee185f7 100644
+--- a/daemon/src/main.rs
++++ b/daemon/src/main.rs
+@@ -245,6 +245,8 @@ async fn run_with_config(
+             notification_service.new_handler(),
+             config.min_space_to_start_recording_mb,
+             config.min_space_to_continue_recording_mb,
++            config.max_recording_store_size_mb,
++            config.max_recording_age_days,
+             config.gps_mode,
+             gps_fixed_coords,
+             config.capture_profile,
+diff --git a/daemon/src/qmdl_store.rs b/daemon/src/qmdl_store.rs
+index d33c82f..5712112 100644
+--- a/daemon/src/qmdl_store.rs
++++ b/daemon/src/qmdl_store.rs
+@@ -125,6 +125,37 @@ pub struct ManifestEntry {
+     pub gps_mode: Option<GpsMode>,
+     #[serde(default)]
+     pub compressed: bool,
++    /// Whether any analyzer raised a warning (above Informational) on this
++    /// recording. Set while recording; used by retention to protect recordings
++    /// that flagged something from automatic deletion. Defaults to `true` when
++    /// the field is absent (a manifest written before this field existed): the
++    /// flagged state is then unknown, and retention must not delete possible
++    /// evidence, so such entries are protected until their analysis file is
++    /// confirmed warning-free at prune time.
++    #[serde(default = "flagged_default")]
++    pub flagged: bool,
++}
++
++/// Missing `flagged` means "unknown" -> protect (fail closed). See the field.
++fn flagged_default() -> bool {
++    true
++}
++
++/// Whether an analysis NDJSON file records any event above Informational (i.e.
++/// a warning). Returns `true` on any read error -- retention must fail closed
++/// and never delete a recording whose analysis it cannot confirm warning-free.
++/// The NDJSON is written compact (no spaces), so the exact-key match is sound;
++/// "Informational" rows never match the warning event-type values.
++async fn analysis_file_has_warning(path: &Path) -> bool {
++    match tokio::fs::read_to_string(path).await {
++        Ok(contents) => {
++            contents.contains(r#""event_type":"Low""#)
++                || contents.contains(r#""event_type":"Medium""#)
++                || contents.contains(r#""event_type":"High""#)
++        }
++        Err(e) if e.kind() == ErrorKind::NotFound => false,
++        Err(_) => true,
++    }
+ }
+ 
+ impl ManifestEntry {
+@@ -143,6 +174,7 @@ impl ManifestEntry {
+             upload_time: None,
+             gps_mode: Some(gps_mode),
+             compressed: true,
++            flagged: false,
+         }
+     }
+ 
+@@ -272,6 +304,9 @@ impl RecordingStore {
+                 stop_reason: None,
+                 upload_time: None,
+                 gps_mode: None,
++                // Recovered from disk after a crash: the analysis result is not
++                // reloaded here, so conservatively protect it from retention.
++                flagged: true,
+             });
+         }
+ 
+@@ -493,6 +528,100 @@ impl RecordingStore {
+         }
+     }
+ 
++    /// Mark the current recording as flagged (an analyzer raised a warning) and
++    /// persist it. Idempotent: a no-op if there is no current entry or it is
++    /// already flagged, so it is cheap to call on every detection.
++    pub async fn mark_current_entry_flagged(&mut self) -> Result<(), RecordingStoreError> {
++        let Some(idx) = self.current_entry else {
++            return Ok(());
++        };
++        if self.manifest.entries[idx].flagged {
++            return Ok(());
++        }
++        self.manifest.entries[idx].flagged = true;
++        self.write_manifest().await
++    }
++
++    /// Enforce retention: delete the oldest *unflagged* completed recordings
++    /// until the store is within `max_total_bytes` (sum of completed-recording
++    /// QMDL sizes) and no unflagged completed recording is older than `max_age`.
++    /// Never deletes the current recording or a flagged one. Either bound may be
++    /// `None` to disable it. Returns the names deleted (oldest first).
++    pub async fn prune_recordings(
++        &mut self,
++        max_total_bytes: Option<u64>,
++        max_age: Option<TimeDelta>,
++    ) -> Result<Vec<String>, RecordingStoreError> {
++        if max_total_bytes.is_none() && max_age.is_none() {
++            return Ok(Vec::new());
++        }
++        let now = rayhunter::clock::get_adjusted_now();
++
++        // Candidates: completed (not current), not flagged in the manifest.
++        // Snapshot name/size/start/analysis-path so no borrow of `self` is held
++        // across the await below.
++        let snapshot: Vec<(String, u64, DateTime<Local>, PathBuf)> = self
++            .manifest
++            .entries
++            .iter()
++            .enumerate()
++            .filter(|(idx, e)| self.current_entry != Some(*idx) && !e.flagged)
++            .map(|(_, e)| {
++                (
++                    e.name.clone(),
++                    e.qmdl_size_bytes as u64,
++                    e.start_time,
++                    e.get_filepath(FileKind::Analysis, &self.path),
++                )
++            })
++            .collect();
++
++        // Authoritative check: a manifest `flagged == false` may be wrong (an
++        // older manifest, or a write that failed), so confirm against the
++        // analysis file and protect anything that recorded a warning -- or that
++        // we cannot read. This is what makes retention safe against deleting
++        // evidence regardless of the manifest's flagged state.
++        let mut candidates: Vec<(String, u64, DateTime<Local>)> = Vec::new();
++        for (name, size, start, analysis_path) in snapshot {
++            if analysis_file_has_warning(&analysis_path).await {
++                continue;
++            }
++            candidates.push((name, size, start));
++        }
++        candidates.sort_by_key(|(_, _, start)| *start);
++
++        // Total size of completed recordings (flagged included: they count
++        // toward the cap even though we won't delete them).
++        let mut total: u64 = self
++            .manifest
++            .entries
++            .iter()
++            .enumerate()
++            .filter(|(idx, _)| self.current_entry != Some(*idx))
++            .map(|(_, e)| e.qmdl_size_bytes as u64)
++            .sum();
++
++        let mut to_delete: Vec<String> = Vec::new();
++        for (name, size, start) in candidates {
++            let over_size = max_total_bytes.is_some_and(|cap| total > cap);
++            let too_old = max_age.is_some_and(|age| now - start > age);
++            if over_size || too_old {
++                to_delete.push(name);
++                total = total.saturating_sub(size);
++            } else {
++                // Candidates are oldest-first: this one is within the size cap
++                // and not too old, so every newer one is too. Done.
++                break;
++            }
++        }
++
++        for name in &to_delete {
++            self.delete_entry(name).await?;
++            info!("retention: deleted recording {name}");
++        }
++        Ok(to_delete)
++    }
++
+     pub async fn delete_entry(&mut self, name: &str) -> Result<(), RecordingStoreError> {
+         let entry_to_delete_idx = self
+             .manifest
+@@ -725,4 +854,110 @@ mod tests {
+             .unwrap();
+         assert_eq!(store.get_next_unuploaded_entry(TimeDelta::seconds(3)), None);
+     }
++
++    // Build a store with `n` completed recordings plus one current one. Each
++    // entry gets a distinct start_time (oldest first) and the given size.
++    async fn store_with_recordings(dir: &TempDir, n: usize, size_bytes: usize) -> RecordingStore {
++        let mut store = RecordingStore::create(dir.path()).await.unwrap();
++        for _ in 0..=n {
++            store.new_entry(GpsMode::Disabled).await.unwrap();
++        }
++        let base = Local::now() - TimeDelta::days(100);
++        for (i, e) in store.manifest.entries.iter_mut().enumerate() {
++            e.name = format!("rec-{i}");
++            e.start_time = base + TimeDelta::hours(i as i64);
++            e.qmdl_size_bytes = size_bytes;
++        }
++        store
++    }
++
++    #[tokio::test]
++    async fn prune_is_a_noop_when_caps_are_disabled() {
++        let dir = make_temp_dir();
++        let mut store = store_with_recordings(&dir, 3, 10 * 1024 * 1024).await;
++        let deleted = store.prune_recordings(None, None).await.unwrap();
++        assert!(deleted.is_empty());
++        assert_eq!(store.manifest.entries.len(), 4);
++    }
++
++    #[tokio::test]
++    async fn prune_by_size_deletes_oldest_unflagged_first() {
++        let dir = make_temp_dir();
++        // 3 completed (rec-0..2) + 1 current (rec-3), 10MB each => 30MB completed.
++        let mut store = store_with_recordings(&dir, 3, 10 * 1024 * 1024).await;
++        // Flag the oldest so it must be protected despite being first in line.
++        store.manifest.entries[0].flagged = true;
++        // Cap at 15MB: must delete oldest UNFLAGGED (rec-1) to get under
++        // (30 - 10[rec-1] = 20 still over, so rec-2 too -> 10MB <= 15).
++        let deleted = store
++            .prune_recordings(Some(15 * 1024 * 1024), None)
++            .await
++            .unwrap();
++        assert_eq!(deleted, vec!["rec-1".to_string(), "rec-2".to_string()]);
++        let names: Vec<_> = store
++            .manifest
++            .entries
++            .iter()
++            .map(|e| e.name.clone())
++            .collect();
++        assert_eq!(names, vec!["rec-0".to_string(), "rec-3".to_string()]);
++        // The flagged oldest and the current recording survived.
++        assert!(store.is_current_entry("rec-3"));
++    }
++
++    #[tokio::test]
++    async fn prune_never_deletes_flagged_even_when_still_over_cap() {
++        let dir = make_temp_dir();
++        let mut store = store_with_recordings(&dir, 2, 10 * 1024 * 1024).await;
++        // Flag both completed recordings; cap of 1MB cannot be met without
++        // deleting a flagged one, so nothing is deleted.
++        store.manifest.entries[0].flagged = true;
++        store.manifest.entries[1].flagged = true;
++        let deleted = store
++            .prune_recordings(Some(1024 * 1024), None)
++            .await
++            .unwrap();
++        assert!(deleted.is_empty());
++        assert_eq!(store.manifest.entries.len(), 3);
++    }
++
++    #[tokio::test]
++    async fn prune_protects_a_recording_whose_analysis_file_has_a_warning() {
++        let dir = make_temp_dir();
++        let mut store = store_with_recordings(&dir, 2, 10 * 1024 * 1024).await;
++        // rec-0 is NOT flagged in the manifest (as if written by an older
++        // daemon, or a flag write that failed), but its analysis file records a
++        // Low warning. The authoritative analysis-file scan must protect it.
++        let analysis = store.manifest.entries[0].get_filepath(FileKind::Analysis, &store.path);
++        tokio::fs::write(
++            &analysis,
++            "{\"packet_timestamp\":null,\"events\":[{\"event_type\":\"Low\",\"message\":\"x\"}]}\n",
++        )
++        .await
++        .unwrap();
++        assert!(!store.manifest.entries[0].flagged);
++        let deleted = store
++            .prune_recordings(Some(1024 * 1024), None)
++            .await
++            .unwrap();
++        assert!(
++            !deleted.contains(&"rec-0".to_string()),
++            "a recording with a warning in its analysis file must never be pruned, got {deleted:?}"
++        );
++    }
++
++    #[tokio::test]
++    async fn prune_by_age_deletes_old_unflagged() {
++        let dir = make_temp_dir();
++        let mut store = store_with_recordings(&dir, 3, 1024).await;
++        // start_times are base..base+3h, ~100 days ago => all older than 1 day.
++        // No size cap; age cap 1 day deletes all unflagged completed (rec-0..2),
++        // keeps the current (rec-3).
++        let deleted = store
++            .prune_recordings(None, Some(TimeDelta::days(1)))
++            .await
++            .unwrap();
++        assert_eq!(deleted.len(), 3);
++        assert!(store.is_current_entry("rec-3"));
++    }
+ }
+-- 
+2.56.1
+
