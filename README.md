@@ -25,9 +25,9 @@ back to EFForg/rayhunter.
 > Status: **v1.5.0 -- UI/UX + operational visibility.** This release adds a sysfs-probed
 > framebuffer UI, charge-only-boot display handling, and an `orx status` live snapshot on top of
 > the IMSI-catcher detector suite, storage retention, and daemon supervision. The reproducible
-> build runs on the real ORB400L_V1.2.0_BVZRT (reboot-persistent, capturing); the device
-> currently runs the **v1.4.0** patched build, and the v1.5.0 install is performed and verified
-> as part of this release (see [PROJECT-STATUS.md](PROJECT-STATUS.md) for the installed version).
+> build is **installed and verified on the real ORB400L_V1.2.0_BVZRT** (v1.5.0, 31 patches,
+> stripped release; on-device daemon SHA-256 matches the released asset; reboot-persistent,
+> capturing; see [PROJECT-STATUS.md](PROJECT-STATUS.md)).
 > The full `orx` tooling (doctor, backup, verify, install, uninstall, pull-logs, check, purge,
 > rescue, alert, and the new `orx status`) is backup-gated. Two v1.6.0 security items
 > (configurable HTTP bind address, `config.toml` secrets at rest `0600`) landed early and ship in
