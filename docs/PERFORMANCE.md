@@ -90,7 +90,8 @@ Baseline target: the v1.0.0 build (T-OR-043), then re-baselined on the v1.3 buil
 | Battery drain | `ui_level = 1`, 0 clients | | | | | |
 | Battery drain | `ui_level = 0`, 0 clients | | | | | |
 | Battery drain | daemon not installed (stock reference) | | | | | |
-| Boot-to-recording | cold boot | | | | | |
+| Boot-to-recording | software reboot (install) | v1.4.0 daemon (patches 0001-0027) | 2026-11-28 | 1 | **~19 s** (recording started at uptime 19 s) | device-intrinsic: `/proc/uptime` minus (device `date` - recording `start_time`), avoiding host clock skew (T-OR-073). Cold power-button boot not separately measured |
+| Daemon restart (supervisor) | SIGKILL of the daemon after a healthy run | v1.4.0 daemon | 2026-11-28 | 1 | **< 0.1 s** respawn (restart #0, 0 s backoff) | `kill -9 $(pidof rayhunter-daemon)`; new daemon pid within one 0.1 s poll; log: `daemon exited 137 after 405s; restart #0 in 0s` (T-OR-074) |
 | Flash write volume | active LTE | | | | | |
 
 ## Results: build artifacts

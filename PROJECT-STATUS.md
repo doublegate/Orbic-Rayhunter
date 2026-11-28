@@ -63,7 +63,7 @@ go-ahead. The stock UI is not to be opened in a browser until the OTA client is 
 | CI runs | `ci` run 45041852700 green (the 8 checks required at the time passed; the `main` ruleset now requires 11, see docs/CI.md) | GitHub Actions on `b982d00` |
 | Latest release | v1.4.0 (2026-11-28, performance & battery: idle profiling baseline + daemon supervision) | `gh release list` |
 | Local devel daemon build | 16291376 bytes, unstripped, SHA-256 `1bad88b8...a091c` | `ls -l dist/`, `dist/SHA256SUMS` (2026-11-22) |
-| Device firmware | `ORB400L_V1.2.0_BVZRT`; v1.3.0 patched daemon installed (stripped release, 26 patches) with ALL detectors ENABLED + the v1.3.0 settings live (capture_profile=full, retention max_recording_store_size_mb=128). T-OR-061 FP-baseline recordings preserved (not wiped). First live warning remains the benign IMSI-in-first-attach (identity_disclosure Low) -- expected on the inactive SIM | [docs/DEVICE-PROFILE.md](docs/DEVICE-PROFILE.md) |
+| Device firmware | `ORB400L_V1.2.0_BVZRT`; v1.4.0 patched daemon installed (stripped release, 27 patches) with ALL detectors enabled + supervision live (process tree confirms rayhunter_daemon __supervise parenting the daemon; SIGKILL respawns in <0.1 s). Boot-to-recording ~19 s. T-OR-061 FP-baseline recordings preserved. First live warning remains the benign IMSI-in-first-attach (identity_disclosure Low) on the inactive SIM | [docs/DEVICE-PROFILE.md](docs/DEVICE-PROFILE.md) |
 | Device backup | verified (`backups/2026-11-23-V1.2.0/fs/`) + encrypted off-repo copy | `backups/` |
 | Performance baseline | none | [docs/PERFORMANCE.md](docs/PERFORMANCE.md) |
 
