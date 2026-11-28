@@ -28,9 +28,11 @@ brick risk on read verbs.
 ## Viability on this unit (evidence)
 
 - **EDL/Sahara is reachable.** The dumped SBL1 (`backups/<date>/nand/mtd00-sbl.img`) contains
-  `sbl1_sahara.c` + "Sahara: Hello pkt sent", `boot_dload.c`/`boot_dload_debug.c`, and
-  `sbl1_efs_handle_cookies` -- so the download-mode cookie can be set via EFS, and SBL1 speaks
-  Sahara over `05c6:9008`.
+  `sbl1_sahara.c` + "Sahara: Hello pkt sent" and `boot_dload.c`/`boot_dload_debug.c`, so SBL1
+  speaks Sahara over `05c6:9008` once the download-mode cookie is set. (SBL1 also has
+  `sbl1_efs_handle_cookies`, i.e. it can read a dload cookie from EFS -- but see the entry
+  section: we deliberately do **not** use the EFS-cookie method, because it is a persistent write
+  to an unbacked-up partition.)
 - **Secure-boot fuse is almost certainly unblown**, so a Qualcomm-test-signed 9x07 firehose
   should authenticate: `aboot` is signed with Qualcomm's "General Use Test Key" and
   `/proc/cmdline` carries `fuse_flag=0`. **Confirm empirically** by reading the device `PK_HASH`
@@ -74,13 +76,20 @@ sudo udevadm control --reload-rules && sudo udevadm trigger
 
 ## Procedure (read-only)
 
-All commands below only read. **Never run `w` / `wl` / `wf` / `e` / `program` / `erase`** --
-those are the only brick vectors.
+All commands below only read, and every EDL **entry** method here is likewise non-persistent.
+**Never run `w` / `wl` / `wf` / `e` / `program` / `erase`**, and **never set the EFS dload
+cookie** -- those are the only ways to write/brick.
 
-1. **Enter EDL.** Easiest from the root shell (see BACKUP-AND-RECOVERY.md to open it):
-   `reboot edl`. If the device re-enumerates as `05c6:9008` (was `05c6:f626`), you are in EDL.
-   If it boots normally instead, fall back to setting the EFS dload cookie, or the documented
-   hardware EDL test point (XDA RC400L thread). A wrong trigger just boots normally -- low risk.
+1. **Enter EDL (no NAND write).** Easiest from the root shell (see BACKUP-AND-RECOVERY.md to open
+   it): `reboot edl`, which sets a *volatile* restart reason (cleared on the next normal boot).
+   If the device re-enumerates as `05c6:9008` (was `05c6:f626`), you are in EDL. If it boots
+   normally instead, use the documented **hardware EDL test point** (XDA RC400L thread) -- also
+   no NAND write. A wrong trigger just boots normally; low risk.
+   **Do NOT use the EFS dload-cookie method** as a fallback: it is a persistent write to the
+   modem `efs2` partition (which the `tar` backup cannot read, so it has no backup), and if the
+   firehose then hangs after Sahara (a documented risk on this hardware) and SBL1 does not clear
+   the cookie first, the device can be trapped in an EDL loop. It stays out of this read-only
+   runbook until that clearing behavior is verified and a modem-partition backup exists.
 2. **Confirm the loader authenticates + read the partition table (and `PK_HASH`):**
    `edl --loader=prog_nand_firehose_9x07.mbn --memory=nand printgpt`
 3. **Dump every partition** to a gitignored directory (never on-device; never committed):
