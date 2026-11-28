@@ -1,5 +1,13 @@
 ## [Unreleased]
 
+## [1.3.0] - 2026-11-28
+
+Storage and retention (Phase 5, Sprint 5.5). The recording store is now
+self-limiting, the DIAG capture surface is configurable for storage and privacy,
+the daemon log is rotated, and the #1192 disk-exhaustion root cause is documented
+from on-device measurement. All new behavior is off by default except where the
+Orbic config opts in (a 128 MB store cap).
+
 ### Changed
 
 - `rayhunter.log` is rotated to `rayhunter.log.1` on daemon start instead of

@@ -4,7 +4,7 @@ Single source of truth for the current state of Orbic-Rayhunter. Other files poi
 of restating status. Updated at every sprint and phase boundary.
 
 - Last updated: 2026-11-28 (v1.2.1 RELEASED -- real-capture calibration pass over ~1.05 M real messages pulled from the device: ServingCellTiming 0xB114 parser fix (T-OR-120, recovered 224/238 skips), first non-synthetic golden vector -- NAS Attach Reject cause #8 (T-OR-121), and a SIB8/CDMA2000 false-positive fix in rat_downgrade (T-OR-122, demoted Low->Informational after 1096 FPs on Verizon). v1.2.0 shipped the detector suite -- sinks + hardening + harness + NAS-Reject + auth-failure + null-integrity + identity-disclosure + inter-RAT-downgrade + IMSI-paging + RRC-null-integrity + ML1-measurement-plumbing + cell-identity-consistency + identity-exposure summary; patches 0001-0023; T-OR-110 mobile-identity parsing landed (patch 0012, pycrate-rs fork pin); host tooling adds rayhunter-check --config (T-OR-113, patch 0010) + RRC golden-vector harness (T-OR-112, patch 0011). REAL-CAPTURE BASELINE (all detectors on, ~1.05 M msgs, SIM inactive): after the SIB8 fix, 20 Low warnings -- all expected inactive-SIM artifacts (14 IMSI-in-first-attach, 6 no-NAS-in-5-min); no spurious IMSI-catcher signal. The built-in Verizon SIM is NOT activated, so this is broadcast + rejected-attach traffic only (attach refused with EMM cause #8 in the newer captures; no Auth/SMC/Identity NAS ever), so the detectors are validated on the FALSE-POSITIVE side only; true-positive calibration still needs an active SIM (T-OR-061))
-- Version: 1.2.1 (`Cargo.toml` `workspace.package.version = "1.2.1"`)
+- Version: 1.3.0 (`Cargo.toml` `workspace.package.version = "1.3.0"`)
 - Upstream pin: EFForg/rayhunter v0.13.0 (cd462a1)
 - Target: Orbic RC400L, `ORB400L_V1.2.0_BVZRT`
 
@@ -30,7 +30,7 @@ go-ahead. The stock UI is not to be opened in a browser until the OTA client is 
 | 2 | v0.3.0 | Stock upstream install | installed & validated on-device 2026-11-23 (web UI, recording, reboot-persistent, rayhunter-check); released 2026-11-23 | [to-dos/PHASE-2-stock-install.md](to-dos/PHASE-2-stock-install.md) |
 | 3 | v0.4.0 | Reproducible patched build | **released 2026-11-23** (firmware build reproduces upstream to within 384 B; releases now ship it) | [to-dos/PHASE-3-reproducible-build.md](to-dos/PHASE-3-reproducible-build.md) |
 | 4 | v0.5.0..v1.0.0 | orx tooling + v1.0.0 baseline | **v1.0.0 released 2026-11-23** (install milestone: our build installed + validated on the unit); core orx ops done (doctor, transport, backup, verify, install, uninstall); `pull-logs`/`check`/`purge` remain as Phase 4 follow-ups | [to-dos/PHASE-4-orx-tooling.md](to-dos/PHASE-4-orx-tooling.md) |
-| 5 | v1.1.0..v1.3.0 | Alerting, analyzers, storage | in progress (v1.1.0/v1.1.1 `orx alert` released; v1.2.0 daemon notification sinks + review hardening done at patch level -- `patches/0001-0005`, host-validated; analyzers + on-device validation remain) | [to-dos/PHASE-5-v1.1-v1.3-features.md](to-dos/PHASE-5-v1.1-v1.3-features.md) |
+| 5 | v1.1.0..v1.3.0 | Alerting, analyzers, storage | v1.1.x alerting + v1.2.x detectors/calibration + v1.3.0 storage & retention all RELEASED (patches 0001-0026); remaining Phase-5 items are calibration-gated follow-ups (T-OR-061 active-SIM, detector follow-ups) | [to-dos/PHASE-5-v1.1-v1.3-features.md](to-dos/PHASE-5-v1.1-v1.3-features.md) |
 | 6 | v1.4.0..v1.6.0 | Performance, UI/UX, security | not started | [to-dos/PHASE-6-v1.4-v1.6-performance-hardening.md](to-dos/PHASE-6-v1.4-v1.6-performance-hardening.md) |
 | 7 | v1.7.0..v2.0.0 | Host pipeline, firmware, soak, release | not started | [to-dos/PHASE-7-v1.7-v2.0-pipeline-firmware-release.md](to-dos/PHASE-7-v1.7-v2.0-pipeline-firmware-release.md) |
 
@@ -61,7 +61,7 @@ go-ahead. The stock UI is not to be opened in a browser until the OTA client is 
 | Host crates | 1 (`orx-cli`) | `Cargo.toml` workspace members |
 | Host unit tests | 136 orx-cli tests; 4 Python tool self-tests | `cargo test` (local and CI) |
 | CI runs | `ci` run 45041852700 green (the 8 checks required at the time passed; the `main` ruleset now requires 11, see docs/CI.md) | GitHub Actions on `b982d00` |
-| Latest release | v1.2.1 (2026-11-28, real-capture calibration: 0xB114 fix + first real vector + SIB8 FP fix) | `gh release list` |
+| Latest release | v1.3.0 (2026-11-28, storage & retention: capture_profile + retention caps + log rotation) | `gh release list` |
 | Local devel daemon build | 16291376 bytes, unstripped, SHA-256 `1bad88b8...a091c` | `ls -l dist/`, `dist/SHA256SUMS` (2026-11-22) |
 | Device firmware | `ORB400L_V1.2.0_BVZRT`; v1.2.1 patched daemon installed (stripped release, 23 patches) with ALL detectors ENABLED for the T-OR-061 calibration capture (calibration config, not the shipped off-by-default default); recordings wiped 2026-11-28 for a fresh capture. First live warning: benign IMSI-in-first-attach (identity_disclosure Low) -- expected on the inactive SIM | [docs/DEVICE-PROFILE.md](docs/DEVICE-PROFILE.md) |
 | Device backup | verified (`backups/2026-11-23-V1.2.0/fs/`) + encrypted off-repo copy | `backups/` |
