@@ -1,0 +1,79 @@
+# Orbic RC400L NAND image — reverse-engineering map (2026-11-28)
+
+Built from the full read-only EDL/firehose dump of all 17 partitions (see `docs/NAND-BACKUP.md`).
+Structure, versions, addresses and component names only — **no identifier or key values** (IMEI /
+IMSI / ICCID / RF calibration / Wi-Fi keys / admin password live in `efs2` / `dynamic_nv` / `sec` /
+`system` configs and are deliberately excluded). Source images stay gitignored in `backups/`.
+
+## SoC / hardware (from the appended DTB in `boot`)
+
+- Model `Qualcomm Technologies, Inc. MDM 9607 MTP`; compatible `qcom,mdm9607-mtp`, `qcom,mdm9607`,
+  `qcom,mtp`. `qcom,board-id = <0x08 0x00>`. Single **ARM Cortex-A7**.
+- Kernel **Linux 3.18.48** (`gcc 4.9.3`, `#1 PREEMPT Fri Nov 20 11:38:41 CST 2020`); drivers are
+  built-in (no `/lib/modules/*.ko`). Build `ro.build.version.release=202011201125`,
+  `ro.product.name=mdm9607-base`.
+- Boot cmdline (base, from the bootimg): `noinitrd rw console=ttyHSL0,115200,n8
+  androidboot.hardware=qcom ehci-hcd.park=3 msm_rtb.filter=0x37 lpm_levels.sleep_disabled=1
+  earlycon=msm_hsl_uart,0x78b3000`; `root=ubi0:rootfs ubi.mtd=16` is appended from the DT.
+- Key peripherals (DTB, 179 nodes) with addresses, cross-referenced to the bootloader RE:
+  - `nand@7980000` / `msm_qpic@7980000` — QPIC NAND controller (chip `NM14F2KSLAXCL-3B`,
+    `0x2690ac98`, 512 MB, 4096 B page, 256 B OOB, BCH8).
+  - `msm-imem@8600000` — IMEM; `android_usb@086000c8` lives here (both referenced by SBL1
+    `boot_dload`, e.g. the `TZDI` TrustZone-dump descriptor check at `0x8600748`).
+  - `smem@87d00000` — shared memory; its reg range includes **`0x193d000`** = TCSR_BOOT_MISC_DETECT
+    (SBL1 `boot_dload` reads/writes the dump cookie bit `0x10` at `0x193d100` here).
+  - `usb@78d9000` — USB controller = the **`0x078D9000`** base aboot's forced-download check reads
+    (EDL is USB-triggered, which is why that check lives in the USB block).
+  - `spi@78b6000` (ST7735S 128x128 panel), `uart@78b1000`, `i2c@78b8000/78ba000`,
+    `gpio@c000..c500`, `bam_dmux@4044000`, `usbbam@78c4000`, `ipc-spinlock@1905000`, `smp2p`.
+
+## Boot chain (static partitions)
+
+| Partition | Size | What it is | RE notes |
+|---|---|---|---|
+| `sbl` | 0x280000 | SBL1 (PBL-loaded, Thumb) | Sahara + dload built in (`sbl1_sahara.c`, "Sahara: Hello pkt sent", `boot_dload.c`). Enters EDL via USB/strap; dump cookie = bit `0x10` @ TCSR `0x193d100` (dump-disabled in production -> resets). |
+| `mibib` | 0x280000 | MIBIB partition table | 17-partition layout (matches `/proc/mtd` + firehose `printgpt`). |
+| `tz` | 0x240000 | TrustZone / QSEE (ARM ELF) | OEM-signed metadata (`MD_SIG_OEM_PUB_KEY_ID`, `SW_VERSION`); "APPS_MSA Secure status is not set" — secure-boot not enforced. Mediates the SCM dload call. |
+| `rpm` | 0xC0000 | RPM firmware (ARM ELF) | `QC_IMAGE_VERSION_STRING=RPM.BF.2.1.1-00066`, `OEM_IMAGE_VERSION_STRING=ubuntu04`. Power/clock mgmt. |
+| `aboot` | 0x140000 | LK bootloader / fastboot (ARM ELF) | `app/aboot/{aboot,fastboot}.c`; **signed with Qualcomm "General Use Test Key"** -> fuse unblown. Has a `"dload mode key sequence detected"` path that sets dload via a secure SCM call; fastboot (`oem unlock/lock/device-info`, `enable/disable-charger-screen`); display ref `SLT779`. Confirmed byte-identical via EDL dump and `/dev/mtdblock7`. |
+| `boot`/`recovery` | 0x7C0000 | Android bootimg (gzip zImage + appended DTB, no ramdisk) | Linux 3.18.48; DTB above. Rootfs is UBI, not a ramdisk. |
+| `scrub`/`misc`/`sec` | small | scratch / boot-mode flags / secure state | mostly sparse; `sec` holds secure-boot state (not dumped-interesting; fuse unblown per aboot). |
+
+## Modem + filesystems (UBI partitions)
+
+| Partition | Size | Content |
+|---|---|---|
+| `modem` | 0x37C0000 | UBI, single `modem` volume (~36 MB used) — Hexagon modem firmware / AMSS images, NV. |
+| `system` | 0x16D80000 | UBI `rootfs` (ubi0) — the Linux userland (below). |
+| `usrdata` | 0x18C0000 | UBI `usrfs` — device config / `/usrdata` (`mode.cfg`, QCMAP config, etc.). |
+| `recoveryfs` | 0x18C0000 | UBI — recovery rootfs. |
+| `efs2`/`efs2_bak`/`dynamic_nv` | 0xC00000 / 0x140000 | Modem EFS2 filesystem + NV (IMEI, RF calibration) — **not detailed here (secrets)**. |
+
+## Rootfs userland (`system` -> ubi0:rootfs)
+
+- BusyBox `linuxrc` init; `/etc/rc*.d`, boot scripts incl. `RNDIS.sh`/`ECM.sh`/`DEBUG.sh` (charge-boot
+  detection, T-OR-076), `cld-hostapd-wlan0/1.sh` (dual-band hostapd).
+- Qualcomm connectivity/modem stack: `/usr/bin/{QCMAP_ConnectionManager, qmuxd, netmgrd,
+  atfwd_daemon, diag_mdlog, subsystem_ramdump, port-bridge(?)}`. `atfwd_daemon` implements vendor
+  `AT+SYSCMD` (runs a command as root over the AT channel — a known root vector).
+- Web admin: **GoAhead** (`/etc/xml/goahead`), docroots `/WEBSERVER/www` + `/var/www/web`; QCMAP-based
+  UI (`QCMAP*.html`). Rich `/action/*` API: device/battery/clients/dial status, LAN/firewall/DMZ/DNS/
+  MAC-filter config, SMS (`DelMessagesByType`), profiles, `SetRemoteAccessCfg` (the port-24 root-shell
+  exploit endpoint), and the **FOTA/OTA** flow (`FotaCheckNewVersion`, `FotaGetVersionInfo`,
+  `FotaDownload`, `FotaGetDownloadStatus`, `FotaUpgrade`) — OTA is web-API-driven, no standalone daemon.
+
+## Security posture (observed)
+
+- Secure boot **not enforced**: aboot test-key signed, QSEE "APPS_MSA Secure status is not set",
+  `/proc/cmdline fuse_flag=0`. Confirmed in practice — the generic EG25 9x07 firehose loader
+  authenticates in EDL (Sahara `PK_HASH 0xcc3153a8...`).
+- Root is reachable without physical access via the GoAhead `SetRemoteAccessCfg` command injection
+  (port-24 BusyBox shell) and via `atfwd_daemon` `AT+SYSCMD`. These are the project's install/backup
+  paths; both are documented upstream (Rayhunter installer, DagShell).
+
+## Not covered / deliberately excluded
+
+- OOB / factory bad-block table (firehose returns ECC-corrected main area only).
+- Secret VALUES (IMEI/IMSI/ICCID/calibration/Wi-Fi keys/admin password) — structure noted, values not.
+- Deeper per-binary decompilation (GoAhead auth + `/action` handlers, `atfwd_daemon` `AT+SYSCMD`,
+  QCMAP, the modem MBN components, EFS2 internal layout) — available as focused follow-ups.
