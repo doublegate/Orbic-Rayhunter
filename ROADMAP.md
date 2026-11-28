@@ -234,7 +234,7 @@ each `[UPSTREAM]` analyzer.
 |---|---|---|---|
 | T-OR-065 | On-device retention: size and age caps, oldest unflagged recordings deleted first | [UPSTREAM] | open |
 | T-OR-066 | Disk-full guard root cause (#1192) and `rayhunter.log` rotation | [UPSTREAM] | open |
-| T-OR-067 | Configurable DIAG log-code subscription (privacy and storage minimization) | [UPSTREAM] | open |
+| T-OR-067 | Configurable DIAG log-code subscription (privacy and storage minimization) | [UPSTREAM] | landed (patch 0024): `capture_profile` config -- `full` (default, upstream) or `signalling` (drops ML1/MAC PHY firehose + `0x11eb` user IP traffic; keeps RRC+NAS). `DiagDevice` log-code set made configurable |
 | T-OR-068 | Measured storage growth per hour and calibrated default caps in our config | device | open |
 
 Exit criteria: a fill test to the configured cap leaves the hotspot and web UI working; measured
