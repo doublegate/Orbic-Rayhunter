@@ -37,14 +37,20 @@ count and loses the serving-cell timing stream for any future consumer.
 ## Reproduction
 
 A real 28-byte DIAG message pulled from the device (header + body), which the
-current parser rejects and the fix accepts:
+current parser rejects and the fix accepts. The 8-byte log timestamp (offsets
+8..16) is zeroed here to avoid publishing the device wall-clock; the body
+(offsets 16..) is the untouched capture:
 
 ```text
-10 00 18 00 18 00 14 b1 a2 52 00 00 2a a7 13 01 01 00 00 00 6e 42 04 00 5c 42 0c 00
+10 00 18 00 18 00 14 b1 00 00 00 00 00 00 00 00 01 00 00 00 6e 42 04 00 5c 42 0c 00
 ```
 
 Decoded body (after the 8-byte timestamp): `01 00 00 00 6e 42 04 00 5c 42 0c 00`
-→ `version = 1`, `num_records = 0`, no timing-adjustment records.
+→ `version = 1`, `num_records = 0`, no timing-adjustment records. All 28 bytes
+are consumed: the 8 non-header body bytes decode to the fixed frame-timing
+fields (`starting_dl_frame_timing_offs = 279150`,
+`starting_ul_frame_timing_offs = 279132`, both `< 307200 Ts`), so accepting
+`num_records == 0` fixes the parse without leaving any bytes unparsed.
 
 ## Proposed fix
 

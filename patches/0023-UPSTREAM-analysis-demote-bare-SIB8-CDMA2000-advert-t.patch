@@ -1,8 +1,8 @@
-From 5f168a6d213ea0da5edfe453d13c6943428a2e75 Mon Sep 17 00:00:00 2001
+From a267e70b43fffcf7a8b0d2ed33f82ee1aa461739 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
-Date: Sat, 28 Nov 2026 09:07:13 -0500
-Subject: [PATCH] [UPSTREAM] analysis: demote bare SIB8/CDMA2000 advert to
- Informational (T-OR-122)
+Date: Sat, 28 Nov 2026 09:20:56 -0500
+Subject: [PATCH 23/23] [UPSTREAM] analysis: demote bare SIB8/CDMA2000 advert
+ to Informational (T-OR-122)
 
 The rat_downgrade SIB8 sub-check fired Low on any LTE cell broadcasting
 SIB8 (CDMA2000 interworking), calling it anomalous where CDMA2000 is

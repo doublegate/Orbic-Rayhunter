@@ -1,23 +1,23 @@
-From d9cbcc6122b9462c882eee2c56b3182c328bfeb9 Mon Sep 17 00:00:00 2001
+From d7aa9bdaa6481e662e7af80d43ef0f67a79a2705 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
-Date: Sat, 28 Nov 2026 08:09:08 -0500
-Subject: [PATCH 21/22] [UPSTREAM] diag: accept ServingCellTiming with zero
+Date: Sat, 28 Nov 2026 09:20:41 -0500
+Subject: [PATCH 21/23] [UPSTREAM] diag: accept ServingCellTiming with zero
  timing records (T-OR-120)
 
 The ServingCellTiming log (0xB114) parser asserted num_records in 1..=20,
 hard-failing on every log with no timing-adjustment records. The Orbic
 RC400L (Qualcomm MDM9207) emits num_records == 0 with an empty adjustment
-list in idle/camped states, which on that modem is the overwhelming
-majority of 0xB114 messages, so the stock parser dropped them all with
-MessageParsingError(Assertion). Accept 0..=20; an empty record list then
-parses cleanly.
+list in idle/camped states -- the overwhelming majority of 0xB114 messages
+on that modem, dropped with MessageParsingError(Assertion). Accept 0..=20.
 
-Adds a regression test built from the exact 28-byte DIAG message pulled
-off the device (2026-11-25, SIM inactive).
+Regression test uses the exact on-device DIAG bytes (log timestamp zeroed),
+asserts every byte is consumed and that the 8 non-header body bytes decode
+to valid frame-timing fields, so the widening fixes the parse rather than
+masking a layout mismatch.
 ---
  lib/src/diag/diaglog/ll1.rs |  7 ++++++-
- lib/src/diag/diaglog/mod.rs | 27 +++++++++++++++++++++++++++
- 2 files changed, 33 insertions(+), 1 deletion(-)
+ lib/src/diag/diaglog/mod.rs | 38 +++++++++++++++++++++++++++++++++++++
+ 2 files changed, 44 insertions(+), 1 deletion(-)
 
 diff --git a/lib/src/diag/diaglog/ll1.rs b/lib/src/diag/diaglog/ll1.rs
 index b2931a7..d9eca80 100644
@@ -38,26 +38,33 @@ index b2931a7..d9eca80 100644
      #[deku(bits = 4, assert = "*starting_sub_fn <= 9")]
      pub starting_sub_fn: u8,
 diff --git a/lib/src/diag/diaglog/mod.rs b/lib/src/diag/diaglog/mod.rs
-index 6f01c32..da1d3df 100644
+index 6f01c32..8e90611 100644
 --- a/lib/src/diag/diaglog/mod.rs
 +++ b/lib/src/diag/diaglog/mod.rs
-@@ -170,6 +170,33 @@ pub(crate) mod test {
+@@ -170,6 +170,44 @@ pub(crate) mod test {
          );
      }
  
 +    #[test]
 +    fn test_serving_cell_timing_zero_records() {
-+        // Real capture from an Orbic RC400L (Qualcomm MDM9207), 2026-11-25,
-+        // SIM inactive. A ServingCellTiming log (0xB114) with version 1 and
-+        // num_records == 0 (no timing-adjustment records). Upstream's parser
-+        // asserted num_records in 1..=20 and hard-failed every such log; on
-+        // this modem that is the overwhelming majority of 0xB114 messages.
-+        // This is the exact 28-byte DIAG message as pulled off the device.
++        // Real capture from an Orbic RC400L (Qualcomm MDM9207), captured
++        // 2026-11-28, SIM inactive. A ServingCellTiming log (0xB114) with
++        // version 1 and num_records == 0 (no timing-adjustment records).
++        // Upstream's parser asserted num_records in 1..=20 and hard-failed
++        // every such log; on this modem that is the overwhelming majority of
++        // 0xB114 messages. These are the exact DIAG bytes off the device with
++        // the 8-byte log timestamp (offsets 8..16) zeroed to avoid publishing
++        // the wall-clock; the body (offsets 16..) is untouched.
 +        let data = vec![
-+            16, 0, 24, 0, 24, 0, 20, 177, 162, 82, 0, 0, 42, 167, 19, 1, 1, 0, 0, 0, 110, 66, 4, 0,
-+            92, 66, 12, 0,
++            16, 0, 24, 0, 24, 0, 20, 177, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 110, 66, 4, 0, 92,
++            66, 12, 0,
 +        ];
-+        let msg = Message::from_bytes((&data, 0)).unwrap().1;
++        let ((rest, bit_offset), msg) = Message::from_bytes((&data, 0)).unwrap();
++        // Every byte is consumed: num_records == 0 does not leave the 8 timing
++        // bytes unparsed, so the 0..=20 widening fixes the parse rather than
++        // masking a layout mismatch -- the fixed fields below are those bytes.
++        assert!(rest.is_empty(), "trailing bytes: {rest:?}");
++        assert_eq!(bit_offset, 0);
 +        let Message::Log {
 +            log_type,
 +            body: LogBody::LteLl1ServingCellTiming { data },
@@ -70,6 +77,10 @@ index 6f01c32..da1d3df 100644
 +        assert_eq!(data.version, 1);
 +        assert_eq!(data.num_records, 0);
 +        assert!(data.timing_adjustment.is_empty());
++        // The 8 non-header body bytes decode to valid frame-timing fields
++        // (both < 307200 Ts, satisfying the struct's own range asserts).
++        assert_eq!(data.starting_dl_frame_timing_offs, 279150);
++        assert_eq!(data.starting_ul_frame_timing_offs, 279132);
 +    }
 +
      #[test]
