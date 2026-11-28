@@ -6,8 +6,12 @@
   and `max_recording_age_days` caps (both 0 = off, upstream behavior). When over
   the cap, the oldest *unflagged* completed recordings are deleted first; a
   recording that raised a warning, and the current recording, are never
-  auto-deleted. `ManifestEntry` gains a `flagged` bool (serde default), set the
-  first time an analyzer warns. The Orbic config enables a 128 MB store cap.
+  auto-deleted. `ManifestEntry` gains a `flagged` bool, set the first time an
+  analyzer warns. Retention fails closed against deleting evidence: a missing
+  `flagged` field defaults to protected, prune authoritatively re-checks each
+  candidate's analysis file (protecting any with a warning, or that can't be
+  read), and a failed container analysis flags the recording. The Orbic config
+  enables a 128 MB store cap.
 
 - `capture_profile` config option (T-OR-067, patch 0024): selects the DIAG
   log-code subscription. `full` (default) is behavior-identical to upstream;
