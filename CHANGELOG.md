@@ -1,5 +1,13 @@
 ## [Unreleased]
 
+### Added
+
+- `bind_address` config (T-OR-082, patch 0028): the HTTP API/UI bind IP, default
+  `0.0.0.0` (all interfaces, upstream behavior). Restrict to a single interface
+  (e.g. the AP gateway `192.168.1.1`) or `127.0.0.1` where the network allows,
+  since the API has no authentication yet. An unparsable value falls back to
+  `0.0.0.0` with a warning.
+
 ## [1.4.0] - 2026-11-28
 
 Performance and battery (Phase 6, Sprints 6.1-6.2). Baselines the v1.3 build on

@@ -274,7 +274,7 @@ Threat model: [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md).
 | ID | Ticket | Tag | Status |
 |---|---|---|---|
 | T-OR-081 | HTTP API and web UI authentication | [UPSTREAM] | open |
-| T-OR-082 | Configurable bind address and interface restriction (today `0.0.0.0:8080`) | [UPSTREAM] | open |
+| T-OR-082 | Configurable bind address and interface restriction (today `0.0.0.0:8080`) | [UPSTREAM] | landed (patch 0028): `bind_address` config, default `0.0.0.0`; unparsable falls back with a warning; serde-default for back-compat |
 | T-OR-083 | Remove nc/rootshell exposure: no lingering port 24 or 8081 listener, no setuid `/bin/rootshell` | [LOCAL] host | open |
 | T-OR-084 | Stock web admin hardening: admin password, Wi-Fi key, remote-access settings | doc device | open |
 | T-OR-085 | Signed release artifacts and `orx` signature verification before install | host | open |

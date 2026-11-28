@@ -28,3 +28,4 @@
 0025-UPSTREAM-daemon-on-device-recording-retention-T-OR-0.patch
 0026-UPSTREAM-dist-rotate-rayhunter.log-on-daemon-start-T.patch
 0027-LOCAL-dist-supervise-the-daemon-with-capped-backoff-.patch
+0028-UPSTREAM-daemon-configurable-HTTP-bind-address-T-OR-.patch

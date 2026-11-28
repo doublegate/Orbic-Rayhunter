@@ -1,0 +1,83 @@
+From 7679bcb92a913a05ce60f439ae0a74fc399548bd Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Sat, 28 Nov 2026 13:18:14 -0500
+Subject: [PATCH] [UPSTREAM] daemon: configurable HTTP bind address (T-OR-082)
+
+The server bound 0.0.0.0 (all interfaces) unconditionally. Add a
+bind_address config option (default 0.0.0.0, so behavior is unchanged)
+so an operator can keep the API/UI off other interfaces -- e.g. bind the
+AP gateway 192.168.1.1, or 127.0.0.1 for local-only. An unparsable value
+falls back to 0.0.0.0 with a warning rather than failing to start. serde
+default keeps existing config.toml files loading.
+---
+ daemon/src/config.rs | 18 ++++++++++++++++++
+ daemon/src/main.rs   | 10 +++++++++-
+ 2 files changed, 27 insertions(+), 1 deletion(-)
+
+diff --git a/daemon/src/config.rs b/daemon/src/config.rs
+index 045f2ed..cb8959a 100644
+--- a/daemon/src/config.rs
++++ b/daemon/src/config.rs
+@@ -92,6 +92,12 @@ pub struct Config {
+     pub qmdl_store_path: String,
+     /// Listening port
+     pub port: u16,
++    /// IP address the HTTP API/UI binds to. Defaults to `0.0.0.0` (all
++    /// interfaces, upstream behavior). Set to a specific interface IP (e.g. the
++    /// AP gateway `192.168.1.1`) to keep the API off other interfaces, or
++    /// `127.0.0.1` to expose it only locally. An unparsable value falls back to
++    /// `0.0.0.0` with a warning rather than failing to start.
++    pub bind_address: String,
+     /// Debug mode
+     pub debug_mode: bool,
+     /// Internal device name
+@@ -212,6 +218,7 @@ impl Default for Config {
+         Config {
+             qmdl_store_path: "/data/rayhunter/qmdl".to_string(),
+             port: 8080,
++            bind_address: "0.0.0.0".to_string(),
+             debug_mode: false,
+             device: Device::Orbic,
+             ui_level: UiLevel::Subtle,
+@@ -388,6 +395,17 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn bind_address_defaults_and_is_backwards_compatible() {
++        assert_eq!(Config::default().bind_address, "0.0.0.0");
++        // An existing config.toml predates the key; serde(default) must apply it.
++        let cfg: Config = toml::from_str("port = 8080\ndevice = \"orbic\"\n").unwrap();
++        assert_eq!(cfg.bind_address, "0.0.0.0");
++        // A restricted address round-trips.
++        let cfg: Config = toml::from_str("bind_address = \"127.0.0.1\"\n").unwrap();
++        assert_eq!(cfg.bind_address, "127.0.0.1");
++    }
++
+     #[test]
+     fn config_without_capture_profile_loads_and_defaults_to_full() {
+         // Backwards compatibility: an existing on-device config.toml predates
+diff --git a/daemon/src/main.rs b/daemon/src/main.rs
+index ee185f7..c7124f7 100644
+--- a/daemon/src/main.rs
++++ b/daemon/src/main.rs
+@@ -99,7 +99,15 @@ async fn run_server(
+     shutdown_token: CancellationToken,
+ ) -> JoinHandle<()> {
+     info!("spinning up server");
+-    let addr = SocketAddr::from(([0, 0, 0, 0], state.config.port));
++    let ip: std::net::IpAddr = state.config.bind_address.parse().unwrap_or_else(|_| {
++        warn!(
++            "invalid bind_address {:?}, falling back to 0.0.0.0",
++            state.config.bind_address
++        );
++        std::net::IpAddr::from([0, 0, 0, 0])
++    });
++    let addr = SocketAddr::new(ip, state.config.port);
++    info!("binding HTTP server to {addr}");
+     let listener = TcpListener::bind(&addr).await.unwrap();
+     let app = get_router().with_state(state);
+ 
+-- 
+2.56.1
+

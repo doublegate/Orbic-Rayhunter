@@ -6,6 +6,13 @@
 
 qmdl_store_path = "/data/rayhunter/qmdl"
 port = 8080
+# ORX: v1.6.0 T-OR-082. IP the HTTP API/UI binds to. "0.0.0.0" (default) =
+# all interfaces (upstream behavior). The API has no authentication yet
+# (T-OR-081), so restrict it where the network topology allows: "192.168.1.1"
+# binds only the AP gateway, "127.0.0.1" exposes it to the device only.
+# An unparsable value falls back to 0.0.0.0 with a warning. Shipped as
+# 0.0.0.0 to keep USB/RNDIS access working out of the box.
+bind_address = "0.0.0.0"
 debug_mode = false
 colorblind_mode = false
 device = "orbic"
