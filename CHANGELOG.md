@@ -1,5 +1,14 @@
 ## [Unreleased]
 
+### Added
+
+- Daemon supervision (T-OR-074, patch 0027): the init script now runs
+  rayhunter-daemon under a supervisor that restarts it on a crash with capped
+  quadratic backoff, resets after a healthy run, and gives up after repeated
+  rapid failures -- so a daemon crash no longer silently stops recording until
+  the next reboot (upstream has no supervision). `stop` still shuts down cleanly.
+  Covered by `tests/supervise-respawn.sh`.
+
 ## [1.3.0] - 2026-11-28
 
 Storage and retention (Phase 5, Sprint 5.5). The recording store is now
