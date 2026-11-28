@@ -8,12 +8,16 @@
   The probe is cached (read once) and the device-sourced value is bounded to
   1024 per axis before use, so a bogus reading cannot overflow the pixel-count
   math or drive a large allocation (T-OR-080, patch 0030).
-- Display: on a charger-mode boot (`androidboot.poweronreason` is a charger/
-  cable reason on the kernel command line), the daemon no longer paints the
-  recording UI over the stock charging screen; a normal boot is unaffected
-  (T-OR-076, patch 0031, upstream rayhunter#1160). The exact Orbic charger
-  reason is unverified on-device (it needs a powered-off cable boot); matching
-  covers the documented Qualcomm charger reasons conservatively.
+- Display: on a charge-only boot the daemon no longer paints the ordinary
+  recording/paused status over the stock charging screen; a normal boot is
+  unaffected (T-OR-076, patch 0031, upstream rayhunter#1160). The charge-boot
+  reasons are the exact values the RC400L's own stock boot scripts test
+  (`androidboot.poweronreason` equal to `USB` or `Reset_POFF_CHG`), matched
+  whole (not as substrings); a normal boot reports `Hard_Reset`. A detector
+  **warning is still shown** on charge (hiding an alert because the device
+  booted to charge would defeat the tool's purpose); only the recording-status
+  indicator is suppressed. See
+  [docs/DEVICE-PROFILE.md](docs/DEVICE-PROFILE.md).
 
 ### Security
 

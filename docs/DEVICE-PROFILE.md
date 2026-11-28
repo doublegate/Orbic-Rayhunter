@@ -63,7 +63,10 @@ IMEI, ICCID, MDN, MEID, MAC) are redacted here.
   Command line: `root=ubi0:rootfs ubi.mtd=16 rootfstype=ubifs rootflags=bulk_read`,
   `androidboot.hardware=qcom`, `androidboot.baseband=msm`,
   `androidboot.poweronreason=Reset_PON_CHG`, `androidboot.authorized_kernel=true`,
-  `console=ttyHSL0,115200`, `androidboot.serialno=<redacted>`.
+  `console=ttyHSL0,115200`, `androidboot.serialno=<redacted>`. (A later boot reported
+  `androidboot.poweronreason=Hard_Reset`; both are normal operational boots -- see charge-mode
+  detection below.)
+
 - **CPU:** single ARMv7 core; `scaling_available_frequencies` 400000..1305600 kHz (7 steps).
 - **RAM:** `/proc/meminfo` (see raw); userspace tmpfs budgets ~78.6 MiB each.
 - **Partitions (`/proc/mtd`, erase size 0x40000 throughout):** 17 MTD partitions `mtd0..mtd16`:
@@ -111,6 +114,35 @@ IMEI, ICCID, MDN, MEID, MAC) are redacted here.
   `rayhunter-check 0.13.0` analyzed it with 0 warnings (benign environment). This confirms
   install + capture + offline analysis without an active plan; the connection-based heuristics
   need a successful attach (active plan) to fire. The capture (real identifiers) was deleted.
+
+### Charge-mode boot detection (T-OR-076)
+
+The stock firmware's own boot scripts -- `/etc/RNDIS.sh`, `/etc/ECM.sh`, `/etc/DEBUG.sh` (this is
+BusyBox `linuxrc`, not Android init) -- classify the boot from `androidboot.poweronreason`:
+
+```sh
+PON_RESON=${PON_STR##*=}
+if [ $PON_RESON = "USB" -o $PON_RESON = "Reset_POFF_CHG" ]; then
+    echo 0 > /sys/class/android_usb/android$num/enable   # charge-only: disable the USB data gadget
+else
+    # normal operation: bring up RNDIS/ECM/diag
+fi
+```
+
+So the device's authoritative **charge-only** reasons are exactly **`USB`** and **`Reset_POFF_CHG`**
+(power-off charging); any other reason is a normal operational boot. Observed normal-boot reasons on
+this unit are `Hard_Reset` and `Reset_PON_CHG` (reset while charging but powered on -- note `PON`,
+not `POFF`); in both the shell was reachable, confirming they are gadget-enabled normal boots. The
+charge-only reasons are **not remotely observable**: in those modes the firmware disables the USB
+data gadget, so the device does not enumerate and `/proc/cmdline` cannot be read over USB -- the boot
+scripts above are the ground truth rather than a captured charge-mode cmdline.
+
+Rayhunter uses this in `daemon/src/display/orbic.rs` (`is_charger_boot`, patch 0031): on a charge-only
+boot it suppresses the ordinary recording/paused status so it does not paint over the stock charging
+screen (upstream rayhunter#1160), but it **still draws a detector warning** -- suppressing an alert
+merely because the device booted to charge would defeat the tool's purpose. It matches the two stock
+reasons as whole values (case-insensitively), never as substrings, so an unrelated reason such as
+`Usb_Chg` cannot trip it.
 
 ## TBD (on-device) checklist
 
