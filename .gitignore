@@ -20,9 +20,14 @@
 # permits redistribution (e.g. CC-BY), add an explicit !negation with the license noted.
 /ref-docs/pdfs/*.pdf
 
-# Reverse-engineering working state (Ghidra projects, extracted firmware)
+# Reverse-engineering working state (Ghidra projects, extracted firmware).
+# Extracted firmware/rootfs contains secrets (Wi-Fi keys, configs, identifiers) --
+# never commit it. These trees stay local only.
 /re/ghidra/
 /re/extracted/
+/re/system_rootfs/
+/re/*_rootfs/
+/re/*.bin
 *.gpr
 *.rep/
 
@@ -57,3 +62,6 @@ __pycache__/
 # `orx alert set` config snapshots (may contain a private ntfy topic URL, Wi-Fi
 # SSID, fixed GPS coordinates); written 0600, default dir is the CWD.
 orx-config-before-*.json
+
+# stray bkerler/edl runtime config written to CWD
+edl_config.json

@@ -1,5 +1,16 @@
 ## [Unreleased]
 
+### Documentation
+
+- Full raw NAND backup **achieved on hardware** ([docs/NAND-BACKUP.md](docs/NAND-BACKUP.md),
+  T-OR-098): all 17 partitions imaged read-only via EDL + the EG25 9x07 firehose loader (which
+  authenticates -- fuse unblown), after reaching EDL with the Reset+Power button combo (no
+  soldering; first confirmed on the RC400L). Sizes match the MIBIB table; `aboot` cross-verified
+  byte-identical against an independent `/dev/mtdblock7` pull; device reset cleanly back to normal.
+  Images are logical/no-OOB and stay in the gitignored `backups/` tree (IMEI/IMSI/calibration --
+  never committed). New roadmap item T-OR-124 for the `LteMacFramed` GSMTAP parser gap seen in the
+  pulled captures.
+
 ## [1.5.0] - 2026-11-28
 
 UI/UX and operational visibility: a live `orx status` snapshot, a framebuffer
