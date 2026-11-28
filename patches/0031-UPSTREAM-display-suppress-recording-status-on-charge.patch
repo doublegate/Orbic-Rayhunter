@@ -1,0 +1,281 @@
+From 6800c22581d9b2e83b2c4e0ee931f63d08e2f455 Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Sat, 28 Nov 2026 13:55:57 -0500
+Subject: [PATCH] [UPSTREAM] display: suppress recording status on charge-only
+ boot (T-OR-076)
+
+On a charge-only boot the RC400L should not paint Rayhunter's ordinary
+recording status over the stock charging screen (upstream rayhunter#1160).
+The device is BusyBox linuxrc, not Android init, and its stock boot scripts
+(/etc/RNDIS.sh, /etc/ECM.sh, /etc/DEBUG.sh) detect a charge boot by testing
+androidboot.poweronreason against exactly "USB" and "Reset_POFF_CHG" before
+disabling the USB data gadget, so those are the device's authoritative
+charge-boot reasons. is_charger_boot() matches those two whole values
+(case-insensitively), so a normal boot (Hard_Reset, measured) or any other
+reason is unaffected.
+
+On a charge boot update_ui runs a dedicated loop instead of the normal
+framebuffer UI: it drains the DisplayState channel (so the daemon's sends
+never fail on a dropped receiver) and does NOT paint Recording/Paused
+status, but it STILL paints a non-informational WarningDetected. Hiding a
+detector alert just because the device booted to charge would be a fail-open
+regression for a security tool, so warnings are always surfaced.
+
+Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
+---
+ daemon/src/display/orbic.rs | 214 +++++++++++++++++++++++++++++++++++-
+ 1 file changed, 213 insertions(+), 1 deletion(-)
+
+diff --git a/daemon/src/display/orbic.rs b/daemon/src/display/orbic.rs
+index 2f7e12e..319a686 100644
+--- a/daemon/src/display/orbic.rs
++++ b/daemon/src/display/orbic.rs
+@@ -1,7 +1,10 @@
+ use crate::config;
+ use crate::display::DisplayState;
+-use crate::display::generic_framebuffer::{self, Dimensions, GenericFramebuffer};
++use crate::display::generic_framebuffer::{
++    self, Color, Dimensions, GenericFramebuffer, LinePattern,
++};
+ use async_trait::async_trait;
++use rayhunter::analysis::analyzer::EventType;
+ 
+ use tokio::sync::mpsc::Receiver;
+ use tokio_util::sync::CancellationToken;
+@@ -75,12 +78,54 @@ impl GenericFramebuffer for Framebuffer {
+     }
+ }
+ 
++const CMDLINE_PATH: &str = "/proc/cmdline";
++
++/// Reasons on `androidboot.poweronreason` that mean the RC400L powered on only
++/// to charge, not for normal use. These are not a guess: they are exactly the
++/// two values the stock firmware's own boot scripts (`/etc/RNDIS.sh`,
++/// `/etc/ECM.sh`) test for before disabling the USB data gadget --
++/// `[ $PON_RESON = "USB" -o $PON_RESON = "Reset_POFF_CHG" ]` -- so they are the
++/// device's authoritative charge-boot discriminators. A normal boot reports
++/// `Hard_Reset` (measured on this unit).
++const CHARGE_BOOT_REASONS: [&str; 2] = ["USB", "Reset_POFF_CHG"];
++
++/// True if the kernel command line says the device booted only to charge, in
++/// which case Rayhunter must not paint a recording state over the stock
++/// charging screen (#1160, T-OR-076). Matches `androidboot.poweronreason`
++/// against the exact stock charge-boot reasons (case-insensitively); any other
++/// value, or an absent key, is a normal boot and returns false so the recording
++/// UI (including alert indicators) stays visible. We match these whole values
++/// rather than substrings like `usb`/`chg` so an unrelated reason cannot
++/// accidentally suppress the display. Device strings are untrusted data.
++fn is_charger_boot(cmdline: &str) -> bool {
++    cmdline
++        .split_whitespace()
++        .filter_map(|kv| kv.strip_prefix("androidboot.poweronreason="))
++        .any(|reason| {
++            let r = reason.trim();
++            CHARGE_BOOT_REASONS
++                .iter()
++                .any(|c| r.eq_ignore_ascii_case(c))
++        })
++}
++
+ pub fn update_ui(
+     task_tracker: &TaskTracker,
+     config: &config::Config,
+     shutdown_token: CancellationToken,
+     ui_update_rx: Receiver<DisplayState>,
+ ) {
++    if std::fs::read_to_string(CMDLINE_PATH)
++        .map(|c| is_charger_boot(&c))
++        .unwrap_or(false)
++    {
++        log::info!(
++            "charge-only boot (androidboot.poweronreason in {CHARGE_BOOT_REASONS:?}); \
++             suppressing the recording status UI but still showing warnings"
++        );
++        spawn_charge_mode_ui(task_tracker, config, shutdown_token, ui_update_rx);
++        return;
++    }
+     generic_framebuffer::update_ui(
+         task_tracker,
+         config,
+@@ -90,6 +135,93 @@ pub fn update_ui(
+     )
+ }
+ 
++/// The latchable alert severity of a display state: `Some(event_type)` for a
++/// non-informational `WarningDetected`, `None` for ordinary status
++/// (`Recording`/`Paused`/`Informational`), which charge mode does not paint.
++fn warning_severity(state: &DisplayState) -> Option<EventType> {
++    match state {
++        DisplayState::WarningDetected { event_type } if *event_type != EventType::Informational => {
++            Some(*event_type)
++        }
++        _ => None,
++    }
++}
++
++/// Fold a newly observed state into the latched severity, keeping the HIGHEST
++/// seen (`High > Medium > Low`). A later lower-severity warning must not
++/// downgrade the displayed alert, and ordinary status leaves the latch
++/// unchanged. `EventType` is ordered `Informational < Low < Medium < High`.
++fn latch_severity(current: Option<EventType>, state: &DisplayState) -> Option<EventType> {
++    match warning_severity(state) {
++        Some(sev) => Some(current.map_or(sev, |cur| cur.max(sev))),
++        None => current,
++    }
++}
++
++/// Line colour/pattern for a latched alert severity, matching the normal UI.
++fn severity_style(event_type: EventType) -> (Color, LinePattern) {
++    match event_type {
++        EventType::Low => (Color::Yellow, LinePattern::Dotted),
++        EventType::Medium => (Color::Orange, LinePattern::Dashed),
++        EventType::High => (Color::Red, LinePattern::Solid),
++        // Not latched (warning_severity filters it out); kept for totality.
++        EventType::Informational => (Color::Green, LinePattern::Solid),
++    }
++}
++
++/// Display loop for a charge-only boot. The stock charging screen stays up and
++/// the ordinary recording/paused status is NOT painted over it (#1160,
++/// T-OR-076) -- but a real detector warning is still drawn, so an alert is
++/// never hidden merely because the device booted to charge. Draining the
++/// channel also keeps the daemon's `DisplayState` sends (which continue
++/// regardless of what the UI does) from failing on a dropped receiver.
++fn spawn_charge_mode_ui(
++    task_tracker: &TaskTracker,
++    config: &config::Config,
++    shutdown_token: CancellationToken,
++    mut ui_update_rx: Receiver<DisplayState>,
++) {
++    // Honor an explicit display-off / stealth configuration: when the UI level
++    // is Invisible the user wants a dark screen (the normal path returns without
++    // painting), so charge mode must not paint either -- not even a warning. For
++    // any visible level we still draw warnings. `ui_level` is the only display
++    // setting that affects whether we paint here: `colorblind_mode` does not
++    // change the Low/Medium/High warning colours, and the status-bar styles the
++    // generic UI applies are exactly the recording/paused status we suppress.
++    let paint_warnings = config.ui_level != config::UiLevel::Invisible;
++    task_tracker.spawn(async move {
++        let mut fb = Framebuffer;
++        // The stock charging daemon animates /dev/fb0 continuously, so a warning
++        // painted once would be overwritten on the next frame. Latch the most
++        // recent warning and repaint it on this interval so it stays visible;
++        // while no warning is active the repaint branch is disabled and we leave
++        // the framebuffer untouched (we do not fight the stock charging
++        // animation). The latch is not cleared once set: an alert should persist
++        // for the rest of the charge session.
++        let mut active: Option<EventType> = None;
++        let mut repaint = tokio::time::interval(std::time::Duration::from_millis(500));
++        repaint.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
++        loop {
++            tokio::select! {
++                _ = shutdown_token.cancelled() => break,
++                msg = ui_update_rx.recv() => {
++                    let Some(state) = msg else { break };
++                    if paint_warnings {
++                        active = latch_severity(active, &state);
++                    }
++                }
++                _ = repaint.tick(), if active.is_some() => {
++                    if let Some(event_type) = active {
++                        let (color, pattern) = severity_style(event_type);
++                        let height = fb.dimensions().height;
++                        fb.draw_patterned_line(color, height, pattern).await;
++                    }
++                }
++            }
++        }
++    });
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -123,4 +255,84 @@ mod tests {
+             assert_eq!(wh(bad), None, "{bad:?} should be rejected");
+         }
+     }
++
++    #[test]
++    fn charger_boot_detects_stock_charge_reasons_only() {
++        // The two exact charge-boot reasons from the stock boot scripts, plus a
++        // realistic full cmdline and a case variant.
++        for charger in [
++            "androidboot.poweronreason=USB",
++            "androidboot.poweronreason=Reset_POFF_CHG",
++            "rw console=ttyHSL0 androidboot.poweronreason=Reset_POFF_CHG rootfstype=ubifs",
++            "androidboot.poweronreason=reset_poff_chg",
++        ] {
++            assert!(
++                is_charger_boot(charger),
++                "{charger:?} should be charger boot"
++            );
++        }
++        // Normal boots are NOT charge boots. The real device reports Hard_Reset.
++        // A substring like "Usb_Chg" must NOT match (we test whole values), and
++        // an absent key is a normal boot.
++        for normal in [
++            "androidboot.poweronreason=Hard_Reset",
++            "androidboot.poweronreason=Usb_Chg",
++            "androidboot.poweronreason=power_key",
++            "androidboot.poweronreason=USBX",
++            "console=ttyMSM0 androidboot.hardware=qcom",
++            "",
++        ] {
++            assert!(
++                !is_charger_boot(normal),
++                "{normal:?} should NOT be charger boot"
++            );
++        }
++    }
++
++    #[test]
++    fn charge_mode_paints_warnings_but_not_status() {
++        // Ordinary status is not an alert in charge mode.
++        assert!(warning_severity(&DisplayState::Recording).is_none());
++        assert!(warning_severity(&DisplayState::Paused).is_none());
++        assert!(
++            warning_severity(&DisplayState::WarningDetected {
++                event_type: EventType::Informational
++            })
++            .is_none(),
++            "informational is ordinary status, not an alert"
++        );
++        // Real warnings are still surfaced.
++        for et in [EventType::Low, EventType::Medium, EventType::High] {
++            assert_eq!(
++                warning_severity(&DisplayState::WarningDetected { event_type: et }),
++                Some(et),
++                "{et:?} warning must still be shown on charge"
++            );
++        }
++    }
++
++    #[test]
++    fn charge_mode_latches_highest_severity_no_downgrade() {
++        let warn = |et| DisplayState::WarningDetected { event_type: et };
++        // A later lower-severity warning must not downgrade the latched alert.
++        let mut latched = latch_severity(None, &warn(EventType::High));
++        assert_eq!(latched, Some(EventType::High));
++        latched = latch_severity(latched, &warn(EventType::Low));
++        assert_eq!(
++            latched,
++            Some(EventType::High),
++            "High must not downgrade to Low"
++        );
++        // A higher severity upgrades.
++        let mut up = latch_severity(None, &warn(EventType::Low));
++        up = latch_severity(up, &warn(EventType::Medium));
++        up = latch_severity(up, &warn(EventType::High));
++        assert_eq!(up, Some(EventType::High));
++        // Ordinary status leaves the latch unchanged (no clear, no set).
++        assert_eq!(
++            latch_severity(Some(EventType::Medium), &DisplayState::Recording),
++            Some(EventType::Medium)
++        );
++        assert_eq!(latch_severity(None, &DisplayState::Paused), None);
++    }
+ }
+-- 
+2.56.1
+

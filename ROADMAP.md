@@ -261,11 +261,11 @@ vectors.
 | ID | Ticket | Tag | Status |
 |---|---|---|---|
 | T-OR-075 | Keep-screen-on option (#916, #539) | [UPSTREAM] | open |
-| T-OR-076 | Do not show recording state while booted in charge mode (#1160) | [UPSTREAM] | open |
+| T-OR-076 | Do not show recording state while booted in charge mode (#1160) | [UPSTREAM] | done (patch 0031; charge reasons verified from stock boot scripts) |
 | T-OR-077 | Web UI: per-analyzer explanations and false-positive guidance for new analyzers | [UPSTREAM] | open |
 | T-OR-078 | Web UI: WebDAV and notification sink configuration (today config-file only) | [UPSTREAM] | open |
 | T-OR-079 | `orx status`: host-side live view of device state via the API | host | open |
-| T-OR-080 | Framebuffer geometry probed instead of hardcoded 128x128 | [UPSTREAM] | open |
+| T-OR-080 | Framebuffer geometry probed instead of hardcoded 128x128 | [UPSTREAM] | done (patch 0030) |
 
 ## v1.6.0 Security hardening
 
