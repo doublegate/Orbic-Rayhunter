@@ -5,7 +5,9 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use orx_cli::{alert, backup, check, install, probe, pull, purge, rescue, transport, usb, verify};
+use orx_cli::{
+    alert, backup, check, install, probe, pull, purge, rescue, status, transport, usb, verify,
+};
 use transport::Shell;
 
 const USAGE: &str = "\
@@ -19,6 +21,7 @@ USAGE:
     orx pull-logs --to <dir> [--ip <addr>]
                                          Download recordings (QMDL + analysis ndjson) from :8080
     orx check [--ip <addr>]              Read-only device health report (daemon, stats, ports)
+    orx status [--ip <addr>]             Live at-a-glance snapshot (recording, detectors, storage)
     orx purge [--apply --pulled <dir>|--force] [--ip <addr>]
                                          Delete completed recordings (dry-run unless --apply; keeps active)
     orx rescue [--ip <addr>]             Read-only diagnostic over :24 when :8080 is down (df + recordings)
@@ -489,6 +492,22 @@ fn cmd_purge(ip: &str, gate: Option<purge::PurgeGate>) -> ExitCode {
             } else {
                 ExitCode::SUCCESS
             }
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// `orx status`: a concise live snapshot from the daemon API.
+fn cmd_status(ip: &str) -> ExitCode {
+    match status::status(ip, Duration::from_secs(10)) {
+        Ok(lines) => {
+            for l in &lines {
+                println!("{l}");
+            }
+            ExitCode::SUCCESS
         }
         Err(e) => {
             eprintln!("error: {e}");
@@ -1043,6 +1062,20 @@ fn main() -> ExitCode {
                 }
             }
             cmd_check(&ip)
+        }
+        Some("status") => {
+            let mut ip = probe::DEFAULT_DEVICE_IP.to_string();
+            let mut rest = args[1..].iter();
+            while let Some(arg) = rest.next() {
+                match arg.as_str() {
+                    "--ip" => match rest.next() {
+                        Some(v) if !v.is_empty() => ip = v.clone(),
+                        _ => return usage_err("--ip needs a value"),
+                    },
+                    other => return usage_err(&format!("unexpected argument {other:?}")),
+                }
+            }
+            cmd_status(&ip)
         }
         Some("pull-logs") => {
             let mut ip = probe::DEFAULT_DEVICE_IP.to_string();
