@@ -21,7 +21,8 @@ writes; this document is the separate bit-level/partition-image backup, now prov
 - **Chip:** firehose reports `NM14F2KSLAXCL-3B`, `total_blocks 2048`, `block_size 262144`,
   `page_size 4096` (512 MB; matches the dmesg `0x2690ac98` / edl `nand_config`).
 - **Dump:** all 17 partitions read, sizes matching the MIBIB table exactly (`sbl` 0x280000 ..
-  `system` 0x16D80000), 513 MB total, into a gitignored directory with `SHA256SUMS`.
+  `system` 0x16D80000), total `0x20000000` = **512 MiB** (536,870,912 B; contiguous, filling the
+  chip -- `du` shows ~513 MiB from block rounding), into a gitignored directory with `SHA256SUMS`.
 - **Integrity cross-check:** the EDL-dumped `aboot.bin` is byte-identical
   (`e3565e6c...`) to an independently pulled copy via `/dev/mtdblock7` -- two separate read paths
   agree.
@@ -67,7 +68,7 @@ Every command here only reads. **Never run `program` / `erase` / `firmwarewrite`
    **Do NOT pass `--genxml`** -- it crashes on NAND in this edl
    (`'nand_partition' object has no attribute 'generate_rawprogram'`); `rl` without it works.
    For a single partition: `edl ... --memory=nand r <name> <out.bin>`.
-4. **Hash + off-repo copy:** `sha256sum *.bin > SHA256SUMS`, then an encrypted off-repo copy as
+4. **Hash + off-repo copy:** `cd backups/<date>-nand-edl && sha256sum *.bin > SHA256SUMS`, then an encrypted off-repo copy as
    in BACKUP-AND-RECOVERY.md section 5.
 5. **Exit EDL:** `edl reset` (the first reset may print a sector-size config error but still
    resets); the device boots normally.

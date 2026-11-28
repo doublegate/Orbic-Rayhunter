@@ -27,6 +27,31 @@ IMSI / ICCID / RF calibration / Wi-Fi keys / admin password live in `efs2` / `dy
   - `spi@78b6000` (ST7735S 128x128 panel), `uart@78b1000`, `i2c@78b8000/78ba000`,
     `gpio@c000..c500`, `bam_dmux@4044000`, `usbbam@78c4000`, `ipc-spinlock@1905000`, `smp2p`.
 
+## Partition layout (exact, from firehose `printgpt` + dumped file sizes)
+
+17 partitions, contiguous, filling the chip exactly: total `0x20000000` = **512 MiB**
+(536,870,912 B). (`du` reports ~513 MiB due to 4 KiB block rounding of 17 files + `SHA256SUMS`.)
+
+| # | Name | Offset | Length (hex) | Length (B) |
+|---|---|---|---|---|
+| 0 | `sbl` | 0x00000000 | 0x0280000 | 2,621,440 |
+| 1 | `mibib` | 0x00280000 | 0x0280000 | 2,621,440 |
+| 2 | `efs2` | 0x00500000 | 0x0C00000 | 12,582,912 |
+| 3 | `dynamic_nv` | 0x01100000 | 0x0140000 | 1,310,720 |
+| 4 | `efs2_bak` | 0x01240000 | 0x0140000 | 1,310,720 |
+| 5 | `tz` | 0x01380000 | 0x0240000 | 2,359,296 |
+| 6 | `rpm` | 0x015C0000 | 0x00C0000 | 786,432 |
+| 7 | `aboot` | 0x01680000 | 0x0140000 | 1,310,720 |
+| 8 | `boot` | 0x017C0000 | 0x07C0000 | 8,126,464 |
+| 9 | `scrub` | 0x01F80000 | 0x00C0000 | 786,432 |
+| 10 | `modem` | 0x02040000 | 0x37C0000 | 58,458,112 |
+| 11 | `misc` | 0x05800000 | 0x00C0000 | 786,432 |
+| 12 | `recovery` | 0x058C0000 | 0x07C0000 | 8,126,464 |
+| 13 | `usrdata` | 0x06080000 | 0x18C0000 | 25,952,256 |
+| 14 | `recoveryfs` | 0x07940000 | 0x18C0000 | 25,952,256 |
+| 15 | `sec` | 0x09200000 | 0x0080000 | 524,288 |
+| 16 | `system` | 0x09280000 | 0x16D80000 | 383,254,528 |
+
 ## Boot chain (static partitions)
 
 | Partition | Size | What it is | RE notes |
@@ -47,7 +72,9 @@ IMSI / ICCID / RF calibration / Wi-Fi keys / admin password live in `efs2` / `dy
 | `system` | 0x16D80000 | UBI `rootfs` (ubi0) — the Linux userland (below). |
 | `usrdata` | 0x18C0000 | UBI `usrfs` — device config / `/usrdata` (`mode.cfg`, QCMAP config, etc.). |
 | `recoveryfs` | 0x18C0000 | UBI — recovery rootfs. |
-| `efs2`/`efs2_bak`/`dynamic_nv` | 0xC00000 / 0x140000 | Modem EFS2 filesystem + NV (IMEI, RF calibration) — **not detailed here (secrets)**. |
+| `efs2` | 0xC00000 | Modem EFS2 filesystem — **not detailed here (secrets: IMEI, RF calibration)**. |
+| `efs2_bak` | 0x140000 | EFS2 backup — secrets, not detailed. |
+| `dynamic_nv` | 0x140000 | Modem dynamic NV — secrets, not detailed. |
 
 ## Rootfs userland (`system` -> ubi0:rootfs)
 
