@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+### Changed
+
+- Display: the Orbic UI probes the framebuffer geometry from sysfs
+  (`/sys/class/graphics/fb0/virtual_size`) instead of assuming 128x128, falling
+  back to 128x128 if unreadable -- correct on a unit with a different panel
+  (T-OR-080, patch 0030).
+
 ### Security
 
 - `config.toml` secrets at rest (T-OR-087, patch 0029): `orx install` now writes

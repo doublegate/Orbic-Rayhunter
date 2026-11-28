@@ -30,3 +30,4 @@
 0027-LOCAL-dist-supervise-the-daemon-with-capped-backoff-.patch
 0028-UPSTREAM-daemon-configurable-HTTP-bind-address-T-OR-.patch
 0029-UPSTREAM-daemon-tighten-config.toml-permissions-on-l.patch
+0030-UPSTREAM-display-probe-framebuffer-geometry-instead-.patch

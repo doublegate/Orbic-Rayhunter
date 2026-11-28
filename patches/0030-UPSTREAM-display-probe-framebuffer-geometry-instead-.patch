@@ -1,0 +1,96 @@
+From 8d9eecba4fda986c83839630a99958e80688adcb Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Sat, 28 Nov 2026 13:48:28 -0500
+Subject: [PATCH] [UPSTREAM] display: probe framebuffer geometry instead of
+ hardcoding 128x128 (T-OR-080)
+
+The Orbic display driver returned a hardcoded 128x128 (with a TODO to
+poll it). Read the panel geometry from sysfs
+(/sys/class/graphics/fb0/virtual_size, '<w>,<h>') so the UI is correct on
+a unit with a different display; fall back to the ST7735S default
+(128x128) if sysfs is unreadable or malformed. On the RC400L the probe
+returns 128x128 (confirmed on-device: fb_st7735s), so no behavior change
+there -- it is robustness/correctness for other panels. parse_virtual_size
+is unit-tested (valid + malformed/zero cases).
+---
+ daemon/src/display/orbic.rs | 53 +++++++++++++++++++++++++++++++++----
+ 1 file changed, 48 insertions(+), 5 deletions(-)
+
+diff --git a/daemon/src/display/orbic.rs b/daemon/src/display/orbic.rs
+index 215938b..1c24a47 100644
+--- a/daemon/src/display/orbic.rs
++++ b/daemon/src/display/orbic.rs
+@@ -8,6 +8,21 @@ use tokio_util::sync::CancellationToken;
+ use tokio_util::task::TaskTracker;
+ 
+ const FB_PATH: &str = "/dev/fb0";
++const FB_VIRTUAL_SIZE: &str = "/sys/class/graphics/fb0/virtual_size";
++/// Panel default for the Orbic RC400L (ST7735S), used when the probe fails.
++const DEFAULT_DIMENSIONS: Dimensions = Dimensions {
++    width: 128,
++    height: 128,
++};
++
++/// Parse a sysfs `virtual_size` value ("<width>,<height>") into Dimensions.
++/// Returns None on a malformed or zero value so the caller can fall back.
++fn parse_virtual_size(s: &str) -> Option<Dimensions> {
++    let (w, h) = s.trim().split_once(',')?;
++    let width: u32 = w.trim().parse().ok()?;
++    let height: u32 = h.trim().parse().ok()?;
++    (width != 0 && height != 0).then_some(Dimensions { width, height })
++}
+ 
+ #[derive(Copy, Clone, Default)]
+ struct Framebuffer;
+@@ -15,11 +30,14 @@ struct Framebuffer;
+ #[async_trait]
+ impl GenericFramebuffer for Framebuffer {
+     fn dimensions(&self) -> Dimensions {
+-        // TODO actually poll for this, maybe w/ fbset?
+-        Dimensions {
+-            height: 128,
+-            width: 128,
+-        }
++        // Probe the panel geometry from sysfs rather than assuming 128x128, so
++        // the UI is correct on a unit with a different display; fall back to the
++        // ST7735S default if sysfs is unreadable or malformed (T-OR-080).
++        std::fs::read_to_string(FB_VIRTUAL_SIZE)
++            .ok()
++            .as_deref()
++            .and_then(parse_virtual_size)
++            .unwrap_or(DEFAULT_DIMENSIONS)
+     }
+ 
+     async fn write_buffer(&mut self, buffer: Vec<(u8, u8, u8)>) {
+@@ -49,3 +67,28 @@ pub fn update_ui(
+         ui_update_rx,
+     )
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn wh(s: &str) -> Option<(u32, u32)> {
++        parse_virtual_size(s).map(|d| (d.width, d.height))
++    }
++
++    #[test]
++    fn parse_virtual_size_reads_width_height() {
++        assert_eq!(wh("128,128"), Some((128, 128)));
++        // The real device reports a trailing newline.
++        assert_eq!(wh("240,320\n"), Some((240, 320)));
++    }
++
++    #[test]
++    fn parse_virtual_size_rejects_malformed_or_zero() {
++        for bad in [
++            "", "128", "128,", ",128", "0,128", "128,0", "a,b", "128x128",
++        ] {
++            assert_eq!(wh(bad), None, "{bad:?} should not parse");
++        }
++    }
++}
+-- 
+2.56.1
+
