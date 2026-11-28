@@ -1,4 +1,4 @@
-From d5670696b4b358caed6667f8aee261195b4da69f Mon Sep 17 00:00:00 2001
+From 14d083f5ac690753615741ee8405ffe9c0794b42 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 13:55:57 -0500
 Subject: [PATCH] [UPSTREAM] display: suppress recording status on charge-only
@@ -23,24 +23,26 @@ regression for a security tool, so warnings are always surfaced.
 
 Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
 ---
- daemon/src/display/orbic.rs | 154 +++++++++++++++++++++++++++++++++++-
- 1 file changed, 153 insertions(+), 1 deletion(-)
+ daemon/src/display/orbic.rs | 169 +++++++++++++++++++++++++++++++++++-
+ 1 file changed, 168 insertions(+), 1 deletion(-)
 
 diff --git a/daemon/src/display/orbic.rs b/daemon/src/display/orbic.rs
-index 2f7e12e..ec94edd 100644
+index 2f7e12e..816e21d 100644
 --- a/daemon/src/display/orbic.rs
 +++ b/daemon/src/display/orbic.rs
-@@ -1,7 +1,8 @@
+@@ -1,7 +1,10 @@
  use crate::config;
  use crate::display::DisplayState;
 -use crate::display::generic_framebuffer::{self, Dimensions, GenericFramebuffer};
-+use crate::display::generic_framebuffer::{self, Color, Dimensions, GenericFramebuffer, LinePattern};
++use crate::display::generic_framebuffer::{
++    self, Color, Dimensions, GenericFramebuffer, LinePattern,
++};
  use async_trait::async_trait;
 +use rayhunter::analysis::analyzer::EventType;
  
  use tokio::sync::mpsc::Receiver;
  use tokio_util::sync::CancellationToken;
-@@ -75,12 +76,54 @@ impl GenericFramebuffer for Framebuffer {
+@@ -75,12 +78,54 @@ impl GenericFramebuffer for Framebuffer {
      }
  }
  
@@ -95,7 +97,7 @@ index 2f7e12e..ec94edd 100644
      generic_framebuffer::update_ui(
          task_tracker,
          config,
-@@ -90,6 +133,61 @@ pub fn update_ui(
+@@ -90,6 +135,74 @@ pub fn update_ui(
      )
  }
  
@@ -137,14 +139,27 @@ index 2f7e12e..ec94edd 100644
 +    let paint_warnings = config.ui_level != config::UiLevel::Invisible;
 +    task_tracker.spawn(async move {
 +        let mut fb = Framebuffer;
++        // The stock charging daemon animates /dev/fb0 continuously, so a warning
++        // painted once would be overwritten on the next frame. Latch the most
++        // recent warning and repaint it on this interval so it stays visible;
++        // while no warning is active the repaint branch is disabled and we leave
++        // the framebuffer untouched (we do not fight the stock charging
++        // animation). The latch is not cleared once set: an alert should persist
++        // for the rest of the charge session.
++        let mut active: Option<(Color, LinePattern)> = None;
++        let mut repaint = tokio::time::interval(std::time::Duration::from_millis(500));
++        repaint.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 +        loop {
 +            tokio::select! {
 +                _ = shutdown_token.cancelled() => break,
 +                msg = ui_update_rx.recv() => {
 +                    let Some(state) = msg else { break };
-+                    if paint_warnings
-+                        && let Some((color, pattern)) = warning_style(&state)
-+                    {
++                    if paint_warnings && let Some(style) = warning_style(&state) {
++                        active = Some(style);
++                    }
++                }
++                _ = repaint.tick(), if active.is_some() => {
++                    if let Some((color, pattern)) = active {
 +                        let height = fb.dimensions().height;
 +                        fb.draw_patterned_line(color, height, pattern).await;
 +                    }
@@ -157,7 +172,7 @@ index 2f7e12e..ec94edd 100644
  #[cfg(test)]
  mod tests {
      use super::*;
-@@ -123,4 +221,58 @@ mod tests {
+@@ -123,4 +236,58 @@ mod tests {
              assert_eq!(wh(bad), None, "{bad:?} should be rejected");
          }
      }
