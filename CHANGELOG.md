@@ -1,5 +1,33 @@
 ## [Unreleased]
 
+### Fixed
+
+- Diag parser: `ServingCellTiming` (LTE ML1 log `0xB114`) now accepts
+  `num_records == 0` (empty timing-adjustment list) instead of hard-failing the
+  `1..=20` assertion. The Orbic RC400L (MDM9207) emits this log with zero records
+  while camped, so the stock parser skipped every one -- 224 of 238 skipped
+  messages across the 2026-11-28 real-capture set. Behavior-preserving for
+  analyzers; it only stops dropping the log. (T-OR-120, patch 0021; draft upstream
+  report in `docs/upstream-reports/0001-serving-cell-timing-zero-records.md`.)
+
+### Changed
+
+- `rat_downgrade`: a bare SIB8/CDMA2000-interworking advert is now **Informational**
+  (diagnostic, no display alert) instead of Low. Real-capture calibration
+  (2026-11-28, Orbic on Verizon) scored ~1.05 M real messages with every detector
+  enabled and found this sub-check firing on every cell that broadcasts SIB8 --
+  1096 alerts, 12 of 19 recordings, no attack present -- because SIB8 is legitimate
+  wherever CDMA2000/1xRTT still runs. The passive advert now corroborates an active
+  directed move to CDMA2000 (Handover/e-CSFB, which stay Low) rather than standing
+  alone. Analyzer version -> 1; real-capture warning count dropped 1116 -> 20 (the
+  rest are expected inactive-SIM artifacts). (T-OR-122, patch 0023.)
+
+### Added
+
+- First real-capture (non-synthetic) golden vector: a NAS Attach Reject carrying
+  EMM cause #8, captured from the device with the SIM inactive, as a true-negative
+  regression test for the NAS-reject detector. (T-OR-121, patch 0022.)
+
 ## [1.2.0] - 2026-11-28
 
 Second enhancement release: the v1.2.0 IMSI-catcher detector suite. Eleven new `[UPSTREAM]`

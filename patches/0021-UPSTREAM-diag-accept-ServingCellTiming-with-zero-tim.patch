@@ -1,0 +1,80 @@
+From d9cbcc6122b9462c882eee2c56b3182c328bfeb9 Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Sat, 28 Nov 2026 08:09:08 -0500
+Subject: [PATCH 21/22] [UPSTREAM] diag: accept ServingCellTiming with zero
+ timing records (T-OR-120)
+
+The ServingCellTiming log (0xB114) parser asserted num_records in 1..=20,
+hard-failing on every log with no timing-adjustment records. The Orbic
+RC400L (Qualcomm MDM9207) emits num_records == 0 with an empty adjustment
+list in idle/camped states, which on that modem is the overwhelming
+majority of 0xB114 messages, so the stock parser dropped them all with
+MessageParsingError(Assertion). Accept 0..=20; an empty record list then
+parses cleanly.
+
+Adds a regression test built from the exact 28-byte DIAG message pulled
+off the device (2026-11-25, SIM inactive).
+---
+ lib/src/diag/diaglog/ll1.rs |  7 ++++++-
+ lib/src/diag/diaglog/mod.rs | 27 +++++++++++++++++++++++++++
+ 2 files changed, 33 insertions(+), 1 deletion(-)
+
+diff --git a/lib/src/diag/diaglog/ll1.rs b/lib/src/diag/diaglog/ll1.rs
+index b2931a7..d9eca80 100644
+--- a/lib/src/diag/diaglog/ll1.rs
++++ b/lib/src/diag/diaglog/ll1.rs
+@@ -5,7 +5,12 @@ use deku::prelude::*;
+ pub struct ServingCellTiming {
+     #[deku(assert_eq = "1")]
+     pub version: u8,
+-    #[deku(bits = 5, assert = "(1..=20).contains(num_records)")]
++    // Zero timing-adjustment records is valid and common: the Orbic RC400L
++    // (Qualcomm MDM9207) emits ServingCellTiming (log 0xB114) with
++    // num_records == 0 and an empty adjustment list in idle/camped states.
++    // Asserting 1..=20 made the parser hard-fail on every such log, which on
++    // that modem is the overwhelming majority of 0xB114 messages.
++    #[deku(bits = 5, assert = "(0..=20).contains(num_records)")]
+     pub num_records: u8,
+     #[deku(bits = 4, assert = "*starting_sub_fn <= 9")]
+     pub starting_sub_fn: u8,
+diff --git a/lib/src/diag/diaglog/mod.rs b/lib/src/diag/diaglog/mod.rs
+index 6f01c32..da1d3df 100644
+--- a/lib/src/diag/diaglog/mod.rs
++++ b/lib/src/diag/diaglog/mod.rs
+@@ -170,6 +170,33 @@ pub(crate) mod test {
+         );
+     }
+ 
++    #[test]
++    fn test_serving_cell_timing_zero_records() {
++        // Real capture from an Orbic RC400L (Qualcomm MDM9207), 2026-11-25,
++        // SIM inactive. A ServingCellTiming log (0xB114) with version 1 and
++        // num_records == 0 (no timing-adjustment records). Upstream's parser
++        // asserted num_records in 1..=20 and hard-failed every such log; on
++        // this modem that is the overwhelming majority of 0xB114 messages.
++        // This is the exact 28-byte DIAG message as pulled off the device.
++        let data = vec![
++            16, 0, 24, 0, 24, 0, 20, 177, 162, 82, 0, 0, 42, 167, 19, 1, 1, 0, 0, 0, 110, 66, 4, 0,
++            92, 66, 12, 0,
++        ];
++        let msg = Message::from_bytes((&data, 0)).unwrap().1;
++        let Message::Log {
++            log_type,
++            body: LogBody::LteLl1ServingCellTiming { data },
++            ..
++        } = msg
++        else {
++            panic!("expected a ServingCellTiming log, got {msg:?}");
++        };
++        assert_eq!(log_type, 0xb114);
++        assert_eq!(data.version, 1);
++        assert_eq!(data.num_records, 0);
++        assert!(data.timing_adjustment.is_empty());
++    }
++
+     #[test]
+     fn test_fuzz_crash_inner_length_underflow() {
+         // Regression test: inner_length < 12 previously caused panic.
+-- 
+2.56.1
+
