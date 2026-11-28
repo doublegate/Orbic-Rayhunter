@@ -1,0 +1,36 @@
+From d13711d2b04b58fdb4239b387092a07f1ecb3eed Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Sat, 28 Nov 2026 10:59:05 -0500
+Subject: [PATCH] [UPSTREAM] dist: rotate rayhunter.log on daemon start
+ (T-OR-066)
+
+The init script redirected the daemon's stdout/stderr to rayhunter.log
+with a truncating '>' on every start, so the previous session's log was
+lost on each restart/reboot -- exactly when it is most useful for
+diagnosing why the daemon or hotspot wedged (#1192). Rotate the existing
+log to rayhunter.log.1 before starting, keeping the last two sessions and
+bounding log storage instead of discarding history.
+---
+ dist/scripts/rayhunter_daemon | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/dist/scripts/rayhunter_daemon b/dist/scripts/rayhunter_daemon
+index 666992b..4520d86 100644
+--- a/dist/scripts/rayhunter_daemon
++++ b/dist/scripts/rayhunter_daemon
+@@ -5,6 +5,12 @@ set -e
+ case "$1" in
+ start)
+     echo -n "Starting rayhunter: "
++    # Rotate the previous session's log to rayhunter.log.1 so one prior log
++    # survives a restart for post-mortem debugging, and log storage is bounded
++    # to the last two sessions rather than a single file truncated on every boot.
++    if [ -f /data/rayhunter/rayhunter.log ]; then
++        mv -f /data/rayhunter/rayhunter.log /data/rayhunter/rayhunter.log.1
++    fi
+     # Below line may be replaced by the installer with device-specific startup commands, such as mounting the SD card.
+     #RAYHUNTER-PRESTART
+     start-stop-daemon -S -b --make-pidfile --pidfile /tmp/rayhunter.pid \
+-- 
+2.56.1
+
