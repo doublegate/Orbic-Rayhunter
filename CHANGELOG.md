@@ -1,5 +1,13 @@
 ## [Unreleased]
 
+### Documentation
+
+- Full raw NAND backup runbook ([docs/NAND-BACKUP.md](docs/NAND-BACKUP.md), T-OR-098): the
+  read-only EDL/firehose path is validated and staged (loader obtained and hash-verified, NAND
+  chip supported, SBL1 RE confirms Sahara/dload entry, fuse likely unblown); the on-device dump
+  is the remaining step. New roadmap item T-OR-124 for the `LteMacFramed` GSMTAP parser gap seen
+  in the pulled captures.
+
 ## [1.5.0] - 2026-11-28
 
 UI/UX and operational visibility: a live `orx status` snapshot, a framebuffer
