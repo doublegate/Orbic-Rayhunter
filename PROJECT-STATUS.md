@@ -63,7 +63,7 @@ go-ahead. The stock UI is not to be opened in a browser until the OTA client is 
 | CI runs | `ci` run 45041852700 green (the 8 checks required at the time passed; the `main` ruleset now requires 11, see docs/CI.md) | GitHub Actions on `b982d00` |
 | Latest release | v1.2.1 (2026-11-28, real-capture calibration: 0xB114 fix + first real vector + SIB8 FP fix) | `gh release list` |
 | Local devel daemon build | 16291376 bytes, unstripped, SHA-256 `1bad88b8...a091c` | `ls -l dist/`, `dist/SHA256SUMS` (2026-11-22) |
-| Device firmware | `ORB400L_V1.2.0_BVZRT` | [docs/DEVICE-PROFILE.md](docs/DEVICE-PROFILE.md) |
+| Device firmware | `ORB400L_V1.2.0_BVZRT`; v1.2.1 patched daemon installed (stripped release, 23 patches) with ALL detectors ENABLED for the T-OR-061 calibration capture (calibration config, not the shipped off-by-default default); recordings wiped 2026-11-28 for a fresh capture. First live warning: benign IMSI-in-first-attach (identity_disclosure Low) -- expected on the inactive SIM | [docs/DEVICE-PROFILE.md](docs/DEVICE-PROFILE.md) |
 | Device backup | verified (`backups/2026-11-23-V1.2.0/fs/`) + encrypted off-repo copy | `backups/` |
 | Performance baseline | none | [docs/PERFORMANCE.md](docs/PERFORMANCE.md) |
 
