@@ -279,7 +279,7 @@ Threat model: [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md).
 | T-OR-084 | Stock web admin hardening: admin password, Wi-Fi key, remote-access settings | doc device | open |
 | T-OR-085 | Signed release artifacts and `orx` signature verification before install | host | open |
 | T-OR-086 | Update path hardening: update checker scope, no unattended install, OTA state check in `orx doctor` | host | open |
-| T-OR-087 | Secrets at rest on device: permissions of `config.toml` (ntfy topic, WebDAV password) and `wpa_sta.conf` | [UPSTREAM] | open |
+| T-OR-087 | Secrets at rest on device: permissions of `config.toml` (ntfy topic, WebDAV password) and `wpa_sta.conf` | [UPSTREAM] | landed (patch 0029 + install): config.toml written 0600 by install, re-tightened to 0600 by the daemon on load; GET redaction already in place. wpa_sta.conf is managed by the stock UI (not written by orx) |
 | T-OR-088 | Threat-model review and pre-release security audit | doc | open |
 
 ## v1.7.0 Host data pipeline

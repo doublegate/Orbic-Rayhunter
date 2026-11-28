@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+### Security
+
+- `config.toml` secrets at rest (T-OR-087, patch 0029): `orx install` now writes
+  `config.toml` `0600` (owner-only) instead of `0644`, and the daemon re-tightens
+  it to `0600` on load, so the ntfy topic/auth and WebDAV password are not left
+  world-readable on `/data`. `GET /api/config` already redacts secret values.
+
 ### Added
 
 - `orx status`: a concise live snapshot of the running daemon from its API --

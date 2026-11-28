@@ -29,3 +29,4 @@
 0026-UPSTREAM-dist-rotate-rayhunter.log-on-daemon-start-T.patch
 0027-LOCAL-dist-supervise-the-daemon-with-capped-backoff-.patch
 0028-UPSTREAM-daemon-configurable-HTTP-bind-address-T-OR-.patch
+0029-UPSTREAM-daemon-tighten-config.toml-permissions-on-l.patch
