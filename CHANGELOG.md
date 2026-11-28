@@ -1,5 +1,15 @@
 ## [Unreleased]
 
+### Added
+
+- `capture_profile` config option (T-OR-067, patch 0024): selects the DIAG
+  log-code subscription. `full` (default) is behavior-identical to upstream;
+  `signalling` drops the high-volume physical-layer logs (ML1 `0xb17f`/`0xb180`,
+  MAC `0xb062`/`0xb063`/`0xb064`, serving-cell timing `0xb114`) and user IP
+  traffic (`0x11eb`), shrinking the QMDL and dropping the captured user data
+  plane. The retained RRC/NAS codes still carry subscriber identifiers, so a
+  signalling capture stays sensitive. Applied at daemon start (restart to change).
+
 ## [1.2.1] - 2026-11-28
 
 Real-capture calibration release. A pass over ~1.05 M real messages pulled from
