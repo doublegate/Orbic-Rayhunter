@@ -303,7 +303,7 @@ Only after T-OR-017; every write has a documented restore. Receive-only rules un
 | T-OR-095 | Replace whole-file `misc-daemon` overwrite with a minimal boot hook | [LOCAL] | open |
 | T-OR-096 | Permanent OTA suppression with a documented reversal | device | open |
 | T-OR-097 | Disable unneeded stock services, each measured for RAM/CPU/battery effect | device | open |
-| T-OR-098 | Full raw NAND backup via EDL/firehose (read-only). Validated path staged in [docs/NAND-BACKUP.md](docs/NAND-BACKUP.md): SBL1 RE confirms Sahara/dload entry; `fuse_flag=0` + test-key `aboot` imply the fuse is unblown; our NAND chip `0x2690ac98` is supported by `edl`; the `prog_nand_firehose_9x07.mbn` loader (hash-verified) probes geometry at runtime. Deferred: the on-device EDL dump (needs root/udev USB access to `05c6:9008`) and a `PK_HASH`/fuse confirmation. No NAND writes ever | doc | staged (dump not yet run) |
+| T-OR-098 | Full raw NAND backup via EDL/firehose (read-only). **ACHIEVED on hardware 2026-11-28** -- see [docs/NAND-BACKUP.md](docs/NAND-BACKUP.md). EDL reached via the Reset+Power button combo (no soldering; first confirmed on the RC400L); the EG25 `prog_nand_firehose_9x07.mbn` loader authenticates (fuse unblown, `PK_HASH 0xcc3153a8...`); `edl rl --memory=nand` (no `--genxml` -- NAND bug) dumped all 17 partitions (513 MB), sizes matching the MIBIB table, `aboot` byte-identical to an independent `/dev/mtdblock7` pull. `edl reset` returned the device to normal. Logical/no-OOB images (sufficient for backup + offline RE). No NAND writes performed | doc | done |
 | T-OR-099 | `diagchar` driver RE: ioctl conventions, mask sharing with other DIAG clients | doc | open |
 
 ## v1.9.0 Upstream sync and 72 h soak

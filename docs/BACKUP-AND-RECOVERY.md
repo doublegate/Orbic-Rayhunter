@@ -12,9 +12,10 @@ power-cycle (measured 2026-11-23: the first partition reads, the second hangs). 
 through the kernel VFS, the path the device uses constantly, so it cannot wedge -- and it is the
 right backup for this project's writes, which only ever touch the mounted `ubifs` volumes (a
 Rayhunter install adds a daemon under `/data` and an init link on `/`). A bit-exact image of the
-static bootloader/modem regions would need EDL; that read-only path is now validated and staged
-in [NAND-BACKUP.md](NAND-BACKUP.md) (T-OR-098) -- the loader is obtained and the entry confirmed,
-the on-device dump is the remaining step. This file is the procedure behind tickets T-OR-015, T-OR-016,
+static bootloader/modem regions is taken via EDL; that read-only path is now **proven on hardware**
+and documented in [NAND-BACKUP.md](NAND-BACKUP.md) (T-OR-098) -- all 17 partitions were imaged via
+the EG25 9x07 firehose loader after entering EDL with the Reset+Power button combo. This file is the
+procedure behind tickets T-OR-015, T-OR-016,
 T-OR-017 and T-OR-018 ([ROADMAP.md](../ROADMAP.md)). `orx backup --out <dir> [--allow-live]`
 (T-OR-034) automates it from v0.6.0: a native Rust port of `scripts/orbic-backup.py` on the
 `orx` device transport (streaming `tar` + inline SHA-256), producing the same gate-compatible
