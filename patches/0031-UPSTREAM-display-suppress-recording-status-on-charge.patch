@@ -1,4 +1,4 @@
-From cd63bbad7e18f6a9f0f11ea8ba84c91fa8bf65bb Mon Sep 17 00:00:00 2001
+From d5670696b4b358caed6667f8aee261195b4da69f Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 13:55:57 -0500
 Subject: [PATCH] [UPSTREAM] display: suppress recording status on charge-only
@@ -23,11 +23,11 @@ regression for a security tool, so warnings are always surfaced.
 
 Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
 ---
- daemon/src/display/orbic.rs | 143 +++++++++++++++++++++++++++++++++++-
- 1 file changed, 142 insertions(+), 1 deletion(-)
+ daemon/src/display/orbic.rs | 154 +++++++++++++++++++++++++++++++++++-
+ 1 file changed, 153 insertions(+), 1 deletion(-)
 
 diff --git a/daemon/src/display/orbic.rs b/daemon/src/display/orbic.rs
-index 2f7e12e..20c70d3 100644
+index 2f7e12e..ec94edd 100644
 --- a/daemon/src/display/orbic.rs
 +++ b/daemon/src/display/orbic.rs
 @@ -1,7 +1,8 @@
@@ -89,13 +89,13 @@ index 2f7e12e..20c70d3 100644
 +            "charge-only boot (androidboot.poweronreason in {CHARGE_BOOT_REASONS:?}); \
 +             suppressing the recording status UI but still showing warnings"
 +        );
-+        spawn_charge_mode_ui(task_tracker, shutdown_token, ui_update_rx);
++        spawn_charge_mode_ui(task_tracker, config, shutdown_token, ui_update_rx);
 +        return;
 +    }
      generic_framebuffer::update_ui(
          task_tracker,
          config,
-@@ -90,6 +133,50 @@ pub fn update_ui(
+@@ -90,6 +133,61 @@ pub fn update_ui(
      )
  }
  
@@ -123,9 +123,18 @@ index 2f7e12e..20c70d3 100644
 +/// regardless of what the UI does) from failing on a dropped receiver.
 +fn spawn_charge_mode_ui(
 +    task_tracker: &TaskTracker,
++    config: &config::Config,
 +    shutdown_token: CancellationToken,
 +    mut ui_update_rx: Receiver<DisplayState>,
 +) {
++    // Honor an explicit display-off / stealth configuration: when the UI level
++    // is Invisible the user wants a dark screen (the normal path returns without
++    // painting), so charge mode must not paint either -- not even a warning. For
++    // any visible level we still draw warnings. `ui_level` is the only display
++    // setting that affects whether we paint here: `colorblind_mode` does not
++    // change the Low/Medium/High warning colours, and the status-bar styles the
++    // generic UI applies are exactly the recording/paused status we suppress.
++    let paint_warnings = config.ui_level != config::UiLevel::Invisible;
 +    task_tracker.spawn(async move {
 +        let mut fb = Framebuffer;
 +        loop {
@@ -133,7 +142,9 @@ index 2f7e12e..20c70d3 100644
 +                _ = shutdown_token.cancelled() => break,
 +                msg = ui_update_rx.recv() => {
 +                    let Some(state) = msg else { break };
-+                    if let Some((color, pattern)) = warning_style(&state) {
++                    if paint_warnings
++                        && let Some((color, pattern)) = warning_style(&state)
++                    {
 +                        let height = fb.dimensions().height;
 +                        fb.draw_patterned_line(color, height, pattern).await;
 +                    }
@@ -146,7 +157,7 @@ index 2f7e12e..20c70d3 100644
  #[cfg(test)]
  mod tests {
      use super::*;
-@@ -123,4 +210,58 @@ mod tests {
+@@ -123,4 +221,58 @@ mod tests {
              assert_eq!(wh(bad), None, "{bad:?} should be rejected");
          }
      }
