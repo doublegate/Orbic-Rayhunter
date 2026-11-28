@@ -95,12 +95,41 @@ IMSI / ICCID / RF calibration / Wi-Fi keys / admin password live in `efs2` / `dy
   `/proc/cmdline fuse_flag=0`. Confirmed in practice — the generic EG25 9x07 firehose loader
   authenticates in EDL (Sahara `PK_HASH 0xcc3153a8...`).
 - Root is reachable without physical access via the GoAhead `SetRemoteAccessCfg` command injection
-  (port-24 BusyBox shell) and via `atfwd_daemon` `AT+SYSCMD`. These are the project's install/backup
-  paths; both are documented upstream (Rayhunter installer, DagShell).
+  (opens the port-24 BusyBox shell) and via `atfwd_daemon` `AT+SYSCMD`. These are the project's
+  install/backup paths; both are documented upstream (Rayhunter installer, DagShell).
+
+### Web / root access-control (binary RE of `goahead`, `atfwd_daemon`, `qcmap_auth`)
+
+- **Two web stacks.** GoAhead (`/usr/bin/goahead`, serves `/action` + `/goform`, docroot
+  `/var/www`) and a QCMAP CGI (`WEBSERVER/www/cgi-bin/{qcmap_web_cgi,qcmap_auth}`).
+- **GoAhead auth is enforced on `/action`.** `route.txt`: `route uri=/action handler=action
+  auth=...`; `/action/login` + `/action/logout` are the only unauthenticated entries. Users and
+  **MD5 password hashes** live in `auth.txt`; `goahead` has default-password generation
+  (`set_gen_password`, "MD5 default password"), `/action/ModifyPassword`, `/action/EncodePassword`,
+  and logs "Password for user %s failed to authenticate".
+- **`SetRemoteAccessCfg` is an *authenticated* command-injection root vector**, not a pre-auth
+  bypass. `goahead` imports `system` + `execve`; the remote-access handler toggles telnetd via
+  `/etc/init.d/telnetd restart|stop` (config attr `telnet_en`), and the published exploit injects a
+  shell fragment through a config value that reaches `system()`. It therefore **requires the admin
+  credential** (which `scripts/orbic-open-shell.py` reads from the mode-600 secret file) -- it is a
+  post-auth RCE, consistent with the project's install model.
+- **`atfwd_daemon` `AT+SYSCMD` is a root command-exec backdoor.** The daemon runs as root, imports
+  `system` + `popen`, and the `+SYSCMD` handler ("Goint into SYSCMD" -> "Goint into make system to
+  %s") passes its AT argument straight to `system()`. No auth beyond access to the AT channel (not
+  exposed in the stock `f626` RNDIS-only USB composition; reachable on `/dev/smd*` or a DIAG-enabled
+  composition). It also implements `+CHIPID`/`+SER` provisioning (writes a per-device blob to
+  `/usrdata/sec/chipid`).
+- **QCMAP CGI auth** is session-based: `qcmap_auth` issues a 16-char token from `/dev/urandom` into
+  `/data/www/session_token.txt`, tracks `/data/www/login_attempt` (lockout), user `admin`.
+- **FOTA/OTA is dormant by default.** `fota_cfg.xml` has `autocheck/autodown/autoinstall=0` and
+  **blank** `requesturl`/`reporturl`/`rskey`/`channel`/`brand`; there is no standalone FOTA daemon --
+  updates are only driven on demand through the GoAhead `/action/Fota*` endpoints. (Bears on the
+  T-OR-018 OTA-block posture: nothing phones home unless the web flow is invoked.)
 
 ## Not covered / deliberately excluded
 
 - OOB / factory bad-block table (firehose returns ECC-corrected main area only).
-- Secret VALUES (IMEI/IMSI/ICCID/calibration/Wi-Fi keys/admin password) — structure noted, values not.
-- Deeper per-binary decompilation (GoAhead auth + `/action` handlers, `atfwd_daemon` `AT+SYSCMD`,
-  QCMAP, the modem MBN components, EFS2 internal layout) — available as focused follow-ups.
+- Secret VALUES (IMEI/IMSI/ICCID/calibration/Wi-Fi keys/admin password hash) — structure noted,
+  values never printed or committed.
+- Remaining deeper RE available on request: full QCMAP `/action` handler decompilation, the modem
+  MBN component breakdown, and the EFS2 internal (NV-item) layout.
