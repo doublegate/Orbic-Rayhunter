@@ -47,7 +47,7 @@ section 3); that is T-OR-032.
 | Web admin | GoAhead on 80/443; `/goform/GetLoginInfo`, `/goform/login`, `/action/SetRemoteAccessCfg` | [orbic-firmware-v1.2.0.md](../ref-docs/orbic-firmware-v1.2.0.md) section 5 |
 | Admin password | Verizon convention: the 2.4 GHz Wi-Fi password | [rayhunter-install-orbic.md](../ref-docs/rayhunter-install-orbic.md) section 3.1 |
 | Battery | removable BTE-3003, 3000 mAh, 11.1 Wh; telemetry in `/sys/kernel/chg_info/level` (5 coarse buckets) | [orbic-rc400l-hardware.md](../ref-docs/orbic-rc400l-hardware.md) section 1, [rayhunter-upstream-overview.md](../ref-docs/rayhunter-upstream-overview.md) section 3.1 |
-| Display / input | `/dev/fb0` 128x128 RGB565; power key `/dev/input/event0` | [rayhunter-upstream-overview.md](../ref-docs/rayhunter-upstream-overview.md) section 8 |
+| Display / input | `/dev/fb0` 128x128 RGB565 (`fb_st7735s`, 16 bpp, SPI, 60 fps); power key `/dev/input/event0`. The daemon reads the geometry from `/sys/class/graphics/fb0/virtual_size` at runtime and falls back to 128x128 if that is unreadable/malformed (T-OR-080, patch 0030), so the size is not hardcoded | measured on-device 2026-11-28; [rayhunter-upstream-overview.md](../ref-docs/rayhunter-upstream-overview.md) section 8 |
 | LTE bands (FCC grant) | B2, B4, B5, B13, B66 (B12/B48 claimed by upstream docs, not in the FCC grant) | [orbic-rc400l-hardware.md](../ref-docs/orbic-rc400l-hardware.md) section 2 |
 | USB modes | f626 normal; f601 ADB + DIAG + AT (no RNDIS) via vendor request 0xA0; f622 RNDIS + serial; 9008 EDL (hardware test point only) | [orbic-rc400l-hardware.md](../ref-docs/orbic-rc400l-hardware.md) sections 3, 4 |
 | USB mode files | `/usrdata/mode.cfg`, `/usrdata/mode_tmp.cfg`, `/data/usb/boot_hsusb_composition` | [orbic-rc400l-hardware.md](../ref-docs/orbic-rc400l-hardware.md) section 3 |
@@ -183,7 +183,7 @@ rayhunter:  192.168.1.1:8080 not running / not installed
 |---|---|---|
 | DIAG node | `ls -l /dev/diag` | TBD (on-device) |
 | Other DIAG consumers | `ls -l /proc/*/fd 2>/dev/null \| grep diag` | TBD (on-device) |
-| Framebuffer | `cat /sys/class/graphics/fb0/virtual_size /sys/class/graphics/fb0/bits_per_pixel` | TBD (on-device) |
+| Framebuffer | `cat /sys/class/graphics/fb0/virtual_size /sys/class/graphics/fb0/bits_per_pixel` | `128,128` / `16` (`name=fb_st7735s`, `stride=256`, `modes=U:128x128p-0`), measured 2026-11-28. The daemon probes `virtual_size` for its geometry (T-OR-080) |
 | Battery | `cat /sys/kernel/chg_info/level /sys/kernel/chg_info/chg_en` | TBD (on-device) |
 | Wi-Fi chip | `lsmod; dmesg \| grep -i -E "wlan\|qca\|ath"` | TBD (on-device) |
 | Input device | `cat /proc/bus/input/devices` | TBD (on-device) |

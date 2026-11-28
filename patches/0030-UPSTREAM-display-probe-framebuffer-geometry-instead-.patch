@@ -1,0 +1,128 @@
+From 7f503265306b46c7e66fca26d7e6b03aa2f3e759 Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Sat, 28 Nov 2026 13:48:28 -0500
+Subject: [PATCH] [UPSTREAM] display: probe framebuffer geometry instead of
+ hardcoding 128x128 (T-OR-080)
+
+The Orbic display driver returned a hardcoded 128x128 (with a TODO to
+poll it). Read the panel geometry from sysfs
+(/sys/class/graphics/fb0/virtual_size, '<w>,<h>') so the UI is correct on
+a unit with a different display; fall back to the ST7735S default
+(128x128) if sysfs is unreadable or malformed. On the RC400L the probe
+returns 128x128 (confirmed on-device: fb_st7735s), so no behavior change
+there -- it is robustness/correctness for other panels. parse_virtual_size
+is unit-tested (valid + malformed/zero cases).
+---
+ daemon/src/display/orbic.rs | 85 ++++++++++++++++++++++++++++++++++---
+ 1 file changed, 80 insertions(+), 5 deletions(-)
+
+diff --git a/daemon/src/display/orbic.rs b/daemon/src/display/orbic.rs
+index 215938b..2f7e12e 100644
+--- a/daemon/src/display/orbic.rs
++++ b/daemon/src/display/orbic.rs
+@@ -8,6 +8,34 @@ use tokio_util::sync::CancellationToken;
+ use tokio_util::task::TaskTracker;
+ 
+ const FB_PATH: &str = "/dev/fb0";
++const FB_VIRTUAL_SIZE: &str = "/sys/class/graphics/fb0/virtual_size";
++/// Panel default for the Orbic RC400L (ST7735S), used when the probe fails.
++const DEFAULT_DIMENSIONS: Dimensions = Dimensions {
++    width: 128,
++    height: 128,
++};
++
++/// Upper bound on either framebuffer dimension. The Orbic panel is 128x128;
++/// this is a deliberately tight ceiling for a small status display. The sysfs
++/// value is device-sourced (untrusted), so bound it before use: the UI
++/// allocates `width * height` pixels per redraw, so bounding each axis to 1024
++/// caps that at ~1M pixels (~3 MB) and keeps the multiply well inside
++/// `u32`/`usize`. A larger value (up to the generous 4096 first tried in
++/// review) would still risk an OOM abort on the 256 MB MDM9207, so a bogus or
++/// corrupted reading falls back to [`DEFAULT_DIMENSIONS`] instead (T-OR-080
++/// review).
++const MAX_DIMENSION: u32 = 1024;
++
++/// Parse a sysfs `virtual_size` value ("<width>,<height>") into Dimensions.
++/// Returns None on a malformed, zero, or out-of-range value so the caller can
++/// fall back to [`DEFAULT_DIMENSIONS`].
++fn parse_virtual_size(s: &str) -> Option<Dimensions> {
++    let (w, h) = s.trim().split_once(',')?;
++    let width: u32 = w.trim().parse().ok()?;
++    let height: u32 = h.trim().parse().ok()?;
++    let in_range = |v: u32| (1..=MAX_DIMENSION).contains(&v);
++    (in_range(width) && in_range(height)).then_some(Dimensions { width, height })
++}
+ 
+ #[derive(Copy, Clone, Default)]
+ struct Framebuffer;
+@@ -15,11 +43,23 @@ struct Framebuffer;
+ #[async_trait]
+ impl GenericFramebuffer for Framebuffer {
+     fn dimensions(&self) -> Dimensions {
+-        // TODO actually poll for this, maybe w/ fbset?
+-        Dimensions {
+-            height: 128,
+-            width: 128,
+-        }
++        // Probe the panel geometry from sysfs rather than assuming 128x128, so
++        // the UI is correct on a unit with a different display; fall back to the
++        // ST7735S default if sysfs is unreadable or malformed (T-OR-080).
++        //
++        // Panel geometry is fixed for the life of the process, and this trait
++        // method is called several times per redraw from the async UI loop, so
++        // probe sysfs once and cache the result in a OnceLock. This avoids a
++        // blocking read on every call and guarantees a consistent size within a
++        // frame even if a later read were to fail transiently.
++        static DIMENSIONS: std::sync::OnceLock<Dimensions> = std::sync::OnceLock::new();
++        *DIMENSIONS.get_or_init(|| {
++            std::fs::read_to_string(FB_VIRTUAL_SIZE)
++                .ok()
++                .as_deref()
++                .and_then(parse_virtual_size)
++                .unwrap_or(DEFAULT_DIMENSIONS)
++        })
+     }
+ 
+     async fn write_buffer(&mut self, buffer: Vec<(u8, u8, u8)>) {
+@@ -49,3 +89,38 @@ pub fn update_ui(
+         ui_update_rx,
+     )
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn wh(s: &str) -> Option<(u32, u32)> {
++        parse_virtual_size(s).map(|d| (d.width, d.height))
++    }
++
++    #[test]
++    fn parse_virtual_size_reads_width_height() {
++        assert_eq!(wh("128,128"), Some((128, 128)));
++        // The real device reports a trailing newline.
++        assert_eq!(wh("240,320\n"), Some((240, 320)));
++    }
++
++    #[test]
++    fn parse_virtual_size_rejects_malformed_or_zero() {
++        for bad in [
++            "", "128", "128,", ",128", "0,128", "128,0", "a,b", "128x128",
++        ] {
++            assert_eq!(wh(bad), None, "{bad:?} should not parse");
++        }
++    }
++
++    #[test]
++    fn parse_virtual_size_rejects_out_of_range() {
++        // Device-sourced (untrusted): bound both dimensions so an absurd value
++        // cannot overflow width*height or drive a huge allocation on armv7.
++        assert_eq!(wh("1024,1024"), Some((1024, 1024)), "ceiling is accepted");
++        for bad in ["1025,128", "128,1025", "4096,4096", "4294967295,4294967295"] {
++            assert_eq!(wh(bad), None, "{bad:?} should be rejected");
++        }
++    }
++}
+-- 
+2.56.1
+
