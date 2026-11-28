@@ -188,7 +188,8 @@ With `--apply` it, in order:
    half-written or non-executable file, and `mv`-over-a-running-binary avoids `ETXTBSY`):
    - `dist/rayhunter-daemon` -> `/data/rayhunter/rayhunter-daemon` (0755);
    - our hardened `config.toml` (from `device/config/config.orbic.toml` by default, override with
-     `--config <path>`; `device = "orbic"` is enforced) -> `/data/rayhunter/config.toml` (0644).
+     `--config <path>`; `device = "orbic"` is enforced) -> `/data/rayhunter/config.toml` (**0600**,
+     owner-only, since it holds secrets -- T-OR-087; the daemon also re-tightens it to 0600 on load).
      Values and reasons: [CONFIGURATION.md](CONFIGURATION.md);
    - `rayhunter_daemon` -> `/etc/init.d/rayhunter_daemon` (0755);
    - the hooked `misc-daemon` -> `/etc/init.d/misc-daemon` (0755), last before reboot.

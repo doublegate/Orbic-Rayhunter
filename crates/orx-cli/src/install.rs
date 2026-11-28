@@ -381,10 +381,13 @@ pub fn install_plan(
             chmod: "755",
         },
         Step::Put {
+            // config.toml holds secrets (ntfy topic/auth, WebDAV password), so
+            // write it owner-only (600) rather than world-readable 644. The
+            // daemon runs as root and reads it fine (T-OR-087).
             desc: "config".into(),
             remote: CONFIG_REMOTE.into(),
             bytes: config_bytes,
-            chmod: "644",
+            chmod: "600",
         },
         Step::Put {
             desc: "rayhunter init".into(),
@@ -598,7 +601,7 @@ pub fn execute(
                     return Err(format!("unsafe remote path in plan: {remote:?}"));
                 }
                 // execute is pub; defend the interpolated mode even though the
-                // plans only ever pass "755"/"644".
+                // plans only ever pass "755"/"644"/"600".
                 if !((3..=4).contains(&chmod.len())
                     && chmod.bytes().all(|b| (b'0'..=b'7').contains(&b)))
                 {
