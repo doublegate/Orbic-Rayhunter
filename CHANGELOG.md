@@ -2,6 +2,13 @@
 
 ### Added
 
+- On-device recording retention (T-OR-065, patch 0025): `max_recording_store_size_mb`
+  and `max_recording_age_days` caps (both 0 = off, upstream behavior). When over
+  the cap, the oldest *unflagged* completed recordings are deleted first; a
+  recording that raised a warning, and the current recording, are never
+  auto-deleted. `ManifestEntry` gains a `flagged` bool (serde default), set the
+  first time an analyzer warns. The Orbic config enables a 128 MB store cap.
+
 - `capture_profile` config option (T-OR-067, patch 0024): selects the DIAG
   log-code subscription. `full` (default) is behavior-identical to upstream;
   `signalling` drops the high-volume physical-layer logs (ML1 `0xb17f`/`0xb180`,
