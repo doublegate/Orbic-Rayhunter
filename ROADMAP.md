@@ -246,10 +246,10 @@ Baseline first: no optimization lands without a before/after number.
 
 | ID | Ticket | Tag | Status |
 |---|---|---|---|
-| T-OR-069 | Re-baseline all PERFORMANCE.md metrics on the v1.3 build | device | open |
-| T-OR-070 | CPU and RSS profile of the daemon under idle and active LTE | device | open |
-| T-OR-071 | QMDL write path and flash wear: bytes written per hour, write batching | [UPSTREAM] | open |
-| T-OR-072 | Battery drain per hour and display power by `ui_level` | device | open |
+| T-OR-069 | Re-baseline all PERFORMANCE.md metrics on the v1.3 build | device | idle-LTE rows measured on the v1.3 build (CPU/RSS/storage/log; docs/PERFORMANCE.md). Active-LTE + battery rows gated on an active SIM / standalone-battery session |
+| T-OR-070 | CPU and RSS profile of the daemon under idle and active LTE | device | measured (idle LTE: 0.40% of one core, ~3.03 MB RSS flat, 2026-11-28). No hot path at idle. Active-LTE needs an active SIM |
+| T-OR-071 | QMDL write path and flash wear: bytes written per hour, write batching | [UPSTREAM] | deferred: idle write rate ~48 B/s is not a measured hot path (profile-first rule); revisit under active LTE (needs active SIM) |
+| T-OR-072 | Battery drain per hour and display power by `ui_level` | device | blocked: device stays pinned at 100% while USB-connected; unmeasurable cabled. Needs a standalone-on-battery session with out-of-band telemetry |
 | T-OR-073 | Boot-to-recording time | device | open |
 | T-OR-074 | Daemon supervision and respawn (upstream has none), with measured restart cost | [LOCAL] | landed (patch 0027): init-script `__supervise` mode respawns the daemon with capped quadratic backoff + rapid-crash cap; clean stop via trap; `tests/supervise-respawn.sh`. Restart cost measured at v1.4.0 device install |
 

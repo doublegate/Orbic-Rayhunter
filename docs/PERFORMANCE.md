@@ -32,6 +32,25 @@ the stock system. The layered mitigations:
 - **Recovery** when the wedge comes from outside rayhunter: `orx rescue` reads `df` and recordings
   over the root shell when `:8080` is down ([BACKUP-AND-RECOVERY.md](BACKUP-AND-RECOVERY.md)).
 
+## v1.4.0 profiling conclusions (idle LTE)
+
+The v1.3 build was profiled on-device (2026-11-28, SIM inactive, all detectors enabled, 0 hotspot
+clients). At idle the daemon is extremely light: **0.40% of one core** (p95 0.47%), **~3.03 MB RSS**
+(flat, no leak), **~0.17 MB/hr** compressed QMDL (~48 B/s), and a negligible log. Two consequences,
+following the "no optimization without a measured hot path" rule:
+
+- **T-OR-071 (QMDL write batching / flash wear) is deferred, not done.** At ~48 B/s there is no
+  measured write hot path and no CPU cost to the gzip writer worth optimizing; batching would be
+  premature. It is revisited only under **active LTE** (a client passing traffic raises the write
+  rate), which needs an active SIM.
+- **T-OR-072 (battery drain) is unmeasurable in the cabled lab setup.** The device stays pinned at
+  100% while USB-connected (the `/api/system-stats` `is_plugged_in` flag reads `false`, but it does
+  not discharge). A real drain-by-`ui_level` profile needs the device running standalone on battery
+  with an out-of-band telemetry path, a dedicated session.
+
+All **active-LTE** rows below likewise need an active SIM (the built-in Verizon SIM is inactive;
+[DEVICE-PROFILE.md](DEVICE-PROFILE.md)). They are left empty rather than estimated.
+
 ## Metrics and method
 
 | Metric | Unit | Method |
@@ -59,10 +78,10 @@ Baseline target: the v1.0.0 build (T-OR-043), then re-baselined on the v1.3 buil
 
 | Metric | Condition | Build | Date | Runs | Result | Command / notes |
 |---|---|---|---|---|---|---|
-| Daemon CPU | idle LTE, 0 clients | | | | | |
-| Daemon CPU | active LTE, 1 client | | | | | |
-| Daemon RSS | idle LTE | | | | | |
-| Daemon RSS | active LTE | | | | | |
+| Daemon CPU | idle LTE, 0 clients, SIM inactive, all detectors on | v1.2.1 daemon (patches 0001-0023) | 2026-11-28 | 1 (60 samples/15 min) | **0.40% mean, 0.47% p95** of one core | `/proc/<pid>/stat` utime+stime every 15 s (T-OR-070) |
+| Daemon CPU | active LTE, 1 client | | | | | needs an active SIM + a client passing traffic |
+| Daemon RSS | idle LTE, SIM inactive, all detectors on | v1.2.1 daemon | 2026-11-28 | 1 (60 samples/15 min) | **~3.03 MB steady** (VmHWM 3136 kB), flat (no leak) | `grep VmRSS/VmHWM /proc/<pid>/status` every 15 s |
+| Daemon RSS | active LTE | | | | | needs an active SIM + a client passing traffic |
 | Free RAM | daemon stopped | | | | | |
 | Free RAM | daemon running | | | | | |
 | Storage growth | idle LTE, 0 clients, SIM inactive | v1.2.1 daemon (patches 0001-0023, all detectors on) | 2026-11-28 | 1 (10 samples/27 min) | **~0.17 MB/hr (~4 MB/day)** compressed QMDL | `/api/qmdl-manifest` `qmdl_size_bytes` sampled every 3 min (T-OR-068). `/data` free-space dropped faster (~8 MB/hr) but on-device `du` showed QMDL 176 KB + analysis NDJSON 8 KB + log 2 KB -- the rest is shared stock-firmware activity, not rayhunter |
