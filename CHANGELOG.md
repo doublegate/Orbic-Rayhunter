@@ -1,5 +1,13 @@
 ## [Unreleased]
 
+## [1.5.0] - 2026-11-28
+
+UI/UX and operational visibility: a live `orx status` snapshot, a framebuffer
+geometry probe so the on-device UI is correct on panels other than 128x128, and
+charge-only-boot display suppression that still surfaces detector warnings. Two
+security-hardening items (configurable HTTP bind address, `config.toml` secrets
+at rest `0600`) landed on `main` ahead of the v1.6.0 security pass and ship here.
+
 ### Changed
 
 - Display: the Orbic UI probes the framebuffer geometry from sysfs
