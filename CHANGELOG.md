@@ -4,8 +4,16 @@
 
 - Display: the Orbic UI probes the framebuffer geometry from sysfs
   (`/sys/class/graphics/fb0/virtual_size`) instead of assuming 128x128, falling
-  back to 128x128 if unreadable -- correct on a unit with a different panel
-  (T-OR-080, patch 0030).
+  back to 128x128 if unreadable -- correct on a unit with a different panel.
+  The probe is cached (read once) and the device-sourced value is bounded to
+  1024 per axis before use, so a bogus reading cannot overflow the pixel-count
+  math or drive a large allocation (T-OR-080, patch 0030).
+- Display: on a charger-mode boot (`androidboot.poweronreason` is a charger/
+  cable reason on the kernel command line), the daemon no longer paints the
+  recording UI over the stock charging screen; a normal boot is unaffected
+  (T-OR-076, patch 0031, upstream rayhunter#1160). The exact Orbic charger
+  reason is unverified on-device (it needs a powered-off cable boot); matching
+  covers the documented Qualcomm charger reasons conservatively.
 
 ### Security
 

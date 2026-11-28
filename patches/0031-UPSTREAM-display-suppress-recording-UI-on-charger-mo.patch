@@ -1,0 +1,103 @@
+From d7a6599ccc3f8fd141cf753d90277b3fc2061d81 Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Sat, 28 Nov 2026 13:55:57 -0500
+Subject: [PATCH] [UPSTREAM] display: suppress recording UI on charger-mode
+ boot (T-OR-076)
+
+When the device boots only to charge (androidboot.poweronreason is a
+charger/cable reason on the kernel command line), Rayhunter should not
+paint a recording state over the stock charging screen (#1160). The Orbic
+update_ui now reads /proc/cmdline and returns without spawning the display
+in that case; a normal boot (Hard_Reset, power_key, absent key) is
+unaffected. is_charger_boot is unit-tested against charger and normal
+reasons. The exact Orbic charger reason is not confirmed on-device (needs
+a power-off + cable boot); matching covers the documented Qualcomm
+Usb_Chg/DC_Chg/CBL reasons conservatively.
+---
+ daemon/src/display/orbic.rs | 59 +++++++++++++++++++++++++++++++++++++
+ 1 file changed, 59 insertions(+)
+
+diff --git a/daemon/src/display/orbic.rs b/daemon/src/display/orbic.rs
+index 2f7e12e..bc2f829 100644
+--- a/daemon/src/display/orbic.rs
++++ b/daemon/src/display/orbic.rs
+@@ -75,12 +75,40 @@ impl GenericFramebuffer for Framebuffer {
+     }
+ }
+ 
++const CMDLINE_PATH: &str = "/proc/cmdline";
++
++/// True if the kernel command line says the device booted only to charge
++/// (`androidboot.poweronreason` is a charger/cable reason), not for normal
++/// use. In that case Rayhunter must not paint a recording state over the
++/// stock charging screen (#1160, T-OR-076). Normal boots (e.g. `Hard_Reset`,
++/// `power_key`) return false. Matching is case-insensitive on the documented
++/// Qualcomm charger reasons; an absent key means a normal boot.
++fn is_charger_boot(cmdline: &str) -> bool {
++    cmdline
++        .split_whitespace()
++        .find_map(|kv| kv.strip_prefix("androidboot.poweronreason="))
++        .map(|reason| {
++            let r = reason.to_ascii_lowercase();
++            r.contains("chg") || r.contains("charger") || r.contains("cbl") || r == "usb"
++        })
++        .unwrap_or(false)
++}
++
+ pub fn update_ui(
+     task_tracker: &TaskTracker,
+     config: &config::Config,
+     shutdown_token: CancellationToken,
+     ui_update_rx: Receiver<DisplayState>,
+ ) {
++    if std::fs::read_to_string(CMDLINE_PATH)
++        .map(|c| is_charger_boot(&c))
++        .unwrap_or(false)
++    {
++        log::info!(
++            "charger-mode boot (androidboot.poweronreason); not spawning the recording display"
++        );
++        return;
++    }
+     generic_framebuffer::update_ui(
+         task_tracker,
+         config,
+@@ -123,4 +151,35 @@ mod tests {
+             assert_eq!(wh(bad), None, "{bad:?} should be rejected");
+         }
+     }
++
++    #[test]
++    fn charger_boot_detects_charger_reasons_only() {
++        // Charger/cable boots (documented Qualcomm reasons).
++        for charger in [
++            "foo androidboot.poweronreason=Usb_Chg bar",
++            "androidboot.poweronreason=DC_Chg",
++            "androidboot.poweronreason=CBL_PWR_N",
++            "androidboot.poweronreason=charger",
++            "androidboot.poweronreason=usb",
++        ] {
++            assert!(
++                is_charger_boot(charger),
++                "{charger:?} should be charger boot"
++            );
++        }
++        // Normal boots and an absent key are not charger boots. The real device
++        // reports Hard_Reset here.
++        for normal in [
++            "androidboot.poweronreason=Hard_Reset",
++            "androidboot.poweronreason=power_key",
++            "androidboot.poweronreason=Smpl",
++            "console=ttyMSM0 androidboot.hardware=qcom",
++            "",
++        ] {
++            assert!(
++                !is_charger_boot(normal),
++                "{normal:?} should NOT be charger boot"
++            );
++        }
++    }
+ }
+-- 
+2.56.1
+
