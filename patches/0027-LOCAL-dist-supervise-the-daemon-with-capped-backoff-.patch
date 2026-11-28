@@ -1,4 +1,4 @@
-From f38f2f07b4de44f4eff6a49d814679d31b8c673d Mon Sep 17 00:00:00 2001
+From b10514375b0d6dbd5ef795f1230c91e82181ab6c Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 12:11:59 -0500
 Subject: [PATCH] [LOCAL] dist: supervise the daemon with capped-backoff
@@ -17,11 +17,11 @@ works cleanly. Paths and the backoff are RH_* env overrides so
 tests/supervise-respawn.sh can exercise the shipped logic with a fake
 daemon (restart, give-up-after-cap, and clean-exit cases).
 ---
- dist/scripts/rayhunter_daemon | 50 ++++++++++++++++++++++++++++++++---
- 1 file changed, 47 insertions(+), 3 deletions(-)
+ dist/scripts/rayhunter_daemon | 78 +++++++++++++++++++++++++++++++++--
+ 1 file changed, 75 insertions(+), 3 deletions(-)
 
 diff --git a/dist/scripts/rayhunter_daemon b/dist/scripts/rayhunter_daemon
-index 4520d86..f27a96e 100644
+index 4520d86..2d8f7d8 100644
 --- a/dist/scripts/rayhunter_daemon
 +++ b/dist/scripts/rayhunter_daemon
 @@ -2,19 +2,30 @@
@@ -58,7 +58,7 @@ index 4520d86..f27a96e 100644
      echo "done"
      ;;
    stop)
-@@ -26,6 +37,39 @@ start)
+@@ -26,6 +37,67 @@ start)
      $0 stop
      $0 start
      ;;
@@ -68,15 +68,32 @@ index 4520d86..f27a96e 100644
 +    # >= 60 s (a healthy run, not a crash loop); give up after RH_MAX_FAILS rapid
 +    # failures. A clean exit (0) or a TERM/INT (stop) ends supervision. The
 +    # pidfile tracks this supervisor; the trap forwards the stop to the daemon.
++    #
++    # The supervisor handles its own non-zero exits, so turn off errexit here.
++    set +e
++    # A stop may arrive at any point. The trap records it and kills whatever
++    # child (daemon or backoff sleep) is running; the loop checks `stopping`
++    # right after each launch (closing the gap before `child` is assigned) and
++    # after each interruptible wait, so a stop can never leave the daemon running
++    # or be delayed by a backoff sleep.
++    stopping=0
 +    child=
-+    trap 'if [ -n "$child" ]; then kill "$child" 2>/dev/null; fi; exit 0' TERM INT
++    trap 'stopping=1; if [ -n "$child" ]; then kill "$child" 2>/dev/null; fi' TERM INT
 +    fails=0
 +    while :; do
 +        start=$(cut -d. -f1 /proc/uptime)
 +        RUST_LOG=info "$RH_DAEMON" "$RH_CONFIG" >>"$RH_LOG" 2>&1 &
 +        child=$!
++        if [ "$stopping" -eq 1 ]; then
++            kill "$child" 2>/dev/null
++            exit 0
++        fi
 +        code=0
-+        wait "$child" || code=$?
++        wait "$child"
++        code=$?
++        if [ "$stopping" -eq 1 ]; then
++            exit 0
++        fi
 +        if [ "$code" -eq 0 ]; then
 +            break
 +        fi
@@ -92,7 +109,18 @@ index 4520d86..f27a96e 100644
 +        fi
 +        delay=$((fails * fails * RH_BACKOFF))
 +        echo "rayhunter: daemon exited $code after ${ran}s; restart #$fails in ${delay}s" >>"$RH_LOG"
-+        sleep "$delay"
++        # Interruptible backoff: run sleep in the background and wait on it, so a
++        # stop during the wait is handled at once rather than after the full delay.
++        sleep "$delay" &
++        child=$!
++        if [ "$stopping" -eq 1 ]; then
++            kill "$child" 2>/dev/null
++            exit 0
++        fi
++        wait "$child"
++        if [ "$stopping" -eq 1 ]; then
++            exit 0
++        fi
 +    done
 +    ;;
    *)

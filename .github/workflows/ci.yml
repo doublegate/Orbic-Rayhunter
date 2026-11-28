@@ -137,10 +137,6 @@ jobs:
       # checks the reviewer workflow's timeout budget against the script's lock wait.
       - name: Antigravity reviewer self-test
         run: bash scripts/agy-review-selftest.sh
-      # Daemon supervisor (T-OR-074): exercises the shipped __supervise respawn
-      # logic in the submodule's init script with a fake daemon (no device).
-      - name: Daemon supervisor respawn test
-        run: bash tests/supervise-respawn.sh
       # The host Python tools (orbic-ui-read, orbic-shell, orbic-backup) carry their
       # own offline self-tests -- the read-only command classifier, the password
       # encoding against upstream vectors, the backup command template and sizing,
@@ -176,6 +172,11 @@ jobs:
         run: bash tests/apply-patches.sh
       - name: Apply patches/series onto pinned upstream
         run: scripts/apply-patches.sh
+      # Daemon supervisor (T-OR-074): exercises the shipped __supervise respawn
+      # logic in the staged (patched) init script with a fake daemon -- here,
+      # after apply-patches, so it tests the patch rather than skipping.
+      - name: Daemon supervisor respawn test
+        run: bash tests/supervise-respawn.sh
       - name: Cache rustup toolchain + armv7 target
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
