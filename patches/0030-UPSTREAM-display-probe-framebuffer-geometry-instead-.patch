@@ -1,4 +1,4 @@
-From 64adffed6120213f4cbf079bae5d0263c846b384 Mon Sep 17 00:00:00 2001
+From 7f503265306b46c7e66fca26d7e6b03aa2f3e759 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 13:48:28 -0500
 Subject: [PATCH] [UPSTREAM] display: probe framebuffer geometry instead of
@@ -13,14 +13,14 @@ returns 128x128 (confirmed on-device: fb_st7735s), so no behavior change
 there -- it is robustness/correctness for other panels. parse_virtual_size
 is unit-tested (valid + malformed/zero cases).
 ---
- daemon/src/display/orbic.rs | 82 ++++++++++++++++++++++++++++++++++---
- 1 file changed, 77 insertions(+), 5 deletions(-)
+ daemon/src/display/orbic.rs | 85 ++++++++++++++++++++++++++++++++++---
+ 1 file changed, 80 insertions(+), 5 deletions(-)
 
 diff --git a/daemon/src/display/orbic.rs b/daemon/src/display/orbic.rs
-index 215938b..07a0410 100644
+index 215938b..2f7e12e 100644
 --- a/daemon/src/display/orbic.rs
 +++ b/daemon/src/display/orbic.rs
-@@ -8,6 +8,31 @@ use tokio_util::sync::CancellationToken;
+@@ -8,6 +8,34 @@ use tokio_util::sync::CancellationToken;
  use tokio_util::task::TaskTracker;
  
  const FB_PATH: &str = "/dev/fb0";
@@ -32,12 +32,15 @@ index 215938b..07a0410 100644
 +};
 +
 +/// Upper bound on either framebuffer dimension. The Orbic panel is 128x128;
-+/// this is a generous ceiling for any small status display. The sysfs value is
-+/// device-sourced (untrusted), so bound it before use: it keeps `width *
-+/// height` well inside `u32`/`usize` and caps the UI's pixel-buffer allocation
-+/// on the 32-bit target, where an out-of-range value would otherwise overflow
-+/// the pixel-count multiply or drive an OOM abort (T-OR-080 review).
-+const MAX_DIMENSION: u32 = 4096;
++/// this is a deliberately tight ceiling for a small status display. The sysfs
++/// value is device-sourced (untrusted), so bound it before use: the UI
++/// allocates `width * height` pixels per redraw, so bounding each axis to 1024
++/// caps that at ~1M pixels (~3 MB) and keeps the multiply well inside
++/// `u32`/`usize`. A larger value (up to the generous 4096 first tried in
++/// review) would still risk an OOM abort on the 256 MB MDM9207, so a bogus or
++/// corrupted reading falls back to [`DEFAULT_DIMENSIONS`] instead (T-OR-080
++/// review).
++const MAX_DIMENSION: u32 = 1024;
 +
 +/// Parse a sysfs `virtual_size` value ("<width>,<height>") into Dimensions.
 +/// Returns None on a malformed, zero, or out-of-range value so the caller can
@@ -46,13 +49,13 @@ index 215938b..07a0410 100644
 +    let (w, h) = s.trim().split_once(',')?;
 +    let width: u32 = w.trim().parse().ok()?;
 +    let height: u32 = h.trim().parse().ok()?;
-+    let in_range = |v: u32| v != 0 && v <= MAX_DIMENSION;
++    let in_range = |v: u32| (1..=MAX_DIMENSION).contains(&v);
 +    (in_range(width) && in_range(height)).then_some(Dimensions { width, height })
 +}
  
  #[derive(Copy, Clone, Default)]
  struct Framebuffer;
-@@ -15,11 +40,23 @@ struct Framebuffer;
+@@ -15,11 +43,23 @@ struct Framebuffer;
  #[async_trait]
  impl GenericFramebuffer for Framebuffer {
      fn dimensions(&self) -> Dimensions {
@@ -81,7 +84,7 @@ index 215938b..07a0410 100644
      }
  
      async fn write_buffer(&mut self, buffer: Vec<(u8, u8, u8)>) {
-@@ -49,3 +86,38 @@ pub fn update_ui(
+@@ -49,3 +89,38 @@ pub fn update_ui(
          ui_update_rx,
      )
  }
@@ -114,8 +117,8 @@ index 215938b..07a0410 100644
 +    fn parse_virtual_size_rejects_out_of_range() {
 +        // Device-sourced (untrusted): bound both dimensions so an absurd value
 +        // cannot overflow width*height or drive a huge allocation on armv7.
-+        assert_eq!(wh("4096,4096"), Some((4096, 4096)), "ceiling is accepted");
-+        for bad in ["4097,128", "128,4097", "4294967295,4294967295"] {
++        assert_eq!(wh("1024,1024"), Some((1024, 1024)), "ceiling is accepted");
++        for bad in ["1025,128", "128,1025", "4096,4096", "4294967295,4294967295"] {
 +            assert_eq!(wh(bad), None, "{bad:?} should be rejected");
 +        }
 +    }
