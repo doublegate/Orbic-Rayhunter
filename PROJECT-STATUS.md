@@ -4,7 +4,7 @@ Single source of truth for the current state of Orbic-Rayhunter. Other files poi
 of restating status. Updated at every sprint and phase boundary.
 
 - Last updated: 2026-11-28 (v1.2.1 RELEASED -- real-capture calibration pass over ~1.05 M real messages pulled from the device: ServingCellTiming 0xB114 parser fix (T-OR-120, recovered 224/238 skips), first non-synthetic golden vector -- NAS Attach Reject cause #8 (T-OR-121), and a SIB8/CDMA2000 false-positive fix in rat_downgrade (T-OR-122, demoted Low->Informational after 1096 FPs on Verizon). v1.2.0 shipped the detector suite -- sinks + hardening + harness + NAS-Reject + auth-failure + null-integrity + identity-disclosure + inter-RAT-downgrade + IMSI-paging + RRC-null-integrity + ML1-measurement-plumbing + cell-identity-consistency + identity-exposure summary; patches 0001-0023; T-OR-110 mobile-identity parsing landed (patch 0012, pycrate-rs fork pin); host tooling adds rayhunter-check --config (T-OR-113, patch 0010) + RRC golden-vector harness (T-OR-112, patch 0011). REAL-CAPTURE BASELINE (all detectors on, ~1.05 M msgs, SIM inactive): after the SIB8 fix, 20 Low warnings -- all expected inactive-SIM artifacts (14 IMSI-in-first-attach, 6 no-NAS-in-5-min); no spurious IMSI-catcher signal. The built-in Verizon SIM is NOT activated, so this is broadcast + rejected-attach traffic only (attach refused with EMM cause #8 in the newer captures; no Auth/SMC/Identity NAS ever), so the detectors are validated on the FALSE-POSITIVE side only; true-positive calibration still needs an active SIM (T-OR-061))
-- Version: 1.3.0 (`Cargo.toml` `workspace.package.version = "1.3.0"`)
+- Version: 1.4.0 (`Cargo.toml` `workspace.package.version = "1.4.0"`)
 - Upstream pin: EFForg/rayhunter v0.13.0 (cd462a1)
 - Target: Orbic RC400L, `ORB400L_V1.2.0_BVZRT`
 
@@ -61,7 +61,7 @@ go-ahead. The stock UI is not to be opened in a browser until the OTA client is 
 | Host crates | 1 (`orx-cli`) | `Cargo.toml` workspace members |
 | Host unit tests | 136 orx-cli tests; 4 Python tool self-tests | `cargo test` (local and CI) |
 | CI runs | `ci` run 45041852700 green (the 8 checks required at the time passed; the `main` ruleset now requires 11, see docs/CI.md) | GitHub Actions on `b982d00` |
-| Latest release | v1.3.0 (2026-11-28, storage & retention: capture_profile + retention caps + log rotation) | `gh release list` |
+| Latest release | v1.4.0 (2026-11-28, performance & battery: idle profiling baseline + daemon supervision) | `gh release list` |
 | Local devel daemon build | 16291376 bytes, unstripped, SHA-256 `1bad88b8...a091c` | `ls -l dist/`, `dist/SHA256SUMS` (2026-11-22) |
 | Device firmware | `ORB400L_V1.2.0_BVZRT`; v1.3.0 patched daemon installed (stripped release, 26 patches) with ALL detectors ENABLED + the v1.3.0 settings live (capture_profile=full, retention max_recording_store_size_mb=128). T-OR-061 FP-baseline recordings preserved (not wiped). First live warning remains the benign IMSI-in-first-attach (identity_disclosure Low) -- expected on the inactive SIM | [docs/DEVICE-PROFILE.md](docs/DEVICE-PROFILE.md) |
 | Device backup | verified (`backups/2026-11-23-V1.2.0/fs/`) + encrypted off-repo copy | `backups/` |

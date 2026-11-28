@@ -1,5 +1,13 @@
 ## [Unreleased]
 
+## [1.4.0] - 2026-11-28
+
+Performance and battery (Phase 6, Sprints 6.1-6.2). Baselines the v1.3 build on
+the device and adds daemon supervision. Measurement-first: the idle-LTE profile
+showed no hot path, so no speculative optimization was made. Active-LTE and
+battery-drain measurements are gated on an active SIM / a standalone-battery
+session and are left unmeasured rather than estimated.
+
 ### Added
 
 - Daemon supervision (T-OR-074, patch 0027): the init script now runs
