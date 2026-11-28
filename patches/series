@@ -24,3 +24,4 @@
 0021-UPSTREAM-diag-accept-ServingCellTiming-with-zero-tim.patch
 0022-UPSTREAM-analysis-real-capture-NAS-Attach-Reject-cau.patch
 0023-UPSTREAM-analysis-demote-bare-SIB8-CDMA2000-advert-t.patch
+0024-UPSTREAM-daemon-configurable-DIAG-capture-profile-T-.patch

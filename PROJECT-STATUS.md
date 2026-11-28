@@ -102,33 +102,32 @@ go-ahead. The stock UI is not to be opened in a browser until the OTA client is 
 
 ## Next steps
 
-v1.2.0 analyzer phase: the off-device, NAS-decodable detector tranche is complete (harness + 3
-detectors landed on `main`, patches 0006-0009, all OFF by default; check `--config` patch 0010). The **T-OR-061 device session
-is in progress** (user present):
+**v1.2.1 RELEASED and installed (2026-11-28).** The full detector suite (patches 0006-0020) plus
+the real-capture calibration pass (patches 0021-0023) are on `main`, released on GitHub, and the
+stripped release daemon is running on the device. State:
 
-- DONE: patched daemon (patches 0001-0009) built and installed on the device over a verified
-  checksummed backup; all 3 detectors enabled on-device and live in the capture pipeline.
-- DONE: calibration tooling (`scripts/calib-run.sh`, `scripts/calib-snapshot.py`,
-  `scripts/calib-analyzers.toml`) + `rayhunter-check --config` (T-OR-113, patch 0010) -> a
-  **reproducible** baseline from committed code: 0 detector firings over ~614k messages (every
-  message re-scored offline with the detectors enabled; real per-message denominator). Caveat: the
-  built-in Verizon SIM is not activated ([docs/DEVICE-PROFILE.md](docs/DEVICE-PROFILE.md)), so the
-  traffic is broadcast-only -- real SIBs and paging, but the only NAS is one Attach Request ->
-  Attach Reject (#7) per boot. That is a valid negative baseline for `nas_reject_identity` (#7 is
-  correctly ignored) and for the RRC detectors, but says little about `auth_failure` or
-  `null_integrity`, which never see an authentication or Security Mode Command here.
-- DONE: RRC golden-vector harness (T-OR-112, patch 0011) seeded from the RRC-rich captures --
-  unblocks the RRC detectors T-OR-056/057 and the RRC half of T-OR-111.
-- DONE: T-OR-110 mobile-identity parsing (patch 0012): `EPSID`/`ID` decode in a pycrate-rs fork
-  pinned by full commit (`doublegate/pycrate-rs@77b1cc8`, audited: no build script, unsafe, I/O or
-  new runtime deps); EFF's public GUTI/M-TMSI/IMEISV test vectors plus synthetic IMSI/IMEI vectors cross-checked against Python pycrate and
-  Wireshark. Unblocks T-OR-054. Upstreaming to EFForg/pycrate-rs is the maintainer's call.
-- Remaining: build T-OR-054 on T-OR-110; build T-OR-056/057 on the T-OR-112 harness; decide each detector's default
-  on/off. NAS-detector calibration, T-OR-055 EIA0-path verification, and real-capture validation of
-  T-OR-110 need an **active SIM** (activate the built-in one, use another carrier's SIM if the unit
-  is unlocked, or a shielded/cabled lab eNB) -- no radio cycle or reboot can produce an attach
-  exchange on an inactive SIM.
-- Then the v1.2.0 release ceremony (tag + GitHub release + on-device install validated).
+- DONE (v1.2.0): analyzer harness + 11 detectors + identity-exposure summary, patches 0006-0020,
+  shipped OFF by default; host tooling `rayhunter-check --config` (T-OR-113) + RRC golden-vector
+  harness (T-OR-112) + pycrate-rs mobile-identity parsing (T-OR-110).
+- DONE (v1.2.1): real-capture calibration over ~1.05 M real messages pulled from the device ->
+  ServingCellTiming 0xB114 parser fix (T-OR-120, recovered 224/238 skips), first non-synthetic
+  golden vector (T-OR-121, NAS Attach Reject cause #8), and the SIB8/CDMA2000 false-positive fix
+  (T-OR-122, Low->Informational after 1096 FPs on Verizon). Draft upstream report for 0xB114 in
+  `docs/upstream-reports/0001-*` (filing is the maintainer's call).
+- REAL-CAPTURE BASELINE (all detectors on, ~1.05 M msgs, SIM inactive): 20 Low warnings after the
+  SIB8 fix -- all expected inactive-SIM artifacts (14 IMSI-in-first-attach via `identity_disclosure`,
+  6 no-NAS-in-5-min); no spurious IMSI-catcher signal. Validated on the FALSE-POSITIVE side only.
+- T-OR-061 device session LIVE: device runs the v1.2.1 release daemon (patches 0001-0023) with a
+  calibration config enabling ALL 16 detectors; prior recordings purged for a fresh capture. The
+  built-in Verizon SIM is NOT activated, so every attach is rejected (EMM cause #8) and there is no
+  Auth/SMC/Identity NAS -- true-positive calibration still needs an active SIM.
+
+**Next: v1.3.0 "Storage and retention" (Sprint 5.5, T-OR-065..T-OR-068 + T-OR-069).** Recommended
+order (data-first): T-OR-068 measure on-device growth -> T-OR-067 configurable DIAG log-code
+subscription (trims the ML1 firehose: 0xB114/ML1 was ~96% of logged messages) -> T-OR-065 retention
+caps from the measured numbers -> T-OR-066 #1192 disk-full guard root cause + `rayhunter.log`
+rotation -> T-OR-069 re-baseline PERFORMANCE.md. Parallel/unblocked: let the live capture accrue the
+FP baseline; detector follow-ups T-OR-115/116/117/118/119/123; upstream PRs for the v1.2.1 patches.
 
 ## Readiness checklist (v0.1.0)
 

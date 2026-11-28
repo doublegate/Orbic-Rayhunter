@@ -36,6 +36,20 @@ min_space_to_continue_recording_mb = 32
 
 wifi_enabled = false
 
+# ORX: v1.3.0 T-OR-067. DIAG capture profile -- which log codes the modem is
+# subscribed to. "full" (default, upstream behavior) captures everything,
+# including ML1/MAC physical-layer logs and user IP traffic. "signalling" keeps
+# only the RRC + NAS signalling the analyzers read and drops the high-volume
+# physical-layer firehose and user IP traffic (0x11eb), shrinking the QMDL and
+# dropping the captured user data plane. The retained RRC/NAS codes still carry
+# subscriber identifiers (IMSI/IMEI/GUTI) and NAS SMS, so a signalling capture is
+# still sensitive. Applied at daemon start -- restart the daemon to change it.
+# The shipped default stays "full" to match upstream behavior out of the box;
+# switch to "signalling" for smaller, lower-exposure captures unless you need the
+# ML1 measurement stream (its consumer is not yet built).
+# capture_profile = "signalling"
+capture_profile = "full"
+
 [analyzers]
 imsi_requested = true
 connection_redirect_2g_downgrade = true

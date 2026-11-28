@@ -1,0 +1,354 @@
+From 5b20a7f880f9849b542e525d13adb2cb2475180c Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Sat, 28 Nov 2026 10:19:37 -0500
+Subject: [PATCH] [UPSTREAM] daemon: configurable DIAG capture profile
+ (T-OR-067)
+
+The subscribed DIAG log-code set was hardcoded (LOG_CODES_FOR_RAW_PACKET_
+LOGGING). Add a `capture_profile` config option so an operator can trade
+the physical-layer firehose for storage and privacy:
+
+- `full` (default): the upstream set, behavior-identical.
+- `signalling`: RRC + NAS + 2G/3G L3 only; drops ML1 serving/neighbour
+  measurements (0xb17f/0xb180), MAC RACH/DL/UL (0xb062/0xb063/0xb064),
+  serving-cell timing (0xb114), and user IP traffic (0x11eb). Shrinks the
+  QMDL and removes captured user data; no shipped analyzer consumes the
+  dropped codes (the ML1 measurement plumbing's consumer, T-OR-117, is the
+  only future user), so it is opt-in.
+
+DiagDevice keeps a log_codes field (defaults to the full set) with a
+set_capture_log_codes() setter used before config_logs(); the daemon
+resolves config.capture_profile to the code set and applies it. Tests
+cover the default, the full==upstream invariant, the signalling subset +
+dropped/kept codes, and snake_case TOML round-trip.
+---
+ daemon/src/config.rs        | 108 ++++++++++++++++++++++++++++++++++++
+ daemon/src/diag.rs          |  10 +++-
+ daemon/src/main.rs          |   1 +
+ lib/src/diag/diaglog/mod.rs |  38 +++++++++++++
+ lib/src/diag_device.rs      |  52 ++++++++++++++---
+ 5 files changed, 198 insertions(+), 11 deletions(-)
+
+diff --git a/daemon/src/config.rs b/daemon/src/config.rs
+index 3ea7a89..caa200f 100644
+--- a/daemon/src/config.rs
++++ b/daemon/src/config.rs
+@@ -46,6 +46,34 @@ pub enum ClockSyncMode {
+     Prompt = 2,
+ }
+ 
++/// Selects the DIAG log-code subscription. See `Config::capture_profile`.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++#[cfg_attr(feature = "apidocs", derive(utoipa::ToSchema))]
++pub enum CaptureProfile {
++    /// Subscribe to the full upstream set, including ML1/MAC physical-layer logs
++    /// and user IP traffic. Behavior-identical to upstream (the default).
++    #[default]
++    Full,
++    /// Subscribe only to the decoded signalling the analyzers read (RRC + NAS +
++    /// 2G/3G L3); drop ML1 serving/neighbour measurements, MAC RACH/DL/UL,
++    /// serving-cell timing, and user IP traffic. The retained codes still carry
++    /// subscriber identifiers and NAS-encapsulated SMS, so the capture stays
++    /// sensitive. `signaling` is accepted as an alias for the single-l spelling.
++    #[serde(alias = "signaling")]
++    Signalling,
++}
++
++impl CaptureProfile {
++    /// The DIAG log codes this profile subscribes the modem to.
++    pub fn log_codes(self) -> &'static [u32] {
++        match self {
++            CaptureProfile::Full => &rayhunter::diag_device::LOG_CODES_FOR_RAW_PACKET_LOGGING,
++            CaptureProfile::Signalling => &rayhunter::diag_device::LOG_CODES_SIGNALLING_ONLY,
++        }
++    }
++}
++
+ #[repr(u8)]
+ #[derive(Debug, Clone, Copy, PartialEq, Serialize_repr, Deserialize_repr)]
+ #[cfg_attr(feature = "apidocs", derive(utoipa::ToSchema))]
+@@ -104,6 +132,14 @@ pub struct Config {
+     pub clock_sync_mode: ClockSyncMode,
+     /// Vector containing the list of enabled analyzers
+     pub analyzers: AnalyzerConfig,
++    /// Which DIAG log codes the modem is subscribed to. `full` captures
++    /// everything upstream does; `signalling` drops the high-volume
++    /// physical-layer measurement/MAC logs and user IP traffic, which shrinks
++    /// the QMDL and drops captured user IP traffic at the cost of the ML1
++    /// measurement stream (no shipped analyzer uses it yet). Applied when the
++    /// diag device is configured at daemon start, so a change takes effect on
++    /// the next daemon restart.
++    pub capture_profile: CaptureProfile,
+     /// Minimum disk space required to start a recording
+     pub min_space_to_start_recording_mb: u64,
+     /// Minimum disk space required to continue a recording
+@@ -174,6 +210,7 @@ impl Default for Config {
+             colorblind_mode: false,
+             key_input_mode: KeyInputMode::Disabled,
+             analyzers: AnalyzerConfig::default(),
++            capture_profile: CaptureProfile::default(),
+             ntfy_url: None,
+             ntfy_headers: false,
+             ntfy_auth: None,
+@@ -280,3 +317,74 @@ pub fn parse_args() -> Args {
+         config_path: args[1].clone(),
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use rayhunter::diag_device::{LOG_CODES_FOR_RAW_PACKET_LOGGING, LOG_CODES_SIGNALLING_ONLY};
++    use std::collections::HashSet;
++
++    #[test]
++    fn capture_profile_defaults_to_full() {
++        assert_eq!(CaptureProfile::default(), CaptureProfile::Full);
++        assert_eq!(Config::default().capture_profile, CaptureProfile::Full);
++    }
++
++    #[test]
++    fn full_profile_is_the_upstream_set() {
++        assert_eq!(
++            CaptureProfile::Full.log_codes(),
++            &LOG_CODES_FOR_RAW_PACKET_LOGGING
++        );
++    }
++
++    #[test]
++    fn signalling_is_a_strict_subset_that_drops_the_phy_firehose() {
++        let full: HashSet<u32> = LOG_CODES_FOR_RAW_PACKET_LOGGING.iter().copied().collect();
++        let sig: HashSet<u32> = LOG_CODES_SIGNALLING_ONLY.iter().copied().collect();
++        assert!(sig.is_subset(&full), "signalling must be a subset of full");
++        assert!(sig.len() < full.len(), "signalling must drop something");
++        // The high-volume physical-layer logs and user IP traffic are gone.
++        for dropped in [0xb17f, 0xb180, 0xb062, 0xb063, 0xb064, 0xb114, 0x11eb] {
++            assert!(!sig.contains(&dropped), "signalling must drop {dropped:#x}");
++        }
++        // All the signalling the analyzers read is retained: RRC + NAS, plus
++        // the 2G/3G/NR L3 codes.
++        for kept in [
++            0xb0c0, 0xb0e2, 0xb0e3, 0xb0ec, 0xb0ed, // LTE RRC + NAS
++            0x5226, 0x512f, 0x412f, 0x713a, 0xb821, // GPRS/GSM/WCDMA/UMTS-NAS/NR RRC
++        ] {
++            assert!(sig.contains(&kept), "signalling must keep {kept:#x}");
++        }
++    }
++
++    #[test]
++    fn capture_profile_round_trips_through_toml_snake_case() {
++        #[derive(Serialize, Deserialize, PartialEq, Debug)]
++        struct Holder {
++            capture_profile: CaptureProfile,
++        }
++        let parsed: Holder = toml::from_str("capture_profile = \"signalling\"\n").unwrap();
++        assert_eq!(parsed.capture_profile, CaptureProfile::Signalling);
++        // The American single-l spelling is accepted as an alias.
++        let aliased: Holder = toml::from_str("capture_profile = \"signaling\"\n").unwrap();
++        assert_eq!(aliased.capture_profile, CaptureProfile::Signalling);
++        assert_eq!(
++            toml::to_string(&Holder {
++                capture_profile: CaptureProfile::Full
++            })
++            .unwrap(),
++            "capture_profile = \"full\"\n"
++        );
++    }
++
++    #[test]
++    fn config_without_capture_profile_loads_and_defaults_to_full() {
++        // Backwards compatibility: an existing on-device config.toml predates
++        // this key. Config has #[serde(default)], so the omitted field must
++        // fall back to Full rather than failing to parse (which would stop the
++        // daemon from starting after an upgrade).
++        let cfg: Config = toml::from_str("port = 8080\ndevice = \"orbic\"\n").unwrap();
++        assert_eq!(cfg.capture_profile, CaptureProfile::Full);
++    }
++}
+diff --git a/daemon/src/diag.rs b/daemon/src/diag.rs
+index 318848b..b671146 100644
+--- a/daemon/src/diag.rs
++++ b/daemon/src/diag.rs
+@@ -29,7 +29,7 @@ use rayhunter::diag_device::DiagDevice;
+ use rayhunter::qmdl::QmdlWriter;
+ 
+ use crate::analysis::{AnalysisCtrlMessage, AnalysisWriter};
+-use crate::config::GpsMode;
++use crate::config::{CaptureProfile, GpsMode};
+ use crate::display;
+ use crate::notifications::{Notification, NotificationType};
+ use crate::qmdl_store::{FileKind, RecordingStore, RecordingStoreError};
+@@ -475,12 +475,18 @@ pub fn run_diag_read_thread(
+     min_space_to_continue_mb: u64,
+     gps_mode: GpsMode,
+     gps_fixed_coords: Option<(f64, f64)>,
++    capture_profile: CaptureProfile,
+ ) {
+     task_tracker.spawn(async move {
+         info!("Using configuration for device: {0:?}", device);
+         let mut dev = DiagDevice::new(&device)
+             .await?;
+-        dev.config_logs()
++        let log_codes = capture_profile.log_codes();
++        info!(
++            "Configuring DIAG capture profile {capture_profile:?} ({} log codes)",
++            log_codes.len()
++        );
++        dev.config_logs(log_codes)
+             .await?;
+ 
+         let mut diag_stream = pin!(dev.as_stream().into_stream());
+diff --git a/daemon/src/main.rs b/daemon/src/main.rs
+index b43ddbe..8eca177 100644
+--- a/daemon/src/main.rs
++++ b/daemon/src/main.rs
+@@ -247,6 +247,7 @@ async fn run_with_config(
+             config.min_space_to_continue_recording_mb,
+             config.gps_mode,
+             gps_fixed_coords,
++            config.capture_profile,
+         );
+         info!("Starting UI");
+ 
+diff --git a/lib/src/diag/diaglog/mod.rs b/lib/src/diag/diaglog/mod.rs
+index 8e90611..d773f73 100644
+--- a/lib/src/diag/diaglog/mod.rs
++++ b/lib/src/diag/diaglog/mod.rs
+@@ -302,6 +302,44 @@ pub(crate) mod test {
+         );
+     }
+ 
++    #[test]
++    fn signalling_profile_clears_dropped_equipment_bits() {
++        use crate::diag_device::LOG_CODES_SIGNALLING_ONLY;
++
++        // Whether the bit for item `item` is set in a SetMask request's mask.
++        fn bit_set(req: &Request, item: u32) -> bool {
++            let Request::LogConfig(LogConfigRequest::SetMask { log_mask, .. }) = req else {
++                panic!("expected SetMask");
++            };
++            let byte = (item / 8) as usize;
++            byte < log_mask.len() && (log_mask[byte] >> (item % 8)) & 1 == 1
++        }
++
++        // Equipment 0xb: RRC (item 0x0c0) is kept; ML1 serving (0x17f),
++        // serving-cell timing (0x114) and MAC DL (0x064) are dropped.
++        let eq_b = build_log_mask_request(0xb, 0x200, &LOG_CODES_SIGNALLING_ONLY);
++        assert!(bit_set(&eq_b, 0x0c0), "RRC 0xb0c0 must stay subscribed");
++        assert!(!bit_set(&eq_b, 0x17f), "ML1 0xb17f must be cleared");
++        assert!(!bit_set(&eq_b, 0x114), "timing 0xb114 must be cleared");
++        assert!(!bit_set(&eq_b, 0x064), "MAC 0xb064 must be cleared");
++
++        // Equipment 0x1: user IP traffic (0x11eb, item 0x1eb) is the only code
++        // there, so the whole mask must be cleared under `signalling` and set
++        // under `full` -- proving config_logs re-clears 0x1 rather than leaving
++        // 0x11eb enabled in modem RAM from a previous `full` run.
++        let eq_1_sig = build_log_mask_request(0x1, 0x200, &LOG_CODES_SIGNALLING_ONLY);
++        assert!(!bit_set(&eq_1_sig, 0x1eb), "0x11eb must be cleared");
++        let eq_1_full = build_log_mask_request(
++            0x1,
++            0x200,
++            &crate::diag_device::LOG_CODES_FOR_RAW_PACKET_LOGGING,
++        );
++        assert!(
++            bit_set(&eq_1_full, 0x1eb),
++            "0x11eb is subscribed under full"
++        );
++    }
++
+     #[test]
+     fn test_request_container() {
+         let req = RequestContainer {
+diff --git a/lib/src/diag_device.rs b/lib/src/diag_device.rs
+index ef291d7..0290f0b 100644
+--- a/lib/src/diag_device.rs
++++ b/lib/src/diag_device.rs
+@@ -7,7 +7,7 @@ use crate::{Device, log_codes};
+ 
+ use deku::prelude::*;
+ use futures::TryStream;
+-use log::{debug, error, info};
++use log::{debug, error, info, warn};
+ use std::io::ErrorKind;
+ use std::os::fd::AsRawFd;
+ use std::time::Duration;
+@@ -66,6 +66,29 @@ pub const LOG_CODES_FOR_RAW_PACKET_LOGGING: [u32; 17] = [
+     0xb114, // maybe timing advance related?
+ ];
+ 
++/// A reduced subscription that keeps only the decoded signalling the analyzers
++/// read, and drops the high-volume physical-layer firehose and the user data
++/// plane: no ML1 serving/neighbour measurements (`0xb17f`/`0xb180`), no MAC
++/// RACH/DL/UL (`0xb062`/`0xb063`/`0xb064`), no serving-cell timing (`0xb114`),
++/// and no user IP traffic (`0x11eb`). Shrinks the QMDL substantially and drops
++/// captured user IP traffic. Note the retained RRC and NAS codes still carry
++/// subscriber identifiers (IMSI/IMEI/GUTI), cell/location metadata and
++/// NAS-encapsulated SMS, so a signalling capture is still sensitive. No shipped
++/// analyzer consumes the dropped codes (only the ML1 measurement plumbing and
++/// its as-yet-unbuilt consumer would), so this profile is opt-in.
++pub const LOG_CODES_SIGNALLING_ONLY: [u32; 10] = [
++    log_codes::LOG_GPRS_MAC_SIGNALLING_MESSAGE_C,
++    log_codes::LOG_GSM_RR_SIGNALING_MESSAGE_C,
++    log_codes::WCDMA_SIGNALLING_MESSAGE,
++    log_codes::LOG_LTE_RRC_OTA_MSG_LOG_C,
++    log_codes::LOG_NR_RRC_OTA_MSG_LOG_C,
++    log_codes::LOG_UMTS_NAS_OTA_MESSAGE_LOG_PACKET_C,
++    log_codes::LOG_LTE_NAS_ESM_OTA_IN_MSG_LOG_C,
++    log_codes::LOG_LTE_NAS_ESM_OTA_OUT_MSG_LOG_C,
++    log_codes::LOG_LTE_NAS_EMM_OTA_IN_MSG_LOG_C,
++    log_codes::LOG_LTE_NAS_EMM_OTA_OUT_MSG_LOG_C,
++];
++
+ const BUFFER_LEN: usize = 1024 * 1024 * 10;
+ const MEMORY_DEVICE_MODE: u32 = 2;
+ 
+@@ -251,12 +274,13 @@ impl DiagDevice {
+         Err(DiagDeviceError::NoResponse(req))
+     }
+ 
+-    async fn set_log_mask(&mut self, log_type: u32, log_mask_bitsize: u32) -> DiagResult<()> {
+-        let req = build_log_mask_request(
+-            log_type,
+-            log_mask_bitsize,
+-            &LOG_CODES_FOR_RAW_PACKET_LOGGING,
+-        );
++    async fn set_log_mask(
++        &mut self,
++        log_type: u32,
++        log_mask_bitsize: u32,
++        log_codes: &[u32],
++    ) -> DiagResult<()> {
++        let req = build_log_mask_request(log_type, log_mask_bitsize, log_codes);
+         self.write_request(&req).await?;
+ 
+         for msg in self.read_response().await? {
+@@ -279,13 +303,23 @@ impl DiagDevice {
+         Err(DiagDeviceError::NoResponse(req))
+     }
+ 
+-    pub async fn config_logs(&mut self) -> DiagResult<()> {
++    /// Subscribe the modem to exactly `log_codes`. For every equipment id the
++    /// modem advertises, a mask is written -- so an id with no selected code
++    /// (e.g. `0x1` under a profile that drops `0x11eb`) is explicitly cleared,
++    /// not left at whatever was in modem RAM from a previous run. An empty set
++    /// is accepted (it unsubscribes everything) and logged, since the caller --
++    /// not this function -- owns the policy of what to capture.
++    pub async fn config_logs(&mut self, log_codes: &[u32]) -> DiagResult<()> {
++        if log_codes.is_empty() {
++            warn!("config_logs called with an empty log-code set; the modem will emit nothing");
++        }
+         info!("retrieving diag logging capabilities...");
+         let log_mask_sizes = self.retrieve_id_ranges().await?;
+ 
+         for (log_type, &log_mask_bitsize) in log_mask_sizes.iter().enumerate() {
+             if log_mask_bitsize > 0 {
+-                self.set_log_mask(log_type as u32, log_mask_bitsize).await?;
++                self.set_log_mask(log_type as u32, log_mask_bitsize, log_codes)
++                    .await?;
+                 info!("enabled logging for log type {log_type}");
+             }
+         }
+-- 
+2.56.1
+
