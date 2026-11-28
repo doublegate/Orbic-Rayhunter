@@ -137,6 +137,10 @@ jobs:
       # checks the reviewer workflow's timeout budget against the script's lock wait.
       - name: Antigravity reviewer self-test
         run: bash scripts/agy-review-selftest.sh
+      # Daemon supervisor (T-OR-074): exercises the shipped __supervise respawn
+      # logic in the submodule's init script with a fake daemon (no device).
+      - name: Daemon supervisor respawn test
+        run: bash tests/supervise-respawn.sh
       # The host Python tools (orbic-ui-read, orbic-shell, orbic-backup) carry their
       # own offline self-tests -- the read-only command classifier, the password
       # encoding against upstream vectors, the backup command template and sizing,

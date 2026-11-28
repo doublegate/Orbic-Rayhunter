@@ -251,7 +251,7 @@ Baseline first: no optimization lands without a before/after number.
 | T-OR-071 | QMDL write path and flash wear: bytes written per hour, write batching | [UPSTREAM] | open |
 | T-OR-072 | Battery drain per hour and display power by `ui_level` | device | open |
 | T-OR-073 | Boot-to-recording time | device | open |
-| T-OR-074 | Daemon supervision and respawn (upstream has none), with measured restart cost | [LOCAL] | open |
+| T-OR-074 | Daemon supervision and respawn (upstream has none), with measured restart cost | [LOCAL] | landed (patch 0027): init-script `__supervise` mode respawns the daemon with capped quadratic backoff + rapid-crash cap; clean stop via trap; `tests/supervise-respawn.sh`. Restart cost measured at v1.4.0 device install |
 
 Exit criteria: every change carries a before/after row; no regression in detection on golden
 vectors.
