@@ -13,7 +13,8 @@ writes; this document is the separate bit-level/partition-image backup, now prov
   (Qualcomm QDL/EDL). This is the sibling-Moxee combo (Rayhunter #993); **confirmed working on the
   RC400L here** (previously only documented for the Moxee).
 - **Loader authenticates.** The public EG25 `prog_nand_firehose_9x07.mbn` (SHA-256
-  `2e32df16...a88a41b6`) uploads and runs. Sahara reports `MSM_ID 0x000480e1`,
+  `2e32df166a2d67facf500db19e1b741d11d1f183aa8decb2c944319da88a41b6`) uploads and runs. Sahara
+  reports `MSM_ID 0x000480e1`,
   `PK_HASH 0xcc3153a80293939b...` (matches the documented genuine-Orbic hash), CPU MDM9207. The
   secure-boot fuse is unblown (aboot is test-key signed), so the generic 9x07 loader is accepted
   -- settling the prior "no loader confirmed working" open question (#993).
@@ -31,8 +32,13 @@ writes; this document is the separate bit-level/partition-image backup, now prov
 - `bkerler/edl` (cloned at `~/Code/GH_Clone-Projects/edl`), run from a Python 3.11 venv (not
   published for 3.14; one upstream `seriallib.py` import bug patched locally).
 - Loader `prog_nand_firehose_9x07.mbn` from the public `Biktorgj/quectel_eg25_recovery` (also in
-  `CwithW/qdc507-firmware-recovery`); **verify the SHA-256 before use**. Quectel property, not
-  redistributed in this repo.
+  `CwithW/qdc507-firmware-recovery`). Quectel property, not redistributed in this repo.
+  **Verify the full digest before use** -- the fuse is unblown, so Sahara will run *any* loader
+  with raw NAND write/erase access on a device with no software unbrick path:
+
+  ```sh
+  echo '2e32df166a2d67facf500db19e1b741d11d1f183aa8decb2c944319da88a41b6  prog_nand_firehose_9x07.mbn' | sha256sum -c
+  ```
 
 ## Prerequisite: USB access (one-time)
 
@@ -68,12 +74,15 @@ Every command here only reads. **Never run `program` / `erase` / `firmwarewrite`
 
 ## What this gives, and what it does not
 
-EDL firehose returns **logical, ECC-corrected main-area** data per partition -- a complete,
-re-flashable image set. It does **not** include raw spare/OOB bytes or the factory bad-block
-table; a bit-exact-with-OOB image would need live `ubidetach` + `nanddump --oob` (power-cycle
-risk) or chip-off. For this project's purposes (a full partition-image backup + offline RE of the
-bootloaders, modem, TZ, kernel and rootfs) the firehose image set is sufficient. Non-UBI static
-partitions (e.g. `aboot`) also read cleanly live via `/dev/mtdblockN` without the raw-NAND hang.
+EDL firehose returns **logical, ECC-corrected main-area** data per partition -- a **read-only
+logical partition-image set**. It is **not** bit-exact: it omits raw spare/OOB bytes and the
+factory bad-block table, so it is a backup-and-offline-RE asset, **not a verified restore image**.
+**No write/restore has been tested** (and `edl`'s NAND write path is unexercised here), so treat
+the restore path as unproven on this no-software-unbrick device. A bit-exact-with-OOB image would
+need live `ubidetach` + `nanddump --oob` (power-cycle risk) or chip-off. For this project's actual
+purpose -- a full partition-image backup plus offline RE of the bootloaders, modem, TZ, kernel and
+rootfs -- the firehose image set is sufficient. Non-UBI static partitions (e.g. `aboot`) also read
+cleanly live via `/dev/mtdblockN` without the raw-NAND hang.
 
 ## What NOT to commit
 

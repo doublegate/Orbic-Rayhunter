@@ -11,10 +11,11 @@ that backs the mounted filesystems and wedges the NAND into unkillable D-state r
 power-cycle (measured 2026-11-23: the first partition reads, the second hangs). `tar` reads
 through the kernel VFS, the path the device uses constantly, so it cannot wedge -- and it is the
 right backup for this project's writes, which only ever touch the mounted `ubifs` volumes (a
-Rayhunter install adds a daemon under `/data` and an init link on `/`). A bit-exact image of the
-static bootloader/modem regions is taken via EDL; that read-only path is now **proven on hardware**
-and documented in [NAND-BACKUP.md](NAND-BACKUP.md) (T-OR-098) -- all 17 partitions were imaged via
-the EG25 9x07 firehose loader after entering EDL with the Reset+Power button combo. This file is the
+Rayhunter install adds a daemon under `/data` and an init link on `/`). A read-only **logical**
+partition-image set of the static bootloader/modem regions is taken via EDL (not bit-exact -- no
+OOB/BBT, and restore is untested); that read path is now **proven on hardware** and documented in
+[NAND-BACKUP.md](NAND-BACKUP.md) (T-OR-098) -- all 17 partitions were imaged via the EG25 9x07
+firehose loader after entering EDL with the Reset+Power button combo. This file is the
 procedure behind tickets T-OR-015, T-OR-016,
 T-OR-017 and T-OR-018 ([ROADMAP.md](../ROADMAP.md)). `orx backup --out <dir> [--allow-live]`
 (T-OR-034) automates it from v0.6.0: a native Rust port of `scripts/orbic-backup.py` on the
