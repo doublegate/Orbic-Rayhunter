@@ -1,5 +1,13 @@
 ## [Unreleased]
 
+## [1.2.1] - 2026-11-28
+
+Real-capture calibration release. A pass over ~1.05 M real messages pulled from
+the Orbic RC400L (SIM inactive, Verizon) drove a diag parser fix, the first
+non-synthetic golden vector, and a false-positive fix in the inter-RAT detector.
+Detectors still ship off by default; this is the first release informed by
+on-device traffic.
+
 ### Fixed
 
 - Diag parser: `ServingCellTiming` (LTE ML1 log `0xB114`) now accepts
