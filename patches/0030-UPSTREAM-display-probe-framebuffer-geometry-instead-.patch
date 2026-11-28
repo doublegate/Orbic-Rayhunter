@@ -1,4 +1,4 @@
-From 8d9eecba4fda986c83839630a99958e80688adcb Mon Sep 17 00:00:00 2001
+From f488e905d1be504da59d04bc4280c3f4f39a253d Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 13:48:28 -0500
 Subject: [PATCH] [UPSTREAM] display: probe framebuffer geometry instead of
@@ -13,11 +13,11 @@ returns 128x128 (confirmed on-device: fb_st7735s), so no behavior change
 there -- it is robustness/correctness for other panels. parse_virtual_size
 is unit-tested (valid + malformed/zero cases).
 ---
- daemon/src/display/orbic.rs | 53 +++++++++++++++++++++++++++++++++----
- 1 file changed, 48 insertions(+), 5 deletions(-)
+ daemon/src/display/orbic.rs | 62 ++++++++++++++++++++++++++++++++++---
+ 1 file changed, 57 insertions(+), 5 deletions(-)
 
 diff --git a/daemon/src/display/orbic.rs b/daemon/src/display/orbic.rs
-index 215938b..1c24a47 100644
+index 215938b..beecf44 100644
 --- a/daemon/src/display/orbic.rs
 +++ b/daemon/src/display/orbic.rs
 @@ -8,6 +8,21 @@ use tokio_util::sync::CancellationToken;
@@ -42,7 +42,7 @@ index 215938b..1c24a47 100644
  
  #[derive(Copy, Clone, Default)]
  struct Framebuffer;
-@@ -15,11 +30,14 @@ struct Framebuffer;
+@@ -15,11 +30,23 @@ struct Framebuffer;
  #[async_trait]
  impl GenericFramebuffer for Framebuffer {
      fn dimensions(&self) -> Dimensions {
@@ -54,15 +54,24 @@ index 215938b..1c24a47 100644
 +        // Probe the panel geometry from sysfs rather than assuming 128x128, so
 +        // the UI is correct on a unit with a different display; fall back to the
 +        // ST7735S default if sysfs is unreadable or malformed (T-OR-080).
-+        std::fs::read_to_string(FB_VIRTUAL_SIZE)
-+            .ok()
-+            .as_deref()
-+            .and_then(parse_virtual_size)
-+            .unwrap_or(DEFAULT_DIMENSIONS)
++        //
++        // Panel geometry is fixed for the life of the process, and this trait
++        // method is called several times per redraw from the async UI loop, so
++        // probe sysfs once and cache the result in a OnceLock. This avoids a
++        // blocking read on every call and guarantees a consistent size within a
++        // frame even if a later read were to fail transiently.
++        static DIMENSIONS: std::sync::OnceLock<Dimensions> = std::sync::OnceLock::new();
++        *DIMENSIONS.get_or_init(|| {
++            std::fs::read_to_string(FB_VIRTUAL_SIZE)
++                .ok()
++                .as_deref()
++                .and_then(parse_virtual_size)
++                .unwrap_or(DEFAULT_DIMENSIONS)
++        })
      }
  
      async fn write_buffer(&mut self, buffer: Vec<(u8, u8, u8)>) {
-@@ -49,3 +67,28 @@ pub fn update_ui(
+@@ -49,3 +76,28 @@ pub fn update_ui(
          ui_update_rx,
      )
  }
