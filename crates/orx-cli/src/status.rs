@@ -36,16 +36,27 @@ pub fn status_lines(daemon: SocketAddr, timeout: Duration) -> Result<Vec<String>
 
     // Version
     if let Some(meta) = stats.get("runtime_metadata") {
-        let ver = meta.get("rayhunter_version").and_then(Json::as_str).unwrap_or("?");
+        let ver = meta
+            .get("rayhunter_version")
+            .and_then(Json::as_str)
+            .unwrap_or("?");
         let os = meta.get("system_os").and_then(Json::as_str).unwrap_or("?");
         let arch = meta.get("arch").and_then(Json::as_str).unwrap_or("?");
-        lines.push(format!("  version:   rayhunter {} on {} ({})", san(ver), san(os), san(arch)));
+        lines.push(format!(
+            "  version:   rayhunter {} on {} ({})",
+            san(ver),
+            san(os),
+            san(arch)
+        ));
     }
 
     // Current recording + warnings
     if let Some(ce) = manifest.get("current_entry").filter(|c| !c.is_null()) {
         let name = ce.get("name").and_then(Json::as_str).unwrap_or("?");
-        let size = ce.get("qmdl_size_bytes").and_then(Json::as_u64).unwrap_or(0);
+        let size = ce
+            .get("qmdl_size_bytes")
+            .and_then(Json::as_u64)
+            .unwrap_or(0);
         let warn = count_warnings(daemon, name, timeout);
         let warn_s = match warn {
             Some(0) => "no warnings".to_string(),
@@ -68,29 +79,56 @@ pub fn status_lines(daemon: SocketAddr, timeout: Duration) -> Result<Vec<String>
     lines.push(format!("  stored:    {completed} completed recording(s)"));
 
     // Detectors + capture profile + retention
-    let on = config
-        .get("analyzers")
-        .map(count_enabled)
+    let on = config.get("analyzers").map(count_enabled).unwrap_or(0);
+    let profile = config
+        .get("capture_profile")
+        .and_then(Json::as_str)
+        .unwrap_or("full");
+    lines.push(format!(
+        "  detectors: {on} enabled (capture_profile={})",
+        san(profile)
+    ));
+    let cap = config
+        .get("max_recording_store_size_mb")
+        .and_then(Json::as_u64)
         .unwrap_or(0);
-    let profile = config.get("capture_profile").and_then(Json::as_str).unwrap_or("full");
-    lines.push(format!("  detectors: {on} enabled (capture_profile={})", san(profile)));
-    let cap = config.get("max_recording_store_size_mb").and_then(Json::as_u64).unwrap_or(0);
-    let age = config.get("max_recording_age_days").and_then(Json::as_u64).unwrap_or(0);
+    let age = config
+        .get("max_recording_age_days")
+        .and_then(Json::as_u64)
+        .unwrap_or(0);
     lines.push(format!(
         "  retention: {} store cap, {} age cap",
-        if cap == 0 { "off".to_string() } else { format!("{cap} MB") },
-        if age == 0 { "off".to_string() } else { format!("{age} d") },
+        if cap == 0 {
+            "off".to_string()
+        } else {
+            format!("{cap} MB")
+        },
+        if age == 0 {
+            "off".to_string()
+        } else {
+            format!("{age} d")
+        },
     ));
 
     // Storage + battery
     if let Some(d) = stats.get("disk_stats") {
         let used = d.get("used_size").and_then(Json::as_str).unwrap_or("?");
-        let avail = d.get("available_size").and_then(Json::as_str).unwrap_or("?");
-        lines.push(format!("  storage:   {} used, {} free", san(used), san(avail)));
+        let avail = d
+            .get("available_size")
+            .and_then(Json::as_str)
+            .unwrap_or("?");
+        lines.push(format!(
+            "  storage:   {} used, {} free",
+            san(used),
+            san(avail)
+        ));
     }
     if let Some(b) = stats.get("battery_status") {
         let level = b.get("level").and_then(Json::as_u64).unwrap_or(0);
-        let plugged = b.get("is_plugged_in").and_then(Json::as_bool).unwrap_or(false);
+        let plugged = b
+            .get("is_plugged_in")
+            .and_then(Json::as_bool)
+            .unwrap_or(false);
         lines.push(format!(
             "  battery:   {level}% ({})",
             if plugged { "charging" } else { "on battery" }
@@ -112,6 +150,11 @@ fn count_enabled(analyzers: &Json) -> usize {
 /// report. Returns None if the report can't be fetched. The report is NDJSON
 /// written compact, so a substring match on the event-type values is exact.
 fn count_warnings(daemon: SocketAddr, name: &str, timeout: Duration) -> Option<usize> {
+    // The name comes from the device (untrusted). Reject anything that is not a
+    // plain recording name rather than interpolate it into the HTTP request line.
+    if !is_safe_name(name) {
+        return None;
+    }
     let body = crate::pull::http_get_string(
         daemon,
         &format!("/api/analysis-report/{name}"),
@@ -124,6 +167,13 @@ fn count_warnings(daemon: SocketAddr, name: &str, timeout: Duration) -> Option<u
             + body.match_indices("\"event_type\":\"Medium\"").count()
             + body.match_indices("\"event_type\":\"High\"").count(),
     )
+}
+
+/// A recording name is safe to place in an HTTP path only if it is a non-empty
+/// run of ASCII alphanumerics (recording names are Unix timestamps). This
+/// excludes spaces, CRLF, `/` and `?`, so it cannot alter the request line.
+fn is_safe_name(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
 fn human_bytes(n: u64) -> String {
@@ -191,13 +241,39 @@ mod tests {
         ]);
         let lines = status_lines(addr, Duration::from_secs(5)).unwrap();
         let joined = lines.join("\n");
-        assert!(joined.contains("rayhunter 0.13.0 on Linux 3.18.48 (armv7l)"), "{joined}");
-        assert!(joined.contains("1795888212 (active), 123.4 KB, 1 warning(s)"), "{joined}");
+        assert!(
+            joined.contains("rayhunter 0.13.0 on Linux 3.18.48 (armv7l)"),
+            "{joined}"
+        );
+        assert!(
+            joined.contains("1795888212 (active), 123.4 KB, 1 warning(s)"),
+            "{joined}"
+        );
         assert!(joined.contains("stored:    2 completed"), "{joined}");
-        assert!(joined.contains("detectors: 2 enabled (capture_profile=full)"), "{joined}");
-        assert!(joined.contains("retention: 128 MB store cap, off age cap"), "{joined}");
-        assert!(joined.contains("storage:   21.7M used, 193.0M free"), "{joined}");
+        assert!(
+            joined.contains("detectors: 2 enabled (capture_profile=full)"),
+            "{joined}"
+        );
+        assert!(
+            joined.contains("retention: 128 MB store cap, off age cap"),
+            "{joined}"
+        );
+        assert!(
+            joined.contains("storage:   21.7M used, 193.0M free"),
+            "{joined}"
+        );
         assert!(joined.contains("battery:   100% (on battery)"), "{joined}");
+    }
+
+    #[test]
+    fn is_safe_name_rejects_injection() {
+        assert!(is_safe_name("1795888212"));
+        assert!(is_safe_name("abc123"));
+        assert!(!is_safe_name(""));
+        assert!(!is_safe_name("1795 HTTP/1.1"));
+        assert!(!is_safe_name("a\r\nHost: evil"));
+        assert!(!is_safe_name("../secret"));
+        assert!(!is_safe_name("a?x=1"));
     }
 
     #[test]
@@ -213,7 +289,10 @@ mod tests {
         let lines = status_lines(addr, Duration::from_secs(5)).unwrap();
         let joined = lines.join("\n");
         assert!(joined.contains("recording: none active"), "{joined}");
-        assert!(joined.contains("retention: off store cap, off age cap"), "{joined}");
+        assert!(
+            joined.contains("retention: off store cap, off age cap"),
+            "{joined}"
+        );
         assert!(joined.contains("capture_profile=signalling"), "{joined}");
     }
 }
