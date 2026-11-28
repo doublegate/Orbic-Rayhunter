@@ -21,3 +21,6 @@
 0018-UPSTREAM-analysis-plumb-ML1-measurements-to-analyzer.patch
 0019-UPSTREAM-analysis-cell-identity-consistency-detector.patch
 0020-UPSTREAM-check-recording-level-permanent-identity-ex.patch
+0021-UPSTREAM-diag-accept-ServingCellTiming-with-zero-tim.patch
+0022-UPSTREAM-analysis-real-capture-NAS-Attach-Reject-cau.patch
+0023-UPSTREAM-analysis-demote-bare-SIB8-CDMA2000-advert-t.patch

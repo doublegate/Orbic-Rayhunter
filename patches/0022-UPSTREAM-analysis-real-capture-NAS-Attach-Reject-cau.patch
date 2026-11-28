@@ -1,0 +1,63 @@
+From 4e04e15f63d6e57087980a7e9699e8b4b4f44ecb Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Sat, 28 Nov 2026 09:20:56 -0500
+Subject: [PATCH 22/23] [UPSTREAM] analysis: real-capture NAS Attach Reject
+ cause-8 true negative (T-OR-121)
+
+Adds the first real-capture vector for the NAS-reject detector (every
+other vector in this module is synthetic): a plain-NAS EMM Attach Reject
+with EMM cause #8 'EPS services and non-EPS services not allowed',
+captured from an Orbic RC400L (Qualcomm MDM9207) on 2026-11-28 with the
+built-in SIM inactive. The detector must stay silent (only #9/#10 fire);
+a sanity assertion confirms the identical decode path still fires on an
+identity-forcing #9, so the silence is a true negative, not a parse miss.
+An end-to-end DIAG-frame (0xB0EC) variant is tracked as T-OR-123.
+---
+ lib/src/analysis/nas_reject.rs | 33 +++++++++++++++++++++++++++++++++
+ 1 file changed, 33 insertions(+)
+
+diff --git a/lib/src/analysis/nas_reject.rs b/lib/src/analysis/nas_reject.rs
+index c8fa88d..4ad9d72 100644
+--- a/lib/src/analysis/nas_reject.rs
++++ b/lib/src/analysis/nas_reject.rs
+@@ -201,4 +201,37 @@ mod tests {
+                 .contains("#10")
+         );
+     }
++
++    #[test]
++    fn real_capture_cause_8_attach_reject_is_a_true_negative() {
++        use crate::analysis::test_util::{hex, nas_plain};
++        // First real-capture vector for this path (every other vector here is
++        // synthetic). Captured from an Orbic RC400L (Qualcomm MDM9207) on
++        // 2026-11-28 with the built-in SIM inactive: a plain-NAS EMM Attach
++        // Reject carrying EMM cause #8 "EPS services and non-EPS services not
++        // allowed" -- the network refusing an unprovisioned SIM, not an
++        // IMSI-catching reject. The three on-air octets are:
++        //   07  security-header-type 0 / protocol discriminator 7 (EPS MM)
++        //   44  Attach Reject (message type 68)
++        //   08  EMM cause #8
++        // These are the real NAS payload octets, exercised at the analyzer
++        // boundary via nas_plain(). An end-to-end test that feeds a full DIAG
++        // NAS-OTA (0xB0EC) frame through Message::from_bytes is tracked as
++        // T-OR-123; it is not needed to prove the cause-classification below.
++        let real = hex("074408");
++        assert_eq!(real, [0x07, ATTACH_REJECT, 8]);
++        let mut analyzer = NasRejectAnalyzer;
++        let events = collect_events(&mut analyzer, &[(nas_plain(&real), packet_time(0))]);
++        assert!(events.is_empty(), "cause #8 must not fire; got {events:?}");
++
++        // Sanity: the identical decode path DOES fire on an identity-forcing
++        // cause (#9), so the silence above is a true negative on real data,
++        // not a parse miss that would silence every reject.
++        let forcing = collect_events(
++            &mut NasRejectAnalyzer,
++            &[(nas_plain(&hex("074409")), packet_time(0))],
++        );
++        assert_eq!(forcing.len(), 1);
++        assert_eq!(forcing[0].1.event_type, EventType::Medium);
++    }
+ }
+-- 
+2.56.1
+
