@@ -6,7 +6,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use orx_cli::{
-    alert, backup, check, install, probe, pull, purge, rescue, status, transport, usb, verify,
+    alert, backup, check, harden, install, probe, pull, purge, rescue, status, transport, usb,
+    verify,
 };
 use transport::Shell;
 
@@ -25,6 +26,7 @@ USAGE:
     orx purge [--apply --pulled <dir>|--force] [--ip <addr>]
                                          Delete completed recordings (dry-run unless --apply; keeps active)
     orx rescue [--ip <addr>]             Read-only diagnostic over :24 when :8080 is down (df + recordings)
+    orx harden [--ip <addr>] [--apply]   Assess (and --apply clears setuid rootshell) stock-firmware exposure over :24
     orx alert status|test [--ip <addr>]  Show the daemon's ntfy alerting config / send a test notification
     orx alert set --ntfy-url <url>|--clear [--apply] [--backup-dir <dir>] [--ip <addr>]
                                          Write/clear the daemon's ntfy_url (dry-run unless --apply; restarts the
@@ -751,6 +753,53 @@ fn sane_version(v: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '-'))
 }
 
+/// `orx harden`: assess (read-only) and optionally remediate (`--apply`) the
+/// stock-firmware security exposure an install can leave behind, over the `:24`
+/// root shell. Prints a `[ok]/[warn]/[fail]` report; exits non-zero if any
+/// exposure remains.
+fn cmd_harden(ip: &str, apply: bool) -> ExitCode {
+    let addr = match probe::socket(ip, 24) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let mut shell = transport::TcpShell::new(addr, Duration::from_secs(120));
+
+    let report = harden::assess(&mut shell);
+    for (lvl, msg) in &report {
+        println!("{} {msg}", lvl.tag());
+    }
+
+    if apply {
+        println!("\n--- applying removal path (writes to the device) ---");
+        for (lvl, msg) in harden::remediate(&mut shell) {
+            println!("{} {msg}", lvl.tag());
+        }
+        println!("\n--- re-assess ---");
+        let after = harden::assess(&mut shell);
+        for (lvl, msg) in &after {
+            println!("{} {msg}", lvl.tag());
+        }
+        return if after.iter().any(|(l, _)| *l == check::Level::Fail) {
+            ExitCode::from(1)
+        } else {
+            ExitCode::SUCCESS
+        };
+    }
+
+    if report.iter().any(|(l, _)| *l == check::Level::Fail) {
+        println!(
+            "\n(exposures found; re-run with --apply to clear the setuid rootshell, \
+             or see docs/SECURITY-MODEL.md and docs/STOCK-HARDENING.md)"
+        );
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
 fn doctor(ip: &str, json: bool) -> ExitCode {
     let (stock, rh) = match (
         probe::socket(ip, probe::STOCK_UI_PORT),
@@ -834,6 +883,16 @@ fn doctor(ip: &str, json: bool) -> ExitCode {
             (false, _) => "not running / not installed".to_string(),
         };
         println!("rayhunter:  {rh} {rh_state}");
+        // OTA posture (T-OR-086). doctor has no device shell, so it reports the
+        // model, not the live block state: the carrier updater has no persistent
+        // daemon -- an update check is driven by the stock UI's FotaGetVersionInfo
+        // call, so opening the stock UI in a browser asks the device to check for
+        // an update. The T-OR-018 block renames oma_dm/dmclient/mdm-daemon to
+        // .orx-disabled; confirm that live with `orx harden` over the :24 shell.
+        println!(
+            "ota:        web-UI-driven (no update daemon); do not open the stock UI until blocked. \
+             Verify the T-OR-018 block with `orx harden`"
+        );
     }
 
     if devices.is_empty() && !stock_up && !rh_up {
@@ -1062,6 +1121,22 @@ fn main() -> ExitCode {
                 }
             }
             cmd_check(&ip)
+        }
+        Some("harden") => {
+            let mut ip = probe::DEFAULT_DEVICE_IP.to_string();
+            let mut apply = false;
+            let mut rest = args[1..].iter();
+            while let Some(arg) = rest.next() {
+                match arg.as_str() {
+                    "--apply" => apply = true,
+                    "--ip" => match rest.next() {
+                        Some(v) if !v.is_empty() => ip = v.clone(),
+                        _ => return usage_err("--ip needs a value"),
+                    },
+                    other => return usage_err(&format!("unexpected argument {other:?}")),
+                }
+            }
+            cmd_harden(&ip, apply)
         }
         Some("status") => {
             let mut ip = probe::DEFAULT_DEVICE_IP.to_string();

@@ -7,6 +7,7 @@
 pub mod alert;
 pub mod backup;
 pub mod check;
+pub mod harden;
 pub mod install;
 pub mod json;
 pub mod probe;
