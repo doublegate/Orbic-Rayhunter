@@ -5,12 +5,22 @@
 - `orx harden` (T-OR-083, T-OR-086): assess (and `--apply`) the stock-firmware security exposure an
   install can leave behind, over the `:24` root shell -- a setuid `/bin/rootshell`, lingering TCP
   24/8081 listeners, and the carrier OTA updater state (`oma_dm`/`dmclient`/`mdm-daemon`, which the
-  T-OR-018 block renames to `.orx-disabled`, confirmed in the v1.5.0 NAND image). Read-only by
-  default; `--apply` clears the setuid bit (the one persistent exposure) and never kills the `:24`
-  shell it runs over. `orx doctor` now also prints an OTA-posture advisory. The port-24/8081 posture
-  remains checked over TCP by `orx check`.
+  T-OR-018 block renames to `.orx-disabled`, confirmed in the v1.5.0 NAND image). **Fails closed**:
+  a probe that cannot confirm an item is `[warn]` and exits non-zero, never a reassuring `[ok]`.
+  Read-only by default; `--apply` requires `--backup-dir` (snapshots the undo record first), clears
+  only the setuid bit (the one persistent exposure), and never kills the `:24` shell it runs over.
+  `orx doctor` now also prints an OTA-posture advisory. The port-24/8081 posture remains checked
+  over TCP by `orx check`.
 
 ### Documentation
+
+- `docs/STOCK-HARDENING.md` (T-OR-084): stock-admin hardening guide -- a strong admin password
+  distinct from the Wi-Fi key is the pivotal control because `/action/SetRemoteAccessCfg` is a
+  RE-confirmed *post-auth* root injection -- plus the install-left-exposure and OTA-path checklists.
+- `docs/SECURITY-MODEL.md` (T-OR-088): pre-release threat-model review against the v1.5.0 NAND-image
+  RE -- confirms the post-auth web injection, the `.orx-disabled` OTA block, the unenforced secure
+  boot / EDL read path, and the separate QMI backend; the T-OR-083/084/086 mitigations are marked
+  landed. Residual: T-OR-081 (API auth) and T-OR-085 (signed artifacts).
 
 - Full raw NAND backup **achieved on hardware** ([docs/NAND-BACKUP.md](docs/NAND-BACKUP.md),
   T-OR-098): all 17 partitions imaged read-only via EDL + the EG25 9x07 firehose loader (which

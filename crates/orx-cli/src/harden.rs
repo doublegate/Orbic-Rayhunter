@@ -40,18 +40,25 @@ pub enum OtaState {
 
 /// Parse the first field of a `ls -l` line (the mode string, e.g.
 /// `-rwsr-xr-x`) and report whether the setuid bit is set (the owner-exec slot
-/// is `s`/`S`). Returns `None` if the line is not a recognizable mode string
-/// (e.g. a "No such file" error, which the caller treats as "not present").
+/// is `s`/`S`). Returns `None` unless the field is a *well-formed* 10-char mode
+/// string: a valid type sigil followed by 9 permission characters each drawn
+/// from `rwxsStT-`. This rejects error tokens (`ls:`, `permission`, `cannot`)
+/// so a failed stat can never be mistaken for "present and not setuid".
 pub fn mode_is_setuid(ls_line: &str) -> Option<bool> {
     let field = ls_line.split_whitespace().next()?;
-    // A mode string is 10 (or 11 with an ACL/attr suffix) chars: type + 9 perms.
-    if field.len() < 10 {
+    let bytes = field.as_bytes();
+    // Exactly type + 9 perms (allow one trailing ACL/attr marker like '.'/'+').
+    if bytes.len() != 10 && !(bytes.len() == 11 && matches!(bytes[10], b'.' | b'+' | b'@')) {
         return None;
     }
-    let bytes = field.as_bytes();
-    // Position 0 is the file type; a plain file is '-'. Reject anything that is
-    // not a file-type sigil so an error message never parses as a mode.
     if !matches!(bytes[0], b'-' | b'l' | b'd' | b'c' | b'b' | b'p' | b's') {
+        return None;
+    }
+    // All nine permission slots must be real mode characters.
+    if !bytes[1..10]
+        .iter()
+        .all(|c| matches!(c, b'r' | b'w' | b'x' | b's' | b'S' | b't' | b'T' | b'-'))
+    {
         return None;
     }
     // Owner-execute slot (index 3): 's' or 'S' means setuid is set.
@@ -121,9 +128,11 @@ pub fn ota_state_from_ls(ls: &str) -> OtaState {
 pub fn assess(shell: &mut dyn Shell) -> Vec<(Level, String)> {
     let mut out = Vec::new();
 
-    // 1. setuid /bin/rootshell
+    // 1. setuid /bin/rootshell. Fail closed: only an exit-0 stat with a parseable
+    //    mode decides setuid vs not; a genuine "No such file" is Ok (absent); any
+    //    other error or unexpected output is Warn (could not confirm) -- never Ok.
     match shell.run("ls -l /bin/rootshell 2>&1") {
-        Ok(r) => match mode_is_setuid(&r.output) {
+        Ok(r) if r.status == 0 => match mode_is_setuid(&r.output) {
             Some(true) => out.push((
                 Level::Fail,
                 "/bin/rootshell is setuid-root (local privilege escalation; `--apply` clears it)"
@@ -133,15 +142,33 @@ pub fn assess(shell: &mut dyn Shell) -> Vec<(Level, String)> {
                 Level::Ok,
                 "/bin/rootshell present but not setuid".to_string(),
             )),
-            None => out.push((Level::Ok, "/bin/rootshell not present".to_string())),
+            None => out.push((
+                Level::Warn,
+                format!(
+                    "cannot confirm /bin/rootshell mode (unexpected `ls` output: {:.80})",
+                    r.output.trim()
+                ),
+            )),
         },
+        Ok(r) if r.output.contains("No such file") || r.output.contains("not found") => {
+            out.push((Level::Ok, "/bin/rootshell not present".to_string()))
+        }
+        Ok(r) => out.push((
+            Level::Warn,
+            format!(
+                "cannot stat /bin/rootshell (exit {}): {:.80}",
+                r.status,
+                r.output.trim()
+            ),
+        )),
         Err(e) => out.push((Level::Warn, format!("cannot stat /bin/rootshell: {e}"))),
     }
 
     // 2. root shell / installer listeners (shell-side process view; `orx check`
-    //    also probes these over TCP).
-    match shell.run("netstat -ltn 2>/dev/null") {
-        Ok(r) => {
+    //    also probes these over TCP). Fail closed: a `netstat` that fails or
+    //    returns no table cannot confirm "closed", so it is Warn, not Ok.
+    match shell.run("netstat -ltn 2>&1") {
+        Ok(r) if r.status == 0 && r.output.to_ascii_lowercase().contains("proto") => {
             for (port, label) in [(24u16, "root shell"), (8081u16, "installer transfer")] {
                 if port_in_listen(&r.output, port) {
                     out.push((
@@ -156,6 +183,14 @@ pub fn assess(shell: &mut dyn Shell) -> Vec<(Level, String)> {
                 }
             }
         }
+        Ok(r) => out.push((
+            Level::Warn,
+            format!(
+                "cannot confirm listeners closed (netstat exit {}): {:.80}",
+                r.status,
+                r.output.trim()
+            ),
+        )),
         Err(e) => out.push((Level::Warn, format!("cannot read listeners: {e}"))),
     }
 
@@ -204,18 +239,33 @@ pub fn remediate(shell: &mut dyn Shell) -> Vec<(Level, String)> {
     let mut out = Vec::new();
 
     // Clear setuid on /bin/rootshell if present (the one persistent exposure).
-    match shell
-        .run("test -e /bin/rootshell && chmod a-s /bin/rootshell && echo cleared || echo absent")
-    {
-        Ok(r) if r.output.contains("cleared") => out.push((
+    // Existence and the chmod result are reported SEPARATELY so a failed chmod
+    // (read-only rootfs, EPERM) surfaces as Fail instead of collapsing into an
+    // `|| echo absent` branch and reading as success.
+    let cmd = "if [ -e /bin/rootshell ]; then \
+               chmod a-s /bin/rootshell && echo RS_CLEARED || echo RS_CHMODFAIL; \
+               else echo RS_ABSENT; fi";
+    match shell.run(cmd) {
+        Ok(r) if r.output.contains("RS_CLEARED") => out.push((
             Level::Ok,
             "cleared setuid bit on /bin/rootshell".to_string(),
         )),
-        Ok(_) => out.push((
+        Ok(r) if r.output.contains("RS_ABSENT") => out.push((
             Level::Ok,
             "/bin/rootshell not present; nothing to clear".to_string(),
         )),
-        Err(e) => out.push((Level::Warn, format!("could not clear setuid: {e}"))),
+        Ok(r) if r.output.contains("RS_CHMODFAIL") => out.push((
+            Level::Fail,
+            "chmod a-s /bin/rootshell FAILED (read-only rootfs or EPERM); not cleared".to_string(),
+        )),
+        Ok(r) => out.push((
+            Level::Fail,
+            format!(
+                "remediation produced unexpected output (not cleared): {:.80}",
+                r.output.trim()
+            ),
+        )),
+        Err(e) => out.push((Level::Fail, format!("could not run remediation: {e}"))),
     }
 
     out.push((
@@ -292,8 +342,8 @@ mod tests {
         );
         resp(
             &mut sh,
-            "netstat -ltn 2>/dev/null",
-            "tcp 0 0 0.0.0.0:8080 0.0.0.0:* LISTEN\n",
+            "netstat -ltn 2>&1",
+            "Proto Recv-Q Send-Q Local Address Foreign Address State\ntcp 0 0 0.0.0.0:8080 0.0.0.0:* LISTEN\n",
             0,
         );
         resp(
@@ -320,8 +370,8 @@ mod tests {
         );
         resp(
             &mut sh,
-            "netstat -ltn 2>/dev/null",
-            "tcp 0 0 0.0.0.0:24 0.0.0.0:* LISTEN\ntcp 0 0 0.0.0.0:8081 0.0.0.0:* LISTEN\n",
+            "netstat -ltn 2>&1",
+            "Proto Recv-Q Send-Q Local Address Foreign Address State\ntcp 0 0 0.0.0.0:24 0.0.0.0:* LISTEN\ntcp 0 0 0.0.0.0:8081 0.0.0.0:* LISTEN\n",
             0,
         );
         resp(
@@ -341,12 +391,10 @@ mod tests {
     #[test]
     fn remediate_clears_setuid_and_never_kills_its_own_shell() {
         let mut sh = FakeShell::default();
-        resp(
-            &mut sh,
-            "test -e /bin/rootshell && chmod a-s /bin/rootshell && echo cleared || echo absent",
-            "cleared",
-            0,
-        );
+        let cmd = "if [ -e /bin/rootshell ]; then \
+                   chmod a-s /bin/rootshell && echo RS_CLEARED || echo RS_CHMODFAIL; \
+                   else echo RS_ABSENT; fi";
+        resp(&mut sh, cmd, "RS_CLEARED", 0);
         let report = remediate(&mut sh);
         assert!(report.iter().all(|(l, _)| *l != Level::Fail));
         assert!(
@@ -356,5 +404,46 @@ mod tests {
         );
         // Must NOT kill the :24 listener it is connected over.
         assert!(!sh.cmds.iter().any(|c| c.contains("pkill")));
+    }
+
+    #[test]
+    fn remediate_reports_chmod_failure_as_fail() {
+        let mut sh = FakeShell::default();
+        let cmd = "if [ -e /bin/rootshell ]; then \
+                   chmod a-s /bin/rootshell && echo RS_CLEARED || echo RS_CHMODFAIL; \
+                   else echo RS_ABSENT; fi";
+        resp(&mut sh, cmd, "RS_CHMODFAIL", 0);
+        let report = remediate(&mut sh);
+        assert!(
+            report.iter().any(|(l, _)| *l == Level::Fail),
+            "a failed chmod must be a Fail, not masked as absent: {report:?}"
+        );
+    }
+
+    #[test]
+    fn assess_fails_closed_when_probes_error() {
+        // netstat missing and ls erroring (not ENOENT) must NOT read as Ok.
+        let mut sh = FakeShell::default();
+        resp(
+            &mut sh,
+            "ls -l /bin/rootshell 2>&1",
+            "ls: cannot access: Permission denied",
+            2,
+        );
+        resp(&mut sh, "netstat -ltn 2>&1", "sh: netstat: not found", 127);
+        resp(
+            &mut sh,
+            "ls -d /usr/bin/oma_dm /usr/bin/oma_dm.orx-disabled /usr/bin/dmclient /usr/bin/dmclient.orx-disabled /usr/bin/mdm-daemon /usr/bin/mdm-daemon.orx-disabled 2>&1",
+            "ls: no such files",
+            2,
+        );
+        let report = assess(&mut sh);
+        // None of the indeterminate probes may report Ok for a security item.
+        let oks = report.iter().filter(|(l, _)| *l == Level::Ok).count();
+        assert_eq!(
+            oks, 0,
+            "fail-closed: no Ok when nothing could be confirmed: {report:?}"
+        );
+        assert!(report.iter().all(|(l, _)| *l == Level::Warn));
     }
 }

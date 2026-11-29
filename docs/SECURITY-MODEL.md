@@ -45,7 +45,7 @@ mapped to v1.6 tickets (T-OR-081..T-OR-088, [ROADMAP.md](../ROADMAP.md)). Vulner
 | Notification and WebDAV egress | plain HTTP POST to a configured URL; topic-in-URL secrecy; WebDAV basic auth | [ref-docs/rayhunter-upstream-overview.md](../ref-docs/rayhunter-upstream-overview.md) section 6 |
 | Update checker | polls GitHub `releases/latest` every 6 h when enabled; display only, no install | [ref-docs/rayhunter-upstream-overview.md](../ref-docs/rayhunter-upstream-overview.md) section 6 |
 | Install and update path | release zips verified by `.sha256` from the same GitHub release; no signatures; `orx install` will verify `dist/SHA256SUMS` from the same release | [ref-docs/rayhunter-install-orbic.md](../ref-docs/rayhunter-install-orbic.md) section 2 |
-| Carrier OTA | update client and hosts unknown; newer builds up to V1.3.2 exist | [ref-docs/orbic-firmware-v1.2.0.md](../ref-docs/orbic-firmware-v1.2.0.md) sections 1-2 |
+| Carrier OTA | on-demand updater is `oma_dm`+`dmclient`+`mdm-daemon` (no persistent daemon); auto-FOTA off in `fota_cfg.xml`; T-OR-018 renames the three to `.orx-disabled` (NAND-image confirmed). Newer builds up to V1.3.2 exist | [ref-docs/orbic-firmware-v1.2.0.md](../ref-docs/orbic-firmware-v1.2.0.md) sections 1-2; [ref-docs/orbic-nand-image-re-2026-11-28.md](../ref-docs/orbic-nand-image-re-2026-11-28.md) |
 | Parsers | RRC/NAS/DIAG parsing of attacker-controlled over-the-air input in the daemon | [ref-docs/qualcomm-diag-qmdl.md](../ref-docs/qualcomm-diag-qmdl.md) section 6 |
 
 Important consequence: on the stock firmware, anyone who knows the admin password (by default the
@@ -69,17 +69,43 @@ redirect notifications without any password.
 |---|---|---|---|
 | LAN client uses the API | authentication for the API and web UI | T-OR-081 | strong, unique Wi-Fi key; no untrusted clients on the AP |
 | API reachable from the Wi-Fi client network | configurable bind address / interface restriction | T-OR-082 | `wifi_enabled = false` |
-| Lingering port 24 / 8081 listeners; setuid rootshell | verify no listener remains after install, shell sessions closed by `orx`, no setuid `rootshell` on network installs, removal on USB installs | T-OR-083 | check `nmap -Pn -p 24,8081 192.168.1.1` after every install and reboot; prefer the network installer |
-| Admin password equals Wi-Fi key; stock remote-access settings | hardening guidance and checks for the stock admin (distinct admin password if the firmware allows, strong WPA2 key) | T-OR-084 | strong Wi-Fi key |
+| Lingering port 24 / 8081 listeners; setuid rootshell | **landed (v1.6.0):** `orx check` asserts :24/:8081 closed over TCP (fails closed); `orx harden` adds the shell-side view (setuid `/bin/rootshell`, listeners, OTA) and `--apply --backup-dir` clears the setuid bit (removal path) after snapshotting the undo. See [STOCK-HARDENING.md](STOCK-HARDENING.md) | T-OR-083 | also spot-check `nmap -Pn -p 24,8081 192.168.1.1` after install/reboot |
+| Admin password equals Wi-Fi key; stock remote-access settings | **landed (v1.6.0):** [STOCK-HARDENING.md](STOCK-HARDENING.md) — because `/action/SetRemoteAccessCfg` is a RE-confirmed *post-auth* root injection, a strong admin password distinct from the Wi-Fi key is the pivotal control; `orx doctor` prints the advisory | T-OR-084 | strong, unique Wi-Fi key and admin password |
 | Tampered release artifacts | signed releases; `orx` verifies signatures before install | T-OR-085 | verify `SHA256SUMS` and build from source when in doubt |
-| Unwanted updates (Rayhunter or carrier) | update checker scope documented, no unattended install, OTA state reported by `orx doctor` | T-OR-086 | `auto_check_updates = false`; OTA block (T-OR-018) |
+| Unwanted updates (Rayhunter or carrier) | **landed (v1.6.0):** update-path documented in [STOCK-HARDENING.md](STOCK-HARDENING.md) (Rayhunter's checker is display-only; `orx` never installs unattended); `orx doctor` prints the OTA posture and `orx harden` verifies the live block — the T-OR-018 block renames `oma_dm`/`dmclient`/`mdm-daemon` to `.orx-disabled` (NAND-image confirmed) | T-OR-086 | `auto_check_updates = false`; OTA block (T-OR-018) |
 | Secrets readable on device | restrictive permissions for `config.toml` and `wpa_sta.conf`; `GET /api/config` redacts `wifi_password`, `ntfy_auth`, `gotify_token`, `webhook_url` (v1.2.0); a config write that omits a redacted secret preserves it, but **drops** it if its endpoint URL changes, so the unauthenticated config API cannot repoint a URL and harvest the stored credential; the daemon strips the destination URL from a notification transport error before logging it; notification requests **do not follow HTTP redirects** (`reqwest` keeps `Authorization` off a cross-origin 30x but not a custom `X-Gotify-Key`, so a captive portal or redirecting proxy cannot exfiltrate the Gotify token), and a `gotify_url` query/fragment is dropped so a `?token=` cannot ride along | T-OR-087 | do not configure WebDAV; keep the ntfy topic private; prefer `https` sinks |
-| Model drift | threat-model review and security audit before v2.0.0 | T-OR-088, T-OR-104 | this document |
+| Model drift | **v1.6.0 review done:** this model was reviewed against the v1.5.0 NAND-image RE (see the pre-release audit note below); the attack surface, OTA block, and secure-boot posture were confirmed or sharpened from the extracted firmware | T-OR-088, T-OR-104 | this document |
 | Parser crashes on hostile input | upstream fuzzing fixes (v0.9.0); golden and malformed vectors in the harness | T-OR-051 | none beyond upstream |
 | Detection suppressed by DoS or downgrade | analyzers for rejects and legacy-RAT steering | T-OR-052, T-OR-057, T-OR-064 | upstream analyzers |
 | Bricking or data loss by operator error | backup gate in every write command | T-OR-035 | manual backup gate |
 
-Out of scope: defending against an attacker with prolonged physical access and the test-point EDL
-path, and modem baseband compromise. Baseband vulnerabilities found during this work go to
-Qualcomm PSIRT and the OEM, not to this public repository
+## Pre-release audit (v1.6.0, 2026-11-28)
+
+This model was reviewed (T-OR-088) against the full v1.5.0 NAND-image reverse engineering
+([ref-docs/orbic-nand-image-re-2026-11-28.md](../ref-docs/orbic-nand-image-re-2026-11-28.md),
+its [deep-dive](../ref-docs/orbic-nand-deep-re-2026-11-28.md) and
+[errata](../ref-docs/orbic-nand-deep-re-errata-2026-11-28.md)). Findings that confirmed or
+sharpened the model:
+
+- **GoAhead `/action` is auth-gated; `SetRemoteAccessCfg` is a *post-auth* command injection**
+  (ability/role auth in `route.txt`, MD5 hashes in `auth.txt`) — not a pre-auth bypass. This is
+  why the admin password (default = Wi-Fi key) is the pivotal control (T-OR-084).
+- **OTA block mechanism confirmed:** T-OR-018 renames `oma_dm`/`dmclient`/`mdm-daemon` to
+  `.orx-disabled`; the hardened v1.5.0 image ships that way. Auto-FOTA is off in `fota_cfg.xml`.
+  `orx harden` verifies this live (T-OR-086).
+- **Secure boot is not enforced:** `aboot` is "General Use Test Key" signed and the fuse is unblown
+  (`fuse_flag=0`), so the public EG25 9x07 firehose loader authenticates in EDL. Reaching EDL needs
+  only the Reset+Power button combo (no hardware test point). This is a prolonged-physical-access
+  read path (T-OR-098, read-only backup), not a remote one.
+- **The web backend is a separate QMI/DIAG daemon** (`QCMAP_ConnectionManager` over its own IPC);
+  GoAhead is one client of a shared OEM IPC bus. An authenticated web session reaches the full
+  `qcmap_cm` control surface, reinforcing that an authenticated session is root-equivalent.
+
+No new remotely-exploitable surface was found beyond what this model already lists. The residual
+items remain T-OR-081 (unauthenticated Rayhunter API) and T-OR-085 (unsigned release artifacts).
+
+Out of scope: defending against an attacker with prolonged physical access and the EDL/firehose
+read path (reachable via the Reset+Power button combo; secure boot not enforced — T-OR-098), and
+modem baseband compromise. Baseband vulnerabilities found during this work go to Qualcomm PSIRT and
+the OEM, not to this public repository
 ([ref-docs/legal-and-ethics.md](../ref-docs/legal-and-ethics.md) section 6).

@@ -26,7 +26,7 @@ USAGE:
     orx purge [--apply --pulled <dir>|--force] [--ip <addr>]
                                          Delete completed recordings (dry-run unless --apply; keeps active)
     orx rescue [--ip <addr>]             Read-only diagnostic over :24 when :8080 is down (df + recordings)
-    orx harden [--ip <addr>] [--apply]   Assess (and --apply clears setuid rootshell) stock-firmware exposure over :24
+    orx harden [--ip <addr>] [--apply --backup-dir <dir>]   Assess (and --apply clears setuid rootshell; snapshots undo) stock-firmware exposure over :24
     orx alert status|test [--ip <addr>]  Show the daemon's ntfy alerting config / send a test notification
     orx alert set --ntfy-url <url>|--clear [--apply] [--backup-dir <dir>] [--ip <addr>]
                                          Write/clear the daemon's ntfy_url (dry-run unless --apply; restarts the
@@ -755,9 +755,12 @@ fn sane_version(v: &str) -> bool {
 
 /// `orx harden`: assess (read-only) and optionally remediate (`--apply`) the
 /// stock-firmware security exposure an install can leave behind, over the `:24`
-/// root shell. Prints a `[ok]/[warn]/[fail]` report; exits non-zero if any
-/// exposure remains.
-fn cmd_harden(ip: &str, apply: bool) -> ExitCode {
+/// root shell. Prints a `[ok]/[warn]/[fail]` report. Fails closed: exits
+/// non-zero unless EVERY item is confirmed `[ok]` (a `[warn]` means a probe
+/// could not confirm the item safe, which is not success for a security tool).
+/// `--apply` writes to the device and so requires `--backup-dir`, into which the
+/// pre-remediation state is snapshotted as the undo record before any change.
+fn cmd_harden(ip: &str, apply: bool, backup_dir: Option<&Path>) -> ExitCode {
     let addr = match probe::socket(ip, 24) {
         Ok(a) => a,
         Err(e) => {
@@ -767,36 +770,77 @@ fn cmd_harden(ip: &str, apply: bool) -> ExitCode {
     };
     let mut shell = transport::TcpShell::new(addr, Duration::from_secs(120));
 
+    // Exit non-zero unless every item is Ok (fail closed on Warn and Fail).
+    let all_ok = |r: &[(check::Level, String)]| r.iter().all(|(l, _)| *l == check::Level::Ok);
+
     let report = harden::assess(&mut shell);
     for (lvl, msg) in &report {
         println!("{} {msg}", lvl.tag());
     }
 
     if apply {
-        println!("\n--- applying removal path (writes to the device) ---");
+        let backup_dir = match backup_dir {
+            Some(d) => d,
+            None => {
+                eprintln!(
+                    "error: `orx harden --apply` writes to the device and requires \
+                     --backup-dir <dir> (snapshots the undo record first)"
+                );
+                return ExitCode::from(2);
+            }
+        };
+        // Snapshot the pre-remediation state as the undo record (the alert-set
+        // pattern) before touching the device.
+        let pre = shell
+            .run("ls -l /bin/rootshell 2>&1")
+            .map(|r| r.output)
+            .unwrap_or_else(|e| format!("(could not read: {e})"));
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let snap = backup_dir.join(format!("harden-before-{ts}.txt"));
+        let undo = format!(
+            "orx harden --apply undo record ({ts})\n\
+             pre-remediation `ls -l /bin/rootshell`:\n{pre}\n\
+             rollback (restore setuid, run over the :24 root shell): chmod u+s /bin/rootshell\n"
+        );
+        if let Err(e) = fs::write(&snap, undo) {
+            eprintln!(
+                "error: cannot write undo snapshot to {}: {e}",
+                snap.display()
+            );
+            return ExitCode::from(2);
+        }
+        println!("\nundo snapshot: {}", snap.display());
+
+        println!("--- applying removal path (writes to the device) ---");
         for (lvl, msg) in harden::remediate(&mut shell) {
             println!("{} {msg}", lvl.tag());
         }
+        println!("rollback if ever needed (over the :24 shell): chmod u+s /bin/rootshell");
+
         println!("\n--- re-assess ---");
         let after = harden::assess(&mut shell);
         for (lvl, msg) in &after {
             println!("{} {msg}", lvl.tag());
         }
-        return if after.iter().any(|(l, _)| *l == check::Level::Fail) {
-            ExitCode::from(1)
-        } else {
+        return if all_ok(&after) {
             ExitCode::SUCCESS
+        } else {
+            ExitCode::from(1)
         };
     }
 
-    if report.iter().any(|(l, _)| *l == check::Level::Fail) {
+    if all_ok(&report) {
+        ExitCode::SUCCESS
+    } else {
         println!(
-            "\n(exposures found; re-run with --apply to clear the setuid rootshell, \
-             or see docs/SECURITY-MODEL.md and docs/STOCK-HARDENING.md)"
+            "\n(not all checks confirmed clean; see docs/SECURITY-MODEL.md and \
+             docs/STOCK-HARDENING.md. Re-run with --apply --backup-dir <dir> to clear a \
+             setuid rootshell)"
         );
         ExitCode::from(1)
-    } else {
-        ExitCode::SUCCESS
     }
 }
 
@@ -1125,10 +1169,15 @@ fn main() -> ExitCode {
         Some("harden") => {
             let mut ip = probe::DEFAULT_DEVICE_IP.to_string();
             let mut apply = false;
+            let mut backup_dir: Option<String> = None;
             let mut rest = args[1..].iter();
             while let Some(arg) = rest.next() {
                 match arg.as_str() {
                     "--apply" => apply = true,
+                    "--backup-dir" => match rest.next() {
+                        Some(v) if !v.is_empty() => backup_dir = Some(v.clone()),
+                        _ => return usage_err("--backup-dir needs a directory"),
+                    },
                     "--ip" => match rest.next() {
                         Some(v) if !v.is_empty() => ip = v.clone(),
                         _ => return usage_err("--ip needs a value"),
@@ -1136,7 +1185,10 @@ fn main() -> ExitCode {
                     other => return usage_err(&format!("unexpected argument {other:?}")),
                 }
             }
-            cmd_harden(&ip, apply)
+            if backup_dir.is_some() && !apply {
+                return usage_err("--backup-dir only applies with --apply");
+            }
+            cmd_harden(&ip, apply, backup_dir.as_deref().map(Path::new))
         }
         Some("status") => {
             let mut ip = probe::DEFAULT_DEVICE_IP.to_string();
