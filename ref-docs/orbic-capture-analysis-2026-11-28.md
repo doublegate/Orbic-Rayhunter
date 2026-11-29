@@ -42,13 +42,17 @@ all 82,365 messages. The confirm-and-ignore fix (patch 0032) demonstrably remove
 unsupported-skip inflation on production data, while `--pcapify` still emits the frames.
 
 The scope matches the ticket's "negligible rate" rationale for confirm-and-ignore over decoding:
-the GSMTAP composition of the largest capture (20,923 messages) is
+the GSMTAP composition across all 10 captures (from `tshark` over the pcapify output) is
 
-| GSMTAP type | osmocom id | Count |
+| GSMTAP type | osmocom id | Count (corpus) |
 |---|---|--:|
-| LTE RRC | 0x0d (13) | 2,032 |
-| LTE NAS | 0x12 (18) | 2 |
-| LTE MAC-framed | 0x0f (15) | 1 |
+| LTE RRC | 0x0d (13) | 8,116 |
+| LTE NAS | 0x12 (18) | 18 |
+| LTE MAC-framed | 0x0f (15) | 9 |
+| **Total GSMTAP frames** | | **8,143** |
+
+The 9 MAC-framed frames are exactly the LteMacFramed messages (one per capture that saw a complete
+RACH); 8 of them were the unsupported-skips under v1.5.0 and the 9th is from the v1.6.0 capture.
 
 -- i.e. ~1 complete RACH attempt per capture.
 
@@ -69,18 +73,26 @@ This is a genuine negative result (these detectors do not fire on the inactive-S
 false-positive calibration of these three still requires an active SIM that completes
 authentication and the security-mode command (T-OR-061).
 
-The diagnostic (non-warning) analyzer logged 24 authentication-related and 10 Identity-Request
-references from its IMSI-exposing-message catalog -- informational, producing no warnings.
+Consistent with this, **no authentication or identity-request NAS messages occurred** in the
+corpus: the only NAS activity (18 LTE NAS GSMTAP frames) is the attach exchange and the 9 EMM
+cause-#7 Attach Rejects. (An earlier word-grep that appeared to find "authentication" and
+"Identity Request" references was matching the enabled-analyzer *descriptions* in each ndjson
+header, not actual messages -- a reminder that analyzer metadata is not traffic.)
 
 ### 3. Signal composition points at the next data source
 
-Only about **2.5%** of DIAG messages are converted into analyzable RRC/NAS information elements
-(overwhelmingly RRC broadcast -- SIBs and paging). The remaining **~97%** are ML1/MAC physical-layer
-logs, present because the device runs `capture_profile = "full"`. The LTE-MAC RACH timing-advance
-data that a TA-outlier analyzer (T-OR-117) would consume is therefore **already present** in these
-captures; the DIAG-layer MAC decoder exists, and only the GSMTAP->information-element step is
-missing (T-OR-124's deferred decode half). If T-OR-117 is built, this capture set already provides
-test data for it; T-OR-058 (signal/PCI/TA plumbing) is the prerequisite.
+Of the 82,365 DIAG messages, **8,143 (~9.9%)** become GSMTAP frames that the analyzers consume
+(8,116 RRC -- overwhelmingly broadcast SIBs/paging -- 18 NAS, 9 MAC-framed, per the table in
+section 1). The other **~90%** are DIAG logs that are not converted to an RRC/NAS information
+element: the physical-layer stream the device retains under `capture_profile = "full"` -- ML1
+serving/neighbor measurements (0xB17F/0xB180), non-RACH MAC, LL1 timing, and other log codes --
+which the pipeline drops as a non-analyzer message. (This is a GSMTAP-vs-not split from `tshark`,
+not a per-log-code histogram; a precise ML1/MAC breakdown would need a log-type count, not done
+here.) The LTE-MAC RACH timing-advance data that a TA-outlier analyzer (T-OR-117) would consume is
+therefore **already present** in these captures; the DIAG-layer MAC decoder exists, and only the
+GSMTAP->information-element step is missing (T-OR-124's deferred decode half). If T-OR-117 is built,
+this capture set already provides test data for it; T-OR-058 (signal/PCI/TA plumbing) is the
+prerequisite.
 
 ## Bottom line
 
