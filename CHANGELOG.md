@@ -1,6 +1,27 @@
 ## [Unreleased]
 
+### Added
+
+- `orx harden` (T-OR-083, T-OR-086): assess (and `--apply`) the stock-firmware security exposure an
+  install can leave behind, over the `:24` root shell -- a setuid `/bin/rootshell`, a lingering TCP
+  8081 installer listener, and the carrier OTA updater state (`oma_dm`/`dmclient`/`mdm-daemon`,
+  which the T-OR-018 block renames to `.orx-disabled`, confirmed in the v1.5.0 NAND image). The
+  `:24` root-shell port is NOT assessed by `orx harden` (it runs *over* `:24`); its closed-state is
+  checked over TCP by `orx check`. **Fails closed**: a probe that cannot confirm an item is
+  `[warn]` and exits non-zero, never a reassuring `[ok]`. Read-only by default; `--apply` is gated
+  on a verified backup (`--backup-dir`, the same `verify::gate` as `orx install`), clears only the
+  setuid bit of a confirmed-setuid regular file (refusing a symlink), and never kills the `:24`
+  shell it runs over. `orx doctor` also prints an OTA-posture advisory.
+
 ### Documentation
+
+- `docs/STOCK-HARDENING.md` (T-OR-084): stock-admin hardening guide -- a strong admin password
+  distinct from the Wi-Fi key is the pivotal control because `/action/SetRemoteAccessCfg` is a
+  RE-confirmed *post-auth* root injection -- plus the install-left-exposure and OTA-path checklists.
+- `docs/SECURITY-MODEL.md` (T-OR-088): pre-release threat-model review against the v1.5.0 NAND-image
+  RE -- confirms the post-auth web injection, the `.orx-disabled` OTA block, the unenforced secure
+  boot / EDL read path, and the separate QMI backend; the T-OR-083/084/086 mitigations are marked
+  landed. Residual: T-OR-081 (API auth) and T-OR-085 (signed artifacts).
 
 - Full raw NAND backup **achieved on hardware** ([docs/NAND-BACKUP.md](docs/NAND-BACKUP.md),
   T-OR-098): all 17 partitions imaged read-only via EDL + the EG25 9x07 firehose loader (which

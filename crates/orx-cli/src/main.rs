@@ -6,7 +6,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use orx_cli::{
-    alert, backup, check, install, probe, pull, purge, rescue, status, transport, usb, verify,
+    alert, backup, check, harden, install, probe, pull, purge, rescue, status, transport, usb,
+    verify,
 };
 use transport::Shell;
 
@@ -25,6 +26,7 @@ USAGE:
     orx purge [--apply --pulled <dir>|--force] [--ip <addr>]
                                          Delete completed recordings (dry-run unless --apply; keeps active)
     orx rescue [--ip <addr>]             Read-only diagnostic over :24 when :8080 is down (df + recordings)
+    orx harden [--ip <addr>] [--apply --backup-dir <dir>]   Assess (and --apply clears setuid rootshell; snapshots undo) stock-firmware exposure over :24
     orx alert status|test [--ip <addr>]  Show the daemon's ntfy alerting config / send a test notification
     orx alert set --ntfy-url <url>|--clear [--apply] [--backup-dir <dir>] [--ip <addr>]
                                          Write/clear the daemon's ntfy_url (dry-run unless --apply; restarts the
@@ -751,6 +753,133 @@ fn sane_version(v: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '-'))
 }
 
+/// `orx harden`: assess (read-only) and optionally remediate (`--apply`) the
+/// stock-firmware security exposure an install can leave behind, over the `:24`
+/// root shell. Prints a `[ok]/[warn]/[fail]` report. Fails closed: exits
+/// non-zero unless EVERY item is confirmed `[ok]` (a `[warn]` means a probe
+/// could not confirm the item safe, which is not success for a security tool).
+/// `--apply` writes to the device and so requires `--backup-dir`, into which the
+/// pre-remediation state is snapshotted as the undo record before any change.
+fn cmd_harden(ip: &str, apply: bool, backup_dir: Option<&Path>) -> ExitCode {
+    let addr = match probe::socket(ip, 24) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let mut shell = transport::TcpShell::new(addr, Duration::from_secs(120));
+
+    // Exit non-zero unless every item is Ok (fail closed on Warn and Fail).
+    let all_ok = |r: &[(check::Level, String)]| r.iter().all(|(l, _)| *l == check::Level::Ok);
+
+    let report = harden::assess(&mut shell);
+    for (lvl, msg) in &report {
+        println!("{} {msg}", lvl.tag());
+    }
+
+    if apply {
+        let backup_dir = match backup_dir {
+            Some(d) => d,
+            None => {
+                eprintln!(
+                    "error: `orx harden --apply` writes to the device and requires \
+                     --backup-dir <dir> pointing at a verified device backup"
+                );
+                return ExitCode::from(2);
+            }
+        };
+        // Verified-backup gate: the same check `orx install` uses. `--backup-dir`
+        // must contain a checksummed backup whose rootfs archive verifies; any
+        // writable directory is NOT sufficient. Fail closed before any write.
+        if let Err(e) = verify::gate(backup_dir) {
+            eprintln!(
+                "error: --apply requires a verified device backup in {} \
+                 (run `orx backup {}` first): {e}",
+                backup_dir.display(),
+                ip
+            );
+            return ExitCode::from(1);
+        }
+        // Capture the pre-remediation state as the undo record. Fail closed: if
+        // the device cannot be read, abort rather than write an unusable record
+        // and then mutate the device anyway.
+        // Capture the pre-state for the undo record. The command exits 0 for BOTH
+        // a present file (`ls -ld`) and a confirmed-absent one (so an absent
+        // rootshell -- normal on network/already-clean installs -- is NOT treated
+        // as an error); only a genuine tooling failure gives a non-zero exit, on
+        // which we fail closed and abort before any write.
+        let pre_cmd = "if [ -e /bin/rootshell ] || [ -L /bin/rootshell ]; then \
+                       ls -ld /bin/rootshell 2>&1; else echo '(/bin/rootshell absent)'; fi";
+        let pre = match shell.run(pre_cmd) {
+            Ok(r) if r.status == 0 => r.output,
+            Ok(r) => {
+                eprintln!(
+                    "error: cannot capture pre-remediation state (exit {}: {}); aborting before any write",
+                    r.status,
+                    r.output.trim()
+                );
+                return ExitCode::from(2);
+            }
+            Err(e) => {
+                eprintln!(
+                    "error: cannot capture pre-remediation state (aborting before any write): {e}"
+                );
+                return ExitCode::from(2);
+            }
+        };
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let snap = backup_dir.join(format!("harden-before-{ts}.txt"));
+        let undo = format!(
+            "orx harden --apply undo record ({ts})\n\
+             pre-remediation `ls -ld /bin/rootshell`:\n{pre}\n\
+             if the setuid bit was cleared, restore it over the :24 shell: chmod u+s /bin/rootshell\n"
+        );
+        if let Err(e) = fs::write(&snap, undo) {
+            eprintln!(
+                "error: cannot write undo snapshot to {}: {e}",
+                snap.display()
+            );
+            return ExitCode::from(2);
+        }
+        println!("\nundo snapshot: {}", snap.display());
+
+        println!("--- applying removal path (writes to the device) ---");
+        let remediation = harden::remediate(&mut shell);
+        for (lvl, msg) in &remediation {
+            println!("{} {msg}", lvl.tag());
+        }
+
+        println!("\n--- re-assess ---");
+        let after = harden::assess(&mut shell);
+        for (lvl, msg) in &after {
+            println!("{} {msg}", lvl.tag());
+        }
+        // Exit non-zero if remediation itself reported a failure OR the re-assess
+        // is not fully clean. A printed `[fail]` from remediation must not be
+        // swallowed just because the re-assess happens to see a benign state.
+        return if all_ok(&remediation) && all_ok(&after) {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::from(1)
+        };
+    }
+
+    if all_ok(&report) {
+        ExitCode::SUCCESS
+    } else {
+        println!(
+            "\n(not all checks confirmed clean; see docs/SECURITY-MODEL.md and \
+             docs/STOCK-HARDENING.md. Re-run with --apply --backup-dir <dir> to clear a \
+             setuid rootshell)"
+        );
+        ExitCode::from(1)
+    }
+}
+
 fn doctor(ip: &str, json: bool) -> ExitCode {
     let (stock, rh) = match (
         probe::socket(ip, probe::STOCK_UI_PORT),
@@ -834,6 +963,16 @@ fn doctor(ip: &str, json: bool) -> ExitCode {
             (false, _) => "not running / not installed".to_string(),
         };
         println!("rayhunter:  {rh} {rh_state}");
+        // OTA posture (T-OR-086). doctor has no device shell, so it reports the
+        // model, not the live block state: the carrier updater has no persistent
+        // daemon -- an update check is driven by the stock UI's FotaGetVersionInfo
+        // call, so opening the stock UI in a browser asks the device to check for
+        // an update. The T-OR-018 block renames oma_dm/dmclient/mdm-daemon to
+        // .orx-disabled; confirm that live with `orx harden` over the :24 shell.
+        println!(
+            "ota:        web-UI-driven (no update daemon); do not open the stock UI until blocked. \
+             Verify the T-OR-018 block with `orx harden`"
+        );
     }
 
     if devices.is_empty() && !stock_up && !rh_up {
@@ -1062,6 +1201,30 @@ fn main() -> ExitCode {
                 }
             }
             cmd_check(&ip)
+        }
+        Some("harden") => {
+            let mut ip = probe::DEFAULT_DEVICE_IP.to_string();
+            let mut apply = false;
+            let mut backup_dir: Option<String> = None;
+            let mut rest = args[1..].iter();
+            while let Some(arg) = rest.next() {
+                match arg.as_str() {
+                    "--apply" => apply = true,
+                    "--backup-dir" => match rest.next() {
+                        Some(v) if !v.is_empty() => backup_dir = Some(v.clone()),
+                        _ => return usage_err("--backup-dir needs a directory"),
+                    },
+                    "--ip" => match rest.next() {
+                        Some(v) if !v.is_empty() => ip = v.clone(),
+                        _ => return usage_err("--ip needs a value"),
+                    },
+                    other => return usage_err(&format!("unexpected argument {other:?}")),
+                }
+            }
+            if backup_dir.is_some() && !apply {
+                return usage_err("--backup-dir only applies with --apply");
+            }
+            cmd_harden(&ip, apply, backup_dir.as_deref().map(Path::new))
         }
         Some("status") => {
             let mut ip = probe::DEFAULT_DEVICE_IP.to_string();
