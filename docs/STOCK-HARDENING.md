@@ -24,15 +24,18 @@ Therefore the single most effective hardening step is a **strong, unique admin p
 
 ## Checklist
 
-1. **Change the admin password** from the default, in the stock web UI. Make it long, random, and
-   different from the Wi-Fi key where the firmware permits. This is the control that most reduces
-   blast radius, because of the post-auth root injection above.
-2. **Set a strong WPA2 key** (long, random). The Wi-Fi key gates every service on the LAN,
+Do the steps in this order — opening the stock web UI triggers an OTA check, so block OTA first.
+
+1. **Block the carrier OTA path FIRST** (T-OR-018, see the OTA section). Until it is blocked, **do
+   not open the stock web UI in a browser** — the UI header calls `/action/FotaGetVersionInfo` on
+   page load, which asks the device to check for an update. For stock reads before the block, use
+   `curl`/`orx` (no JavaScript), never a browser.
+2. **Change the admin password** from the default, in the stock web UI (safe to open once step 1 is
+   done). Make it long, random, and different from the Wi-Fi key where the firmware permits. This
+   is the control that most reduces blast radius, because of the post-auth root injection above.
+3. **Set a strong WPA2 key** (long, random). The Wi-Fi key gates every service on the LAN,
    including the unauthenticated Rayhunter API on `:8080` (T-OR-081 tracks adding API auth).
-3. **Disable stock remote-access / management features** you do not use in the web UI.
-4. **Do not open the stock web UI in a browser** until the OTA path is blocked — the UI header
-   calls `/action/FotaGetVersionInfo` on page load, which asks the device to check for an update
-   (see the OTA section). Use `curl`/`orx` (no JavaScript) for stock reads.
+4. **Disable stock remote-access / management features** you do not use in the web UI.
 5. **After installing Rayhunter, verify no install-left exposure** (next section).
 6. **Keep a verified backup** before any device write (see
    [BACKUP-AND-RECOVERY.md](BACKUP-AND-RECOVERY.md)); every `orx` write command gates on it.

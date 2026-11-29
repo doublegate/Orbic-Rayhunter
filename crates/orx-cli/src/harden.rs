@@ -32,6 +32,9 @@ pub(crate) const ROOTSHELL_PROBE: &str = "if [ -L /bin/rootshell ]; then echo RS
 pub(crate) const LISTENER_PROBE: &str = "netstat -ltn 2>&1";
 /// OTA updater presence probe (`ls -1d`, one path per line).
 pub(crate) const OTA_PROBE: &str = "ls -1d /usr/bin/oma_dm /usr/bin/oma_dm.orx-disabled /usr/bin/dmclient /usr/bin/dmclient.orx-disabled /usr/bin/mdm-daemon /usr/bin/mdm-daemon.orx-disabled 2>&1";
+/// Remediation command: refuse symlinks, only `chmod u-s` a confirmed-setuid
+/// regular file. Shared by `remediate` and its tests.
+pub(crate) const REMEDIATE_CMD: &str = "if [ -L /bin/rootshell ]; then echo RS_SYMLINK; elif [ ! -e /bin/rootshell ]; then echo RS_ABSENT; elif [ ! -u /bin/rootshell ]; then echo RS_NOTSUID; else chmod u-s /bin/rootshell && echo RS_CLEARED || echo RS_CHMODFAIL; fi";
 
 /// One port we expect to find no listener on after a settled install.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -234,32 +237,46 @@ pub fn assess(shell: &mut dyn Shell) -> Vec<(Level, String)> {
 pub fn remediate(shell: &mut dyn Shell) -> Vec<(Level, String)> {
     let mut out = Vec::new();
 
-    // Clear setuid on /bin/rootshell if present (the one persistent exposure).
-    // Existence and the chmod result are reported SEPARATELY so a failed chmod
-    // (read-only rootfs, EPERM) surfaces as Fail instead of collapsing into an
-    // `|| echo absent` branch and reading as success.
-    let cmd = "if [ -e /bin/rootshell ]; then \
-               chmod a-s /bin/rootshell && echo RS_CLEARED || echo RS_CHMODFAIL; \
-               else echo RS_ABSENT; fi";
-    match shell.run(cmd) {
+    // Clear setuid on /bin/rootshell -- but ONLY on a regular file that is
+    // actually setuid. The order matters for safety:
+    //  * `[ -L ]` first and REFUSE: `chmod` follows symlinks, so chmod-ing a
+    //    symlinked /bin/rootshell would strip setuid off its target (e.g.
+    //    /bin/busybox). A symlink is a Fail, never silently "cleared".
+    //  * `[ ! -e ]` -> absent, nothing to do.
+    //  * `[ ! -u ]` -> already not setuid, do NOT chmod (so `chmod u+s` is never
+    //    wrongly suggested as a rollback on a file we did not change).
+    //  * else `chmod u-s` -- the exact inverse of the `chmod u+s` rollback, and
+    //    it does not touch the setgid bit (which `a-s` would have).
+    match shell.run(REMEDIATE_CMD) {
+        Ok(r) if r.status != 0 => out.push((
+            Level::Fail,
+            format!("remediation command failed (exit {}); not cleared", r.status),
+        )),
         Ok(r) if r.output.contains("RS_CLEARED") => out.push((
             Level::Ok,
-            "cleared setuid bit on /bin/rootshell".to_string(),
+            "cleared setuid bit on /bin/rootshell (rollback over :24: `chmod u+s /bin/rootshell`)"
+                .to_string(),
+        )),
+        Ok(r) if r.output.contains("RS_NOTSUID") => out.push((
+            Level::Ok,
+            "/bin/rootshell is not setuid; nothing to clear".to_string(),
         )),
         Ok(r) if r.output.contains("RS_ABSENT") => out.push((
             Level::Ok,
             "/bin/rootshell not present; nothing to clear".to_string(),
         )),
+        Ok(r) if r.output.contains("RS_SYMLINK") => out.push((
+            Level::Fail,
+            "/bin/rootshell is a symlink; refusing to chmod (would affect its target) -- inspect manually"
+                .to_string(),
+        )),
         Ok(r) if r.output.contains("RS_CHMODFAIL") => out.push((
             Level::Fail,
-            "chmod a-s /bin/rootshell FAILED (read-only rootfs or EPERM); not cleared".to_string(),
+            "chmod u-s /bin/rootshell FAILED (read-only rootfs or EPERM); not cleared".to_string(),
         )),
         Ok(r) => out.push((
             Level::Fail,
-            format!(
-                "remediation produced unexpected output (not cleared): {:.80}",
-                r.output.trim()
-            ),
+            format!("remediation produced unexpected output (not cleared): {:.80}", r.output.trim()),
         )),
         Err(e) => out.push((Level::Fail, format!("could not run remediation: {e}"))),
     }
@@ -390,28 +407,37 @@ mod tests {
     #[test]
     fn remediate_clears_setuid_and_never_kills_its_own_shell() {
         let mut sh = FakeShell::default();
-        let cmd = "if [ -e /bin/rootshell ]; then \
-                   chmod a-s /bin/rootshell && echo RS_CLEARED || echo RS_CHMODFAIL; \
-                   else echo RS_ABSENT; fi";
-        resp(&mut sh, cmd, "RS_CLEARED", 0);
+        resp(&mut sh, REMEDIATE_CMD, "RS_CLEARED", 0);
         let report = remediate(&mut sh);
         assert!(report.iter().all(|(l, _)| *l != Level::Fail));
-        assert!(
-            sh.cmds
-                .iter()
-                .any(|c| c.contains("chmod a-s /bin/rootshell"))
-        );
+        // Uses the reversible `u-s` (exact inverse of the `u+s` rollback), not `a-s`.
+        assert!(sh.cmds.iter().any(|c| c.contains("chmod u-s /bin/rootshell")));
+        assert!(!sh.cmds.iter().any(|c| c.contains("chmod a-s")));
         // Must NOT kill the :24 listener it is connected over.
         assert!(!sh.cmds.iter().any(|c| c.contains("pkill")));
     }
 
     #[test]
+    fn remediate_refuses_symlink_and_noops_plain() {
+        let mut sh = FakeShell::default();
+        resp(&mut sh, REMEDIATE_CMD, "RS_SYMLINK", 0);
+        assert!(
+            remediate(&mut sh).iter().any(|(l, m)| *l == Level::Fail && m.contains("symlink")),
+            "a symlink rootshell must be refused (Fail), never chmod'd"
+        );
+        let mut sh2 = FakeShell::default();
+        resp(&mut sh2, REMEDIATE_CMD, "RS_NOTSUID", 0);
+        let r2 = remediate(&mut sh2);
+        assert!(r2.iter().all(|(l, _)| *l != Level::Fail));
+        // An already-plain file must NOT be reported as "cleared" (which would
+        // wrongly suggest the `u+s` rollback).
+        assert!(!r2.iter().any(|(_, m)| m.contains("cleared setuid")));
+    }
+
+    #[test]
     fn remediate_reports_chmod_failure_as_fail() {
         let mut sh = FakeShell::default();
-        let cmd = "if [ -e /bin/rootshell ]; then \
-                   chmod a-s /bin/rootshell && echo RS_CLEARED || echo RS_CHMODFAIL; \
-                   else echo RS_ABSENT; fi";
-        resp(&mut sh, cmd, "RS_CHMODFAIL", 0);
+        resp(&mut sh, REMEDIATE_CMD, "RS_CHMODFAIL", 0);
         let report = remediate(&mut sh);
         assert!(
             report.iter().any(|(l, _)| *l == Level::Fail),

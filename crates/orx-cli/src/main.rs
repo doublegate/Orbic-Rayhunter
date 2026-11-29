@@ -805,7 +805,18 @@ fn cmd_harden(ip: &str, apply: bool, backup_dir: Option<&Path>) -> ExitCode {
         // the device cannot be read, abort rather than write an unusable record
         // and then mutate the device anyway.
         let pre = match shell.run("ls -ld /bin/rootshell 2>&1") {
-            Ok(r) => r.output,
+            // Fail closed: a non-zero exit (missing `ls`=127, EIO/EACCES on an
+            // existing file) means we cannot record a usable undo, so abort
+            // rather than write the error text and mutate the device anyway.
+            Ok(r) if r.status == 0 => r.output,
+            Ok(r) => {
+                eprintln!(
+                    "error: cannot capture pre-remediation state (ls exit {}: {}); aborting before any write",
+                    r.status,
+                    r.output.trim()
+                );
+                return ExitCode::from(2);
+            }
             Err(e) => {
                 eprintln!(
                     "error: cannot capture pre-remediation state (aborting before any write): {e}"
@@ -821,7 +832,7 @@ fn cmd_harden(ip: &str, apply: bool, backup_dir: Option<&Path>) -> ExitCode {
         let undo = format!(
             "orx harden --apply undo record ({ts})\n\
              pre-remediation `ls -ld /bin/rootshell`:\n{pre}\n\
-             rollback (restore setuid, run over the :24 root shell): chmod u+s /bin/rootshell\n"
+             if the setuid bit was cleared, restore it over the :24 shell: chmod u+s /bin/rootshell\n"
         );
         if let Err(e) = fs::write(&snap, undo) {
             eprintln!(
@@ -833,17 +844,20 @@ fn cmd_harden(ip: &str, apply: bool, backup_dir: Option<&Path>) -> ExitCode {
         println!("\nundo snapshot: {}", snap.display());
 
         println!("--- applying removal path (writes to the device) ---");
-        for (lvl, msg) in harden::remediate(&mut shell) {
+        let remediation = harden::remediate(&mut shell);
+        for (lvl, msg) in &remediation {
             println!("{} {msg}", lvl.tag());
         }
-        println!("rollback if ever needed (over the :24 shell): chmod u+s /bin/rootshell");
 
         println!("\n--- re-assess ---");
         let after = harden::assess(&mut shell);
         for (lvl, msg) in &after {
             println!("{} {msg}", lvl.tag());
         }
-        return if all_ok(&after) {
+        // Exit non-zero if remediation itself reported a failure OR the re-assess
+        // is not fully clean. A printed `[fail]` from remediation must not be
+        // swallowed just because the re-assess happens to see a benign state.
+        return if all_ok(&remediation) && all_ok(&after) {
             ExitCode::SUCCESS
         } else {
             ExitCode::from(1)
