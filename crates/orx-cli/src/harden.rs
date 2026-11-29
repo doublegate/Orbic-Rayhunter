@@ -25,6 +25,14 @@
 use crate::check::Level;
 use crate::transport::Shell;
 
+/// Device probe for `/bin/rootshell`, using `test` primitives (robust to symlinks
+/// and to `ls` output format). Shared by `assess` and its tests.
+pub(crate) const ROOTSHELL_PROBE: &str = "if [ -L /bin/rootshell ]; then echo RS_SYMLINK; elif [ -e /bin/rootshell ]; then if [ -u /bin/rootshell ]; then echo RS_SETUID; else echo RS_PLAIN; fi; else echo RS_ABSENT; fi";
+/// Listener table probe.
+pub(crate) const LISTENER_PROBE: &str = "netstat -ltn 2>&1";
+/// OTA updater presence probe (`ls -1d`, one path per line).
+pub(crate) const OTA_PROBE: &str = "ls -1d /usr/bin/oma_dm /usr/bin/oma_dm.orx-disabled /usr/bin/dmclient /usr/bin/dmclient.orx-disabled /usr/bin/mdm-daemon /usr/bin/mdm-daemon.orx-disabled 2>&1";
+
 /// One port we expect to find no listener on after a settled install.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OtaState {
@@ -36,33 +44,6 @@ pub enum OtaState {
     Absent,
     /// Could not determine from the listing.
     Unknown,
-}
-
-/// Parse the first field of a `ls -l` line (the mode string, e.g.
-/// `-rwsr-xr-x`) and report whether the setuid bit is set (the owner-exec slot
-/// is `s`/`S`). Returns `None` unless the field is a *well-formed* 10-char mode
-/// string: a valid type sigil followed by 9 permission characters each drawn
-/// from `rwxsStT-`. This rejects error tokens (`ls:`, `permission`, `cannot`)
-/// so a failed stat can never be mistaken for "present and not setuid".
-pub fn mode_is_setuid(ls_line: &str) -> Option<bool> {
-    let field = ls_line.split_whitespace().next()?;
-    let bytes = field.as_bytes();
-    // Exactly type + 9 perms (allow one trailing ACL/attr marker like '.'/'+').
-    if bytes.len() != 10 && !(bytes.len() == 11 && matches!(bytes[10], b'.' | b'+' | b'@')) {
-        return None;
-    }
-    if !matches!(bytes[0], b'-' | b'l' | b'd' | b'c' | b'b' | b'p' | b's') {
-        return None;
-    }
-    // All nine permission slots must be real mode characters.
-    if !bytes[1..10]
-        .iter()
-        .all(|c| matches!(c, b'r' | b'w' | b'x' | b's' | b'S' | b't' | b'T' | b'-'))
-    {
-        return None;
-    }
-    // Owner-execute slot (index 3): 's' or 'S' means setuid is set.
-    Some(matches!(bytes[3], b's' | b'S'))
 }
 
 /// Does a BusyBox `netstat -ltn` listing show a LISTEN socket on `port`?
@@ -91,15 +72,11 @@ pub fn ota_state_from_ls(ls: &str) -> OtaState {
         "/usr/bin/dmclient",
         "/usr/bin/mdm-daemon",
     ];
-    let present = |p: &str| {
-        ls.lines().any(|l| {
-            let l = l.trim();
-            l == p
-                || l.ends_with(&format!("/{}", p.rsplit('/').next().unwrap_or(p)))
-                    && !l.contains("No such")
-                    && !l.contains("can't")
-        })
-    };
+    // Exact trimmed-line match only. `ls -1d` prints one path per line; an error
+    // line ("ls: cannot stat /usr/bin/oma_dm.orx-disabled", "ls: ...: No such
+    // file") never equals a bare path, so a listing error can never be mistaken
+    // for the file existing.
+    let present = |p: &str| ls.lines().any(|l| l.trim() == p);
     // Classify EACH updater: real-name present (active), `.orx-disabled` twin
     // present (blocked), or neither resolved (unresolved -- could be a clean
     // absence or a per-candidate listing error; we must not assume absence).
@@ -137,65 +114,72 @@ pub fn ota_state_from_ls(ls: &str) -> OtaState {
 pub fn assess(shell: &mut dyn Shell) -> Vec<(Level, String)> {
     let mut out = Vec::new();
 
-    // 1. setuid /bin/rootshell. Fail closed: only an exit-0 stat with a parseable
-    //    mode decides setuid vs not; a genuine "No such file" is Ok (absent); any
-    //    other error or unexpected output is Warn (could not confirm) -- never Ok.
-    match shell.run("ls -l /bin/rootshell 2>&1") {
-        Ok(r) if r.status == 0 => match mode_is_setuid(&r.output) {
-            Some(true) => out.push((
-                Level::Fail,
-                "/bin/rootshell is setuid-root (local privilege escalation; `--apply` clears it)"
-                    .to_string(),
-            )),
-            Some(false) => out.push((
-                Level::Ok,
-                "/bin/rootshell present but not setuid".to_string(),
-            )),
-            None => out.push((
-                Level::Warn,
-                format!(
-                    "cannot confirm /bin/rootshell mode (unexpected `ls` output: {:.80})",
-                    r.output.trim()
-                ),
-            )),
-        },
-        Ok(r) if r.output.contains("No such file") || r.output.contains("not found") => {
+    // 1. setuid /bin/rootshell. Decide with device `test` primitives rather than
+    //    parsing `ls`: `[ -u ]` tests the setuid bit directly (following a symlink
+    //    to its target), `[ -L ]` detects a symlink, `[ -e ]` existence. Fail
+    //    closed: a symlink is Warn (inspect the target, not auto-resolved); any
+    //    tooling failure (missing `test`/`sh`, non-zero exit) is Warn, never Ok.
+    match shell.run(ROOTSHELL_PROBE) {
+        Ok(r) if r.status != 0 => out.push((
+            Level::Warn,
+            format!(
+                "cannot inspect /bin/rootshell (exit {}): {:.80}",
+                r.status,
+                r.output.trim()
+            ),
+        )),
+        Ok(r) if r.output.contains("RS_SETUID") => out.push((
+            Level::Fail,
+            "/bin/rootshell is setuid-root (local privilege escalation; `--apply` clears it)"
+                .to_string(),
+        )),
+        Ok(r) if r.output.contains("RS_PLAIN") => out.push((
+            Level::Ok,
+            "/bin/rootshell present but not setuid".to_string(),
+        )),
+        Ok(r) if r.output.contains("RS_SYMLINK") => out.push((
+            Level::Warn,
+            "/bin/rootshell is a symlink; inspect its target manually (not auto-resolved)"
+                .to_string(),
+        )),
+        Ok(r) if r.output.contains("RS_ABSENT") => {
             out.push((Level::Ok, "/bin/rootshell not present".to_string()))
         }
         Ok(r) => out.push((
             Level::Warn,
             format!(
-                "cannot stat /bin/rootshell (exit {}): {:.80}",
-                r.status,
+                "cannot confirm /bin/rootshell state (unexpected output: {:.80})",
                 r.output.trim()
             ),
         )),
-        Err(e) => out.push((Level::Warn, format!("cannot stat /bin/rootshell: {e}"))),
+        Err(e) => out.push((Level::Warn, format!("cannot inspect /bin/rootshell: {e}"))),
     }
 
-    // 2. root shell / installer listeners (shell-side process view; `orx check`
-    //    also probes these over TCP). Fail closed: a `netstat` that fails or
-    //    returns no table cannot confirm "closed", so it is Warn, not Ok.
-    match shell.run("netstat -ltn 2>&1") {
+    // 2. Installer transfer listener (:8081). The :24 root-shell listener is
+    //    deliberately NOT assessed here: `orx harden` runs OVER :24, so :24 is
+    //    expected to be listening for this session (flagging it would be
+    //    self-contradictory and could never clear). Its closed-state on a settled
+    //    device is checked by `orx check` over TCP from the host when no orx shell
+    //    is open. Fail closed: a netstat that fails cannot confirm closed -> Warn.
+    match shell.run(LISTENER_PROBE) {
         Ok(r) if r.status == 0 && r.output.to_ascii_lowercase().contains("proto") => {
-            for (port, label) in [(24u16, "root shell"), (8081u16, "installer transfer")] {
-                if port_in_listen(&r.output, port) {
-                    out.push((
-                        Level::Fail,
-                        format!(
-                            "{label} listener on TCP {port} (transient; clears on reboot or when \
-                             the shell is closed -- not reboot-persistent)"
-                        ),
-                    ));
-                } else {
-                    out.push((Level::Ok, format!("no listener on TCP {port} ({label})")));
-                }
+            if port_in_listen(&r.output, 8081) {
+                out.push((
+                    Level::Fail,
+                    "installer transfer listener on TCP 8081 (stale; clears on reboot or close)"
+                        .to_string(),
+                ));
+            } else {
+                out.push((
+                    Level::Ok,
+                    "no listener on TCP 8081 (installer transfer)".to_string(),
+                ));
             }
         }
         Ok(r) => out.push((
             Level::Warn,
             format!(
-                "cannot confirm listeners closed (netstat exit {}): {:.80}",
+                "cannot confirm :8081 closed (netstat exit {}): {:.80}",
                 r.status,
                 r.output.trim()
             ),
@@ -204,10 +188,13 @@ pub fn assess(shell: &mut dyn Shell) -> Vec<(Level, String)> {
     }
 
     // 3. OTA updater state (T-OR-086). The T-OR-018 block renames the updaters.
-    let ota_cmd = "ls -d /usr/bin/oma_dm /usr/bin/oma_dm.orx-disabled \
-                   /usr/bin/dmclient /usr/bin/dmclient.orx-disabled \
-                   /usr/bin/mdm-daemon /usr/bin/mdm-daemon.orx-disabled 2>&1";
-    match shell.run(ota_cmd) {
+    //    `ls -1d` prints one path per line (exact-line matching below); a 127
+    //    exit means `ls` itself is missing -> cannot inspect -> Warn.
+    match shell.run(OTA_PROBE) {
+        Ok(r) if r.status == 127 => out.push((
+            Level::Warn,
+            "cannot inspect OTA updater (`ls` not found)".to_string(),
+        )),
         Ok(r) => out.push(match ota_state_from_ls(&r.output) {
             OtaState::Blocked => (
                 Level::Ok,
@@ -292,21 +279,6 @@ mod tests {
     use crate::transport::fake::FakeShell;
 
     #[test]
-    fn mode_parsing() {
-        assert_eq!(
-            mode_is_setuid("-rwsr-xr-x 1 root root 1234 /bin/rootshell"),
-            Some(true)
-        );
-        assert_eq!(mode_is_setuid("-rwSr-xr-x 1 root root 1234 x"), Some(true)); // setuid, no exec
-        assert_eq!(mode_is_setuid("-rwxr-xr-x 1 root root 1234 x"), Some(false));
-        assert_eq!(
-            mode_is_setuid("ls: /bin/rootshell: No such file or directory"),
-            None
-        );
-        assert_eq!(mode_is_setuid(""), None);
-    }
-
-    #[test]
     fn listen_parsing() {
         let ns = "Proto Recv-Q Send-Q Local Address Foreign Address State\n\
                   tcp 0 0 0.0.0.0:8080 0.0.0.0:* LISTEN\n\
@@ -346,60 +318,72 @@ mod tests {
         );
     }
 
+    const HDR: &str = "Proto Recv-Q Send-Q Local Address Foreign Address State\n";
+
     #[test]
     fn assess_clean_hardened_device() {
         let mut sh = FakeShell::default();
+        resp(&mut sh, ROOTSHELL_PROBE, "RS_ABSENT", 0);
         resp(
             &mut sh,
-            "ls -l /bin/rootshell 2>&1",
-            "ls: /bin/rootshell: No such file or directory",
-            1,
-        );
-        resp(
-            &mut sh,
-            "netstat -ltn 2>&1",
-            "Proto Recv-Q Send-Q Local Address Foreign Address State\ntcp 0 0 0.0.0.0:8080 0.0.0.0:* LISTEN\n",
+            LISTENER_PROBE,
+            &format!("{HDR}tcp 0 0 0.0.0.0:8080 0.0.0.0:* LISTEN\n"),
             0,
         );
         resp(
             &mut sh,
-            "ls -d /usr/bin/oma_dm /usr/bin/oma_dm.orx-disabled /usr/bin/dmclient /usr/bin/dmclient.orx-disabled /usr/bin/mdm-daemon /usr/bin/mdm-daemon.orx-disabled 2>&1",
+            OTA_PROBE,
             "/usr/bin/oma_dm.orx-disabled\n/usr/bin/dmclient.orx-disabled\n/usr/bin/mdm-daemon.orx-disabled",
             0,
         );
         let report = assess(&mut sh);
         assert!(
-            report.iter().all(|(l, _)| *l != Level::Fail),
-            "clean device must not Fail: {report:?}"
+            report.iter().all(|(l, _)| *l == Level::Ok),
+            "clean hardened device: every item must be Ok: {report:?}"
         );
     }
 
     #[test]
     fn assess_flags_exposures() {
         let mut sh = FakeShell::default();
+        resp(&mut sh, ROOTSHELL_PROBE, "RS_SETUID", 0);
         resp(
             &mut sh,
-            "ls -l /bin/rootshell 2>&1",
-            "-rwsr-xr-x 1 root root 9000 /bin/rootshell",
+            LISTENER_PROBE,
+            &format!("{HDR}tcp 0 0 0.0.0.0:8081 0.0.0.0:* LISTEN\n"),
             0,
         );
         resp(
             &mut sh,
-            "netstat -ltn 2>&1",
-            "Proto Recv-Q Send-Q Local Address Foreign Address State\ntcp 0 0 0.0.0.0:24 0.0.0.0:* LISTEN\ntcp 0 0 0.0.0.0:8081 0.0.0.0:* LISTEN\n",
-            0,
-        );
-        resp(
-            &mut sh,
-            "ls -d /usr/bin/oma_dm /usr/bin/oma_dm.orx-disabled /usr/bin/dmclient /usr/bin/dmclient.orx-disabled /usr/bin/mdm-daemon /usr/bin/mdm-daemon.orx-disabled 2>&1",
+            OTA_PROBE,
             "/usr/bin/oma_dm\n/usr/bin/dmclient\n/usr/bin/mdm-daemon",
             0,
         );
         let report = assess(&mut sh);
         let fails = report.iter().filter(|(l, _)| *l == Level::Fail).count();
         assert_eq!(
-            fails, 4,
-            "setuid + 2 listeners + active OTA = 4 fails: {report:?}"
+            fails, 3,
+            "setuid + :8081 listener + active OTA = 3 fails: {report:?}"
+        );
+    }
+
+    #[test]
+    fn assess_symlink_rootshell_is_warn_not_ok() {
+        let mut sh = FakeShell::default();
+        resp(&mut sh, ROOTSHELL_PROBE, "RS_SYMLINK", 0);
+        resp(&mut sh, LISTENER_PROBE, HDR, 0);
+        resp(
+            &mut sh,
+            OTA_PROBE,
+            "/usr/bin/oma_dm.orx-disabled\n/usr/bin/dmclient.orx-disabled\n/usr/bin/mdm-daemon.orx-disabled",
+            0,
+        );
+        let report = assess(&mut sh);
+        assert!(
+            report
+                .iter()
+                .any(|(l, m)| *l == Level::Warn && m.contains("symlink")),
+            "a symlink rootshell must be Warn, not Ok: {report:?}"
         );
     }
 
@@ -437,23 +421,12 @@ mod tests {
 
     #[test]
     fn assess_fails_closed_when_probes_error() {
-        // netstat missing and ls erroring (not ENOENT) must NOT read as Ok.
+        // Missing tools / non-zero exits must NOT read as Ok for any item.
         let mut sh = FakeShell::default();
-        resp(
-            &mut sh,
-            "ls -l /bin/rootshell 2>&1",
-            "ls: cannot access: Permission denied",
-            2,
-        );
-        resp(&mut sh, "netstat -ltn 2>&1", "sh: netstat: not found", 127);
-        resp(
-            &mut sh,
-            "ls -d /usr/bin/oma_dm /usr/bin/oma_dm.orx-disabled /usr/bin/dmclient /usr/bin/dmclient.orx-disabled /usr/bin/mdm-daemon /usr/bin/mdm-daemon.orx-disabled 2>&1",
-            "ls: no such files",
-            2,
-        );
+        resp(&mut sh, ROOTSHELL_PROBE, "sh: test: not found", 127);
+        resp(&mut sh, LISTENER_PROBE, "sh: netstat: not found", 127);
+        resp(&mut sh, OTA_PROBE, "sh: ls: not found", 127);
         let report = assess(&mut sh);
-        // None of the indeterminate probes may report Ok for a security item.
         let oks = report.iter().filter(|(l, _)| *l == Level::Ok).count();
         assert_eq!(
             oks, 0,

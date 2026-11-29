@@ -784,17 +784,35 @@ fn cmd_harden(ip: &str, apply: bool, backup_dir: Option<&Path>) -> ExitCode {
             None => {
                 eprintln!(
                     "error: `orx harden --apply` writes to the device and requires \
-                     --backup-dir <dir> (snapshots the undo record first)"
+                     --backup-dir <dir> pointing at a verified device backup"
                 );
                 return ExitCode::from(2);
             }
         };
-        // Snapshot the pre-remediation state as the undo record (the alert-set
-        // pattern) before touching the device.
-        let pre = shell
-            .run("ls -l /bin/rootshell 2>&1")
-            .map(|r| r.output)
-            .unwrap_or_else(|e| format!("(could not read: {e})"));
+        // Verified-backup gate: the same check `orx install` uses. `--backup-dir`
+        // must contain a checksummed backup whose rootfs archive verifies; any
+        // writable directory is NOT sufficient. Fail closed before any write.
+        if let Err(e) = verify::gate(backup_dir) {
+            eprintln!(
+                "error: --apply requires a verified device backup in {} \
+                 (run `orx backup {}` first): {e}",
+                backup_dir.display(),
+                ip
+            );
+            return ExitCode::from(1);
+        }
+        // Capture the pre-remediation state as the undo record. Fail closed: if
+        // the device cannot be read, abort rather than write an unusable record
+        // and then mutate the device anyway.
+        let pre = match shell.run("ls -ld /bin/rootshell 2>&1") {
+            Ok(r) => r.output,
+            Err(e) => {
+                eprintln!(
+                    "error: cannot capture pre-remediation state (aborting before any write): {e}"
+                );
+                return ExitCode::from(2);
+            }
+        };
         let ts = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
@@ -802,7 +820,7 @@ fn cmd_harden(ip: &str, apply: bool, backup_dir: Option<&Path>) -> ExitCode {
         let snap = backup_dir.join(format!("harden-before-{ts}.txt"));
         let undo = format!(
             "orx harden --apply undo record ({ts})\n\
-             pre-remediation `ls -l /bin/rootshell`:\n{pre}\n\
+             pre-remediation `ls -ld /bin/rootshell`:\n{pre}\n\
              rollback (restore setuid, run over the :24 root shell): chmod u+s /bin/rootshell\n"
         );
         if let Err(e) = fs::write(&snap, undo) {

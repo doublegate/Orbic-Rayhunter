@@ -61,14 +61,18 @@ reports a reassuring `[ok]` it could not verify.
 ### Clearing a setuid rootshell
 
 ```sh
-orx harden --apply --backup-dir backups/harden   # snapshots the undo record, then clears setuid
+orx backup 192.168.1.1 backups/pre-harden         # a verified, checksummed backup first
+orx harden --apply --backup-dir backups/pre-harden # gates on that backup, then clears setuid
 ```
 
-`--apply` writes to the device, so it requires `--backup-dir`: the pre-change `ls -l
-/bin/rootshell` is snapshotted there as the undo record before anything is touched. It clears only
-the setuid bit (the one persistent exposure) and **does not** kill the `:24` listener — `orx` runs
-over that shell, and the listener is transient anyway. Rollback (rarely wanted), over the `:24`
-shell: `chmod u+s /bin/rootshell`.
+`--apply` writes to the device, so it gates on a **verified backup** exactly like `orx install`:
+`--backup-dir` must point at a directory holding a checksummed backup whose rootfs archive verifies
+(`verify::gate`) — any writable directory is **not** sufficient. Before touching the device it also
+captures the pre-change `ls -ld /bin/rootshell` into that directory as an undo record, and **fails
+closed** (aborts before any write) if the backup does not verify or the pre-state cannot be read.
+It then clears only the setuid bit (the one persistent exposure) and **does not** kill the `:24`
+listener — `orx` runs over that shell, and the listener is transient anyway. Rollback (rarely
+wanted), over the `:24` shell: `chmod u+s /bin/rootshell`.
 
 ## OTA / update path (T-OR-086)
 
