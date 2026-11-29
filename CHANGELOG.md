@@ -1,4 +1,11 @@
-## [Unreleased]
+## [1.6.0] - 2026-11-28
+
+Security hardening. `orx harden` assesses (and `--apply` remediates) the stock-firmware exposure an
+install can leave behind — a setuid `/bin/rootshell`, a stale `:8081` listener, and the carrier OTA
+state — failing closed and gating `--apply` on a verified backup; `orx doctor` gained an OTA
+advisory; `docs/STOCK-HARDENING.md` and a `docs/SECURITY-MODEL.md` pre-release threat-model review
+(grounded in the v1.5.0 NAND-image RE) landed; and the analyzer stops counting LTE MAC frames as
+unsupported skips. Carried forward: T-OR-081 (HTTP API auth) and T-OR-085 (signed artifacts).
 
 ### Changed
 
