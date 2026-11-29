@@ -1,3 +1,13 @@
+## [Unreleased]
+
+### Documentation
+
+- `ref-docs/orbic-capture-analysis-2026-11-28.md`: offline analysis of all 10 on-device recordings
+  (82,365 DIAG messages) after the v1.6.0 install -- validates the T-OR-124 fix on real traffic
+  (8 `LteMacFramed` skips under v1.5.0 -> 0 under v1.6.0), a 0-warning detector baseline including
+  the off-by-default detectors (attach rejects at EMM cause #7 pre-auth), and the ML1/MAC signal
+  pool available for a future T-OR-117 analyzer. Aggregate counts only; captures stay gitignored.
+
 ## [1.6.0] - 2026-11-28
 
 Security hardening. `orx harden` assesses (and `--apply` remediates) the stock-firmware exposure an
