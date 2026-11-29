@@ -804,14 +804,18 @@ fn cmd_harden(ip: &str, apply: bool, backup_dir: Option<&Path>) -> ExitCode {
         // Capture the pre-remediation state as the undo record. Fail closed: if
         // the device cannot be read, abort rather than write an unusable record
         // and then mutate the device anyway.
-        let pre = match shell.run("ls -ld /bin/rootshell 2>&1") {
-            // Fail closed: a non-zero exit (missing `ls`=127, EIO/EACCES on an
-            // existing file) means we cannot record a usable undo, so abort
-            // rather than write the error text and mutate the device anyway.
+        // Capture the pre-state for the undo record. The command exits 0 for BOTH
+        // a present file (`ls -ld`) and a confirmed-absent one (so an absent
+        // rootshell -- normal on network/already-clean installs -- is NOT treated
+        // as an error); only a genuine tooling failure gives a non-zero exit, on
+        // which we fail closed and abort before any write.
+        let pre_cmd = "if [ -e /bin/rootshell ] || [ -L /bin/rootshell ]; then \
+                       ls -ld /bin/rootshell 2>&1; else echo '(/bin/rootshell absent)'; fi";
+        let pre = match shell.run(pre_cmd) {
             Ok(r) if r.status == 0 => r.output,
             Ok(r) => {
                 eprintln!(
-                    "error: cannot capture pre-remediation state (ls exit {}: {}); aborting before any write",
+                    "error: cannot capture pre-remediation state (exit {}: {}); aborting before any write",
                     r.status,
                     r.output.trim()
                 );

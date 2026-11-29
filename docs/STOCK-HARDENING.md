@@ -47,15 +47,20 @@ over the `:24` root shell) and **`orx check`** (port posture over TCP, no shell)
 
 ```sh
 orx check               # TCP posture: daemon :8080 open, root shell :24 and installer :8081 CLOSED
-orx harden              # shell-side: setuid /bin/rootshell, :24/:8081 listeners, OTA updater state
+orx harden              # shell-side: setuid /bin/rootshell, :8081 listener, OTA updater state
 ```
 
-| Surface | State to want | How it is handled |
+`orx check` and `orx harden` split the port posture deliberately: `orx check` probes `:24` (and
+`:8081`) over TCP from the host, when no orx shell is open. `orx harden` runs *over* the `:24` root
+shell, so it cannot meaningfully assess `:24` (it is listening for this very session) — it assesses
+`:8081` plus the filesystem/OTA state that only a shell can see.
+
+| Surface | State to want | How it is checked / handled |
 |---|---|---|
-| `nc` root shell on TCP 24 | closed | transient (not reboot-persistent); close the shell or reboot |
-| installer transfer on TCP 8081 | closed | transient; same |
-| setuid `/bin/rootshell` | not setuid (or absent) | `orx harden --apply --backup-dir <dir>` clears the setuid bit |
-| carrier OTA updater | blocked | T-OR-018 (below) |
+| `nc` root shell on TCP 24 | closed (when idle) | `orx check` over TCP; transient, closes on shell close / reboot |
+| installer transfer on TCP 8081 | closed | `orx check` (TCP) and `orx harden` (shell); transient |
+| setuid `/bin/rootshell` | not setuid (or absent) | `orx harden`; `--apply --backup-dir <verified-backup>` clears it |
+| carrier OTA updater | blocked | T-OR-018 (below); `orx harden` verifies |
 
 `orx harden` **fails closed**: a probe that cannot confirm an item (shell unreachable, `netstat`
 absent, unexpected `ls` output) is reported `[warn]` and the command exits non-zero — it never

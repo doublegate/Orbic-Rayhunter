@@ -3,14 +3,15 @@
 ### Added
 
 - `orx harden` (T-OR-083, T-OR-086): assess (and `--apply`) the stock-firmware security exposure an
-  install can leave behind, over the `:24` root shell -- a setuid `/bin/rootshell`, lingering TCP
-  24/8081 listeners, and the carrier OTA updater state (`oma_dm`/`dmclient`/`mdm-daemon`, which the
-  T-OR-018 block renames to `.orx-disabled`, confirmed in the v1.5.0 NAND image). **Fails closed**:
-  a probe that cannot confirm an item is `[warn]` and exits non-zero, never a reassuring `[ok]`.
-  Read-only by default; `--apply` requires `--backup-dir` (snapshots the undo record first), clears
-  only the setuid bit (the one persistent exposure), and never kills the `:24` shell it runs over.
-  `orx doctor` now also prints an OTA-posture advisory. The port-24/8081 posture remains checked
-  over TCP by `orx check`.
+  install can leave behind, over the `:24` root shell -- a setuid `/bin/rootshell`, a lingering TCP
+  8081 installer listener, and the carrier OTA updater state (`oma_dm`/`dmclient`/`mdm-daemon`,
+  which the T-OR-018 block renames to `.orx-disabled`, confirmed in the v1.5.0 NAND image). The
+  `:24` root-shell port is NOT assessed by `orx harden` (it runs *over* `:24`); its closed-state is
+  checked over TCP by `orx check`. **Fails closed**: a probe that cannot confirm an item is
+  `[warn]` and exits non-zero, never a reassuring `[ok]`. Read-only by default; `--apply` is gated
+  on a verified backup (`--backup-dir`, the same `verify::gate` as `orx install`), clears only the
+  setuid bit of a confirmed-setuid regular file (refusing a symlink), and never kills the `:24`
+  shell it runs over. `orx doctor` also prints an OTA-posture advisory.
 
 ### Documentation
 

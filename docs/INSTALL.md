@@ -228,10 +228,11 @@ disk/memory/battery and recording status, and probes ports: the daemon port (`:8
 open, while the root shell (`:24`) and installer transfer port (`:8081`) should be closed on a
 settled device. It prints an `[ok]/[warn]/[fail]` line per item and exits non-zero on any failure.
 
-For the shell-side security posture (setuid `/bin/rootshell`, `:24`/`:8081` listeners, and the
-carrier OTA block state), use `orx harden` over the `:24` root shell (T-OR-083, T-OR-086); it fails
-closed and `--apply --backup-dir <dir>` clears a setuid rootshell after snapshotting the undo. See
-[STOCK-HARDENING.md](STOCK-HARDENING.md).
+For the shell-side security posture (setuid `/bin/rootshell`, a stale `:8081` installer listener,
+and the carrier OTA block state), use `orx harden` over the `:24` root shell (T-OR-083, T-OR-086).
+It does not assess `:24` itself (it runs over it) — `:24`'s closed-state is `orx check`'s job over
+TCP. It fails closed, and `--apply --backup-dir <verified-backup>` clears a setuid rootshell (gated
+on the backup, refusing a symlink). See [STOCK-HARDENING.md](STOCK-HARDENING.md).
 
 For an at-a-glance operational snapshot rather than a pass/fail gate, use `orx status` (T-OR-079):
 

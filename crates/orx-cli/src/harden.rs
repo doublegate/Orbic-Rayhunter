@@ -5,36 +5,47 @@
 //! reverse engineering (see `ref-docs/orbic-nand-image-re-2026-11-28.md` and its
 //! errata, and `docs/SECURITY-MODEL.md`):
 //!
-//! 1. **Network root shell** -- the install path opens a BusyBox `nc` listener on
-//!    TCP 24 that spawns `/bin/sh` as root. It is not reboot-persistent, but a
-//!    lingering one is a root-without-auth exposure on the LAN.
-//! 2. **Installer transfer listener** -- `orx install` opens TCP 8081 transiently;
+//! This module assesses THREE of them (over the `:24` shell):
+//!
+//! 1. **Installer transfer listener** -- `orx install` opens TCP 8081 transiently;
 //!    a stale listener should not survive an install.
-//! 3. **setuid `/bin/rootshell`** -- the upstream rootshell helper is a setuid-root
+//! 2. **setuid `/bin/rootshell`** -- the upstream rootshell helper is a setuid-root
 //!    binary. Left setuid, any local process can escalate.
-//! 4. **Carrier OTA updater** -- `oma_dm`/`dmclient`/`mdm-daemon`. The T-OR-018
+//! 3. **Carrier OTA updater** -- `oma_dm`/`dmclient`/`mdm-daemon`. The T-OR-018
 //!    block renames each to `<name>.orx-disabled`; the NAND image confirms the
 //!    renamed state ships on the hardened unit. Auto-FOTA is already off in
 //!    `/etc/xml/fota/fota_cfg.xml` (autocheck/autodown/autoinstall = 0).
 //!
-//! The port posture (24/8081) is also checked over TCP by `orx check` without a
-//! shell; this module is the shell-side filesystem/process view and the only
-//! place that can *remediate*. Assessment is read-only; remediation runs only on
-//! `--apply` and is the documented removal path for USB installs.
+//! The fourth surface, the BusyBox `nc` **root shell on TCP 24** (spawns `/bin/sh`
+//! as root; not reboot-persistent), is deliberately NOT assessed here: `orx
+//! harden` runs OVER `:24`, so it is listening for this session and flagging it
+//! would be self-contradictory. Its closed-state on an idle device is checked
+//! over TCP by `orx check`. This module is the shell-side filesystem/process view
+//! and the only place that can *remediate*. Assessment is read-only; remediation
+//! runs only on `--apply` (gated on a verified backup) and is the documented
+//! removal path for the setuid helper.
 
 use crate::check::Level;
 use crate::transport::Shell;
 
 /// Device probe for `/bin/rootshell`, using `test` primitives (robust to symlinks
-/// and to `ls` output format). Shared by `assess` and its tests.
-pub(crate) const ROOTSHELL_PROBE: &str = "if [ -L /bin/rootshell ]; then echo RS_SYMLINK; elif [ -e /bin/rootshell ]; then if [ -u /bin/rootshell ]; then echo RS_SETUID; else echo RS_PLAIN; fi; else echo RS_ABSENT; fi";
+/// and to `ls` output format). Shared by `assess` and its tests. Every outcome is
+/// an EXPLICIT positive test; the terminal `else` is `RS_ERR` (not `RS_ABSENT`),
+/// so a failing `[` (missing, or exit 2 on a bad flag) -- which POSIX `if`/`elif`
+/// treat as false -- lands on `RS_ERR` (-> Warn, fail closed) rather than falsely
+/// reporting the file absent.
+pub(crate) const ROOTSHELL_PROBE: &str = "if [ -L /bin/rootshell ]; then echo RS_SYMLINK; elif [ -u /bin/rootshell ]; then echo RS_SETUID; elif [ -f /bin/rootshell ]; then echo RS_PLAIN; elif [ ! -e /bin/rootshell ]; then echo RS_ABSENT; else echo RS_ERR; fi";
 /// Listener table probe.
 pub(crate) const LISTENER_PROBE: &str = "netstat -ltn 2>&1";
 /// OTA updater presence probe (`ls -1d`, one path per line).
 pub(crate) const OTA_PROBE: &str = "ls -1d /usr/bin/oma_dm /usr/bin/oma_dm.orx-disabled /usr/bin/dmclient /usr/bin/dmclient.orx-disabled /usr/bin/mdm-daemon /usr/bin/mdm-daemon.orx-disabled 2>&1";
 /// Remediation command: refuse symlinks, only `chmod u-s` a confirmed-setuid
-/// regular file. Shared by `remediate` and its tests.
-pub(crate) const REMEDIATE_CMD: &str = "if [ -L /bin/rootshell ]; then echo RS_SYMLINK; elif [ ! -e /bin/rootshell ]; then echo RS_ABSENT; elif [ ! -u /bin/rootshell ]; then echo RS_NOTSUID; else chmod u-s /bin/rootshell && echo RS_CLEARED || echo RS_CHMODFAIL; fi";
+/// regular file. Shared by `remediate` and its tests. The `chmod` branch carries
+/// its OWN `[ ! -L ] && [ -f ] && [ -u ]` guard (defence in depth, so a failing
+/// leading `[ -L ]` test cannot let chmod reach a symlink target), and the
+/// terminal `else` is `RS_ERR` (-> Fail), so a failing `[` never falls through
+/// into `chmod`.
+pub(crate) const REMEDIATE_CMD: &str = "if [ -L /bin/rootshell ]; then echo RS_SYMLINK; elif [ ! -e /bin/rootshell ]; then echo RS_ABSENT; elif [ ! -L /bin/rootshell ] && [ -f /bin/rootshell ] && [ -u /bin/rootshell ]; then chmod u-s /bin/rootshell && echo RS_CLEARED || echo RS_CHMODFAIL; elif [ -f /bin/rootshell ] && [ ! -u /bin/rootshell ]; then echo RS_NOTSUID; else echo RS_ERR; fi";
 
 /// One port we expect to find no listener on after a settled install.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -447,9 +458,11 @@ mod tests {
 
     #[test]
     fn assess_fails_closed_when_probes_error() {
-        // Missing tools / non-zero exits must NOT read as Ok for any item.
+        // Realistic failure shapes: a failing `[` in ROOTSHELL_PROBE lands on the
+        // explicit `else echo RS_ERR` (exit 0, NOT 127); netstat/ls invoked
+        // directly are missing-command 127. None may read as Ok.
         let mut sh = FakeShell::default();
-        resp(&mut sh, ROOTSHELL_PROBE, "sh: test: not found", 127);
+        resp(&mut sh, ROOTSHELL_PROBE, "RS_ERR", 0);
         resp(&mut sh, LISTENER_PROBE, "sh: netstat: not found", 127);
         resp(&mut sh, OTA_PROBE, "sh: ls: not found", 127);
         let report = assess(&mut sh);
@@ -459,5 +472,13 @@ mod tests {
             "fail-closed: no Ok when nothing could be confirmed: {report:?}"
         );
         assert!(report.iter().all(|(l, _)| *l == Level::Warn));
+    }
+
+    #[test]
+    fn remediate_rs_err_is_fail_not_chmod() {
+        // A failing `[` chain lands on `else echo RS_ERR`; it must be a Fail.
+        let mut sh = FakeShell::default();
+        resp(&mut sh, REMEDIATE_CMD, "RS_ERR", 0);
+        assert!(remediate(&mut sh).iter().any(|(l, _)| *l == Level::Fail));
     }
 }
