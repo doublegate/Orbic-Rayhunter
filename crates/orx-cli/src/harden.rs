@@ -422,7 +422,11 @@ mod tests {
         let report = remediate(&mut sh);
         assert!(report.iter().all(|(l, _)| *l != Level::Fail));
         // Uses the reversible `u-s` (exact inverse of the `u+s` rollback), not `a-s`.
-        assert!(sh.cmds.iter().any(|c| c.contains("chmod u-s /bin/rootshell")));
+        assert!(
+            sh.cmds
+                .iter()
+                .any(|c| c.contains("chmod u-s /bin/rootshell"))
+        );
         assert!(!sh.cmds.iter().any(|c| c.contains("chmod a-s")));
         // Must NOT kill the :24 listener it is connected over.
         assert!(!sh.cmds.iter().any(|c| c.contains("pkill")));
@@ -433,7 +437,9 @@ mod tests {
         let mut sh = FakeShell::default();
         resp(&mut sh, REMEDIATE_CMD, "RS_SYMLINK", 0);
         assert!(
-            remediate(&mut sh).iter().any(|(l, m)| *l == Level::Fail && m.contains("symlink")),
+            remediate(&mut sh)
+                .iter()
+                .any(|(l, m)| *l == Level::Fail && m.contains("symlink")),
             "a symlink rootshell must be refused (Fail), never chmod'd"
         );
         let mut sh2 = FakeShell::default();
