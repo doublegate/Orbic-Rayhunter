@@ -1,0 +1,140 @@
+From fa6d9fbf5aa65289e70840113fa0b57c186f20ca Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Sat, 28 Nov 2026 20:53:54 -0500
+Subject: [PATCH] [UPSTREAM] analysis: confirm-and-ignore LTE MAC frames
+ (T-OR-124)
+
+A complete LTE MAC RACH attempt (DIAG 0xb062) is turned into a
+GsmtapType::LteMacFramed message by mac_subpacket_to_gsmtap, but
+InformationElement::try_from has no arm for it, so it was returned as
+UnsupportedGsmtapType and recorded with a skipped_message_reason -- counting as
+an "unsupported" skip in rayhunter-check (observed 4x across ~1.05M real
+messages on the Orbic RC400L).
+
+MAC frames are carried into GSMTAP/pcap for visibility but are not RRC/NAS
+information elements; they are intentionally not analyzed, not a parser coverage
+gap. Route LteMac/LteMacFramed IE-conversion errors (both the qmdl and pcap
+analysis paths) to the same no-reason drop that Ok(None) uses
+(report_skipped_packet without a skipped_message_reason), so they stop inflating
+the unsupported-skip metric while gsmtap_parser still emits them for --pcapify.
+
+Decoding MAC into an information element would be net-new machinery (no existing
+LTE-MAC IE type) feeding a not-yet-built TA-outlier analyzer (T-OR-117); given
+the negligible rate, confirm-and-ignore is the proportionate fix and decoding
+can be revisited if T-OR-117 lands. Regression test feeds a SCAT RACH fixture
+and asserts no skip reason is recorded.
+
+Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
+Signed-off-by: DoubleGate <parobek@gmail.com>
+---
+ lib/src/analysis/analyzer.rs | 72 ++++++++++++++++++++++++++++++++----
+ 1 file changed, 64 insertions(+), 8 deletions(-)
+
+diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
+index e79709c..49f47c0 100644
+--- a/lib/src/analysis/analyzer.rs
++++ b/lib/src/analysis/analyzer.rs
+@@ -11,15 +11,23 @@ use crate::gsmtap::{GsmtapHeader, GsmtapMessage, GsmtapType, parser as gsmtap_pa
+ use crate::util::RuntimeMetadata;
+ 
+ use super::{
+-    auth_failure::AuthFailureAnalyzer, cell_consistency::CellConsistencyAnalyzer,
++    auth_failure::AuthFailureAnalyzer,
++    cell_consistency::CellConsistencyAnalyzer,
+     connection_redirect_downgrade::ConnectionRedirect2GDowngradeAnalyzer,
+-    identity_disclosure::IdentityDisclosureAnalyzer, imsi_paging::ImsiPagingAnalyzer,
+-    imsi_requested::ImsiRequestedAnalyzer, incomplete_sib::IncompleteSibAnalyzer,
+-    information_element::InformationElement, measurement::Ml1Measurement,
+-    nas_null_cipher::NasNullCipherAnalyzer, nas_reject::NasRejectAnalyzer,
+-    no_nas_messages::NoNasMessagesAnalyzer, null_cipher::NullCipherAnalyzer,
+-    null_integrity::NullIntegrityAnalyzer, priority_2g_downgrade::LteSib6And7DowngradeAnalyzer,
+-    rat_downgrade::RatDowngradeAnalyzer, rrc_null_integrity::RrcNullIntegrityAnalyzer,
++    identity_disclosure::IdentityDisclosureAnalyzer,
++    imsi_paging::ImsiPagingAnalyzer,
++    imsi_requested::ImsiRequestedAnalyzer,
++    incomplete_sib::IncompleteSibAnalyzer,
++    information_element::{InformationElement, InformationElementError},
++    measurement::Ml1Measurement,
++    nas_null_cipher::NasNullCipherAnalyzer,
++    nas_reject::NasRejectAnalyzer,
++    no_nas_messages::NoNasMessagesAnalyzer,
++    null_cipher::NullCipherAnalyzer,
++    null_integrity::NullIntegrityAnalyzer,
++    priority_2g_downgrade::LteSib6And7DowngradeAnalyzer,
++    rat_downgrade::RatDowngradeAnalyzer,
++    rrc_null_integrity::RrcNullIntegrityAnalyzer,
+     test_analyzer::TestAnalyzer,
+ };
+ 
+@@ -521,6 +529,19 @@ impl Harness {
+         };
+         let element = match InformationElement::try_from(&gsmtap_message) {
+             Ok(element) => element,
++            // T-OR-124: LTE MAC frames (e.g. RACH) are carried into GSMTAP/pcap
++            // for visibility but are not RRC/NAS information elements -- they are
++            // intentionally not analyzed, not a parser coverage gap. Drop them
++            // like any non-analyzer message (report_skipped_packet) WITHOUT a
++            // skip reason, so they do not inflate the unsupported-skip metric. A
++            // future LTE-MAC analyzer (T-OR-117) could consume them.
++            Err(InformationElementError::UnsupportedGsmtapType(
++                GsmtapType::LteMac | GsmtapType::LteMacFramed,
++            )) => {
++                row.events = self.report_skipped_packet(packet_timestamp);
++                self.assert_events_match_analyzers(&row.events);
++                return row;
++            }
+             Err(err) => {
+                 let msg = format!(
+                     "in packet {}, failed to convert gsmtap message to IE: {err:?}",
+@@ -593,6 +614,16 @@ impl Harness {
+ 
+         let element = match InformationElement::try_from(&gsmtap_msg) {
+             Ok(element) => element,
++            // T-OR-124: see the pcap path above -- intentionally-unanalyzed LTE
++            // MAC frames are dropped without a skip reason, so they stop counting
++            // as unsupported skips in `rayhunter-check`.
++            Err(InformationElementError::UnsupportedGsmtapType(
++                GsmtapType::LteMac | GsmtapType::LteMacFramed,
++            )) => {
++                row.events = self.report_skipped_packet(timestamp);
++                self.assert_events_match_analyzers(&row.events);
++                return row;
++            }
+             Err(err) => {
+                 row.skipped_message_reason = Some(format!("{err:?}"));
+                 row.events = self.report_skipped_packet(timestamp);
+@@ -962,6 +993,31 @@ mod tests {
+         }
+     }
+ 
++    // T-OR-124: a complete LTE MAC RACH attempt becomes a GsmtapType::LteMacFramed
++    // message, which is intentionally not an RRC/NAS information element. It must
++    // be dropped WITHOUT a skip reason (so it stops counting as an unsupported
++    // skip in rayhunter-check), not recorded as a skipped-with-reason packet.
++    #[test]
++    fn lte_mac_framed_is_not_a_counted_skip() {
++        use crate::diag::diaglog::mac;
++        use crate::test_util::unhexlify;
++        use deku::prelude::*;
++        // Same SCAT fixture the gsmtap::mac tests use for a complete RACH attempt
++        // (packet[0]); it yields a LteMacFramed GSMTAP message.
++        let (_sz, mut reader) = unhexlify(
++            "0101a06906022400010001071BFF98FF000001231A0400181C010007000600465C80BD0648000000",
++        );
++        let packet = mac::Packet::from_reader_with_ctx(&mut reader, ()).unwrap();
++        let mut harness = Harness::new();
++        let row = harness
++            .analyze_qmdl_message(Ok(log_message(0, LogBody::LteMacRachResponse { packet })));
++        assert!(
++            row.skipped_message_reason.is_none(),
++            "LteMacFramed must not be a counted (reasoned) skip: {:?}",
++            row.skipped_message_reason
++        );
++    }
++
+     // The upper 48 bits of a Timestamp tick every 1.25ms (see
+     // Timestamp::to_datetime), so N * 800 ticks == N seconds.
+     const FIVE_MINUTES_TS: u64 = 240_000 << 16;
+-- 
+2.56.1
+

@@ -32,3 +32,5 @@
 0029-UPSTREAM-daemon-tighten-config.toml-permissions-on-l.patch
 0030-UPSTREAM-display-probe-framebuffer-geometry-instead-.patch
 0031-UPSTREAM-display-suppress-recording-status-on-charge.patch
+0032-UPSTREAM-analysis-confirm-and-ignore-LTE-MAC-frames-T.patch
+
