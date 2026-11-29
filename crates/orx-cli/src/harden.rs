@@ -100,25 +100,34 @@ pub fn ota_state_from_ls(ls: &str) -> OtaState {
                     && !l.contains("can't")
         })
     };
-    let mut any_active = false;
-    let mut any_blocked = false;
-    let mut any_seen = false;
+    // Classify EACH updater: real-name present (active), `.orx-disabled` twin
+    // present (blocked), or neither resolved (unresolved -- could be a clean
+    // absence or a per-candidate listing error; we must not assume absence).
+    // active = present under the real name; unresolved = confirmed under neither
+    // name (clean absence OR a per-candidate listing error -- not assumed absent).
+    // The remainder (not active, not unresolved) are the confirmed `.orx-disabled`.
+    let mut active = 0usize;
+    let mut unresolved = 0usize;
     for base in BASES {
-        let real = present(base);
-        let disabled = present(&format!("{base}.orx-disabled"));
-        if real {
-            any_active = true;
-            any_seen = true;
-        } else if disabled {
-            any_blocked = true;
-            any_seen = true;
+        if present(base) {
+            active += 1;
+        } else if !present(&format!("{base}.orx-disabled")) {
+            unresolved += 1;
         }
     }
-    match (any_active, any_blocked, any_seen) {
-        (true, _, _) => OtaState::Active,
-        (false, true, _) => OtaState::Blocked,
-        (false, false, true) => OtaState::Unknown,
-        (false, false, false) => OtaState::Absent,
+    if active > 0 {
+        // Any updater under its real name means it is NOT blocked.
+        OtaState::Active
+    } else if unresolved == BASES.len() {
+        // Nothing seen under either name at all.
+        OtaState::Absent
+    } else if unresolved > 0 {
+        // Some confirmed `.orx-disabled`, but at least one candidate could not be
+        // confirmed either way -- do not report Blocked off an incomplete listing.
+        OtaState::Unknown
+    } else {
+        // All three confirmed `.orx-disabled`.
+        OtaState::Blocked
     }
 }
 
@@ -319,6 +328,12 @@ mod tests {
         assert_eq!(ota_state_from_ls(active), OtaState::Active);
         let absent = "ls: no matches";
         assert_eq!(ota_state_from_ls(absent), OtaState::Absent);
+        // One confirmed blocked, two candidates un-inspectable (I/O error, not a
+        // clean "No such file"): must be Unknown, never Blocked.
+        let indeterminate = "/usr/bin/oma_dm.orx-disabled\n\
+             ls: /usr/bin/dmclient.orx-disabled: Input/output error\n\
+             ls: /usr/bin/mdm-daemon.orx-disabled: Input/output error";
+        assert_eq!(ota_state_from_ls(indeterminate), OtaState::Unknown);
     }
 
     fn resp(sh: &mut FakeShell, cmd: &str, output: &str, status: i32) {
