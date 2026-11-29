@@ -1,5 +1,13 @@
 ## [Unreleased]
 
+### Changed
+
+- Analysis: LTE MAC-framed GSMTAP frames (`GsmtapType::LteMacFramed`, from a complete RACH attempt)
+  are no longer counted as unsupported skips (T-OR-124, patch 0032). They are carried into
+  GSMTAP/pcap for `--pcapify` but are not RRC/NAS information elements, so both analysis paths now
+  drop them without a `skipped_message_reason` -- a confirm-and-ignore (the observed rate was ~4
+  frames / ~1.05M; decoding into an IE is deferred to a future LTE-MAC analyzer, T-OR-117).
+
 ### Added
 
 - `orx harden` (T-OR-083, T-OR-086): assess (and `--apply`) the stock-firmware security exposure an
