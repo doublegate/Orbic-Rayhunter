@@ -276,12 +276,12 @@ Threat model: [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md).
 |---|---|---|---|
 | T-OR-081 | HTTP API and web UI authentication | [UPSTREAM] | open |
 | T-OR-082 | Configurable bind address and interface restriction (today `0.0.0.0:8080`) | [UPSTREAM] | landed (patch 0028): `bind_address` config, default `0.0.0.0`; unparsable falls back with a warning; serde-default for back-compat |
-| T-OR-083 | Remove nc/rootshell exposure: no lingering port 24 or 8081 listener, no setuid `/bin/rootshell` | [LOCAL] host | open |
-| T-OR-084 | Stock web admin hardening: admin password, Wi-Fi key, remote-access settings | doc device | open |
+| T-OR-083 | Remove nc/rootshell exposure: no lingering port 24 or 8081 listener, no setuid `/bin/rootshell` | [LOCAL] host | done (v1.6.0): `orx harden` assesses setuid `/bin/rootshell` + a stale `:8081` listener, `--apply` clears the setuid bit (symlink-safe, gated on a verified backup); `:24` is checked over TCP by `orx check` |
+| T-OR-084 | Stock web admin hardening: admin password, Wi-Fi key, remote-access settings | doc device | done (v1.6.0): [docs/STOCK-HARDENING.md](docs/STOCK-HARDENING.md) -- a strong admin password distinct from the Wi-Fi key is the pivotal control given the RE-confirmed post-auth `SetRemoteAccessCfg` root injection; `orx doctor` OTA advisory |
 | T-OR-085 | Signed release artifacts and `orx` signature verification before install | host | open |
-| T-OR-086 | Update path hardening: update checker scope, no unattended install, OTA state check in `orx doctor` | host | open |
+| T-OR-086 | Update path hardening: update checker scope, no unattended install, OTA state check in `orx doctor` | host | done (v1.6.0): update path documented in [docs/STOCK-HARDENING.md](docs/STOCK-HARDENING.md); `orx doctor` prints the OTA posture; `orx harden` verifies the T-OR-018 `.orx-disabled` block over the shell |
 | T-OR-087 | Secrets at rest on device: permissions of `config.toml` (ntfy topic, WebDAV password) and `wpa_sta.conf` | [UPSTREAM] | landed (patch 0029 + install): config.toml written 0600 by install, re-tightened to 0600 by the daemon on load; GET redaction already in place. wpa_sta.conf is managed by the stock UI (not written by orx) |
-| T-OR-088 | Threat-model review and pre-release security audit | doc | open |
+| T-OR-088 | Threat-model review and pre-release security audit | doc | done (v1.6.0): [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md) pre-release review against the v1.5.0 NAND-image RE -- confirmed the post-auth web injection, the `.orx-disabled` OTA block, unenforced secure boot / EDL read path, and the separate QMI backend; residual T-OR-081/T-OR-085 |
 
 ## v1.7.0 Host data pipeline
 
