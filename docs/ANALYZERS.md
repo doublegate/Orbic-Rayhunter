@@ -20,6 +20,16 @@ section 5.
   RACH response with timing advance (0xB062), LL1 timing, 2G/3G signalling, and 0x11EB user-plane
   data (section 1.2 of the same file). Signal, PCI and timing-advance heuristics therefore need
   plumbing first (T-OR-058).
+- **Skipped vs intentionally-ignored frames (T-OR-124).** A message that does not decode into an
+  analyzable `InformationElement` is dropped and counted as *skipped* by `rayhunter-check`; the
+  skip histogram (`--show-skipped`) exists to surface parser *coverage gaps*. LTE MAC frames are a
+  deliberate exception: a complete RACH attempt (0xB062) is turned into a `GsmtapType::LteMacFramed`
+  GSMTAP message (carried into `--pcapify` output for Wireshark) but is not an RRC/NAS information
+  element, so `InformationElement::try_from` rejects it. Rather than record that as an
+  "unsupported" skip (it is not a gap — MAC is simply not an analyzer input today), both the QMDL
+  and PCAP analysis paths drop `LteMac`/`LteMacFramed` **without** a `skipped_message_reason`, the
+  same way an `Ok(None)` parse is handled. A future LTE-MAC analyzer (T-OR-117, TA-outlier) could
+  decode these instead; the DIAG-layer MAC decoder already exists.
 - Severity (`EventType`): `Informational`, `Low`, `Medium`, `High`. Anything above Informational
   turns the display red and triggers a `Warning` notification (5 minute debounce).
 - Results are stored per recording as ndjson (`REPORT_VERSION = 2`) with each analyzer's version,
