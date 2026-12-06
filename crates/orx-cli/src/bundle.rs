@@ -93,25 +93,26 @@ pub fn build_bundle(
     // Index the SOURCE archive for the summary (names, sizes, alerts).
     let entries = crate::archive::build_index(archive_dir)?;
 
-    // Refuse-on-OTA gate: scan every source QMDL for signalling OTA log codes,
-    // where identifiers can hide in encodings the byte scrub cannot see.
+    // Deny-by-default gate: unless every frame of every recording is PROVEN
+    // identifier-free (allowlisted ML1 measurement codes), refuse -- an unknown
+    // or NAS/RRC OTA frame, or an unclassifiable one, fails CLOSED.
     if !allow_ota {
-        let mut ota = std::collections::BTreeSet::new();
+        let mut reasons = std::collections::BTreeSet::new();
         for e in &entries {
             let q = archive_dir.join(format!("{}.qmdl", e.name));
             let data = std::fs::read(&q).map_err(|e| format!("read {}: {e}", q.display()))?;
-            for c in crate::scrub::signalling_ota_log_codes(&data) {
-                ota.insert(c);
+            for r in crate::scrub::not_identifier_free_reasons(&data) {
+                reasons.insert(r);
             }
         }
-        if !ota.is_empty() {
-            let codes: Vec<String> = ota.iter().map(|c| format!("0x{c:04X}")).collect();
+        if !reasons.is_empty() {
+            let r: Vec<String> = reasons.into_iter().take(8).collect();
             return Err(format!(
-                "refusing to bundle: recordings carry LTE RRC/NAS OTA frames ({}) whose \
-                 identifiers a byte-matching scrub cannot be guaranteed to remove. A guaranteed \
-                 decoder-based sanitizer is T-OR-145 (v2.4.0). To proceed anyway with a \
+                "refusing to bundle: recordings contain frames not proven identifier-free ({}) \
+                 whose identifiers a byte-matching scrub cannot be guaranteed to remove. A \
+                 guaranteed decoder-based sanitizer is T-OR-145 (v2.4.0). To proceed anyway with a \
                  BEST-EFFORT bundle that you will review by hand before sharing, pass --allow-ota.",
-                codes.join(", ")
+                r.join(", ")
             ));
         }
     }
@@ -226,11 +227,13 @@ mod tests {
         )
         .unwrap();
 
+        // allow_ota: the synthetic payload is not an allowlisted ML1 frame, so
+        // the deny-by-default gate would otherwise (correctly) refuse it.
         let outcome = build_bundle(
             &archive,
             &out,
             &[("imsi".to_string(), imsi.to_string())],
-            false,
+            true,
         )
         .unwrap();
         assert_eq!(outcome.recordings, 1);
@@ -279,7 +282,7 @@ mod tests {
         // Refuses by default...
         let err = build_bundle(&archive, &root.join("b1"), &ids, false).unwrap_err();
         assert!(
-            err.contains("OTA") && err.contains("--allow-ota"),
+            err.contains("identifier-free") && err.contains("--allow-ota"),
             "got: {err}"
         );
         // ...but proceeds with the acknowledgement.

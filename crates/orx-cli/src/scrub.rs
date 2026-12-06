@@ -332,30 +332,23 @@ fn rescan_qmdl(data: &[u8], subs: &[Sub]) -> Vec<String> {
     leaked
 }
 
-/// Is `code` an LTE/legacy signalling OTA log code -- a frame that can carry a
-/// NAS/RRC message, and therefore an identifier a byte-matcher may miss? LTE RRC
-/// OTA `0xB0C0`, the LTE NAS family `0xB0E0..=0xB0EF`, and the common 2G/3G
-/// signalling codes. Deliberately inclusive: a false "OTA present" only makes
-/// the bundle refuse (safe), a false negative would risk a leak.
-pub fn is_signalling_ota_log_code(code: u16) -> bool {
-    matches!(
-        code,
-        0xB0C0                 // LTE RRC OTA
-        | 0xB0E0
-            ..=0xB0EF       // LTE NAS (EMM/ESM) OTA family
-        | 0x412F                // WCDMA RRC OTA
-        | 0x4179                // WCDMA/UMTS NAS
-        | 0x5230                // UMTS NAS OTA
-        | 0x512F                // GSM RR signalling
-        | 0x713A // GSM/GPRS L3
-    )
+/// Is `code` a DIAG log code PROVEN to carry no subscriber identifier? This is a
+/// deny-by-default **allowlist** (only LTE ML1 serving/neighbour/connected
+/// measurement, which carry RSRP/RSRQ/PCI/EARFCN -- never a subscriber ID). The
+/// bundle refuses on anything NOT here, so an unknown or newly-added OTA code
+/// fails CLOSED rather than silently passing (a denylist would fail open).
+fn is_identifier_free_log_code(code: u16) -> bool {
+    matches!(code, 0xB17F | 0xB180 | 0xB193)
 }
 
-/// Distinct signalling-OTA log codes present in a QMDL buffer. A `DIAG_LOG_F`
-/// frame (de-stuffed payload begins `0x10`) carries its log code as a
-/// little-endian `u16` at bytes 6..8 (ref-docs/qualcomm-diag-qmdl.md 4.3).
-pub fn signalling_ota_log_codes(data: &[u8]) -> Vec<u16> {
-    let mut found = std::collections::BTreeSet::new();
+/// Reasons a QMDL is NOT provably identifier-free (so [`crate::bundle`] must
+/// refuse without `--allow-ota`): every frame that is not a `DIAG_LOG_F`
+/// (`0x10`) with an allowlisted, identifier-free log code -- including OTA/NAS
+/// log codes, unknown log codes, non-`0x10` command wrappers, and truncated
+/// frames (all treated as potentially identifier-bearing). An empty result means
+/// every frame is known safe.
+pub fn not_identifier_free_reasons(data: &[u8]) -> Vec<String> {
+    let mut reasons = std::collections::BTreeSet::new();
     for frame in data.split(|&b| b == 0x7E) {
         if frame.is_empty() {
             continue;
@@ -363,12 +356,14 @@ pub fn signalling_ota_log_codes(data: &[u8]) -> Vec<u16> {
         let d = hdlc_destuff(frame);
         if d.len() >= 8 && d[0] == 0x10 {
             let code = u16::from_le_bytes([d[6], d[7]]);
-            if is_signalling_ota_log_code(code) {
-                found.insert(code);
+            if !is_identifier_free_log_code(code) {
+                reasons.insert(format!("log 0x{code:04X}"));
             }
+        } else {
+            reasons.insert("unclassifiable frame".to_string());
         }
     }
-    found.into_iter().collect()
+    reasons.into_iter().collect()
 }
 
 /// Lowercase hex of `bytes`.
@@ -423,11 +418,17 @@ pub fn scrub_report_text_checked(
     let mut order: Vec<&Sub> = subs.iter().filter(|s| !s.needle.is_empty()).collect();
     order.sort_by_key(|s| std::cmp::Reverse(s.needle.len()));
     let (out, _touched, counts) = replace_in_payload(data, &order);
+    // Re-scan is BROADER than the replacement list: case-insensitive (so a
+    // mixed-case hex form the exact replacement missed still fails closed).
+    let out_lower = out.to_ascii_lowercase();
     for s in &subs {
-        if !s.needle.is_empty()
-            && out
-                .windows(s.needle.len())
-                .any(|w| w == s.needle.as_slice())
+        if s.needle.is_empty() {
+            continue;
+        }
+        let needle_lower = s.needle.to_ascii_lowercase();
+        if out_lower
+            .windows(needle_lower.len())
+            .any(|w| w == needle_lower.as_slice())
         {
             return Err(format!(
                 "report scrub verification failed: {} still present",
