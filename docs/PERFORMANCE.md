@@ -51,6 +51,51 @@ following the "no optimization without a measured hot path" rule:
 All **active-LTE** rows below likewise need an active SIM (the built-in Verizon SIM is inactive;
 [DEVICE-PROFILE.md](DEVICE-PROFILE.md)). They are left empty rather than estimated.
 
+## Stock service inventory (T-OR-097, v1.9.0)
+
+Measured on the unit 2026-12-06, read-only, about a minute after boot (SIM inactive, Wi-Fi hotspot
+up, no clients, Rayhunter recording). System memory: `MemTotal` 163,612 kB, `MemAvailable`
+100,776 kB, `MemFree` 32,488 kB; most of what `orx check` reports as "used" is reclaimable page
+cache. Resident memory (`VmRSS`, shared libraries counted per process) of the userspace services:
+
+The RSS figures are measured. The last column is an **assessment** from names, strings and init
+scripts; none of these services was disabled to test it.
+
+| Service | RSS (kB) | Started by | Needed for hotspot / Rayhunter (assessed) |
+|---|---:|---|---|
+| `qt_daemon` | 9,828 | `start_qt_daemon` | no: stock on-screen UI only |
+| `dialup` | 3,796 | `cpe_daemon` worker | yes: cellular data |
+| `rayhunter-daemon` | 3,416 | `misc-daemon` hook | yes |
+| `upgrade` | 3,060 | `cpe_daemon` worker | likely not: appears to back the stock firmware-upgrade pages |
+| `goahead` | 2,996 | `cpe_daemon` worker | yes: stock web UI, also how `:24` is opened |
+| `netmgrd` | 2,988 | rc5 | yes |
+| `QCMAP_ConnectionManager` | 2,908 | init | yes |
+| `qt_process` | 2,864 | `cpe_daemon` worker | likely not: appears to serve the stock screen UI |
+| `cpe_route`, `wland`, `wireless_net` | 2,748 / 2,484 / 2,508 | `cpe_daemon` workers | yes: routing and Wi-Fi |
+| `atfwd_daemon` | 2,524 | `misc-daemon` | no; also an unauthenticated root command path over USB (`AT+SYSCMD`, see SECURITY-MODEL) |
+| `statistics`, `sms`, `dbm`, `devices_control`, `sntp` | 2,516 / 2,336 / 2,172 / 1,352 / 1,348 | `cpe_daemon` workers | partly |
+| `cpe_daemon` | 2,184 | rc5 | yes: parent of the workers |
+| `thermal-engine` | 2,068 | rc5 | **yes: thermal protection, never disable** |
+| `mbimd` | 1,732 | `inittab` respawn | likely not while the USB composition is RNDIS |
+| `psmd`, `qti`, `notifymgr`, `time_daemon`, `qmuxd`, `fs-scrub-daemon`, `hostapd` | 1,100-1,704 each | various | yes (modem, power, Wi-Fi, NAND scrub) |
+| `diagrebootapp`, `qmi_shutdown_modem`, `syslogd`, `dnsmasq`, `reboot-daemon` | 328-872 each | various | yes |
+
+Outcome: **no service was disabled in v1.9.0.** Reasons, in order:
+
+1. **There is nothing to relieve.** About 98 MB is available and the system is idle; the most a
+   file-level toggle can reclaim is about 14 MB (`qt_daemon`, `atfwd_daemon`, `mbimd`).
+2. **The largest non-essential consumers cannot be toggled on their own.** `upgrade`, `sms` and
+   `qt_process` are workers forked by `cpe_daemon`, not separate init services.
+3. **The ticket's battery measurement cannot be taken here.** The unit does not discharge while
+   cabled (see T-OR-072), and battery is the only place a disable could plausibly pay off.
+4. **There is no recovery path if a disable breaks boot.** Each change needs a reboot to verify,
+   and a change that stops networking or the stock web UI cannot be undone without EDL
+   (`ref-docs/orbic-t-or-170-recovery-drill-assessment-2026-12-06.md`).
+
+Candidates for a later standalone-battery session, once a recovery path exists (T-OR-147):
+`qt_daemon` (frees about 10 MB and the display to Rayhunter, but removes the stock screen),
+`atfwd_daemon` (worth doing as hardening regardless of savings) and `mbimd`.
+
 ## Metrics and method
 
 | Metric | Unit | Method |
