@@ -1,0 +1,260 @@
+From 42cbadff3703c4232364f713f873f3041c3738fb Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Sun, 6 Dec 2026 16:44:30 -0500
+Subject: [PATCH] [UPSTREAM] display: yield the screen to the device UI after a
+ button press (T-OR-172)
+
+The framebuffer UI repaints every REFRESH_RATE (1 s). In the full-screen
+modes (EFF logo, demo GIF, high visibility, flag) each repaint covers the
+whole screen, so on devices whose own UI draws to the same framebuffer, the
+device's menu is wiped within a second of every button press and can't be
+navigated. Subtle mode only paints a 2-pixel status line, which is why it
+does not show the problem.
+
+Watch the /dev/input/event* devices for EV_KEY events (a plain open, no
+EVIOCGRAB, so the device's UI still receives every press) and skip our
+repaint for 20 s after the most recent press. The first repaint after the
+window restores our image with the latest status. State updates are still
+consumed while yielding.
+
+Proximity/SAR sensors are excluded by name. On the Orbic RC400L the
+"SX9310 Cap Touch" sensor reports near/far as key codes (3, 4, 11) whenever
+a hand or body moves nearby; treating those as presses would keep our
+status, including warnings, off the screen. The buttons there are
+qpnp_pon (KEY_POWER), powerkey (110) and wps_reset (9, 10).
+
+struct input_event is read with the kernel's own layout (a timeval of two
+C longs, then u16 type, u16 code, i32 value): 16-byte events on the 32-bit
+Orbic daemon, 24-byte events on 64-bit targets.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: DoubleGate <parobek@gmail.com>
+---
+ daemon/src/display/generic_framebuffer.rs | 186 +++++++++++++++++++++-
+ 1 file changed, 185 insertions(+), 1 deletion(-)
+
+diff --git a/daemon/src/display/generic_framebuffer.rs b/daemon/src/display/generic_framebuffer.rs
+index 9fcfb4f..2302c86 100644
+--- a/daemon/src/display/generic_framebuffer.rs
++++ b/daemon/src/display/generic_framebuffer.rs
+@@ -1,7 +1,9 @@
+ use async_trait::async_trait;
+ use image::{AnimationDecoder, DynamicImage, codecs::gif::GifDecoder, imageops::FilterType};
+ use std::io::Cursor;
+-use std::time::Duration;
++use std::sync::{Arc, Mutex};
++use std::time::{Duration, Instant};
++use tokio::io::AsyncReadExt;
+ 
+ use crate::config::{self, UiLevel};
+ use crate::display::DisplayState;
+@@ -15,6 +17,117 @@ use include_dir::{Dir, include_dir};
+ 
+ const REFRESH_RATE: u64 = 1000; //how often in milliseconds to refresh the display
+ 
++/// After a button press, leave the screen to the device's own UI for this long (counted from
++/// the most recent press) so its menu can be read and navigated. Without it, a full-screen
++/// mode (EFF logo, demo GIF, high visibility) is repainted every `REFRESH_RATE` and covers the
++/// device's menu within a second of each press.
++const INPUT_YIELD: Duration = Duration::from_secs(20);
++
++/// `EV_KEY` from `<linux/input-event-codes.h>`: a key or button event.
++const EV_KEY: u16 = 1;
++
++/// Offset of `type` in the kernel's `struct input_event`, which starts with a `struct timeval`
++/// of two C `long`s (the width of `usize` on Linux).
++const INPUT_EVENT_TYPE_OFFSET: usize = 2 * std::mem::size_of::<usize>();
++
++/// Size of `struct input_event`: the timeval, then `u16` type, `u16` code and `i32` value.
++const INPUT_EVENT_SIZE: usize = INPUT_EVENT_TYPE_OFFSET + 8;
++
++/// True if `event` holds one `struct input_event` of type `EV_KEY`.
++fn is_key_event(event: &[u8]) -> bool {
++    event.len() >= INPUT_EVENT_SIZE
++        && u16::from_ne_bytes([
++            event[INPUT_EVENT_TYPE_OFFSET],
++            event[INPUT_EVENT_TYPE_OFFSET + 1],
++        ]) == EV_KEY
++}
++
++/// True for input devices that report key events but are not buttons a person presses:
++/// SAR/proximity sensors. The RC400L's "SX9310 Cap Touch" reports near/far as key codes
++/// whenever a hand or body moves nearby; yielding on those would keep our status, including
++/// warnings, off the screen for long stretches.
++fn is_proximity_sensor(device_name: &str) -> bool {
++    let name = device_name.to_ascii_lowercase();
++    ["proximity", "cap touch", "sx93", "sx95", " sar"]
++        .iter()
++        .any(|pattern| name.contains(pattern))
++}
++
++/// True while the screen belongs to the device's own UI: within `INPUT_YIELD` of the last
++/// key press.
++fn yielding_to_device_ui(last_key: Option<Instant>, now: Instant) -> bool {
++    last_key.is_some_and(|t| now.saturating_duration_since(t) < INPUT_YIELD)
++}
++
++/// Record the time of every key event on each `/dev/input/event*` device. Opening an input
++/// device without an exclusive grab gives this reader its own copy of each event, so the
++/// device's own UI still receives every press.
++fn spawn_input_watchers(
++    task_tracker: &TaskTracker,
++    shutdown_token: CancellationToken,
++    last_key: Arc<Mutex<Option<Instant>>>,
++) {
++    let entries = match std::fs::read_dir("/dev/input") {
++        Ok(entries) => entries,
++        Err(e) => {
++            info!("no /dev/input ({e}); the display will not yield on button presses");
++            return;
++        }
++    };
++    for entry in entries.flatten() {
++        let path = entry.path();
++        let is_event_device = path
++            .file_name()
++            .and_then(|n| n.to_str())
++            .is_some_and(|n| n.starts_with("event"));
++        if !is_event_device {
++            continue;
++        }
++        // Skip sensors that report keys but are not buttons (see is_proximity_sensor). A
++        // device whose name cannot be read is watched: it is most likely a button.
++        if let Some(event) = path.file_name().and_then(|n| n.to_str()) {
++            let name_path = format!("/sys/class/input/{event}/device/name");
++            if let Ok(name) = std::fs::read_to_string(&name_path)
++                && is_proximity_sensor(name.trim())
++            {
++                info!(
++                    "not yielding the display on {event} ({}): a sensor, not a button",
++                    name.trim()
++                );
++                continue;
++            }
++        }
++        let token = shutdown_token.clone();
++        let last_key = last_key.clone();
++        task_tracker.spawn(async move {
++            let mut file = match tokio::fs::File::open(&path).await {
++                Ok(file) => file,
++                Err(e) => {
++                    error!("cannot open {} for button presses: {e}", path.display());
++                    return;
++                }
++            };
++            let mut event = [0u8; INPUT_EVENT_SIZE];
++            loop {
++                tokio::select! {
++                    _ = token.cancelled() => return,
++                    result = file.read_exact(&mut event) => {
++                        if let Err(e) = result {
++                            error!("stopped reading {}: {e}", path.display());
++                            return;
++                        }
++                    }
++                }
++                if is_key_event(&event)
++                    && let Ok(mut last) = last_key.lock()
++                {
++                    *last = Some(Instant::now());
++                }
++            }
++        });
++    }
++}
++
+ #[derive(Copy, Clone)]
+ pub struct Dimensions {
+     pub height: u32,
+@@ -184,6 +297,9 @@ pub fn update_ui(
+     let colorblind_mode = config.colorblind_mode;
+     let mut display_style = display_style_from_state(DisplayState::Recording, colorblind_mode);
+ 
++    let last_key: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
++    spawn_input_watchers(task_tracker, shutdown_token.clone(), last_key.clone());
++
+     task_tracker.spawn(async move {
+         // this feels wrong, is there a more rusty way to do this?
+         let mut img: Option<&[u8]> = None;
+@@ -215,6 +331,14 @@ pub fn update_ui(
+                 Err(e) => error!("error receiving framebuffer update message: {e}"),
+             }
+ 
++            // Leave the screen to the device's own UI while its buttons are in use; the next
++            // repaint after the window restores our image with the latest state.
++            let last = last_key.lock().ok().and_then(|t| *t);
++            if yielding_to_device_ui(last, Instant::now()) {
++                tokio::time::sleep(Duration::from_millis(REFRESH_RATE)).await;
++                continue;
++            }
++
+             let mut status_bar_height = 2;
+             match display_level {
+                 UiLevel::Demo => fb.draw_gif(img.unwrap()).await,
+@@ -239,3 +363,63 @@ pub fn update_ui(
+         }
+     });
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn yields_only_within_the_window_after_a_key_press() {
++        let t0 = Instant::now();
++        assert!(!yielding_to_device_ui(None, t0));
++        assert!(yielding_to_device_ui(Some(t0), t0));
++        assert!(yielding_to_device_ui(
++            Some(t0),
++            t0 + INPUT_YIELD - Duration::from_millis(1)
++        ));
++        assert!(!yielding_to_device_ui(Some(t0), t0 + INPUT_YIELD));
++        // A press recorded "after" now (clock reads racing) still counts as recent.
++        assert!(yielding_to_device_ui(Some(t0 + Duration::from_secs(1)), t0));
++    }
++
++    fn event_of_type(ty: u16) -> [u8; INPUT_EVENT_SIZE] {
++        let mut ev = [0u8; INPUT_EVENT_SIZE];
++        ev[INPUT_EVENT_TYPE_OFFSET..INPUT_EVENT_TYPE_OFFSET + 2].copy_from_slice(&ty.to_ne_bytes());
++        ev
++    }
++
++    #[test]
++    fn recognises_key_events_only() {
++        assert!(is_key_event(&event_of_type(EV_KEY)));
++        assert!(!is_key_event(&event_of_type(0))); // EV_SYN
++        assert!(!is_key_event(&event_of_type(3))); // EV_ABS
++        assert!(!is_key_event(
++            &event_of_type(EV_KEY)[..INPUT_EVENT_SIZE - 1]
++        )); // short
++    }
++
++    #[test]
++    fn proximity_sensors_are_not_buttons() {
++        // The RC400L's four EV_KEY devices: three are buttons, one is a SAR proximity sensor
++        // that reports near/far as key presses.
++        assert!(is_proximity_sensor("SX9310 Cap Touch"));
++        assert!(!is_proximity_sensor("qpnp_pon"));
++        assert!(!is_proximity_sensor("powerkey"));
++        assert!(!is_proximity_sensor("wps_reset"));
++        assert!(is_proximity_sensor("Proximity Sensor"));
++        assert!(is_proximity_sensor("sx9500 sar"));
++        assert!(!is_proximity_sensor("gpio-keys"));
++    }
++
++    #[test]
++    fn input_event_layout_follows_the_kernel_long_width() {
++        // struct input_event = struct timeval (two longs) + u16 type + u16 code + i32 value.
++        // The RC400L's 32-bit daemon receives 16-byte events with `type` at offset 8.
++        let long = std::mem::size_of::<usize>();
++        assert_eq!(INPUT_EVENT_TYPE_OFFSET, 2 * long);
++        assert_eq!(INPUT_EVENT_SIZE, 2 * long + 8);
++        if long == 4 {
++            assert_eq!((INPUT_EVENT_SIZE, INPUT_EVENT_TYPE_OFFSET), (16, 8));
++        }
++    }
++}
+-- 
+2.56.1
+
