@@ -125,14 +125,15 @@ pub fn build_bundle(
 
     // A recording NAME that contains a declared identifier would leak it into the
     // bundled filename and BUNDLE-MANIFEST.txt (which are not scrubbed) -- refuse.
+    // A filename carries an identifier as TEXT, so check against the text needles
+    // (decimal + hex forms), case-insensitively, as the report re-scan does.
+    let name_needles = crate::scrub::report_text_subs(identifiers)?;
     for e in &entries {
-        let name = e.name.as_bytes();
-        for s in &subs {
-            if !s.needle.is_empty()
-                && name
-                    .windows(s.needle.len())
-                    .any(|w| w == s.needle.as_slice())
-            {
+        let name_lower = e.name.to_ascii_lowercase();
+        let name = name_lower.as_bytes();
+        for s in &name_needles {
+            let needle = s.needle.to_ascii_lowercase();
+            if !needle.is_empty() && name.windows(needle.len()).any(|w| w == needle.as_slice()) {
                 return Err(format!(
                     "refusing to bundle: recording name {:?} contains a declared identifier \
                      (it would leak into the bundle filename/manifest); rename it first",
