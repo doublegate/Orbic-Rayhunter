@@ -11,7 +11,8 @@ Rayhunter reads the Qualcomm DIAG stream of **one camped modem** -- the serving 
 neighbours, not an SDR band scan. The RC400L is **LTE-only (MDM9207), not 5G** (see
 [DEVICE-PROFILE.md](DEVICE-PROFILE.md)). Detectors needing a connection denominator, NAS, paging,
 RACH, or true-positive calibration require an **active SIM** (or the Phase 13 lab test SIM); those
-are marked `[SIM-cal]`. Every detector ships **off by default until calibrated** (T-OR-157) unless
+are marked `[SIM-cal]`. Every detector ships **off by default until `calibrated`** (lab TP rate via
+T-OR-157 AND the live-carrier FP baseline via T-OR-167 -- see the three-state model below) unless
 noted; promotion to on-by-default is justified by a measured false-positive rate.
 
 ## Status legend
@@ -51,7 +52,7 @@ calibration catalog (severities, TP/FP) is **pending Phase 13** (T-OR-157).
 | SIB/MIB distribution | per-operator SIB1/SIB2 outliers | RRC OTA | med; needs baseline period | T-OR-134 |
 | RACH timing-advance outlier | small/implausible TA to a distant cell | MAC 0xB167/0xB168/0xB062 | high alone; corroborating | T-OR-135 `[SIM-cal]` |
 | Paging / measurement solicitation | IMSI-paging, empty-page floods, pre-security RLF/measurement solicitation | RRC OTA | med-high | T-OR-136 `[SIM-cal]` |
-| Identity-Exposure Ratio (Marlin) | exposing-connections / total vs learned baseline | NAS/RRC OTA | low after per-operator threshold calibration (T-OR-157); the Marlin sub-3% median is a measured typical, not an assumed FP bound | T-OR-138 `[SIM-cal]` |
+| Identity-Exposure Ratio (Marlin) | exposing-connections / total vs learned baseline | NAS/RRC OTA | low once `calibrated` (lab TP T-OR-157 + live FP baseline T-OR-167); the Marlin sub-3% median is a measured typical, not an assumed FP bound | T-OR-138 `[SIM-cal]` |
 | Weighted "catcher score" | fuse all per-connection features into one score | derived | model-dependent | T-OR-139 |
 | 2G/3G (SnoopSnitch-class) | A5/0-A5/1, missing auth, silent SMS, orphaned traffic, IMSI paging | 2G/3G L3 | med | T-OR-140 `[SIM-cal]` |
 
@@ -63,7 +64,11 @@ Known-cell cross-check (T-OR-143, vs OpenCelliD/beaconDB), GPS-tagged consistenc
 
 ## Calibration
 
-True-positive rates and false-positive boundaries are set in Phase 13 against the shielded-lab
-labeled corpus (T-OR-156/157); until then every new detector is off by default and documented here
-as `FP-only`. Overshadowing defeats all current detectors and is tracked as a known blind spot
-([SECURITY-MODEL.md](SECURITY-MODEL.md)).
+Per the three-state model above: **lab true-positive rates** are measured in Phase 13 against the
+shielded-lab labeled corpus (T-OR-156/157), moving a detector from `uncalibrated` to `lab-TP-only`;
+the **false-positive boundary** is NOT a lab output -- it comes from the live-carrier FP baseline in
+the T-OR-167 field soak, which moves a detector to `calibrated`. Until `calibrated`, every detector
+stays off by default (there is no `FP-only` state). Propagation/RSRP detectors (T-OR-133, the RF side
+of 132/135) cannot be lab-calibrated and take their TP evidence from the field (see
+[LAB-VALIDATION.md](LAB-VALIDATION.md)). Overshadowing defeats all current detectors and is tracked as
+a known blind spot ([SECURITY-MODEL.md](SECURITY-MODEL.md)).

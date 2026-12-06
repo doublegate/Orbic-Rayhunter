@@ -36,12 +36,15 @@ message; the harness accepts a synthetic non-DIAG event.
       **reuse an existing NAS security context** (no new Security Mode Command in this connection), so
       per-connection "did an SMC occur here" is insufficient, but so is "a context exists": a plain,
       unprotected reject can still arrive during a reused context. The verdict must come from
-      **per-message integrity evidence for that specific reject** (its NAS security-header type +
-      verified MAC), not merely from context establishment. An SMC can **fail**, and a mid-connection
-      capture misses setup -- when the per-message protection state is **unknown/unconfirmed, do NOT
-      raise an unprotected-reject alert** (fail safe). Verification vectors: fresh-context reject,
-      reused-context reject, a plain reject during a reused context, a failed-SMC case, and a
-      mid-connection capture.
+      **per-message integrity evidence for that specific reject**, not merely from context
+      establishment. Three states, from the reject's own NAS security-header type (SHT): **protected**
+      = SHT indicates integrity protection AND the MAC verifies; **confirmed plain** = SHT present and
+      indicates no integrity protection (plaintext/SHT=0); **unknown** = SHT/MAC not observable (the
+      decrypted log dropped it, or the capture started mid-connection). An alert fires only on
+      **confirmed plain** with an identity-forcing/attack cause; **unknown fails safe (no alert)**, and
+      an SMC can fail so context-established never implies protected. Verification vectors: protected
+      reject, confirmed-plain reject (fresh and during a reused context), failed-SMC, and a
+      mid-connection (unknown) capture.
 - [ ] T-OR-129: populate `docs/DETECTION-HEURISTICS.md` (scaffolded in this PR: per-detector
       indicator, DIAG source, FP risk, calibration status, severity) and correct the RC400L-is-not-5G
       claims (upstream #1129).

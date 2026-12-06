@@ -31,11 +31,19 @@ leakage ceiling**, under a stated regulatory basis -- not by assuming pure condu
     of a "shielded box / cabled setup".
 - **In both cases:** a **calibrated absolute leakage ceiling** (dBm or dBuV/m at a stated distance,
   measured with an instrument of known gain -- never "below the instrument noise floor") is defined and
-  **verified before each session**; the lab eNB uses **test PLMN 001/01** and a test-SIM allowlist
-  (identity controls, not containment); and a **regulatory basis** is stated (an experimental/STA
-  license for the bands used, or an independently verified non-radiating enclosure).
+  **measured under the session's actual operating transmit conditions** (the same band, power, and
+  duty cycle the test uses -- an idle-rig or low-power check does not qualify containment for a
+  higher-power session). The lab eNB uses **test PLMN 001/01** and a test-SIM allowlist (identity
+  controls, not containment). A leakage pass is a **containment check, not legal authorization to
+  transmit**: a separate **regulatory basis** is stated and required (an experimental/STA license for
+  the bands used, or an independently verified non-radiating enclosure).
+- **Bootstrapping the measurement:** verifying leakage requires transmitting to measure it, which is a
+  chicken-and-egg with "no RF until verified". Resolve it with a bounded **characterization pass** --
+  the minimum power/duration needed to measure leakage, conducted under the regulatory basis -- before
+  any full-power session; the full session runs only if that pass is below the ceiling at operating
+  conditions.
 - **No active-SIM lab RF runs until** the chosen coupling is established and its leakage verified below
-  the ceiling. This is a gate on T-OR-155/156/157.
+  the ceiling at operating conditions. This is a gate on T-OR-155/156/157.
 
 ## Consequences
 

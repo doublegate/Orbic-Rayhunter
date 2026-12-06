@@ -30,7 +30,11 @@ The existing logical/no-OOB `edl rl` dump **is** the right representation for bo
   raw-NAND metadata live in OOB). This is a **payload-only** image -- exactly what the ECC-regenerating
   write paths below consume; for UBI it is the input `ubireader` extracts per-volume images from (a
   whole-partition image is **not** fed to `ubiupdatevol` directly). It is not a bit-exact raw+OOB image
-  (only the ECC-disabled `--raw --oob` path would need that).
+  (only the ECC-disabled `--raw --oob` path would need that). **Bad-block mapping is also lost:** the
+  factory bad-block markers live in OOB, so a restore must rely on the NAND controller's bad-block
+  table to skip factory-bad blocks (an ECC-regenerating firehose `program`/`nandwrite` honours the BBT;
+  a raw `--raw --oob` write would have to preserve/rebuild the BBT itself) -- verify the BBT is intact
+  as part of T-OR-147, as a mis-handled bad block corrupts the write.
 - **UBI volumes** are restored with `ubiupdatevol`, which takes a **UBI volume image** -- the logical
   contents of one volume, extracted by `ubireader` **from the logical ECC-corrected partition dump**
   of the `system` MTD partition (not from a raw+OOB image). Raw-writing a whole-partition image over a

@@ -44,8 +44,10 @@ UX items have web tests.
 - [ ] T-OR-167: extended multi-day soak with an active SIM; hourly PERFORMANCE.md samples; confirm no
       regression in CPU/RSS/battery/storage with the full detector set on. **This soak also produces
       the real-carrier false-positive baseline** that completes T-OR-061 (the half T-OR-157's lab
-      calibration does not cover). The soak report MUST **count false alerts per detector** and state
-      the **observation window** (duration + message volume) and **carrier/RAT coverage** -- a
+      calibration does not cover). The soak report MUST **count false alerts per detector**, record the
+      **per-detector exposure** (how many trigger-opportunities each detector actually saw -- a 0-FP
+      result is meaningless for a detector whose trigger never occurred in the soak), and state the
+      **observation window** (duration + message volume) and **carrier/RAT coverage** -- a
       resources-only pass does not satisfy T-OR-167.
 - [ ] T-OR-168: final security audit + threat-model refresh (document the 5G/SUCI/overshadow blind
       spots honestly) + signed release artifacts and `orx` signature verification before install --

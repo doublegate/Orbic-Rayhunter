@@ -26,8 +26,10 @@ See [docs/LAB-VALIDATION.md](../docs/LAB-VALIDATION.md),
       the detector(s) it should trip; capture the Orbic's DIAG as labeled QMDL.
 
 Acceptance: UE coupling (conducted tap or shielded enclosure) is established and the **measured
-absolute leakage ceiling is verified** (calibrated instrument, dBm/dBuV-m at a stated distance) before
-any active RF -- not merely "sealed"; a stray device cannot attach (test-SIM allowlist); the corpus is
+absolute leakage ceiling is verified at the session's operating transmit conditions** (calibrated
+instrument, dBm/dBuV-m at a stated distance) -- via a bounded characterization pass under the stated
+regulatory basis (ADR 0003), not an idle/low-power check, and not merely "sealed" -- before any
+full-power session; a stray device cannot attach (test-SIM allowlist); the corpus is
 labeled and reproducible; an overshadow vector is included to
 measure the detectors' honest blind spot.
 
@@ -50,9 +52,11 @@ measure the detectors' honest blind spot.
 - [ ] T-OR-159: Wi-Fi OUI heuristic (upstream #1185) if the RC400L exposes `nl80211` scan; match
       BSSIDs against known IMSI-catcher vendor OUIs. Corroborating-only. Verify scan support first.
 
-Acceptance: each detector's `docs/DETECTION-HEURISTICS.md` row records the measured **lab TP rate** +
-coverage + date and moves to `lab-TP-only`; the ML layer reports accuracy + FPR on a session-disjoint
-held-out split. The **false-positive boundary and the on-by-default / `calibrated` decisions are
+Acceptance: each **lab-applicable** detector's `docs/DETECTION-HEURISTICS.md` row records the measured
+**lab TP rate** + coverage + date and moves to `lab-TP-only`. The propagation/RSRP detectors (T-OR-133,
+and the RF side of T-OR-132/135) are **excluded** -- a contained rig cannot produce their trigger, so
+they are marked lab-not-applicable and take TP evidence from the field, not this acceptance. The ML
+layer reports accuracy + FPR on a session-disjoint held-out split. The **false-positive boundary and the on-by-default / `calibrated` decisions are
 DEFERRED** -- they need the live-carrier FP baseline from the T-OR-167 soak, which is not part of
 Phase 13. Phase 13 does not promote any detector to on-by-default.
 

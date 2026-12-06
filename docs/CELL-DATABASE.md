@@ -59,11 +59,12 @@ observations enable the war-driving map and the stationary-vs-moving discriminat
 GPS tracks and cell identifiers are sensitive. The DB stays local/gitignored. Two distinct egress
 paths, not to be conflated:
 
-- **Public/shareable exports** (EFF submissions, bundles) go through `orx scrub` (T-OR-091) + signed
-  evidence bundles (T-OR-145): subscriber identifiers removed, GPS and cell IDs **coarsened**, with a
-  scrub report proving no original identifier survives. This is the only form that leaves for an
-  untrusted destination.
+- **Public/shareable exports** (EFF submissions, bundles): sanitized share bundles begin in v1.8.0
+  (`orx scrub`, T-OR-091/092); v2.4.0 adds **signing / hash-chaining** (T-OR-145). Subscriber
+  identifiers removed, GPS and cell IDs **coarsened**, with a scrub report proving no original
+  identifier survives. This is the only form that leaves for an untrusted destination.
 - **The opted-in, authenticated fleet collector** (T-OR-160) receives **exact** cell identity
-  (ECGI/PCI/EARFCN) because aggregation needs it -- but still no subscriber identifiers, over an
-  authenticated channel, only when the operator opts in. It is not a public export. External alert
-  sinks never receive exact cell IDs (see PHASE-14).
+  (ECGI/PCI/EARFCN) because aggregation needs it -- but still no subscriber identifiers, only when the
+  operator opts in, over an **authenticated AND encrypted (TLS) channel** (exact cell IDs approximate
+  location, so they are never sent in the clear). It is not a public export. External alert sinks never
+  receive exact cell IDs (see PHASE-14).

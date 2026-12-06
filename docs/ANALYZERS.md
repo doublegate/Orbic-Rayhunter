@@ -10,8 +10,9 @@ section 5.
 > The advanced v2.1.0->v3.0.0 detection suite -- reject-cause/bidding-down, the Marlin
 > Identity-Exposure Ratio, cell-identity consistency, RSRP/SIB/paging/RACH-TA heuristics, the
 > weighted "catcher score", and the ML fusion layer (T-OR-126..140, T-OR-158) -- is catalogued with
-> its calibration status (the measured TP/FP catalog is **pending Phase 13 / T-OR-157**) in
-> [DETECTION-HEURISTICS.md](DETECTION-HEURISTICS.md), on the research in
+> its calibration status (the lab **true-positive** rates are pending Phase 13 / T-OR-157; the
+> live-carrier **false-positive** baseline is pending the T-OR-167 field soak -- a detector is
+> `calibrated` only with both) in [DETECTION-HEURISTICS.md](DETECTION-HEURISTICS.md), on the research in
 > [ref-docs/css-detection-sota-2026-12-06.md](../ref-docs/css-detection-sota-2026-12-06.md). This
 > file remains the spec for the shipped v1.2.x suite.
 

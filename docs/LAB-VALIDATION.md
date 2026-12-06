@@ -55,8 +55,9 @@ Each vector is labeled and mapped to the detector(s) it should trip (see
 
 ## Calibration output (T-OR-157)
 
-For every off-by-default detector: a measured true-positive rate and false-positive boundary, a
-severity, and a calibration date recorded in [DETECTION-HEURISTICS.md](DETECTION-HEURISTICS.md).
+For every off-by-default detector T-OR-157 records a measured **lab true-positive rate** (NOT a
+false-positive boundary -- that is not a lab output) and a date in
+[DETECTION-HEURISTICS.md](DETECTION-HEURISTICS.md), moving the detector to `lab-TP-only`.
 Detectors are promoted to on-by-default only once **both** the lab true-positive rate (T-OR-157) AND
 the live-carrier false-positive baseline (T-OR-167) justify it -- a measured FP rate alone is not
 sufficient, and the lab provides only the TP half. **Lab TP
