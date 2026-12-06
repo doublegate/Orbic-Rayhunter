@@ -145,8 +145,12 @@ identifiers or widen the attack surface:
   (T-OR-081). Reachability: the device serves the **same IP (192.168.1.1) on both USB tether and
   Wi-Fi** (INSTALL.md), so binding to that IP does NOT exclude Wi-Fi clients. The tap therefore binds
   **`127.0.0.1` only** and is reached over USB via `adb forward` (which Wi-Fi clients cannot use) --
-  never the shared LAN IP or `0.0.0.0`. It is the highest-exposure endpoint in the project and is
-  treated as such.
+  never the shared LAN IP or `0.0.0.0`. It MUST be a **dedicated loopback-only TCP listener on its own
+  port**, NOT a route mounted on the main web-UI server (whose `bind_address` is configurable and
+  commonly `192.168.1.1`, shared across USB and Wi-Fi) -- mounting it there would either expose
+  unredacted subscriber identifiers to Wi-Fi clients or break LAN UI access. The dedicated listener
+  **refuses to bind any address other than `127.0.0.1` regardless of the web UI's `bind_address`**. It
+  is the highest-exposure endpoint in the project and is treated as such.
 - **GPS intake API (T-OR-144) and fleet aggregation endpoint (T-OR-160), host-side.** Authenticated,
   bound to loopback by default, with input validation at the boundary; they never accept or emit raw
   subscriber identifiers (scrubbed per [CELL-DATABASE.md](CELL-DATABASE.md)).

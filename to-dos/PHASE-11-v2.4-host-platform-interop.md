@@ -11,10 +11,11 @@ Tickets T-OR-141..146 ([ROADMAP.md](../ROADMAP.md)). See
 - [ ] T-OR-141: `[UPSTREAM]`/**device** -- opt-in raw `/dev/diag` fan-out served **by the on-device
       daemon** (the single DIAG consumer) so a second tool (SCAT/QCSuper) can consume concurrently
       without `EBUSY` (upstream #984) + a live-to-Wireshark path. The stream carries **unredacted
-      IMSI/IMEI/ICCID/SMS/signaling**, so: **OFF by default**, behind **HTTP auth (T-OR-081)**, bound
-      **`127.0.0.1` only and reached over USB via `adb forward`** (the device shares 192.168.1.1
-      between USB and Wi-Fi, so binding the LAN IP would NOT exclude Wi-Fi); never the shared IP or
-      0.0.0.0. Documented in
+      IMSI/IMEI/ICCID/SMS/signaling**, so: **OFF by default**, behind **HTTP auth (T-OR-081)**, served
+      by a **dedicated loopback-only TCP listener on its own port -- NOT a route on the main web-UI
+      server** (whose `bind_address` is configurable, commonly 192.168.1.1, shared USB+Wi-Fi). The
+      dedicated listener binds **`127.0.0.1` only** regardless of the web UI's `bind_address` and is
+      reached over USB via `adb forward`; never the shared LAN IP or 0.0.0.0. Documented in
       [docs/SECURITY-MODEL.md](../docs/SECURITY-MODEL.md). This is the only device-writing/daemon item
       in the phase.
 - [ ] T-OR-146: finalize SCAT/QCSuper cross-decode interop (extends T-OR-093) -- import their
@@ -50,6 +51,7 @@ images); any bundled config is secret-redacted.
 
 - Host gate + markdownlint + orx-cli tests (scrubber property test: no original identifier byte
   pattern survives; DB round-trip; bundle verify). The only device-side change is the T-OR-141 daemon
-  raw-diag tap (off by default, authenticated, bound `127.0.0.1` only + reached via `adb forward`);
-  daemon unit tests cover that it refuses to serve when disabled, unauthenticated, or bound to
-  anything other than `127.0.0.1` (never the shared 192.168.1.1 LAN IP or 0.0.0.0).
+  raw-diag tap (off by default, authenticated, on a dedicated loopback-only listener reached via
+  `adb forward`); daemon unit tests cover that it is a separate listener from the web UI, refuses to
+  serve when disabled or unauthenticated, and **refuses to bind any address other than `127.0.0.1`
+  even when the web UI's `bind_address` is 192.168.1.1 / 0.0.0.0**.
