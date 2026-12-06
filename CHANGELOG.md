@@ -1,5 +1,62 @@
 ## [Unreleased]
 
+Firmware-level tier, first pass (Phase 7, v1.9.0 scope). Read-only reverse engineering of the boot
+chain, stock recovery and the DIAG driver settles what firmware-level changes are possible on this
+unit and how they can be undone, and the installer's boot hook stops overwriting a stock file.
+**No daemon change:** the patch series stays at `0001-0033`, so an existing install keeps working.
+The `orx` host tool changes (install/uninstall), and an `orx install` re-run deploys a
+byte-identical `misc-daemon` on this firmware.
+
+### Changed
+
+- **Minimal boot hook instead of a whole-file overwrite (T-OR-095).** `orx install` used to copy
+  upstream's complete `misc-daemon` over the stock `/etc/init.d/misc-daemon`. It now takes the stock
+  script from the verified backup and inserts two self-guarding blocks (start after
+  `start_atfwd_daemon start`, stop after `start_loc_launcher stop`), keeping every stock byte.
+  `insert_hook` refuses a script that is already hooked or whose anchors are missing, duplicated or
+  out of order; `remove_hook` removes exactly the canonical blocks and refuses anything else, and
+  round-trips (`insert_hook(remove_hook(x)) == x`). A backup taken **after** an install is therefore
+  now a valid rollback source for `orx uninstall` (`stock_of`), where previously it was refused.
+  On `ORB400L_V1.2.0_BVZRT` the derived script is byte-identical to upstream's hooked copy, pinned
+  by an env-gated golden test against the real files and boot-verified on hardware (2026-12-06; all
+  four deployed files hash-identical before and after reboot, Rayhunter autostarted by the hook).
+
+### Findings (read-only RE, documented in `ref-docs/`)
+
+- **Secure boot is enforced, fuse or not (T-OR-094).** aboot's `target_use_signed_kernel()` is a
+  constant `true`; a boot or recovery image that fails its RSA-2048 signature check halts with
+  "Device is tampered". The device record is locked and has no software unlock. A modified
+  `boot`/`recovery` image will not boot; **never write one.** The kernel (3.18.48) does load
+  unsigned modules (`CONFIG_MODULE_SIG` unset), which is the open low-level route for T-OR-153.
+- **No stock offline recovery path (T-OR-170, closed negative).** Once init is broken, recovery
+  cannot be entered (no key combo; entry needs a running kernel or a raw `misc` write), and even
+  when entered it only installs a carrier-signed `/cache/update.zip` and reboots itself. The
+  destructive drill was therefore not run; EDL (T-OR-147, v2.5.0) is the only offline repair path.
+- **DIAG concurrency (T-OR-099).** `diagchar` keeps one global logging mode, so memory-device
+  logging (Rayhunter) and USB DIAG are mutually exclusive; DCI clients coexist.
+
+### Documented
+
+- **OTA block persistence and reversal (T-OR-096).** The T-OR-018 updater block survives reboot
+  (verified 2026-12-06) and factory reset does not undo it; reversal is `orbic-ota-block.py --undo`
+  with its manifest. New gap: the stock web UI's local firmware upload (`goahead`
+  `/action/FirmwareUpgrade` -> `/cache/update.zip`) is not covered (T-OR-175); it needs the admin
+  login and a carrier-signed package.
+- **Stock service inventory (T-OR-097).** Per-service RSS measured on the unit
+  (`docs/PERFORMANCE.md`); disables deferred to T-OR-151 (about 98 MB available, battery not
+  measurable while cabled, no offline recovery path if a disable breaks boot).
+
+### Known issues
+
+- **Full-screen `ui_level` modes cover the stock button menu (T-OR-172).** In levels 2-4 the display
+  repaints the whole screen every second, wiping the device's own menu within a second of each
+  press; level 1 (subtle) is unaffected. A fix is written and unit-tested but held back: on its first
+  hardware boot the unit crashed into Qualcomm crash-dump mode, and the cause is under
+  investigation.
+- `orx install` overwrites an existing device `config.toml`, dropping hand-added settings such as
+  `[api_auth]` (T-OR-173). `orx uninstall` deletes upstream's Wi-Fi client helpers in
+  `/data/rayhunter/bin` (T-OR-174).
+
 ## [1.8.0] - 2026-12-06
 
 Host data pipeline, read/catalog/verify side (Phase 7). Three new host-side capabilities turn the
