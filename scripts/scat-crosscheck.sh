@@ -40,15 +40,17 @@ if [ -z "$target" ]; then
   exit 2
 fi
 
-# Resolve SCAT.
-if [ -z "$scat_cmd" ]; then
-  if command -v scat >/dev/null 2>&1; then
-    scat_cmd="scat"
-  elif command -v scat.py >/dev/null 2>&1; then
-    scat_cmd="scat.py"
-  elif python3 -c "import scat" >/dev/null 2>&1; then
-    scat_cmd="python3 -m scat"
-  fi
+# Resolve SCAT into an argv ARRAY (so "python3 -m scat" word-splits correctly
+# and a path with spaces stays intact -- never an unquoted expansion).
+scat_argv=()
+if [ -n "$scat_cmd" ]; then
+  read -r -a scat_argv <<< "$scat_cmd"
+elif command -v scat >/dev/null 2>&1; then
+  scat_argv=(scat)
+elif command -v scat.py >/dev/null 2>&1; then
+  scat_argv=(scat.py)
+elif python3 -c "import scat" >/dev/null 2>&1; then
+  scat_argv=(python3 -m scat)
 fi
 
 # Resolve rayhunter-check.
@@ -75,7 +77,7 @@ pcap_count() {
   fi
 }
 
-if [ -z "$scat_cmd" ]; then
+if [ "${#scat_argv[@]}" -eq 0 ]; then
   echo "SKIP: SCAT not installed (fgsect/scat); install it to run the cross-decode regression check."
   exit 0
 fi
@@ -107,7 +109,7 @@ fi
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-echo "scat-crosscheck: SCAT='$scat_cmd' check='$check_bin' tolerance=${tolerance}%"
+echo "scat-crosscheck: SCAT='${scat_argv[*]}' check='$check_bin' tolerance=${tolerance}%"
 printf '%-32s %12s %12s %8s %s\n' "recording" "rayhunter" "scat" "delta%" "verdict"
 
 fails=0
@@ -130,8 +132,7 @@ for q in "${qmdls[@]}"; do
   our=$(( lines > 0 ? lines - 1 : 0 ))
 
   # SCAT: decode to pcap, count packets.
-  # shellcheck disable=SC2086
-  if ! $scat_cmd -t qc -d "$q" -F "$pcap" >/dev/null 2>&1 || [ ! -s "$pcap" ]; then
+  if ! "${scat_argv[@]}" -t qc -d "$q" -F "$pcap" >/dev/null 2>&1 || [ ! -s "$pcap" ]; then
     printf '%-32s %12s %12s %8s %s\n' "$name" "$our" "-" "-" "ERROR(scat)"
     fails=$(( fails + 1 ))
     continue

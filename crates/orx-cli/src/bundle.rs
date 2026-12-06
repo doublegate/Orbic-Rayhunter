@@ -89,15 +89,15 @@ pub fn build_bundle(
         );
     }
     let subs = crate::scrub::build_subs(identifiers)?;
-    std::fs::create_dir_all(out_dir).map_err(|e| format!("create {}: {e}", out_dir.display()))?;
 
-    // Refuse to write into (or alongside) the source archive: that could
-    // overwrite the originals with scrubbed copies and let the manifest scan pick
-    // up un-scrubbed source files.
-    let arch = std::fs::canonicalize(archive_dir)
+    // Refuse to write into (or alongside) the source archive BEFORE creating
+    // anything: writing there could overwrite the originals with scrubbed copies
+    // and let the manifest scan pick up un-scrubbed source files. Use lexical
+    // absolute paths so the check does not require `out_dir` to exist yet.
+    let arch = std::path::absolute(archive_dir)
         .map_err(|e| format!("resolve {}: {e}", archive_dir.display()))?;
-    let out = std::fs::canonicalize(out_dir)
-        .map_err(|e| format!("resolve {}: {e}", out_dir.display()))?;
+    let out =
+        std::path::absolute(out_dir).map_err(|e| format!("resolve {}: {e}", out_dir.display()))?;
     if out == arch || out.starts_with(&arch) || arch.starts_with(&out) {
         return Err(format!(
             "refusing to bundle: --out ({}) must be a separate directory from the source archive \
@@ -106,9 +106,41 @@ pub fn build_bundle(
             arch.display()
         ));
     }
+    std::fs::create_dir_all(out_dir).map_err(|e| format!("create {}: {e}", out_dir.display()))?;
+    // A pre-existing non-empty --out would contaminate the bundle/manifest with
+    // stale files -- require it empty.
+    if std::fs::read_dir(out_dir)
+        .map_err(|e| format!("read {}: {e}", out_dir.display()))?
+        .next()
+        .is_some()
+    {
+        return Err(format!(
+            "refusing to bundle: --out ({}) is not empty",
+            out_dir.display()
+        ));
+    }
 
     // Index the SOURCE archive for the summary (names, sizes, alerts).
     let entries = crate::archive::build_index(archive_dir)?;
+
+    // A recording NAME that contains a declared identifier would leak it into the
+    // bundled filename and BUNDLE-MANIFEST.txt (which are not scrubbed) -- refuse.
+    for e in &entries {
+        let name = e.name.as_bytes();
+        for s in &subs {
+            if !s.needle.is_empty()
+                && name
+                    .windows(s.needle.len())
+                    .any(|w| w == s.needle.as_slice())
+            {
+                return Err(format!(
+                    "refusing to bundle: recording name {:?} contains a declared identifier \
+                     (it would leak into the bundle filename/manifest); rename it first",
+                    e.name
+                ));
+            }
+        }
+    }
 
     // Deny-by-default gate: unless every frame of every recording is PROVEN
     // identifier-free (allowlisted ML1 measurement codes), refuse -- an unknown

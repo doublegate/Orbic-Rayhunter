@@ -40,11 +40,12 @@ pub fn resolve_check_bin(explicit: Option<&Path>) -> Result<PathBuf, String> {
         }
         return Err(format!("--check-bin {} does not exist", p.display()));
     }
-    for cand in ["dist/rayhunter-check", "./rayhunter-check"] {
-        let p = PathBuf::from(cand);
-        if p.is_file() {
-            return Ok(p);
-        }
+    // Only the project build output `dist/rayhunter-check`. Deliberately NOT a
+    // bare `./rayhunter-check` or a PATH lookup: auto-running a binary from the
+    // current directory would execute an attacker-planted `rayhunter-check`.
+    let p = PathBuf::from("dist/rayhunter-check");
+    if p.is_file() {
+        return Ok(p);
     }
     Err(
         "rayhunter-check not found; build it with scripts/build.sh and pass \

@@ -634,19 +634,22 @@ fn read_ids_file(path: &Path) -> Result<Vec<(String, String)>, String> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let mut it = line.split_whitespace();
-        let label = it.next().unwrap_or("");
-        let value = it.next().unwrap_or("");
-        if !matches!(label, "imsi" | "imei" | "imeisv" | "iccid" | "tmsi" | "id")
-            || value.is_empty()
-        {
+        let toks: Vec<&str> = line.split_whitespace().collect();
+        // Exactly two tokens: a stray third token (second value, inline comment)
+        // must fail, not be silently dropped (fail-open on malformed input).
+        let ok = toks.len() == 2
+            && matches!(
+                toks[0],
+                "imsi" | "imei" | "imeisv" | "iccid" | "tmsi" | "id"
+            );
+        if !ok {
             return Err(format!(
-                "{}:{}: expected `<label> <value>` with label imsi|imei|imeisv|iccid|tmsi|id",
+                "{}:{}: expected exactly `<label> <value>`, label imsi|imei|imeisv|iccid|tmsi|id",
                 path.display(),
                 n + 1
             ));
         }
-        ids.push((label.to_string(), value.to_string()));
+        ids.push((toks[0].to_string(), toks[1].to_string()));
     }
     Ok(ids)
 }

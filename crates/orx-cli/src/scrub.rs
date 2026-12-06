@@ -411,6 +411,18 @@ pub fn report_text_subs(identifiers: &[(String, String)]) -> Result<Vec<Sub>, St
             add(format!("{} 0xhex", sub.label), format!("0x{h}"));
         }
     }
+    // A TMSI supplied as hex has no decimal "(ascii)" sub; add its decimal and
+    // hex text forms explicitly so a report that prints it either way is caught.
+    for (label, value) in identifiers {
+        let low = label.to_ascii_lowercase();
+        let is_tmsi = low == "tmsi" || low == "m-tmsi" || low == "s-tmsi";
+        if is_tmsi && let Some(n) = parse_u32(value) {
+            add(format!("{label} dec"), n.to_string());
+            add(format!("{label} hex"), format!("{n:x}"));
+            add(format!("{label} HEX"), format!("{n:X}"));
+            add(format!("{label} 0xhex"), format!("0x{n:x}"));
+        }
+    }
     Ok(subs)
 }
 
@@ -476,6 +488,16 @@ pub fn scrub_file(
 ) -> Result<ScrubOutcome, String> {
     if identifiers.is_empty() {
         return Err("no identifiers to scrub (pass --imsi/--imei/--iccid/--tmsi/--id)".to_string());
+    }
+    // Refuse to clobber: output/report must each differ from the input and from
+    // each other (lexical absolute compare, so `.`/`..`/cwd-relative forms match).
+    let abs = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    let (ai, ao, ar) = (abs(input), abs(output), abs(report));
+    if ao == ai {
+        return Err("scrub: --out must differ from the input QMDL".to_string());
+    }
+    if ar == ai || ar == ao {
+        return Err("scrub: --report must differ from the input and output".to_string());
     }
     let subs = build_subs(identifiers)?;
     let data = std::fs::read(input).map_err(|e| format!("read {}: {e}", input.display()))?;
