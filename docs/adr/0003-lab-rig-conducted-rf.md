@@ -29,19 +29,20 @@ leakage ceiling**, under a stated regulatory basis -- not by assuming pure condu
   - (b) a **shielded RF-isolation enclosure** (anechoic box / TEM cell) housing the UE, with the
     base-station SDR coupled by cable into the enclosure. This matches the user's standing allowance
     of a "shielded box / cabled setup".
-- **In both cases:** a **calibrated absolute leakage ceiling** (dBm or dBuV/m at a stated distance,
-  measured with an instrument of known gain -- never "below the instrument noise floor") is defined and
-  **measured under the session's actual operating transmit conditions** (the same band, power, and
-  duty cycle the test uses -- an idle-rig or low-power check does not qualify containment for a
-  higher-power session). The lab eNB uses **test PLMN 001/01** and a test-SIM allowlist (identity
-  controls, not containment). A leakage pass is a **containment check, not legal authorization to
-  transmit**: a separate **regulatory basis** is stated and required (an experimental/STA license for
-  the bands used, or an independently verified non-radiating enclosure).
-- **Bootstrapping the measurement:** verifying leakage requires transmitting to measure it, which is a
-  chicken-and-egg with "no RF until verified". Resolve it with a bounded **characterization pass** --
-  the minimum power/duration needed to measure leakage, conducted under the regulatory basis -- before
-  any full-power session; the full session runs only if that pass is below the ceiling at operating
-  conditions.
+- **In both cases:** a **calibrated absolute leakage ceiling** (a field-strength / spurious-emission
+  limit in dBuV/m or dBm at a stated distance -- e.g. bounded by the **FCC Part 15 spurious-emission
+  limits** for the environment outside the enclosure -- never "below the instrument noise floor"). The
+  lab eNB uses **test PLMN 001/01** and a test-SIM allowlist (identity controls, not containment). A
+  leakage pass is a **containment check, not legal authorization to transmit**: a separate **regulatory
+  basis** is stated and required (an **FCC Part 5 experimental/STA license** for the bands used, or an
+  independently certified non-radiating enclosure).
+- **Characterize containment FIRST, without keying the cellular rig.** Do NOT transmit on cellular
+  bands to find out whether the rig leaks. Measure the enclosure's shielding effectiveness / the
+  cable-tap isolation at the operating bands with a **calibrated signal generator + spectrum analyzer
+  (or VNA)**, or use a **manufacturer-certified chamber spec plus a link-budget bound against the max
+  SDR/UE TX power**, to establish that the attenuation holds the worst-case emission below the ceiling
+  at the session's band/power/duty-cycle. Only once that instrument-based bound is established is the
+  active cellular base station / UE keyed.
 - **No active-SIM lab RF runs until** the chosen coupling is established and its leakage verified below
   the ceiling at operating conditions. This is a gate on T-OR-155/156/157.
 

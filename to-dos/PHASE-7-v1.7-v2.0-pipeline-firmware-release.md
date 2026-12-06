@@ -53,7 +53,9 @@ grep -c -a '<original-imsi-digits>' <out>.qmdl     # must print 0
 > `:24`/ADB) because a bad init edit can break boot, and **there is no proven offline rootfs/init
 > unbrick path yet** (on-device cannot rewrite a mounted rootfs; EDL UBI-rootfs restore and stock
 > recovery are unproven -- see [docs/FIRMWARE-MODIFICATION.md](../docs/FIRMWARE-MODIFICATION.md)); a
-> rootfs/init write **to the primary** waits on establishing one.
+> rootfs/init write **to the primary** waits on **T-OR-170** (the offline rootfs/init recovery proof,
+> also in v1.9.0), which is the ticket that establishes that path -- so this is a deferral with a
+> concrete unblocking ticket, not a deadlock.
 
 - [ ] T-OR-094: read-only RE of `aboot`, `boot` and kernel command line from the backup images;
       document signing (test key) and boot order
@@ -91,6 +93,12 @@ sha256sum /etc/init.d/misc-daemon     # equals the stock backup value
 - [ ] T-OR-098: EDL/firehose research: identify a loader candidate for HWID `000480e1`, prove it
       read-only (enumerate, read a partition, compare with the backup) before any write is
       considered; hardware test point documented with photos of our unit
+- [ ] T-OR-170: **establish & test an offline rootfs/init recovery path on a spare** -- test whether
+      stock `recovery`/`recoveryfs` can restore the UBI-backed rootfs on the RC400L, or prove an EDL
+      UBI-rootfs firehose write (distinct from the raw-`boot` path T-OR-147 proves). **This is the
+      ticket that satisfies the Medium-tier recovery gate**: until it succeeds, the `misc-daemon` hook
+      / OTA suppression / service-disable writes (T-OR-095/096/097) stay spare-only; after it, they may
+      go to the primary. Receive-only; no write to the primary during this research.
 
 Acceptance criteria: OTA client absent after reboot with the active SIM for an extended period;
 each disabled service has a measured benefit or is reverted; no NAND write over EDL in this

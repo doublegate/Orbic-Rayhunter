@@ -1,9 +1,11 @@
 # Shielded CSS lab validation rig (2026-12-06)
 
 Research toward **Phase 13** (T-OR-155..158): a shielded, SIM-gated lab that generates *known*
-cell-site-simulator signals to **calibrate the detectors' true-positive rate and false-positive
-boundary** and to produce labeled training data for the ML layer. This is NOT an operational CSS.
-Untrusted third-party data, reference only.
+cell-site-simulator signals to measure the detectors' **lab true-positive rate** and to produce
+labeled training data for the ML layer. The lab does **not** produce a false-positive boundary or any
+on-by-default decision -- the live-carrier false-positive baseline comes from the T-OR-167 field soak
+(see `docs/DETECTION-HEURISTICS.md` for the uncalibrated -> lab-TP-only -> calibrated model). This is
+NOT an operational CSS. Untrusted third-party data, reference only.
 
 ## Non-negotiable safety / legal frame
 
@@ -53,9 +55,10 @@ Untrusted third-party data, reference only.
 
 ## What it unlocks
 
-- **T-OR-157:** a stated true-positive rate + false-positive boundary per detector, replacing today's
-  FP-side-only validation; promote detectors to on-by-default where the numbers justify it. Realizes
-  the long-blocked T-OR-061 (which was gated on an active SIM / real malicious signal).
+- **T-OR-157:** a stated **lab true-positive rate** per lab-applicable detector (moving it to
+  `lab-TP-only`) -- NOT a false-positive boundary, and NOT an on-by-default promotion. The false-positive
+  baseline and the default-on decision come from the T-OR-167 live-carrier soak; T-OR-157 completes the
+  TP half of the long-blocked T-OR-061.
 - **T-OR-158:** labeled data to train the offline ML / graph fusion layer with a reported accuracy +
   FPR on a held-out split.
 

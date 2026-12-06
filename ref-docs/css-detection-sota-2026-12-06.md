@@ -27,7 +27,8 @@ harvest IDs), so it survives an adversary that clones Cell-ID/LAC/RF power. Meas
 in Marlin's commercial-traffic measurements the exposure ratio is a low single-digit **median
 (~sub-3%)** for benign LTE vs **~100%** for an open-source CSS -- a measured median/typical separation,
 **not a hard upper bound on benign traffic nor a guaranteed false-positive rate** (the on-device
-threshold is calibrated per operator in T-OR-157, not assumed from this figure). Includes the TMSI-deleting reject
+per-operator threshold is set from the live-carrier baseline in the T-OR-167 field soak -- not assumed
+from this figure, and not the lab/test-PLMN T-OR-157 pass). Includes the TMSI-deleting reject
 messages today's tools ignore. -> **T-OR-138**. Needs an active-SIM denominator to calibrate.
 ([Tucker et al., NDSS 2025](https://cise.ufl.edu/~butler/pubs/ndss25-tucker-marlin.pdf))
 

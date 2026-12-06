@@ -33,8 +33,10 @@ reachable **before** the primary. **Recovery caveat (honest):** an init/rootfs e
 has **no proven offline unbrick path** today -- on-device restore cannot rewrite the mounted
 `rootfs`/`system`, T-OR-147 proves only raw-`boot` recovery (not the UBI-backed rootfs), and stock
 recovery is **unverified** on the RC400L (below). So a **novel, boot-affecting** Medium-tier change
-**to the primary** is gated on first establishing a proven offline rootfs/init recovery path; until
-then such changes are rehearsed on spares and the primary waits.
+**to the primary** is gated on **T-OR-170** -- the v1.9.0 ticket that establishes & tests an offline
+rootfs/init recovery path (stock-recovery rootfs restore, or a proven EDL UBI-rootfs write). Until
+T-OR-170 succeeds, such changes are rehearsed on spares and the primary waits; this is a deferral with
+a concrete unblocking ticket, not a deadlock.
 
 **Carve-out:** this gate does **not** block the already-validated install/upgrade flow -- `orx install
 --apply` / `orx uninstall` (incl. the `misc-daemon` hook) is spare-tested, boot-verified, and
@@ -114,5 +116,5 @@ BCH8) and hashes here as they are established.
 3. **Stock recovery** (`recovery`/`recoveryfs` partitions) -- **UNVERIFIED on the RC400L**: it is the
    *candidate* route for rewriting the mounted rootfs from a non-running-rootfs context, but whether
    it can restore the rootfs here has not been tested. Do not rely on it as a recovery path until a
-   test establishes it; proving a rootfs/init offline recovery (via recovery or an EDL UBI-rootfs
-   write) is the prerequisite that gates Medium-tier primary writes.
+   test establishes it; **T-OR-170** (v1.9.0) is the ticket that proves a rootfs/init offline recovery
+   (via stock recovery or an EDL UBI-rootfs write) and is the prerequisite gating Medium-tier primary writes.

@@ -25,11 +25,12 @@ See [docs/LAB-VALIDATION.md](../docs/LAB-VALIDATION.md),
       multi-step-attack (DoS, downgrade, battery-drain, location-leak) test corpus; map each vector to
       the detector(s) it should trip; capture the Orbic's DIAG as labeled QMDL.
 
-Acceptance: UE coupling (conducted tap or shielded enclosure) is established and the **measured
-absolute leakage ceiling is verified at the session's operating transmit conditions** (calibrated
-instrument, dBm/dBuV-m at a stated distance) -- via a bounded characterization pass under the stated
-regulatory basis (ADR 0003), not an idle/low-power check, and not merely "sealed" -- before any
-full-power session; a stray device cannot attach (test-SIM allowlist); the corpus is
+Acceptance: UE coupling (conducted tap or shielded enclosure) is established and the **absolute
+leakage ceiling is characterized FIRST with a calibrated signal generator + spectrum analyzer / VNA**
+(or a certified chamber spec + link budget vs max TX power) at the session's operating band/power/duty
+cycle -- **not by keying the cellular rig to test for leakage**, not an idle check, not merely
+"sealed", with a stated FCC Part 5 regulatory basis and a Part 15-bounded limit (ADR 0003) -- before
+the cellular rig is keyed; a stray device cannot attach (test-SIM allowlist); the corpus is
 labeled and reproducible; an overshadow vector is included to
 measure the detectors' honest blind spot.
 

@@ -44,7 +44,7 @@ v0.13.0 (`upstream/`, commit cd462a1).
 | v1.6.0 | Security hardening | 6 | T-OR-082 .. T-OR-088 (T-OR-081 carried to v1.7.0) |
 | v1.7.0 | API authentication (carried-forward security) | 7 | T-OR-081, T-OR-125 |
 | v1.8.0 | Host data pipeline | 7 | T-OR-089 .. T-OR-093 |
-| v1.9.0 | Firmware-level work (aggressive tier) | 7 | T-OR-094 .. T-OR-099 |
+| v1.9.0 | Firmware-level work (aggressive tier) | 7 | T-OR-094 .. T-OR-099, T-OR-170 |
 | v1.10.0 | Upstream sync and 72 h soak | 7 | T-OR-100 .. T-OR-103 |
 | v2.0.0 | Stable release | 7 | T-OR-104 .. T-OR-105 |
 | v2.1.0 | Detection depth I: reject-cause / bidding-down + structural enablers | 8 | T-OR-126 .. T-OR-129 |
@@ -330,6 +330,7 @@ consolidate/harden this work under the proven restore rather than re-doing it.
 | T-OR-097 | Disable unneeded stock services, each measured for RAM/CPU/battery effect | device | open |
 | T-OR-098 | Full raw NAND backup via EDL/firehose (read-only). **ACHIEVED on hardware 2026-11-28** -- see [docs/NAND-BACKUP.md](docs/NAND-BACKUP.md). EDL reached via the Reset+Power button combo (no soldering; first confirmed on the RC400L); the EG25 `prog_nand_firehose_9x07.mbn` loader authenticates (fuse unblown, `PK_HASH 0xcc3153a8...`); `edl rl --memory=nand` (no `--genxml` -- NAND bug) dumped all 17 partitions (total 0x20000000 = 512 MiB, contiguous), sizes matching the MIBIB table, `aboot` byte-identical to an independent `/dev/mtdblock7` pull. `edl reset` returned the device to normal. Logical/no-OOB images (sufficient for backup + offline RE). No NAND writes performed | doc | done |
 | T-OR-099 | `diagchar` driver RE: ioctl conventions, mask sharing with other DIAG clients | doc | open |
+| T-OR-170 | **Establish & test an offline rootfs/init recovery path** on a spare (test whether stock `recovery`/`recoveryfs` can restore the UBI-backed rootfs on the RC400L, or prove an EDL UBI-rootfs firehose write). Extends the v1.9.0 recovery research. **Gates all Medium-tier rootfs/init writes to the primary** (v1.9.0 + Sprint 12.2); without it those stay spare-only | doc device | open |
 
 ## v1.10.0 Upstream sync and 72 h soak
 

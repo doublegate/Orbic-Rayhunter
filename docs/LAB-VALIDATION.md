@@ -17,11 +17,15 @@ therefore kept by **physical containment under a measured, calibrated leakage ce
   disconnected/terminated (verified by measurement), or (b) a **shielded RF-isolation enclosure**
   (anechoic box / TEM cell) housing the UE, with the base-station SDR cabled in. Both are acceptable;
   neither is assumed to work until established and measured.
-- **Calibrated absolute leakage ceiling (both cases).** An **absolute** limit (dBm or dBuV/m at a
-  stated distance, measured with a calibrated instrument of known gain -- never "below the instrument
-  noise floor"), verified **before each session**. No active-SIM RF runs until leakage is confirmed
-  below it. A **regulatory basis** is stated (experimental/STA license, or an independently verified
-  non-radiating enclosure).
+- **Calibrated absolute leakage ceiling, characterized FIRST without keying the cellular rig.** Set an
+  **absolute** limit (dBuV/m or dBm at a stated distance -- e.g. bounded by the **FCC Part 15**
+  spurious-emission limits outside the enclosure, never "below the instrument noise floor"). Establish
+  that the shielding / cable-tap isolation holds the worst-case emission below it **at the session's
+  operating band, power, and duty cycle**, measured with a **calibrated signal generator + spectrum
+  analyzer / VNA** (or a certified chamber spec + link budget vs max TX power) -- **do not transmit on
+  cellular bands to test for leakage**. Only then is the active cellular rig keyed. A **regulatory
+  basis** is stated and required (**FCC Part 5 experimental/STA license**, or an independently
+  certified non-radiating enclosure); a leakage pass is a containment check, not TX authorization.
 - **Test PLMN `001/01` -- an identity control, not containment.** Configure the lab eNB/core to the
   reserved test PLMN so the signal never advertises a real carrier's identity; this does not change
   frequencies or prevent interference -- containment + the measured ceiling do that.
