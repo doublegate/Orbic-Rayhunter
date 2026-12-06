@@ -131,7 +131,12 @@ pub fn build_bundle(
     // bundled filename and BUNDLE-MANIFEST.txt (which are not scrubbed) -- refuse.
     // A filename carries an identifier as TEXT, so check against the text needles
     // (decimal + hex forms), case-insensitively, as the report re-scan does.
-    let name_needles = crate::scrub::report_text_subs(identifiers)?;
+    // Only needles >= MIN_DIGITS: a 4-5 char form (e.g. "2026") would false-match
+    // a year/count in a legitimate recording name.
+    let name_needles: Vec<_> = crate::scrub::report_text_subs(identifiers)?
+        .into_iter()
+        .filter(|s| s.needle.len() >= crate::scrub::MIN_DIGITS)
+        .collect();
     for e in &entries {
         let name_lower = e.name.to_ascii_lowercase();
         let name = name_lower.as_bytes();

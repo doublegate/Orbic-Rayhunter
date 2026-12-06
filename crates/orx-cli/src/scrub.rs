@@ -34,7 +34,7 @@ use std::path::Path;
 
 /// Shortest identifier we will scrub (below this a needle collides with
 /// unrelated payload; IMSI/IMEI are 15, ICCID ~19-20).
-const MIN_DIGITS: usize = 6;
+pub(crate) const MIN_DIGITS: usize = 6;
 
 /// Resolve a path for safe equality/prefix comparison, collapsing `..` and
 /// symlinks: canonicalize it if it exists, else canonicalize its deepest
@@ -445,10 +445,11 @@ fn hex_lower(bytes: &[u8]) -> String {
 pub fn report_text_subs(identifiers: &[(String, String)]) -> Result<Vec<Sub>, String> {
     let mut subs = Vec::new();
     let mut add = |label: String, s: String| {
-        // >= MIN_DIGITS: a 4-5 char numeric needle (e.g. "2026", "9999") would
-        // collide with a year in a recording name or a byte count in SUMMARY.md
-        // and falsely trip the re-scan / refuse the bundle.
-        if s.len() >= MIN_DIGITS {
+        // Floor of 4: short forms (4-5 chars) are kept so the re-scan can FAIL
+        // CLOSED on a short declared identifier, but they are used for
+        // verification ONLY, never replacement (see scrub_report_text_checked) --
+        // replacing a 4-char numeric would corrupt an unrelated year/byte count.
+        if s.len() >= 4 {
             subs.push(Sub {
                 label,
                 needle: s.as_bytes().to_vec(),
@@ -503,11 +504,18 @@ pub fn scrub_report_text_checked(
     identifiers: &[(String, String)],
 ) -> Result<(Vec<u8>, usize), String> {
     let subs = report_text_subs(identifiers)?;
-    let mut order: Vec<&Sub> = subs.iter().filter(|s| !s.needle.is_empty()).collect();
+    // REPLACE only with >= MIN_DIGITS needles (a 4-5 char numeric replacement
+    // would clobber an unrelated year/byte count). VERIFY with ALL needles below
+    // (incl. short forms), so a short declared identifier still fails closed.
+    let mut order: Vec<&Sub> = subs
+        .iter()
+        .filter(|s| s.needle.len() >= MIN_DIGITS)
+        .collect();
     order.sort_by_key(|s| std::cmp::Reverse(s.needle.len()));
     let (out, _touched, counts) = replace_in_payload(data, &order);
-    // Re-scan is BROADER than the replacement list: case-insensitive (so a
-    // mixed-case hex form the exact replacement missed still fails closed).
+    // Re-scan is BROADER than the replacement list: all needles (incl. short
+    // forms) and case-insensitive, so anything the replacement missed fails
+    // closed (refuse) rather than leaking.
     let out_lower = out.to_ascii_lowercase();
     for s in &subs {
         if s.needle.is_empty() {
@@ -624,6 +632,18 @@ pub fn scrub_qmdl_checked(data: &[u8], subs: &[Sub]) -> Result<(Vec<u8>, usize),
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn report_scrub_fails_closed_on_a_short_tmsi_form() {
+        // A short TMSI text form (dec "9999"/hex "270f", both 4 chars) is NOT used
+        // for replacement (would clobber unrelated years), but IS in the re-scan,
+        // so a report containing it is REFUSED rather than leaked.
+        let ids = [("tmsi".to_string(), "0x0000270f".to_string())];
+        let report = b"{\"note\":\"saw 270f here\"}";
+        assert!(scrub_report_text_checked(report, &ids).is_err());
+        // A report without the value scrubs cleanly.
+        assert!(scrub_report_text_checked(b"{\"note\":\"nothing\"}", &ids).is_ok());
+    }
 
     #[test]
     fn tbcd_encodes_even_and_odd() {
