@@ -16,14 +16,19 @@
 //! longer authentic), then re-stuffs. Afterwards it **re-scans** the output and
 //! FAILS if any known encoding of a declared identifier still appears.
 //!
-//! Scope and honesty: this removes the identifiers the operator DECLARES, in the
-//! encodings listed below (ASCII, plain TBCD, NAS mobile-identity for
-//! IMSI/IMEI/IMEISV, 4-byte binary for a TMSI). It is NOT a full NAS decoder and
-//! has NOT yet been validated against real captures (none exist -- the test SIM
-//! is inactive, so no genuine identity IE has been observed; see memory
-//! `project_sim_not_activated`). The re-scan guarantees the listed encodings are
-//! absent, not that every conceivable encoding is. Review a bundle before any
-//! public submission. Full NAS-aware scrubbing + GPS/cell coarsening is T-OR-145.
+//! Scope and honesty -- this is BEST-EFFORT, NOT a sanitization guarantee.
+//! It removes the identifiers the operator DECLARES, in the byte encodings it
+//! knows (ASCII, plain TBCD, NAS mobile-identity for IMSI/IMEI/IMEISV, 4-byte
+//! binary for a TMSI). It is NOT a NAS/RRC decoder: cellular OTA messages pack
+//! identifiers with ASN.1 UPER at arbitrary BIT offsets (and TBCD can be
+//! sub-byte aligned), so a byte matcher provably cannot catch every encoding,
+//! and the post-scrub re-scan only confirms the encodings it already knows. It
+//! has also NOT been validated against real captures (none exist -- the test SIM
+//! is inactive; see memory `project_sim_not_activated`). Because of this,
+//! [`crate::bundle`] REFUSES by default when a recording carries LTE RRC/NAS OTA
+//! log codes (where undetectable identifiers live). A *guaranteed*,
+//! decoder-based sanitizer is T-OR-145 (v2.4.0). Always review a bundle before
+//! any public submission.
 
 use std::path::Path;
 
@@ -325,6 +330,112 @@ fn rescan_qmdl(data: &[u8], subs: &[Sub]) -> Vec<String> {
     }
     let _ = frames;
     leaked
+}
+
+/// Is `code` an LTE/legacy signalling OTA log code -- a frame that can carry a
+/// NAS/RRC message, and therefore an identifier a byte-matcher may miss? LTE RRC
+/// OTA `0xB0C0`, the LTE NAS family `0xB0E0..=0xB0EF`, and the common 2G/3G
+/// signalling codes. Deliberately inclusive: a false "OTA present" only makes
+/// the bundle refuse (safe), a false negative would risk a leak.
+pub fn is_signalling_ota_log_code(code: u16) -> bool {
+    matches!(
+        code,
+        0xB0C0                 // LTE RRC OTA
+        | 0xB0E0
+            ..=0xB0EF       // LTE NAS (EMM/ESM) OTA family
+        | 0x412F                // WCDMA RRC OTA
+        | 0x4179                // WCDMA/UMTS NAS
+        | 0x5230                // UMTS NAS OTA
+        | 0x512F                // GSM RR signalling
+        | 0x713A // GSM/GPRS L3
+    )
+}
+
+/// Distinct signalling-OTA log codes present in a QMDL buffer. A `DIAG_LOG_F`
+/// frame (de-stuffed payload begins `0x10`) carries its log code as a
+/// little-endian `u16` at bytes 6..8 (ref-docs/qualcomm-diag-qmdl.md 4.3).
+pub fn signalling_ota_log_codes(data: &[u8]) -> Vec<u16> {
+    let mut found = std::collections::BTreeSet::new();
+    for frame in data.split(|&b| b == 0x7E) {
+        if frame.is_empty() {
+            continue;
+        }
+        let d = hdlc_destuff(frame);
+        if d.len() >= 8 && d[0] == 0x10 {
+            let code = u16::from_le_bytes([d[6], d[7]]);
+            if is_signalling_ota_log_code(code) {
+                found.insert(code);
+            }
+        }
+    }
+    found.into_iter().collect()
+}
+
+/// Lowercase hex of `bytes`.
+fn hex_lower(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        s.push_str(&format!("{b:02x}"));
+    }
+    s
+}
+
+/// ASCII text needles for scrubbing a report/JSON (not HDLC): for each declared
+/// identifier, its decimal string, the hex of its binary encodings (TBCD/NAS, or
+/// the 4-byte TMSI) in both cases, and for a TMSI its decimal and `0x`/bare hex.
+/// Each is replaced by an equal-length `X` run (so the string stays the shape).
+pub fn report_text_subs(identifiers: &[(String, String)]) -> Result<Vec<Sub>, String> {
+    let mut subs = Vec::new();
+    let mut add = |label: String, s: String| {
+        if s.len() >= 4 {
+            subs.push(Sub {
+                label,
+                needle: s.as_bytes().to_vec(),
+                replacement: vec![b'X'; s.len()],
+            });
+        }
+    };
+    for sub in build_subs(identifiers)? {
+        // Decimal/value text already covered by its "(ascii)" byte sub; add hex
+        // of every binary needle so a hex dump in the report is caught too.
+        if sub.label.contains("(ascii)") {
+            add(
+                format!("{} text", sub.label),
+                String::from_utf8_lossy(&sub.needle).into_owned(),
+            );
+        } else {
+            let h = hex_lower(&sub.needle);
+            add(format!("{} hex", sub.label), h.clone());
+            add(format!("{} HEX", sub.label), h.to_uppercase());
+            add(format!("{} 0xhex", sub.label), format!("0x{h}"));
+        }
+    }
+    Ok(subs)
+}
+
+/// Scrub a report/JSON text buffer with [`report_text_subs`] and re-scan; errors
+/// (writing nothing) if any text needle still appears.
+pub fn scrub_report_text_checked(
+    data: &[u8],
+    identifiers: &[(String, String)],
+) -> Result<(Vec<u8>, usize), String> {
+    let subs = report_text_subs(identifiers)?;
+    let mut order: Vec<&Sub> = subs.iter().filter(|s| !s.needle.is_empty()).collect();
+    order.sort_by_key(|s| std::cmp::Reverse(s.needle.len()));
+    let (out, _touched, counts) = replace_in_payload(data, &order);
+    for s in &subs {
+        if !s.needle.is_empty()
+            && out
+                .windows(s.needle.len())
+                .any(|w| w == s.needle.as_slice())
+        {
+            return Err(format!(
+                "report scrub verification failed: {} still present",
+                s.label
+            ));
+        }
+    }
+    Ok((out, counts.iter().map(|(_, c)| c).sum()))
 }
 
 /// Result of scrubbing a file.

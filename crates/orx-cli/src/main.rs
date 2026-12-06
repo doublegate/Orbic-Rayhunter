@@ -25,8 +25,9 @@ USAGE:
                                          Re-score a pulled archive with the patched rayhunter-check
     orx scrub <in.qmdl> -o <out.qmdl> --report <file> [--imsi D] [--imei D] [--iccid D] [--id D]
                                          Remove subscriber identifiers from a QMDL for sharing
-    orx bundle --dir <dir> --out <dir> [--imsi D] [--imei D] [--iccid D] [--tmsi H] [--id D]
-                                         Build a sanitized share bundle (scrubbed + SUMMARY + manifest)
+    orx bundle --dir <dir> --out <dir> [--imsi D] [--tmsi H] [--id D] [--allow-ota]
+                                         Build a BEST-EFFORT share bundle (scrubbed + SUMMARY + manifest;
+                                         refuses on RRC/NAS OTA frames unless --allow-ota)
     orx check [--ip <addr>]              Read-only device health report (daemon, stats, ports)
     orx status [--ip <addr>]             Live at-a-glance snapshot (recording, detectors, storage)
     orx purge [--apply --pulled <dir>|--force] [--ip <addr>]
@@ -623,8 +624,20 @@ fn cmd_reanalyze(dir: &Path, check_bin: Option<&Path>) -> ExitCode {
 
 /// `orx bundle`: build a sanitized share bundle from a pulled archive
 /// (T-OR-092). Local-only.
-fn cmd_bundle(archive_dir: &Path, out_dir: &Path, ids: &[(String, String)]) -> ExitCode {
-    match bundle::build_bundle(archive_dir, out_dir, ids) {
+fn cmd_bundle(
+    archive_dir: &Path,
+    out_dir: &Path,
+    ids: &[(String, String)],
+    allow_ota: bool,
+) -> ExitCode {
+    if allow_ota {
+        eprintln!(
+            "warning: --allow-ota: this bundle is BEST-EFFORT, not guaranteed sanitized. \
+             Cellular OTA (RRC/NAS) frames can carry identifiers in encodings the byte scrub \
+             cannot see. REVIEW every file by hand before any public submission."
+        );
+    }
+    match bundle::build_bundle(archive_dir, out_dir, ids, allow_ota) {
         Ok(o) => {
             println!(
                 "bundle: {} recording(s) sanitized ({} replacement(s)), {} file(s), {} alert(s) -> {}",
@@ -1570,6 +1583,7 @@ fn main() -> ExitCode {
         Some("bundle") => {
             let mut dir: Option<String> = None;
             let mut out: Option<String> = None;
+            let mut allow_ota = false;
             let mut ids: Vec<(String, String)> = Vec::new();
             let mut rest = args[1..].iter();
             while let Some(arg) = rest.next() {
@@ -1599,11 +1613,12 @@ fn main() -> ExitCode {
                         Some(v) if !v.is_empty() => out = Some(v.clone()),
                         _ => return usage_err("--out needs a value"),
                     },
+                    "--allow-ota" => allow_ota = true,
                     other => return usage_err(&format!("unexpected argument {other:?}")),
                 }
             }
             match (dir, out) {
-                (Some(d), Some(o)) => cmd_bundle(Path::new(&d), Path::new(&o), &ids),
+                (Some(d), Some(o)) => cmd_bundle(Path::new(&d), Path::new(&o), &ids, allow_ota),
                 _ => usage_err("bundle needs --dir <archive> --out <bundle-dir>"),
             }
         }

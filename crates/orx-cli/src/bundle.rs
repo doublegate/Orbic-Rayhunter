@@ -65,17 +65,25 @@ pub fn summary_markdown(entries: &[ArchiveEntry]) -> String {
     s
 }
 
-/// Build a sanitized share bundle in `out_dir` from the archive at
-/// `archive_dir`, scrubbing with `identifiers` (label, digits). Returns a tally.
+/// Build a best-effort sanitized share bundle in `out_dir` from the archive at
+/// `archive_dir`, scrubbing with `identifiers` (label, digits).
+///
+/// The scrub is byte-matching and therefore BEST-EFFORT, not a guarantee (see
+/// [`crate::scrub`]). Because cellular OTA messages can carry identifiers in
+/// encodings a byte-matcher cannot see, this REFUSES by default when any
+/// recording contains LTE RRC/NAS OTA log codes, unless `allow_ota` is set (the
+/// caller has acknowledged the limitation). A guaranteed decoder-based sanitizer
+/// is T-OR-145 (v2.4.0).
 pub fn build_bundle(
     archive_dir: &Path,
     out_dir: &Path,
     identifiers: &[(String, String)],
+    allow_ota: bool,
 ) -> Result<BundleOutcome, String> {
     if identifiers.is_empty() {
         return Err(
             "refusing to build an un-sanitized bundle: pass at least one identifier to scrub \
-             (--imsi/--imei/--iccid/--id)"
+             (--imsi/--imei/--iccid/--tmsi/--id)"
                 .to_string(),
         );
     }
@@ -84,6 +92,29 @@ pub fn build_bundle(
 
     // Index the SOURCE archive for the summary (names, sizes, alerts).
     let entries = crate::archive::build_index(archive_dir)?;
+
+    // Refuse-on-OTA gate: scan every source QMDL for signalling OTA log codes,
+    // where identifiers can hide in encodings the byte scrub cannot see.
+    if !allow_ota {
+        let mut ota = std::collections::BTreeSet::new();
+        for e in &entries {
+            let q = archive_dir.join(format!("{}.qmdl", e.name));
+            let data = std::fs::read(&q).map_err(|e| format!("read {}: {e}", q.display()))?;
+            for c in crate::scrub::signalling_ota_log_codes(&data) {
+                ota.insert(c);
+            }
+        }
+        if !ota.is_empty() {
+            let codes: Vec<String> = ota.iter().map(|c| format!("0x{c:04X}")).collect();
+            return Err(format!(
+                "refusing to bundle: recordings carry LTE RRC/NAS OTA frames ({}) whose \
+                 identifiers a byte-matching scrub cannot be guaranteed to remove. A guaranteed \
+                 decoder-based sanitizer is T-OR-145 (v2.4.0). To proceed anyway with a \
+                 BEST-EFFORT bundle that you will review by hand before sharing, pass --allow-ota.",
+                codes.join(", ")
+            ));
+        }
+    }
     let total_alerts: u32 = entries.iter().map(|e| e.alerts.total()).sum();
 
     let mut outcome = BundleOutcome {
@@ -108,7 +139,9 @@ pub fn build_bundle(
         if src_nd.is_file() {
             let nd =
                 std::fs::read(&src_nd).map_err(|e| format!("read {}: {e}", src_nd.display()))?;
-            let (scrubbed_nd, nd_reps) = crate::scrub::scrub_report_text(&nd, &subs);
+            // Checked text scrub (decimal + hex forms); fails closed if any remain.
+            let (scrubbed_nd, nd_reps) = crate::scrub::scrub_report_text_checked(&nd, identifiers)
+                .map_err(|e| format!("{}: {e}", src_nd.display()))?;
             outcome.replacements += nd_reps;
             crate::pull::write_atomic(&out_dir.join(format!("{}.ndjson", e.name)), &scrubbed_nd)?;
             outcome.files += 1;
@@ -193,8 +226,13 @@ mod tests {
         )
         .unwrap();
 
-        let outcome =
-            build_bundle(&archive, &out, &[("imsi".to_string(), imsi.to_string())]).unwrap();
+        let outcome = build_bundle(
+            &archive,
+            &out,
+            &[("imsi".to_string(), imsi.to_string())],
+            false,
+        )
+        .unwrap();
         assert_eq!(outcome.recordings, 1);
         // qmdl + ndjson + SUMMARY.md + BUNDLE-MANIFEST.txt
         assert_eq!(outcome.files, 4);
@@ -218,9 +256,35 @@ mod tests {
         let d = std::env::temp_dir().join(format!("orx-bundle-noid-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("a")).unwrap();
-        let err = build_bundle(&d.join("a"), &d.join("b"), &[]).unwrap_err();
+        let err = build_bundle(&d.join("a"), &d.join("b"), &[], false).unwrap_err();
         assert!(err.contains("un-sanitized"), "got: {err}");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn build_bundle_refuses_on_ota_without_allow() {
+        let root = std::env::temp_dir().join(format!("orx-bundle-ota-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let archive = root.join("a");
+        std::fs::create_dir_all(&archive).unwrap();
+        // A DIAG_LOG_F frame carrying LTE NAS OTA log code 0xB0EC (LE bytes EC B0
+        // at offset 6..8), wrapped as one HDLC frame.
+        let mut payload = vec![0x10, 0x00, 0x20, 0x00, 0x14, 0x00, 0xEC, 0xB0];
+        payload.extend_from_slice(&[0u8; 12]); // timestamp + a little body
+        let mut frame = crate::scrub::hdlc_stuff(&payload);
+        frame.push(0x7E);
+        std::fs::write(archive.join("r.qmdl"), &frame).unwrap();
+
+        let ids = [("imsi".to_string(), "310410123456789".to_string())];
+        // Refuses by default...
+        let err = build_bundle(&archive, &root.join("b1"), &ids, false).unwrap_err();
+        assert!(
+            err.contains("OTA") && err.contains("--allow-ota"),
+            "got: {err}"
+        );
+        // ...but proceeds with the acknowledgement.
+        assert!(build_bundle(&archive, &root.join("b2"), &ids, true).is_ok());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn contains(hay: &[u8], needle: &[u8]) -> bool {
