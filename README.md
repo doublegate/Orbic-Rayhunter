@@ -41,7 +41,8 @@ back to EFForg/rayhunter.
 > `misc-daemon` and insert a minimal boot hook instead of overwriting it, and documents the
 > firmware-level findings: boot-image signatures are enforced and stock recovery cannot repair the
 > root filesystem, so firmware writes stay spare-only until the EDL restore path is proven (see
-> [docs/FIRMWARE-MODIFICATION.md](docs/FIRMWARE-MODIFICATION.md)). Carried forward: signed release artifacts
+> [docs/FIRMWARE-MODIFICATION.md](docs/FIRMWARE-MODIFICATION.md)). It also fixes the on-device
+> display covering the stock button menu in the full-screen `ui_level` modes. Carried forward: signed release artifacts
 > (T-OR-085) and a Bearer-token auth alternative (T-OR-125).
 
 ## Support matrix

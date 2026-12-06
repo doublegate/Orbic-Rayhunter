@@ -241,6 +241,25 @@ project until they are rehearsed and documented under T-OR-098. The `dd` write o
 `/dev/mtdblock7` (`aboot`) seen in community posts is a known-dangerous operation and out of
 scope ([ref-docs/orbic-firmware-v1.2.0.md](../ref-docs/orbic-firmware-v1.2.0.md) section 4.1).
 
+## Stuck in crash-dump mode (`QHSUSB__BULK`)
+
+If the unit drops off the network and `lsusb` shows `11f6:900e QHSUSB__BULK` (not the normal
+`05c6:f626`), the chip has reset after a fatal error and is waiting in Qualcomm crash-dump mode. It
+stays there until power-cycled; nothing has been written to flash.
+
+1. **Optional, to learn why:** read the RAM dump. It is read-only, but needs root for this USB ID,
+   and it contains device secrets (IMSI/IMEI/ICCID, Wi-Fi key, admin password), so write it only
+   under `backups/` (gitignored). From an empty directory under `backups/`, run the venv's
+   `edl memorydump --vid=11f6 --pid=900e`. The kernel's panic message is in `DDRCS0.BIN`
+   (`grep -a 'Kernel panic'`). Extract only the crash lines; never commit the dump.
+2. **Recover:** hold Power about 15 s until the unit turns off, then power it on.
+
+Observed once (2026-12-06), on the first boot after an install: the stock **modem firmware** raised
+an exception seconds after loading ("Fatal error on the modem ... Exception detected"), during
+early boot and before `misc-daemon` starts Rayhunter, so it was not caused by Rayhunter. Kernel
+policy is a whole-chip restart (`restart_level = SYSTEM`), which this unit turns into crash-dump
+mode. The next boot was normal. Whether it recurs is not yet known.
+
 ## EDL test-point note
 
 Reported, not verified by this project: lift the LCD; the "sense" test point under the top-left

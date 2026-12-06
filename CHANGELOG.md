@@ -2,10 +2,25 @@
 
 Firmware-level tier, first pass (Phase 7, v1.9.0 scope). Read-only reverse engineering of the boot
 chain, stock recovery and the DIAG driver settles what firmware-level changes are possible on this
-unit and how they can be undone, and the installer's boot hook stops overwriting a stock file.
-**No daemon change:** the patch series stays at `0001-0033`, so an existing install keeps working.
-The `orx` host tool changes (install/uninstall), and an `orx install` re-run deploys a
-byte-identical `misc-daemon` on this firmware.
+unit and how they can be undone, and the installer's boot hook stops overwriting a stock file. One
+daemon fix ships: the on-device display no longer covers the stock button menu (patch 0034). The
+series is now `0001-0034`, so **reinstall** (`orx install --apply`) to get the display fix; the
+`misc-daemon` it deploys is byte-identical on this firmware.
+
+### Fixed
+
+- **Full-screen display modes no longer cover the device's own menu (T-OR-172, patch 0034,
+  `[UPSTREAM]`).** The framebuffer UI repaints every second. In the full-screen `ui_level` modes
+  (2 orca GIF, 3 EFF logo, 4 high visibility, 128 flag) each repaint covered the whole screen, so the
+  stock menu disappeared within a second of every button press and could not be navigated; the
+  subtle mode (1) only draws a 2-pixel line and was unaffected. The daemon now watches the
+  `/dev/input/event*` devices for `EV_KEY` events and skips its repaint for 20 s after the most
+  recent press; the next repaint restores the selected image with the latest status. The devices
+  are opened without an exclusive grab, so the stock UI still receives every press.
+  `struct input_event` is read with the kernel's own layout (16 bytes on this 32-bit daemon, 24 on
+  64-bit targets). SAR/proximity sensors that report key codes are excluded by name: the RC400L's
+  "SX9310 Cap Touch" sends key events when a hand moves near the unit, which would otherwise keep
+  status and warnings off the screen. Verified on hardware 2026-12-06 with the EFF logo selected.
 
 ### Changed
 
@@ -48,11 +63,11 @@ byte-identical `misc-daemon` on this firmware.
 
 ### Known issues
 
-- **Full-screen `ui_level` modes cover the stock button menu (T-OR-172).** In levels 2-4 the display
-  repaints the whole screen every second, wiping the device's own menu within a second of each
-  press; level 1 (subtle) is unaffected. A fix is written and unit-tested but held back: on its first
-  hardware boot the unit crashed into Qualcomm crash-dump mode, and the cause is under
-  investigation.
+- **Stock modem-firmware crash at boot (observed once).** On the first boot after the v1.9.0
+  install the modem firmware raised an exception during early boot, before Rayhunter starts, and the
+  kernel reset the chip into Qualcomm crash-dump mode (`11f6:900e`), where it stays until
+  power-cycled. A RAM dump confirmed the cause; the next boot was normal. Recovery steps are in
+  `docs/BACKUP-AND-RECOVERY.md`.
 - `orx install` overwrites an existing device `config.toml`, dropping hand-added settings such as
   `[api_auth]` (T-OR-173). `orx uninstall` deletes upstream's Wi-Fi client helpers in
   `/data/rayhunter/bin` (T-OR-174).
