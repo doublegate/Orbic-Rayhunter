@@ -451,7 +451,7 @@ Goal: multi-unit coverage and the power-user surface.
 
 | ID | Ticket | Tag | Status |
 |---|---|---|---|
-| T-OR-160 | Fleet aggregation endpoint (merge multi-unit observations into one cell-DB/map) + pluggable alert sinks (MQTT/Matrix/syslog/email) -- realizes T-OR-048/050 | host | open |
+| T-OR-160 | Fleet aggregation endpoint (merge multi-unit observations into one cell-DB/map) + pluggable alert sinks (MQTT/Matrix/syslog/email) -- realizes T-OR-048/050. Host-side collector (not on-device); loopback by default, **TLS required off-loopback**; durable retry queue; external sinks get a coarsened summary only | host | open |
 | T-OR-161 | Finder / foxhunt "proximity mode" after an alert (RSRP-trend, receive-only; upstream #736) | host | open |
 | T-OR-162 | Plain-language per-heuristic explanations (compile-enforced) + fail-visible harness (from fork `holdTheDoorHoid`) + per-analyzer UI descriptions -- realizes T-OR-077 | [UPSTREAM] | open |
 | T-OR-163 | Bulk recording retention/rotation/download (upstream #1202/#1205), i18n/old-browser (#903/#1198), UI detection levels / custom PNGs (#914), full Wi-Fi disable (#880) | [UPSTREAM] | open |

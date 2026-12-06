@@ -8,8 +8,12 @@ the generic heuristics, soak with an active SIM, and ship **v3.0.0**. Tickets T-
 
 - [ ] T-OR-160: fleet aggregation endpoint merging multi-unit observations into one cell-DB/map
       (approximates the coverage a single modem lacks) + pluggable alert sinks (MQTT/Matrix/syslog/
-      email). Fulfilling **T-OR-050 requires a persistent retry queue that survives backhaul loss AND
-      a daemon restart** (durable, not in-memory) -- include it, not just the sinks (T-OR-048).
+      email). **Boundary:** the collector is a **host-side** service (orx/companion, not on the armv7
+      device); each unit's host-side `orx` pushes its already-scrubbed observations to it. **Transport:**
+      loopback by default; **whenever the collector binds off-loopback it requires TLS** (or an
+      SSH/WireGuard tunnel) so observations + credentials never cross a network in cleartext
+      (SECURITY-MODEL). Fulfilling **T-OR-050 requires a persistent retry queue that survives backhaul
+      loss AND a daemon restart** (durable, not in-memory) -- include it, not just the sinks (T-OR-048).
       **Privacy:** fleet upload + external sinks are new OUTBOUND paths, opt-in. Scrubbing removes
       **subscriber** identifiers (IMSI/IMEI/ICCID). **Exact cell identity (ECGI/PCI/EARFCN) is sent only
       to the opted-in, authenticated fleet collector** (aggregation needs it) -- note exact cell IDs

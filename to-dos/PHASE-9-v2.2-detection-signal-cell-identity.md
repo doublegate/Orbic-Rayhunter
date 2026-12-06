@@ -3,11 +3,17 @@
 Goal: adopt the upstream measurement-parsing branches and build the heuristics they unlock. Realizes
 the long-pending follow-ups T-OR-117 (RACH TA) and T-OR-118 (cell consistency), extending the
 T-OR-058 measurement plumbing (done) to neighbour cells.
-Parse-only; the one device-touching item (T-OR-137) is config-only. Tickets T-OR-130..137
+Parse-only; the one device-touching item (T-OR-137) is config-only. Tickets T-OR-130..137 + T-OR-171
 ([ROADMAP.md](../ROADMAP.md)).
 
-## Sprint 9.1: Measurement + MAC parsing (v2.2.0, part 1)
+## Sprint 9.1: Capture profiles + measurement / MAC parsing (v2.2.0, part 1)
 
+- [ ] T-OR-137: detector-targeted DIAG capture profiles (forensic/rach/measurement) enabling
+      0xB0C1/0xB0C2/0xB0EA/0xB0EB/0xB061/**0xB062**/0xB167/0xB168, plugging into the existing
+      `capture_profile` config + configurable `DiagDevice` log set (T-OR-067, patch 0024). Config-only
+      (low-risk). **Gated on the read-only diagchar-contention check T-OR-099 (v1.9.0, Phase 7).**
+      **Enabled FIRST in this phase** because Sprint 9.2's heuristics (T-OR-135: 0xB167/0xB168/0xB062)
+      and T-OR-171 (0xB0EA/0xB0EB) consume these codes.
 - [ ] T-OR-130: adopt/rebase upstream `fix-81-2` -- serving + neighbour RSRP/RSRQ/PCI/EARFCN via ML1
       0xB17F/0xB180, modularizing `lib/diag`. Feeds the `Ml1Measurement`/`report_measurement` trait
       already landed by T-OR-058 (patch 0018, done), extending it to serving + neighbour cells.
@@ -27,22 +33,15 @@ existing corpus is reproducible.
       flag outliers; harden the existing SIB6/7 + incomplete-SIB rules.
 - [ ] T-OR-135: RACH timing-advance outlier (0xB167/0xB168/0xB062 -> `report_measurement`) -- realizes
       T-OR-117 (upstream #756). Single-sample, corroborating-only; needs active SIM to calibrate.
-      **These DIAG codes are enabled by the T-OR-137 capture profile (Sprint 9.3), so enable that
-      profile before this on-device work** (or treat T-OR-137 as a Sprint 9.2 prerequisite).
+      Its DIAG codes are enabled by T-OR-137, which now lands first in Sprint 9.1.
 - [ ] T-OR-136: paging anomaly + pre-security measurement/UEInformationRequest-solicitation flags.
 
 Acceptance: each heuristic ships golden vectors and is off-by-default pending T-OR-157; documented in
 `docs/DETECTION-HEURISTICS.md` with its FP risk and the data it consumes; 0 new warnings on the
 inactive-SIM corpus.
 
-## Sprint 9.3: Capture profiles (v2.2.0, part 3)
+## Sprint 9.3: Pre/post-security reject gating (v2.2.0, part 3)
 
-- [ ] T-OR-137: detector-targeted DIAG capture profiles (forensic/rach/measurement) enabling
-      0xB0C1/0xB0C2/0xB0EA/0xB0EB/0xB061/**0xB062**/0xB167/0xB168 (0xB062 is consumed by T-OR-135),
-      plugging into the existing `capture_profile`
-      config + configurable `DiagDevice` log set (T-OR-067, patch 0024). Config-only (low-risk).
-      **Gated on the read-only diagchar-contention check T-OR-099 (v1.9.0, Phase 7)**, which precedes
-      this release -- confirming no stock DIAG client contends before enabling the added log codes.
 - [ ] T-OR-171: **pre- vs post-security reject-cause gating** -- the v2.2.0 completion of T-OR-128
       (deferred from v2.1.0). Using the security-protected log codes `0xB0EA`/`0xB0EB` that T-OR-137
       enables, reliably classify a reject as protected vs plain (no longer guessing from the NAS

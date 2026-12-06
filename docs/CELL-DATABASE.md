@@ -63,7 +63,8 @@ paths, not to be conflated:
   (`orx scrub`, T-OR-091/092); v2.4.0 adds **signing / hash-chaining** (T-OR-145). Subscriber
   identifiers removed, GPS and cell IDs **coarsened**, with a scrub report proving no original
   identifier survives. This is the only form that leaves for an untrusted destination.
-- **The opted-in, authenticated fleet collector** (T-OR-160) receives **exact** cell identity
+- **The opted-in, authenticated fleet collector** (T-OR-160, a **host-side** service -- not on the
+  armv7 device; each unit's `orx` pushes to it) receives **exact** cell identity
   (ECGI/PCI/EARFCN) because aggregation needs it -- but still no subscriber identifiers, only when the
   operator opts in, over an **authenticated AND encrypted (TLS) channel** (exact cell IDs approximate
   location, so they are never sent in the clear). It is not a public export. External alert sinks never

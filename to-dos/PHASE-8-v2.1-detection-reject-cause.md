@@ -43,7 +43,8 @@ message; the harness accepts a synthetic non-DIAG event.
       enables in v2.2.0**. So in **v2.1.0 this analyzer detects and reports the reject CAUSES and alerts
       on the identity-forcing/attack causes regardless of security phase (it never suppresses a real
       cause)**; the protected/plain phase is recorded as **advisory metadata only, not an alert gate**.
-      The high-confidence pre/post-security gating (using `0xB0EA`/`0xB0EB`) lands in **v2.2.0**.
+      The high-confidence pre/post-security gating (using `0xB0EA`/`0xB0EB`) lands in **v2.2.0 as
+      T-OR-171**.
       Verification vectors for v2.1.0: each attack-indicative cause alerts; the benign causes
       (#8/#11/#13/#15) are non-alerting by default severity (cause-based, not security-phase-based).
 - [ ] T-OR-129: populate `docs/DETECTION-HEURISTICS.md` (scaffolded in this PR: per-detector
@@ -61,5 +62,5 @@ the detector off and produces only the expected events when forced on.
 - Host gate (`cargo +1.98.0 fmt --all --check && cargo +1.98.0 clippy --all-targets --locked -- -D warnings && cargo +1.98.0 test --locked`),
   `scripts/apply-patches.sh`, markdownlint.
 - Each detector carries committed golden vectors; `rayhunter-check -p <dir> --config <all-on>` over
-  `backups/2026-12-06-captures` shows no regression.
+  the local capture corpus (`backups/<date>-captures`, gitignored) shows no regression.
 - On-device smoke after install: `:8080` up post-reboot, recording, `orx check` clean.

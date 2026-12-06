@@ -157,8 +157,9 @@ identifiers or widen the attack surface:
   **refuses to bind any address other than `127.0.0.1` regardless of the web UI's `bind_address`**. It
   **fails closed**: the tap listener refuses to start unless HTTP-auth credentials are set (they are
   optional on the main web UI, so the tap enforces its own), and it uses a **bounded, lossy fan-out
-  buffer** so a stalled SCAT/QCSuper reader cannot block the daemon's DIAG capture loop. It is the
-  highest-exposure endpoint in the project and is treated as such.
+  buffer** so a stalled SCAT/QCSuper reader cannot block the daemon's DIAG capture loop. On the
+  single-core armv7 target it also enforces a **low concurrent-client cap (1-2)** to bound memory/CPU,
+  rejecting further connections. It is the highest-exposure endpoint in the project and is treated as such.
 - **GPS intake API (T-OR-144) and fleet aggregation endpoint (T-OR-160), host-side.** Authenticated,
   bound to loopback by default, with input validation at the boundary; they never accept or emit raw
   subscriber identifiers (scrubbed per [CELL-DATABASE.md](CELL-DATABASE.md)). **When either binds

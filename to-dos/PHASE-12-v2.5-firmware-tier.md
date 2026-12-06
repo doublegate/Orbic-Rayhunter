@@ -26,10 +26,13 @@ high-risk tier.
 - [ ] T-OR-147: **prove an EDL write-restore path on a spare unit.** Capture a verified backup (the
       logical `edl rl` dump + per-UBI-volume `ubireader` images -- the payload-only form both primary
       restore paths consume). Validate a write-capable firehose loader for HWID 000480e1 with a
-      non-destructive scratch write in default ECC mode (proves the controller regenerates BCH8 ECC);
-      then the **gating proof**: write a RAW partition back over the firehose `program` (default ECC)
-      from the payload-only dump and **cold-boot from a powered-off state** (the real T-OR-153
-      recovery), rehearsed on a non-critical raw region before any `boot`-class partition. **No
+      non-destructive scratch write in default ECC mode (exercises the `program` verb; a read-back can
+      mask a mis-written spare area, so this does **not** by itself prove ECC regeneration -- only the
+      cold boot in the gating step does). Then the **gating proof**: first **induce a failure** --
+      alter the target partition and confirm the spare no longer boots -- **then** write a RAW
+      partition back over the firehose `program` (default ECC) from the payload-only dump and
+      **cold-boot from a powered-off state** (the real T-OR-153 recovery), rehearsed on the `scrub`
+      region before any `boot`-class partition. **No
       full/blanket NAND erase** -- the writable target is `boot` (plus the verified non-critical
       `scrub` region, for the T-OR-147 loader-validation rehearsal only); never
       `mibib`/`sbl`/`tz`/`rpm`/`aboot`/EFS/RF-cal.
@@ -86,5 +89,9 @@ exposed to an unproven write; NV work is strictly read-only.
 
 ## Verification
 
-- Backup-before-write hard gate (`orx backup` + `orx verify`); high-risk writes rehearse restore-first
-  on a spare; `orx check` + daemon-SHA parity after each install; reversal tested for every change.
+- Backup-before-write hard gate (`orx backup` + `orx verify`); **every T-OR-153 raw/boot write also
+  requires a verified EDL dump of the exact partition(s) being written** (the T-OR-098 path -- the
+  fs-archive gate alone is insufficient for raw/boot writes, per
+  [docs/FIRMWARE-MODIFICATION.md](../docs/FIRMWARE-MODIFICATION.md)); high-risk writes rehearse
+  restore-first on a spare; `orx check` + daemon-SHA parity after each install; reversal tested for
+  every change.
