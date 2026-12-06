@@ -1,6 +1,6 @@
-From ebf6940d5e990380f1860e8facf46dcb2d48a482 Mon Sep 17 00:00:00 2001
+From fd9470ed3c1b0949d907367f023955fb2219c8dd Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
-Date: Sun, 6 Dec 2026 17:26:02 -0500
+Date: Sun, 6 Dec 2026 17:44:34 -0500
 Subject: [PATCH] [UPSTREAM] display: yield the screen to the device UI after a
  button press (T-OR-172)
 
@@ -23,10 +23,11 @@ Devices are opened O_NONBLOCK and polled through tokio's AsyncFd (adds the
 watchers at once; a tokio::fs read would leave a blocking-pool thread in
 read(2) and make runtime drop wait forever.
 
-Proximity/SAR sensors are excluded by name. On the Orbic RC400L the
+Proximity/SAR sensors are excluded by name ("proximity", a "sar" word, or an
+SX93xx/SX95xx part number; "cap touch" alone would match touchscreens). On the Orbic RC400L the
 "SX9310 Cap Touch" sensor reports near/far as key codes (3, 4, 11) whenever
 a hand or body moves nearby; treating those as presses would keep our
-status off the screen. The buttons there are qpnp_pon (KEY_POWER),
+status off the screen. Interrupted reads (EINTR) are retried. The buttons there are qpnp_pon (KEY_POWER),
 powerkey (110) and wps_reset (9, 10).
 
 struct input_event is read with the kernel's layout (a timeval of two C
@@ -37,8 +38,8 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Signed-off-by: DoubleGate <parobek@gmail.com>
 ---
  daemon/Cargo.toml                         |   2 +-
- daemon/src/display/generic_framebuffer.rs | 322 ++++++++++++++++++++--
- 2 files changed, 301 insertions(+), 23 deletions(-)
+ daemon/src/display/generic_framebuffer.rs | 325 ++++++++++++++++++++--
+ 2 files changed, 304 insertions(+), 23 deletions(-)
 
 diff --git a/daemon/Cargo.toml b/daemon/Cargo.toml
 index 0d12bbb..ed3a3da 100644
@@ -54,7 +55,7 @@ index 0d12bbb..ed3a3da 100644
  base64 = "0.22"
  subtle = "2"
 diff --git a/daemon/src/display/generic_framebuffer.rs b/daemon/src/display/generic_framebuffer.rs
-index 9fcfb4f..69da435 100644
+index 9fcfb4f..20ccafb 100644
 --- a/daemon/src/display/generic_framebuffer.rs
 +++ b/daemon/src/display/generic_framebuffer.rs
 @@ -1,7 +1,10 @@
@@ -70,7 +71,7 @@ index 9fcfb4f..69da435 100644
  
  use crate::config::{self, UiLevel};
  use crate::display::DisplayState;
-@@ -15,6 +18,179 @@ use include_dir::{Dir, include_dir};
+@@ -15,6 +18,182 @@ use include_dir::{Dir, include_dir};
  
  const REFRESH_RATE: u64 = 1000; //how often in milliseconds to refresh the display
  
@@ -100,12 +101,13 @@ index 9fcfb4f..69da435 100644
 +}
 +
 +/// True for input devices that report key events but are not buttons a person presses:
-+/// SAR/proximity sensors. The RC400L's "SX9310 Cap Touch" reports near/far as key codes
-+/// whenever a hand or body moves nearby; yielding on those would keep our status, including
-+/// warnings, off the screen for long stretches.
++/// SAR/proximity sensors (matched by "proximity", a "sar" word, or a Semtech SX93xx/SX95xx
++/// part number; "cap touch" alone is not used, as it would also match real touchscreens).
++/// The RC400L's "SX9310 Cap Touch" reports near/far as key codes whenever a hand or body moves
++/// nearby; yielding on those would keep our status off the screen for long stretches.
 +fn is_proximity_sensor(device_name: &str) -> bool {
 +    let name = device_name.to_ascii_lowercase();
-+    if name.contains("proximity") || name.contains("cap touch") {
++    if name.contains("proximity") {
 +        return true;
 +    }
 +    name.split(|c: char| !c.is_ascii_alphanumeric())
@@ -162,33 +164,34 @@ index 9fcfb4f..69da435 100644
 +    };
 +    for entry in entries.flatten() {
 +        let path = entry.path();
-+        let is_event_device = path
-+            .file_name()
-+            .and_then(|n| n.to_str())
-+            .is_some_and(|n| n.starts_with("event"));
++        // Only `event<N>` nodes.
++        let Some(event) = path.file_name().and_then(|n| n.to_str()) else {
++            continue;
++        };
++        let is_event_device = event
++            .strip_prefix("event")
++            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
 +        if !is_event_device {
 +            continue;
 +        }
-+        if let Some(event) = path.file_name().and_then(|n| n.to_str()) {
-+            // Only devices that can report keys. Unreadable capabilities: watch it anyway.
-+            let caps_path = format!("/sys/class/input/{event}/device/capabilities/ev");
-+            if let Ok(caps) = std::fs::read_to_string(&caps_path)
-+                && ev_caps_have_key(&caps) == Some(false)
-+            {
-+                continue;
-+            }
-+            // Skip sensors that report keys but are not buttons (see is_proximity_sensor). A
-+            // device whose name cannot be read is watched: it is most likely a button.
-+            let name_path = format!("/sys/class/input/{event}/device/name");
-+            if let Ok(name) = std::fs::read_to_string(&name_path)
-+                && is_proximity_sensor(name.trim())
-+            {
-+                info!(
-+                    "not yielding the display on {event} ({}): a sensor, not a button",
-+                    name.trim()
-+                );
-+                continue;
-+            }
++        // Only devices that can report keys. Unreadable capabilities: watch it anyway.
++        let caps_path = format!("/sys/class/input/{event}/device/capabilities/ev");
++        if let Ok(caps) = std::fs::read_to_string(&caps_path)
++            && ev_caps_have_key(&caps) == Some(false)
++        {
++            continue;
++        }
++        // Skip sensors that report keys but are not buttons (see is_proximity_sensor). A
++        // device whose name cannot be read is watched: it is most likely a button.
++        let name_path = format!("/sys/class/input/{event}/device/name");
++        if let Ok(name) = std::fs::read_to_string(&name_path)
++            && is_proximity_sensor(name.trim())
++        {
++            info!(
++                "not yielding the display on {event} ({}): a sensor, not a button",
++                name.trim()
++            );
++            continue;
 +        }
 +        let file = match std::fs::OpenOptions::new()
 +            .read(true)
@@ -227,6 +230,7 @@ index 9fcfb4f..69da435 100644
 +                let read = match guard.try_io(|inner| inner.get_ref().read(&mut buffer)) {
 +                    Ok(Ok(0)) => return,
 +                    Ok(Ok(read)) => read,
++                    Ok(Err(e)) if e.kind() == std::io::ErrorKind::Interrupted => continue,
 +                    Ok(Err(e)) => {
 +                        error!("stopped reading {}: {e}", path.display());
 +                        return;
@@ -250,7 +254,7 @@ index 9fcfb4f..69da435 100644
  #[derive(Copy, Clone)]
  pub struct Dimensions {
      pub height: u32,
-@@ -184,6 +360,12 @@ pub fn update_ui(
+@@ -184,6 +363,12 @@ pub fn update_ui(
      let colorblind_mode = config.colorblind_mode;
      let mut display_style = display_style_from_state(DisplayState::Recording, colorblind_mode);
  
@@ -263,7 +267,7 @@ index 9fcfb4f..69da435 100644
      task_tracker.spawn(async move {
          // this feels wrong, is there a more rusty way to do this?
          let mut img: Option<&[u8]> = None;
-@@ -209,33 +391,129 @@ pub fn update_ui(
+@@ -209,33 +394,129 @@ pub fn update_ui(
              }
              match ui_update_rx.try_recv() {
                  Ok(state) => {

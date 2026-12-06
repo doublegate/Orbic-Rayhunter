@@ -516,9 +516,13 @@ pub fn insert_hook(stock: &[u8]) -> Result<Vec<u8>, String> {
     }
     let start = unique_end(stock, HOOK_START_ANCHOR, "start_atfwd_daemon start")?;
     let stop = unique_end(stock, HOOK_STOP_ANCHOR, "start_loc_launcher stop")?;
-    if start >= stop {
+    // The stop anchor must begin at or after the start anchor's end. Comparing only
+    // end offsets would accept anchors that share a newline, splicing the start
+    // block inside the stop anchor.
+    if stop - HOOK_STOP_ANCHOR.len() < start {
         return Err(
-            "misc-daemon anchors are out of order (start case after stop case)".to_string(),
+            "misc-daemon anchors are out of order or overlap (start case must precede stop case)"
+                .to_string(),
         );
     }
     let mut out = Vec::with_capacity(stock.len() + HOOK_START_BLOCK.len() + HOOK_STOP_BLOCK.len());
@@ -1131,6 +1135,15 @@ mod tests {
         ]
         .concat();
         assert!(insert_hook(&swapped).unwrap_err().contains("out of order"));
+        // Anchors sharing a newline (the stop anchor's leading "\n" is the start
+        // anchor's last byte): end offsets are ordered, but they overlap -> refuse.
+        let overlapping = [
+            b"#!/bin/sh".as_slice(),
+            HOOK_START_ANCHOR,
+            &HOOK_STOP_ANCHOR[1..],
+        ]
+        .concat();
+        assert!(insert_hook(&overlapping).unwrap_err().contains("overlap"));
     }
 
     #[test]
