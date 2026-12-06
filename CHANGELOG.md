@@ -2,27 +2,77 @@
 
 ## [1.8.0] - 2026-12-06
 
-Host data pipeline (read side). New `orx` subcommands turn pulled recordings into a local,
-re-analyzable, catalogued archive: an incremental archive index, batch re-analysis with the patched
-`rayhunter-check`, and a SCAT cross-decode regression harness (T-OR-089, T-OR-090, T-OR-093). No
-device or daemon changes; `orx` host tool only.
+Host data pipeline, read/catalog/verify side (Phase 7). Three new host-side capabilities turn the
+QMDL recordings pulled off the device into a local, self-describing, independently re-analyzable and
+cross-checkable corpus: an incremental **archive index** (T-OR-089), batch **re-analysis** with the
+patched `rayhunter-check` (T-OR-090), and a **SCAT cross-decode** regression harness (T-OR-093).
+Everything runs on the host over USB/Wi-Fi; there is **no device or daemon change** and **no new
+on-device patch** -- the firmware patch series is unchanged at `0001-0033`, so an existing v1.4.0+
+device install keeps working as-is and does not need reflashing for this release. `orx` host tool
+only.
 
-**Deferred from this release:** identifier scrubbing / sanitized share bundles (`orx scrub`,
-`orx bundle`; T-OR-091/092). Byte-matching removal of IMSI/IMEI/TMSI cannot be *guaranteed* (NAS/RRC
-pack identifiers at arbitrary bit offsets), and a safe sanitizer for public sharing needs the NAS/RRC
-decoder -- split into a dedicated follow-up aligned with **T-OR-145 (v2.4.0)** rather than ship a
-best-effort scrubber for a privacy-critical path.
+**Deferred from this release -- identifier scrubbing / sanitized share bundles (`orx scrub`,
+`orx bundle`; T-OR-091/092).** A prototype byte-matching scrubber (remove declared IMSI/IMEI/TMSI
+from a capture, then package a sanitized EFF-submission bundle) went through seven review rounds that
+kept surfacing genuine identifier-leak paths, several introduced by its own fixes. The root cause is
+structural, not a bug: byte-matching **cannot guarantee** sanitizing cellular traffic, because NAS
+and RRC messages pack identifiers with ASN.1 UPER at arbitrary **bit** offsets that no byte search
+can see, and the inactive test SIM means the tool was only ever false-positive-validated. Shipping a
+best-effort scrubber on a privacy-critical public-sharing path is the wrong trade, so the whole
+feature is split into a dedicated follow-up aligned with the guaranteed, decoder-based sanitizer
+**T-OR-145 (v2.4.0)**. Until then, do not share raw captures. See `docs/HOST-PIPELINE.md`.
 
 ### Added
 
-- `orx pull-logs` now writes and refreshes `archive-index.json`, cataloguing each recording by QMDL
-  SHA-256 + size, whether an analysis report is present, the report-format version, the analyzer set
-  (name + deployed version), and an alert tally by severity (T-OR-089).
-- `orx reanalyze --dir <archive> [--check-bin <path>]`: re-scores a pulled archive with the patched
-  `rayhunter-check` (one invocation per QMDL to preserve per-recording reports, written atomically
-  all-or-nothing), then refreshes the archive index (T-OR-090).
-- `scripts/scat-crosscheck.sh`: cross-decodes recordings with SCAT and compares message counts to our
-  parser as a regression check; skips cleanly when SCAT/tools are absent (T-OR-093).
+- **Archive index -- `orx pull-logs` now writes and refreshes `archive-index.json`** (T-OR-089,
+  `crates/orx-cli/src/archive.rs`). After every pull the archive carries a machine-readable catalog
+  with one entry per recording: QMDL **SHA-256 + byte size** (content identity, so a re-pull or a
+  truncated transfer is detectable), whether an analysis report (`<name>.ndjson`) is present, the
+  **report-format version**, the **analyzer set** that produced it (each analyzer's name + the
+  version deployed on the device that ran it), and an **alert tally by severity**
+  (high/medium/low/informational + total). The alert tally reads both report encodings -- the bare
+  severity string and the legacy `{"type":"QualitativeWarning","severity":...}` form -- so an alert
+  is never silently dropped from the count; line 1 is treated as report metadata only when it
+  actually carries `analyzers`/`report_version` and no events. Index building tolerates a truncated
+  or non-UTF-8 report (`read` + lossy decode, empty-stem recordings skipped) rather than aborting the
+  whole index on one bad file.
+- **Batch re-analysis -- `orx reanalyze --dir <archive> [--check-bin <path>]`** (T-OR-090,
+  `crates/orx-cli/src/reanalyze.rs`). Re-scores an already-pulled archive with a chosen
+  `rayhunter-check` build (the upstream `check` crate from our patched tree) so new/updated analyzers
+  can be run over old captures offline, without touching the device. One `rayhunter-check` invocation
+  **per QMDL** (upstream's combined-report mode would collapse per-recording reports into one), each
+  report written **atomically and all-or-nothing**: outputs stage to a `.part` and are renamed into
+  place only after *every* recording has re-scored successfully, so an interrupted run never leaves a
+  half-updated archive or a report mismatched to its index. It errors on an empty archive (0 QMDLs),
+  rejects a 0-byte report as a failed run, then refreshes `archive-index.json`. The `rayhunter-check`
+  binary is resolved from `build/rayhunter/target/release/rayhunter-check`, then `dist/rayhunter-check`,
+  then `--check-bin`; the resolved path is canonicalized so the binary that is validated is exactly
+  the one executed (a bare name is never run from the current directory via `$PATH`), preserving
+  binary provenance.
+- **SCAT cross-decode regression harness -- `scripts/scat-crosscheck.sh <qmdl-or-dir>`** (T-OR-093).
+  An independent oracle for the parser: it decodes each recording with an external tool (SCAT,
+  `scat -t qc`), counts the resulting GSMTAP packets (`tshark`/`capinfos -M -c`, machine-readable so
+  SI-suffixed counts don't silently become 0), and compares against our parser's analysis-row count
+  within a configurable `--tolerance`. It fails **closed**: a non-numeric `--tolerance`, a missing
+  option argument, or a non-zero exit from the decode/count tools is reported as an explicit `ERROR`
+  (never read as "within tolerance"), and it `SKIP`s cleanly with guidance when SCAT or the counting
+  tools are absent. Binary discovery matches `orx reanalyze`.
+
+### Changed
+
+- `orx` grows the `reanalyze` subcommand and its dispatch/usage; the unexpected-argument error path
+  across all subcommands now routes through a `redact_arg` helper that never echoes a value that
+  could be an identifier (it keeps only a clear option-name prefix, otherwise reports a length).
+
+### Security / privacy
+
+- The read/catalog/verify pipeline is **identifier-free by construction**: the archive index records
+  content hashes, sizes, report-format/analyzer versions and per-severity **counts** -- never any
+  subscriber identifier and never a recording's contents. `orx reanalyze` runs a provenance-checked
+  (canonicalized, never `$PATH`-resolved) local binary, and the SCAT harness fails closed on any tool
+  error rather than reporting a false "match". The one feature that *would* have written sanitized
+  copies of captures (`orx scrub`/`orx bundle`) is deliberately **not shipped** here (see the
+  deferral note above) precisely because its guarantee could not be met with byte-matching.
 
 ### Documentation
 
@@ -44,6 +94,33 @@ best-effort scrubber for a privacy-critical path.
   name) was **reverted**: the socinfo/USB evidence outweighs the kernel/DT labels. Recorded in
   `ref-docs/orbic-soc-identity-2026-12-06.md`; no functional impact (kernel, toolchain target and
   on-device behaviour unchanged). RE `ref-docs/` that say "MDM9607" refer to the same 9x07-family part.
+
+### Testing & verification
+
+- `orx-cli` host suite: **162 tests** green (`cargo +1.98.0 test --locked`), covering the index
+  schema + dual-encoding alert tally, truncated/non-UTF-8 report tolerance, the per-QMDL atomic
+  all-or-nothing reanalyze (including the empty-archive and 0-byte-report error paths and the
+  canonicalized `--check-bin` provenance), and `redact_arg` never echoing a value.
+- Gates clean on the release commit: `cargo fmt --all --check`, `cargo clippy --all-targets -D
+  warnings`, `shellcheck scripts/scat-crosscheck.sh`, `markdownlint-cli2`, `actionlint`, and
+  `scripts/apply-patches.sh` (the `0001-0033` series still applies onto the pinned upstream, i.e. the
+  deferral of `orx scrub`/`orx bundle` did not disturb any device patch).
+- Field evidence: all 12 on-device recordings (181,599 DIAG messages) re-analyzed via `orx reanalyze`
+  on the v1.7.0 analyzer set -- still 0 warnings / 0 skipped (the inactive SIM remains a
+  false-positive-only test surface; true-positive calibration stays gated on an active SIM, T-OR-061).
+
+### Known limitations
+
+- **`scripts/scat-crosscheck.sh` is experimental / uncalibrated.** `rayhunter-check`'s analysis-row
+  count includes non-OTA DIAG records (LTE ML1 measurements `0xB17F`/`0xB180`/`0xB193`, LTE MAC),
+  whereas `scat -t qc -F` emits only GSMTAP **OTA** packets, so the two counts measure different
+  populations and a naive comparison will diverge on real ML1/MAC-heavy captures. It has not yet been
+  run against live SCAT output. It is a regression tripwire, not a calibrated equivalence check;
+  calibrating it (comparing only overlapping OTA log types) is tracked with the T-OR-146 interop work.
+- **No device-side change.** New analyzers still require a firmware rebuild + reinstall to run *on*
+  the device; `orx reanalyze` is the offline path to apply them to already-pulled captures.
+- Identifier scrubbing / share bundles are **not available** in this release (deferred to T-OR-145);
+  raw captures must not be shared until that lands.
 
 ## [1.7.0] - 2026-12-06
 
