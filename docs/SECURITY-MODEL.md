@@ -158,12 +158,14 @@ identifiers or widen the attack surface:
 ## Detection blind spots (honesty)
 
 Detection efficacy is specified and calibrated in [DETECTION-HEURISTICS.md](DETECTION-HEURISTICS.md).
-Three limits are documented rather than hidden: **overshadowing** (downlink/uplink injection) defeats
-all current passive detectors; the device is **LTE-only** so a 5G-SA SUCI-catcher is invisible except
-via an LTE-side downgrade; and Rayhunter observes only **this modem's own connection**, so it detects
-a 5G->LTE downgrade at all: the **MDM9207 is LTE-only and never camps on 5G**, so it never experiences
-a 5G->LTE transition even in its own connection, and it sees nothing of a nearby 5G-capable handset's
-connection. 5G-downgrade detection is therefore **out of this device's observation space entirely** --
-SIB2 `upperLayerIndication` is broadcast 5G-capability information, not downgrade evidence, so any
-LTE-side observation is at most an indirect indicator, never proof of a downgrade. The project detects
-what a single camped LTE modem experiences, not the whole RF environment.
+Three limits are documented rather than hidden:
+
+1. **Overshadowing** (downlink/uplink injection) defeats all current passive detectors.
+2. **5G is out of the device's observation space.** The MDM9207 is **LTE-only and never camps on 5G**,
+   so it never experiences a 5G->LTE transition in its own connection, and -- because Rayhunter
+   observes only this modem's own connection -- it sees nothing of a nearby 5G-capable handset's
+   connection either. A 5G-SA SUCI-catcher and the 5G->LTE downgrade it induces are therefore **not
+   detectable on this device at all**. SIB2 `upperLayerIndication` is broadcast 5G-capability
+   information, not downgrade evidence.
+3. **Single-connection scope.** The project detects what a single camped LTE modem experiences, not
+   the whole RF environment.
