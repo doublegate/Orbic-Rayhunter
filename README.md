@@ -35,9 +35,9 @@ back to EFForg/rayhunter.
 > release; see [PROJECT-STATUS.md](PROJECT-STATUS.md)).
 > The full `orx` tooling (doctor, backup, verify, install, uninstall, pull-logs, check, purge,
 > rescue, alert, status, and `orx harden`) is backup-gated. **v1.8.0** adds the host data pipeline
-> -- `orx pull-logs` archive index, `orx reanalyze`, best-effort `orx scrub`, and `orx bundle`
-> (sanitized share bundles), plus a SCAT cross-decode check; see
-> [docs/HOST-PIPELINE.md](docs/HOST-PIPELINE.md). Carried forward: signed release artifacts
+> -- `orx pull-logs` archive index, `orx reanalyze`, and a SCAT cross-decode check; see
+> [docs/HOST-PIPELINE.md](docs/HOST-PIPELINE.md). (Identifier scrubbing / share bundles are deferred
+> to a follow-up aligned with the T-OR-145 decoder.) Carried forward: signed release artifacts
 > (T-OR-085) and a Bearer-token auth alternative (T-OR-125).
 
 ## Support matrix

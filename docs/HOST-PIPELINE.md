@@ -1,15 +1,18 @@
 # Host data pipeline (v1.8.0)
 
 The host-side `orx` tool pulls recordings off the device and turns them into a local, re-analyzable,
-shareable archive. Everything here runs on the host over USB/Wi-Fi; none of it changes the device or
-the daemon. Tickets T-OR-089..093 (Phase 7).
+archivable corpus. Everything here runs on the host over USB/Wi-Fi; none of it changes the device or
+the daemon. Tickets T-OR-089, T-OR-090, T-OR-093 (Phase 7).
+
+> **Identifier scrubbing / share bundles (`orx scrub`/`orx bundle`, T-OR-091/092) are NOT in v1.8.0.**
+> Byte-matching removal of IMSI/IMEI/TMSI from captures cannot be *guaranteed* (identifiers are packed
+> at arbitrary bit offsets in NAS/RRC), so a correct, safe sanitizer for public sharing needs the
+> NAS/RRC decoder. That work is deferred to a dedicated follow-up aligned with **T-OR-145 (v2.4.0)**.
 
 ```text
 device :8080 ──orx pull-logs──▶ archive/            (QMDL + ndjson + archive-index.json)
                                    │
                         orx reanalyze (patched rayhunter-check)
-                                   │
-                        orx scrub / orx bundle ──▶ sanitized share dir
                                    │
                         scripts/scat-crosscheck.sh (regression check)
 ```
@@ -41,46 +44,13 @@ cargo build --release -p rayhunter-check --manifest-path build/rayhunter/Cargo.t
 `orx reanalyze` finds it at `build/rayhunter/target/release/rayhunter-check` or `dist/rayhunter-check`,
 or pass `--check-bin <path>`. It never runs a bare `./rayhunter-check` from the current directory.
 
-## `orx scrub` and `orx bundle` -- BEST-EFFORT sanitization
+## Identifier scrubbing and share bundles -- deferred (T-OR-091/092)
 
-> **These are best-effort, NOT a sanitization guarantee.** They remove the identifiers you DECLARE,
-> in the byte encodings they know (ASCII, TBCD, NAS mobile-identity for IMSI/IMEI/IMEISV, 4-byte
-> TMSI). They are **not** a NAS/RRC decoder: cellular over-the-air messages pack identifiers with
-> ASN.1 UPER at arbitrary **bit** offsets, which byte-matching provably cannot catch, and they have
-> not been validated against real captures (the test SIM is inactive). **Always review a bundle by
-> hand before any public submission.** The guaranteed, decoder-based sanitizer is **T-OR-145
-> (v2.4.0)**.
-
-### `orx scrub <in.qmdl> -o <out.qmdl> --report <file> [--imsi D] [--imei D] [--imeisv D] [--iccid D] [--tmsi H] [--id D] [--ids-file F]` (T-OR-091)
-
-Identifiers may be given on the command line or, to keep them out of `/proc/<pid>/cmdline` and shell
-history, in an `--ids-file` (one `<label> <value>` per line; label is `imsi|imei|imeisv|iccid|tmsi|id`).
-
-Frame-aware: de-stuffs each HDLC frame, replaces every known encoding of each declared identifier in
-the de-stuffed payload with an equal-length placeholder, **blanks the CRC of any touched frame** (so
-the retained CRC cannot be brute-forced against the scrubbed value), re-stuffs, then **re-scans the
-output and fails closed** (writing nothing) if any declared encoding still appears. Writes a scrub
-report. `--coarsen-gps`/`--coarsen-cells` are rejected with a pointer to T-OR-145.
-
-```sh
-orx scrub rec.qmdl -o rec.scrubbed.qmdl --report scrub.txt --imsi <your-imsi>
-grep -c -a '<your-imsi>' rec.scrubbed.qmdl   # 0
-```
-
-A `--tmsi` value must be `0x`-prefixed hex (a bare-digit string is ambiguous and
-is rejected rather than risk scrubbing the wrong bytes). **Note:** blanking a
-touched frame's CRC means that frame will fail HDLC CRC validation in parsers
-that check it (`rayhunter-check`, SCAT) — scrubbed captures are for sharing, not
-for re-analysis.
-
-### `orx bundle --dir <archive> --out <dir> [identifiers...] [--allow-ota]` (T-OR-092)
-
-Builds a sanitized share directory: each QMDL scrubbed (frame-aware + re-scan-verified), each report
-scrubbed (checked), a generated `SUMMARY.md` (from the archive index), and a `BUNDLE-MANIFEST.txt`
-hashing every file. **Deny-by-default:** it refuses unless every frame of every recording is proven
-identifier-free (an allowlist of ML1 measurement log codes); any NAS/RRC OTA frame, unknown log
-code, or unclassifiable/truncated frame fails closed. `--allow-ota` proceeds with a loud warning for
-a bundle you will review by hand. Refuses entirely without at least one identifier to scrub.
+`orx scrub` / `orx bundle` (removing IMSI/IMEI/TMSI from a capture and packaging a sanitized share
+bundle for EFF submission) are **not shipped in v1.8.0**. A byte-matching scrubber cannot *guarantee*
+removal of cellular identifiers -- NAS/RRC messages pack them with ASN.1 UPER at arbitrary bit
+offsets -- so a correct, safe tool for public sharing requires the NAS/RRC decoder. That work is a
+dedicated follow-up aligned with **T-OR-145 (v2.4.0)**. Until then, do not share raw captures.
 
 ## `scripts/scat-crosscheck.sh <qmdl-or-dir>` (T-OR-093)
 

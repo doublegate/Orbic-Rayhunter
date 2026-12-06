@@ -16,16 +16,19 @@ verified backup and a documented reversal for every write), a rebase onto curren
 - [x] T-OR-090: batch re-analysis with `rayhunter-check` from our patched build -- `orx reanalyze`
       (`src/reanalyze.rs`; one invocation per QMDL to keep per-recording reports, then refresh the
       index). **Done.**
-- [x] T-OR-091: `orx scrub` removes IMSI/IMEI/IMEISV/ICCID/TMSI in their known encodings (ASCII,
-      TBCD, NAS mobile-identity, 4-byte TMSI), frame-aware, blanks touched-frame CRCs, re-scans and
-      fails closed. **Done as BEST-EFFORT** (`src/scrub.rs`) -- byte-matching cannot guarantee OTA
-      sanitization; **cell/GPS coarsening and the guaranteed decoder-based sanitizer are deferred to
-      T-OR-145 (v2.4.0)**.
-- [x] T-OR-092: `orx bundle` -- sanitized share bundle (scrubbed QMDLs + scrubbed reports +
-      generated `SUMMARY.md` + `BUNDLE-MANIFEST.txt`). **Done** (`src/bundle.rs`); **deny-by-default**
-      refuse on any frame not proven identifier-free, `--allow-ota` for a reviewed-by-hand bundle.
+- [ ] T-OR-091: `orx scrub` -- remove IMSI/IMEI/IMEISV/ICCID/TMSI from a capture. **DEFERRED out of
+      v1.8.0 to a dedicated follow-up aligned with T-OR-145 (v2.4.0).** A prototype byte-matching
+      scrubber went through 7 review rounds of genuine identifier-leak bugs; byte-matching cannot
+      *guarantee* sanitization (NAS/RRC pack identifiers at arbitrary bit offsets), so a tool for the
+      privacy-critical public-sharing path requires the NAS/RRC decoder (T-OR-145). Not shipped
+      best-effort.
+- [ ] T-OR-092: `orx bundle` -- sanitized share bundle for EFF submission. **DEFERRED with T-OR-091**
+      to the T-OR-145-aligned follow-up (depends on a guaranteed scrubber).
 - [x] T-OR-093: SCAT cross-decode regression check -- `scripts/scat-crosscheck.sh` (compares SCAT's
       pcap packet count to our parser's analysis-row count; skips cleanly when SCAT absent). **Done.**
+
+v1.8.0 ships T-OR-089, T-OR-090, T-OR-093 (the read/catalog/verify side); T-OR-091/092 are the
+privacy-critical write/share side, deferred to T-OR-145.
 
 Acceptance criteria: scrubber unit tests prove no original identifier survives (search for the
 original byte patterns); re-analysis is reproducible (same input, same output).

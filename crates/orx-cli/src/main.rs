@@ -6,8 +6,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use orx_cli::{
-    alert, archive, backup, bundle, check, harden, install, probe, pull, purge, reanalyze, rescue,
-    scrub, status, transport, usb, verify,
+    alert, archive, backup, check, harden, install, probe, pull, purge, reanalyze, rescue, status,
+    transport, usb, verify,
 };
 use transport::Shell;
 
@@ -23,11 +23,6 @@ USAGE:
                                          Download recordings (QMDL + analysis ndjson) from :8080
     orx reanalyze --dir <dir> [--check-bin <path>]
                                          Re-score a pulled archive with the patched rayhunter-check
-    orx scrub <in.qmdl> -o <out.qmdl> --report <file> [--imsi D] [--imei D] [--iccid D] [--tmsi H] [--id D] [--ids-file F]
-                                         Remove subscriber identifiers from a QMDL for sharing
-    orx bundle --dir <dir> --out <dir> [--imsi D] [--tmsi H] [--id D] [--ids-file F] [--allow-ota]
-                                         Build a BEST-EFFORT share bundle (scrubbed + SUMMARY + manifest;
-                                         refuses on RRC/NAS OTA frames unless --allow-ota)
     orx check [--ip <addr>]              Read-only device health report (daemon, stats, ports)
     orx status [--ip <addr>]             Live at-a-glance snapshot (recording, detectors, storage)
     orx purge [--apply --pulled <dir>|--force] [--ip <addr>]
@@ -639,98 +634,6 @@ fn redact_arg(s: &str) -> String {
         return format!("(redacted, {} chars)", s.chars().count());
     }
     format!("{s:?}")
-}
-
-/// Read identifiers from a file so they need not appear on argv (which leaks via
-/// `/proc/<pid>/cmdline` and shell history). One per line: `<label> <value>`
-/// where label is imsi|imei|imeisv|iccid|tmsi|id; blank lines and `#` comments
-/// are ignored. Never echoes a value on error.
-fn read_ids_file(path: &Path) -> Result<Vec<(String, String)>, String> {
-    let text = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    let mut ids = Vec::new();
-    for (n, line) in text.lines().enumerate() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let toks: Vec<&str> = line.split_whitespace().collect();
-        // Exactly two tokens: a stray third token (second value, inline comment)
-        // must fail, not be silently dropped (fail-open on malformed input).
-        let ok = toks.len() == 2
-            && matches!(
-                toks[0],
-                "imsi" | "imei" | "imeisv" | "iccid" | "tmsi" | "id"
-            );
-        if !ok {
-            return Err(format!(
-                "{}:{}: expected exactly `<label> <value>`, label imsi|imei|imeisv|iccid|tmsi|id",
-                path.display(),
-                n + 1
-            ));
-        }
-        ids.push((toks[0].to_string(), toks[1].to_string()));
-    }
-    Ok(ids)
-}
-
-/// `orx bundle`: build a sanitized share bundle from a pulled archive
-/// (T-OR-092). Local-only.
-fn cmd_bundle(
-    archive_dir: &Path,
-    out_dir: &Path,
-    ids: &[(String, String)],
-    allow_ota: bool,
-) -> ExitCode {
-    if allow_ota {
-        eprintln!(
-            "warning: --allow-ota: this bundle is BEST-EFFORT, not guaranteed sanitized. \
-             Cellular OTA (RRC/NAS) frames can carry identifiers in encodings the byte scrub \
-             cannot see. REVIEW every file by hand before any public submission."
-        );
-    }
-    match bundle::build_bundle(archive_dir, out_dir, ids, allow_ota) {
-        Ok(o) => {
-            println!(
-                "bundle: {} recording(s) sanitized ({} replacement(s)), {} file(s), {} alert(s) -> {}",
-                o.recordings,
-                o.replacements,
-                o.files,
-                o.total_alerts,
-                out_dir.display()
-            );
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("error: {e}");
-            ExitCode::from(1)
-        }
-    }
-}
-
-/// `orx scrub`: remove subscriber identifiers from a QMDL for sharing
-/// (T-OR-091). Local-only.
-fn cmd_scrub(input: &Path, output: &Path, ids: &[(String, String)], report: &Path) -> ExitCode {
-    match scrub::scrub_file(input, output, ids, report) {
-        Ok(o) => {
-            println!(
-                "scrub: {} replacement(s) across {} byte(s) -> {} (report: {})",
-                o.total_replacements(),
-                o.bytes,
-                output.display(),
-                report.display()
-            );
-            for (label, count) in &o.counts {
-                if *count > 0 {
-                    println!("  {label}: {count}");
-                }
-            }
-            ExitCode::SUCCESS
-        }
-        Err(e) => {
-            eprintln!("error: {e}");
-            ExitCode::from(1)
-        }
-    }
 }
 
 /// Print a usage error and return exit code 2.
@@ -1593,119 +1496,6 @@ fn main() -> ExitCode {
             match dir {
                 Some(d) => cmd_reanalyze(Path::new(&d), check_bin.as_deref().map(Path::new)),
                 None => usage_err("reanalyze needs --dir <archive>"),
-            }
-        }
-        Some("scrub") => {
-            let mut input: Option<String> = None;
-            let mut output: Option<String> = None;
-            let mut report: Option<String> = None;
-            let mut ids: Vec<(String, String)> = Vec::new();
-            let mut rest = args[1..].iter();
-            while let Some(arg) = rest.next() {
-                let arg = arg.as_str();
-                // Identifier flags: label -> next value.
-                let id_label = match arg {
-                    "--imsi" => Some("imsi"),
-                    "--imei" => Some("imei"),
-                    "--imeisv" => Some("imeisv"),
-                    "--iccid" => Some("iccid"),
-                    "--tmsi" => Some("tmsi"),
-                    "--id" => Some("id"),
-                    _ => None,
-                };
-                if let Some(label) = id_label {
-                    match rest.next() {
-                        Some(v) if !v.is_empty() => ids.push((label.to_string(), v.clone())),
-                        _ => return usage_err(&format!("{arg} needs a value")),
-                    }
-                    continue;
-                }
-                match arg {
-                    "-o" | "--out" => match rest.next() {
-                        Some(v) if !v.is_empty() => output = Some(v.clone()),
-                        _ => return usage_err("--out needs a value"),
-                    },
-                    "--report" => match rest.next() {
-                        Some(v) if !v.is_empty() => report = Some(v.clone()),
-                        _ => return usage_err("--report needs a value"),
-                    },
-                    "--ids-file" => match rest.next() {
-                        Some(v) if !v.is_empty() => match read_ids_file(Path::new(v)) {
-                            Ok(mut f) => ids.append(&mut f),
-                            Err(e) => return usage_err(&e),
-                        },
-                        _ => return usage_err("--ids-file needs a value"),
-                    },
-                    "--coarsen-gps" | "--coarsen-cells" => {
-                        return usage_err(
-                            "GPS/cell-ID coarsening is not implemented by scrub; it is the \
-                             v2.4.0 evidence-bundle work (T-OR-145)",
-                        );
-                    }
-                    other if input.is_none() && !other.starts_with('-') => {
-                        input = Some(other.to_string())
-                    }
-                    other => {
-                        return usage_err(&format!("unexpected argument {}", redact_arg(other)));
-                    }
-                }
-            }
-            match (input, output, report) {
-                (Some(i), Some(o), Some(r)) => {
-                    cmd_scrub(Path::new(&i), Path::new(&o), &ids, Path::new(&r))
-                }
-                _ => usage_err("scrub needs <input.qmdl> -o <output.qmdl> --report <file>"),
-            }
-        }
-        Some("bundle") => {
-            let mut dir: Option<String> = None;
-            let mut out: Option<String> = None;
-            let mut allow_ota = false;
-            let mut ids: Vec<(String, String)> = Vec::new();
-            let mut rest = args[1..].iter();
-            while let Some(arg) = rest.next() {
-                let arg = arg.as_str();
-                let id_label = match arg {
-                    "--imsi" => Some("imsi"),
-                    "--imei" => Some("imei"),
-                    "--imeisv" => Some("imeisv"),
-                    "--iccid" => Some("iccid"),
-                    "--tmsi" => Some("tmsi"),
-                    "--id" => Some("id"),
-                    _ => None,
-                };
-                if let Some(label) = id_label {
-                    match rest.next() {
-                        Some(v) if !v.is_empty() => ids.push((label.to_string(), v.clone())),
-                        _ => return usage_err(&format!("{arg} needs a value")),
-                    }
-                    continue;
-                }
-                match arg {
-                    "--dir" => match rest.next() {
-                        Some(v) if !v.is_empty() => dir = Some(v.clone()),
-                        _ => return usage_err("--dir needs a value"),
-                    },
-                    "--out" => match rest.next() {
-                        Some(v) if !v.is_empty() => out = Some(v.clone()),
-                        _ => return usage_err("--out needs a value"),
-                    },
-                    "--ids-file" => match rest.next() {
-                        Some(v) if !v.is_empty() => match read_ids_file(Path::new(v)) {
-                            Ok(mut f) => ids.append(&mut f),
-                            Err(e) => return usage_err(&e),
-                        },
-                        _ => return usage_err("--ids-file needs a value"),
-                    },
-                    "--allow-ota" => allow_ota = true,
-                    other => {
-                        return usage_err(&format!("unexpected argument {}", redact_arg(other)));
-                    }
-                }
-            }
-            match (dir, out) {
-                (Some(d), Some(o)) => cmd_bundle(Path::new(&d), Path::new(&o), &ids, allow_ota),
-                _ => usage_err("bundle needs --dir <archive> --out <bundle-dir>"),
             }
         }
         Some(cmd @ ("install" | "uninstall")) => {

@@ -2,14 +2,16 @@
 
 ## [1.8.0] - 2026-12-06
 
-Host data pipeline. New `orx` subcommands turn pulled recordings into a local, re-analyzable,
-shareable archive (T-OR-089..093): an incremental archive index, batch re-analysis with the patched
-`rayhunter-check`, best-effort identifier scrubbing, sanitized share bundles, and a SCAT
-cross-decode regression harness. **Scrub/bundle are BEST-EFFORT by design** -- byte-matching cannot
-guarantee sanitizing cellular OTA (RRC/NAS) payloads (ASN.1 UPER packs identifiers at arbitrary bit
-offsets), so `orx bundle` **refuses by default** on any frame not proven identifier-free and needs
-`--allow-ota` for a reviewed-by-hand bundle; the guaranteed decoder-based sanitizer is **T-OR-145
-(v2.4.0)**. No device or daemon changes; `orx` host tool only.
+Host data pipeline (read side). New `orx` subcommands turn pulled recordings into a local,
+re-analyzable, catalogued archive: an incremental archive index, batch re-analysis with the patched
+`rayhunter-check`, and a SCAT cross-decode regression harness (T-OR-089, T-OR-090, T-OR-093). No
+device or daemon changes; `orx` host tool only.
+
+**Deferred from this release:** identifier scrubbing / sanitized share bundles (`orx scrub`,
+`orx bundle`; T-OR-091/092). Byte-matching removal of IMSI/IMEI/TMSI cannot be *guaranteed* (NAS/RRC
+pack identifiers at arbitrary bit offsets), and a safe sanitizer for public sharing needs the NAS/RRC
+decoder -- split into a dedicated follow-up aligned with **T-OR-145 (v2.4.0)** rather than ship a
+best-effort scrubber for a privacy-critical path.
 
 ### Added
 
@@ -17,25 +19,10 @@ offsets), so `orx bundle` **refuses by default** on any frame not proven identif
   SHA-256 + size, whether an analysis report is present, the report-format version, the analyzer set
   (name + deployed version), and an alert tally by severity (T-OR-089).
 - `orx reanalyze --dir <archive> [--check-bin <path>]`: re-scores a pulled archive with the patched
-  `rayhunter-check` (one invocation per QMDL to preserve per-recording reports), then refreshes the
-  archive index (T-OR-090).
-- `orx scrub <in.qmdl> -o <out.qmdl> --report <file> [--imsi|--imei|--imeisv|--iccid|--tmsi|--id ...]`:
-  frame-aware removal of declared subscriber identifiers in their known encodings (ASCII, TBCD, NAS
-  mobile-identity, 4-byte TMSI), blanking touched-frame CRCs, re-scanning and failing closed
-  (T-OR-091, best-effort).
-- `orx bundle --dir <archive> --out <dir> [... ] [--allow-ota]`: a sanitized share bundle -- scrubbed
-  QMDLs + scrubbed reports + a generated `SUMMARY.md` + a `BUNDLE-MANIFEST.txt` -- refusing by
-  default on frames not proven identifier-free (T-OR-092).
+  `rayhunter-check` (one invocation per QMDL to preserve per-recording reports, written atomically
+  all-or-nothing), then refreshes the archive index (T-OR-090).
 - `scripts/scat-crosscheck.sh`: cross-decodes recordings with SCAT and compares message counts to our
   parser as a regression check; skips cleanly when SCAT/tools are absent (T-OR-093).
-
-### Security
-
-- `orx scrub`/`orx bundle` are documented and implemented as **best-effort, not a sanitization
-  guarantee**. Touched-frame CRCs are blanked (closing a brute-force side-channel on the scrubbed
-  value). The bundle's identifier-free gate is **deny-by-default** (allowlist of ML1 measurement
-  codes; every other/unknown/unclassifiable frame fails closed). A full, guaranteed NAS/RRC
-  decoder-based sanitizer is deferred to T-OR-145 (v2.4.0).
 
 ### Documentation
 

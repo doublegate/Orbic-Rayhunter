@@ -7,7 +7,6 @@
 pub mod alert;
 pub mod archive;
 pub mod backup;
-pub mod bundle;
 pub mod check;
 pub mod harden;
 pub mod install;
@@ -17,7 +16,6 @@ pub mod pull;
 pub mod purge;
 pub mod reanalyze;
 pub mod rescue;
-pub mod scrub;
 pub mod sha256;
 pub mod status;
 pub mod transport;
