@@ -175,7 +175,7 @@ index 0000000..02e8d2a
 +
 +/// Cap on distinct ECGIs tracked in one recording. Keys come from untrusted OTA
 +/// SIB1 broadcasts (2^28 cell identities per PLMN), so the map stops tracking
-+/// new cells past this to bound memory on the MDM9607.
++/// new cells past this to bound memory on the MDM9207.
 +const MAX_TRACKED_CELLS: usize = 4096;
 +
 +/// A cell's global identity, as a small `Copy` key (no per-SIB1 heap churn).

@@ -6,7 +6,7 @@ Specification of how Orbic-Rayhunter is put together. Upstream internals are sum
 ## Components
 
 ```text
-                        host (Linux)                                     Orbic RC400L (armv7, MDM9607)
+                        host (Linux)                                     Orbic RC400L (armv7, MDM9207)
  +---------------------------------------------------+        +------------------------------------------+
  | upstream/  (EFForg/rayhunter @ pinned tag)        |        | /data/rayhunter/                         |
  |      |  git archive                               |        |   rayhunter-daemon  <- patched build     |

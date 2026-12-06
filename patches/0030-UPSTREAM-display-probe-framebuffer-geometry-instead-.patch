@@ -37,7 +37,7 @@ index 215938b..2f7e12e 100644
 +/// allocates `width * height` pixels per redraw, so bounding each axis to 1024
 +/// caps that at ~1M pixels (~3 MB) and keeps the multiply well inside
 +/// `u32`/`usize`. A larger value (up to the generous 4096 first tried in
-+/// review) would still risk an OOM abort on the 256 MB MDM9607, so a bogus or
++/// review) would still risk an OOM abort on the 256 MB MDM9207, so a bogus or
 +/// corrupted reading falls back to [`DEFAULT_DIMENSIONS`] instead (T-OR-080
 +/// review).
 +const MAX_DIMENSION: u32 = 1024;

@@ -8,16 +8,13 @@
   (#8/#15/#13/#11), none of them the identity-forcing #9/#10, which is a broader false-positive
   negative test for `nas_reject_identity`. The LTE-MAC RACH pool grew to 17 complete attempts
   (T-OR-117 test data). Aggregate counts only; captures stay gitignored.
-
-### Fixed
-
-- Corrected the modem SoC label from **MDM9207** to **MDM9607** across the docs, README (badge +
-  support matrix), architecture diagrams, `ROADMAP`, and patch comments. The SoC is MDM9607 per the
-  on-device `uname` (`Linux mdm9607`) and device tree (`qcom,mdm9607-mtp`); "MDM9207" came from the
-  USB product descriptor string `MDM9207-MTP`, which is a Qualcomm MTP reference label, not the part
-  number. The literal `MDM9207-MTP` USB string is unchanged where it documents the descriptor. The
-  immutable `ref-docs/` corpus is corrected via a dated erratum,
-  `ref-docs/orbic-soc-mdm9607-errata-2026-12-06.md`. No functional impact.
+- Settled the modem SoC label as **MDM9207** from the device's own authoritative self-identification
+  (`/sys/devices/soc0/soc_id` = 297, `/sys/devices/soc0/machine` = `MDM9207`, USB descriptor
+  `MDM9207-MTP`). An earlier same-day rename to "MDM9607" (based only on the weaker `uname`
+  `Linux mdm9607` and device-tree `qcom,mdm9607-mtp` labels, which are the generic 9x07-platform
+  name) was **reverted**: the socinfo/USB evidence outweighs the kernel/DT labels. Recorded in
+  `ref-docs/orbic-soc-identity-2026-12-06.md`; no functional impact (kernel, toolchain target and
+  on-device behaviour unchanged). RE `ref-docs/` that say "MDM9607" refer to the same 9x07-family part.
 
 ## [1.7.0] - 2026-12-06
 
@@ -228,7 +225,7 @@ on-device traffic.
 
 - Diag parser: `ServingCellTiming` (LTE ML1 log `0xB114`) now accepts
   `num_records == 0` (empty timing-adjustment list) instead of hard-failing the
-  `1..=20` assertion. The Orbic RC400L (MDM9607) emits this log with zero records
+  `1..=20` assertion. The Orbic RC400L (MDM9207) emits this log with zero records
   while camped, so the stock parser skipped every one -- 224 of 238 skipped
   messages across the 2026-11-28 real-capture set. Behavior-preserving for
   analyzers; it only stops dropping the log. (T-OR-120, patch 0021; draft upstream

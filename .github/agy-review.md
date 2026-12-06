@@ -2,7 +2,7 @@
 
 Rules the Antigravity reviewer enforces on Orbic-Rayhunter pull requests. The project is an
 overlay on EFF Rayhunter (a passive IMSI-catcher detector, Rust, GPL-3.0) for the Orbic RC400L
-hotspot (Qualcomm MDM9607, armv7, firmware `ORB400L_V1.2.0_BVZRT`).
+hotspot (Qualcomm MDM9207, armv7, firmware `ORB400L_V1.2.0_BVZRT`).
 
 Authoritative context: `AGENTS.md` (layout, commands, device rules), `docs/ARCHITECTURE.md`,
 `docs/PATCH-POLICY.md`, `docs/CI.md`, `docs/SECURITY-MODEL.md`, `docs/BACKUP-AND-RECOVERY.md`,

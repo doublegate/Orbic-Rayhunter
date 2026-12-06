@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 680" width="1200" height="680" role="img" aria-labelledby="arch-light-title arch-light-desc">
   <title id="arch-light-title">Orbic-Rayhunter Architecture (Light)</title>
-  <desc id="arch-light-desc">Architecture diagram showing the Host (Linux) overlay build and orx CLI communicating over USB (RNDIS / ADB) or Wi-Fi with the Orbic RC400L (armv7, Qualcomm MDM9607) running rayhunter-daemon.</desc>
+  <desc id="arch-light-desc">Architecture diagram showing the Host (Linux) overlay build and orx CLI communicating over USB (RNDIS / ADB) or Wi-Fi with the Orbic RC400L (armv7, Qualcomm MDM9207) running rayhunter-daemon.</desc>
   <defs>
     <marker id="arrow-cyan-l" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M 0 1.5 L 8 5 L 0 8.5 z" fill="#0891b2"/>
@@ -97,7 +97,7 @@
   <rect x="694" y="96" width="470" height="44" rx="12" fill="#0b1020"/>
   <rect x="694" y="128" width="470" height="12" fill="#0b1020"/>
   <circle cx="720" cy="118" r="6" fill="#22c55e"/>
-  <text x="736" y="124" fill="#ffffff" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="700">Orbic RC400L (armv7, Qualcomm MDM9607)</text>
+  <text x="736" y="124" fill="#ffffff" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="700">Orbic RC400L (armv7, Qualcomm MDM9207)</text>
 
   <!-- Section label: On-Device Runtime -->
   <text x="722" y="166" fill="#475569" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12" font-weight="700" letter-spacing="0.8">PASSIVE ON-DEVICE RUNTIME</text>
@@ -105,7 +105,7 @@
   <!-- Device Box 1: /dev/diag -->
   <rect x="722" y="180" width="414" height="54" rx="8" fill="#ffffff" stroke="#94a3b8" stroke-width="1.5"/>
   <text x="929" y="204" text-anchor="middle" fill="#0b1020" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="700">/dev/diag</text>
-  <text x="929" y="222" text-anchor="middle" fill="#475569" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5">Qualcomm MDM9607 baseband diagnostic character device</text>
+  <text x="929" y="222" text-anchor="middle" fill="#475569" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="11.5">Qualcomm MDM9207 baseband diagnostic character device</text>
 
   <!-- Arrow /dev/diag -> rayhunter-daemon -->
   <line x1="929" y1="234" x2="929" y2="260" stroke="#0891b2" stroke-width="2" marker-end="url(#arrow-cyan-l)"/>

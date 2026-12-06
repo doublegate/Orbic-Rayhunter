@@ -7,7 +7,7 @@ Subject: [PATCH 22/23] [UPSTREAM] analysis: real-capture NAS Attach Reject
 Adds the first real-capture vector for the NAS-reject detector (every
 other vector in this module is synthetic): a plain-NAS EMM Attach Reject
 with EMM cause #8 'EPS services and non-EPS services not allowed',
-captured from an Orbic RC400L (Qualcomm MDM9607) on 2026-11-28 with the
+captured from an Orbic RC400L (Qualcomm MDM9207) on 2026-11-28 with the
 built-in SIM inactive. The detector must stay silent (only #9/#10 fire);
 a sanity assertion confirms the identical decode path still fires on an
 identity-forcing #9, so the silence is a true negative, not a parse miss.
@@ -29,7 +29,7 @@ index c8fa88d..4ad9d72 100644
 +    fn real_capture_cause_8_attach_reject_is_a_true_negative() {
 +        use crate::analysis::test_util::{hex, nas_plain};
 +        // First real-capture vector for this path (every other vector here is
-+        // synthetic). Captured from an Orbic RC400L (Qualcomm MDM9607) on
++        // synthetic). Captured from an Orbic RC400L (Qualcomm MDM9207) on
 +        // 2026-11-28 with the built-in SIM inactive: a plain-NAS EMM Attach
 +        // Reject carrying EMM cause #8 "EPS services and non-EPS services not
 +        // allowed" -- the network refusing an unprovisioned SIM, not an

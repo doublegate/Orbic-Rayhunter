@@ -27,7 +27,7 @@ so they are counted as skipped and never decoded.
 
 ## Observed impact
 
-On an Orbic RC400L (Qualcomm MDM9607, `ORB400L_V1.2.0_BVZRT`) camped on an LTE
+On an Orbic RC400L (Qualcomm MDM9207, `ORB400L_V1.2.0_BVZRT`) camped on an LTE
 cell, **every** `0xB114` log carried `version = 1, num_records = 0`. Across a
 ~1.05 M-message capture set, this was 224 skipped messages — the entire
 population of `0xB114` logs on that modem. The log is not consumed by any

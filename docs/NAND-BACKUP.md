@@ -15,7 +15,7 @@ writes; this document is the separate bit-level/partition-image backup, now prov
 - **Loader authenticates.** The public EG25 `prog_nand_firehose_9x07.mbn` (SHA-256
   `2e32df166a2d67facf500db19e1b741d11d1f183aa8decb2c944319da88a41b6`) uploads and runs. Sahara
   reports `MSM_ID 0x000480e1`,
-  `PK_HASH 0xcc3153a80293939b...` (matches the documented genuine-Orbic hash), CPU MDM9607. The
+  `PK_HASH 0xcc3153a80293939b...` (matches the documented genuine-Orbic hash), CPU MDM9207. The
   secure-boot fuse is unblown (aboot is test-key signed), so the generic 9x07 loader is accepted
   -- settling the prior "no loader confirmed working" open question (#993).
 - **Chip:** firehose reports `NM14F2KSLAXCL-3B`, `total_blocks 2048`, `block_size 262144`,
