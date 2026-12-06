@@ -266,20 +266,39 @@ at rest `0600`) landed on `main` ahead of the v1.6.0 security pass and ship here
 
 ## [1.4.0] - 2026-11-28
 
-Performance and battery (Phase 6, Sprints 6.1-6.2). Baselines the v1.3 build on
-the device and adds daemon supervision. Measurement-first: the idle-LTE profile
-showed no hot path, so no speculative optimization was made. Active-LTE and
-battery-drain measurements are gated on an active SIM / a standalone-battery
-session and are left unmeasured rather than estimated.
+Performance and battery (Phase 6, Sprints 6.1-6.2). Measurement-first: baseline the v1.3 build on
+the real device, optimize only a *measured* hot path -- and when the profile showed none, ship no
+speculative optimization. Also adds crash supervision so a daemon failure can no longer silently
+stop recording. Active-LTE and battery-drain numbers are gated on an active SIM / a
+standalone-battery session and are left **unmeasured rather than estimated**.
 
 ### Added
 
-- Daemon supervision (T-OR-074, patch 0027): the init script now runs
-  rayhunter-daemon under a supervisor that restarts it on a crash with capped
-  quadratic backoff, resets after a healthy run, and gives up after repeated
-  rapid failures -- so a daemon crash no longer silently stops recording until
-  the next reboot (upstream has no supervision). `stop` still shuts down cleanly.
-  Covered by `tests/supervise-respawn.sh`.
+- **On-device profiling baseline of the v1.3 daemon** (T-OR-069/070, `docs/PERFORMANCE.md`).
+  Profiled on the unit 2026-11-28 (SIM inactive, all detectors enabled, 0 hotspot clients) with a
+  documented, reproducible method (daemon CPU from `/proc/<pid>/stat` utime+stime and RSS from
+  `/proc/<pid>/status` VmRSS/VmHWM sampled every 15 s; compressed QMDL growth from
+  `/api/qmdl-manifest` `qmdl_size_bytes` every 3 min). Idle-LTE result: daemon CPU **0.40% of one
+  core mean / 0.47% p95**, RSS **~3.03 MB steady (VmHWM 3136 kB), flat with no leak**, compressed
+  QMDL **~0.17 MB/hr (~4 MB/day, ~48 B/s)**, and `rayhunter.log` ~2 KB/hr. This also pinned the
+  #1192 disk-exhaustion root cause to shared stock-firmware activity, not rayhunter: on-device `du`
+  showed QMDL 176 KB + analysis NDJSON 8 KB + log 2 KB over a window where `/data` free space fell
+  ~8 MB/hr.
+- **Daemon supervision** (T-OR-074, patch 0027): the init script now runs rayhunter-daemon under a
+  supervisor that restarts it on a crash with capped quadratic backoff, resets the backoff after a
+  healthy run, and gives up after repeated rapid failures -- so a daemon crash no longer silently
+  stops recording until the next reboot (upstream has no supervision). `stop` still shuts down
+  cleanly. Covered by `tests/supervise-respawn.sh`.
+
+### Not optimized (by measurement, not omission)
+
+- At idle there is **no measured write hot path and no CPU cost to the gzip writer worth
+  optimizing** (T-OR-071), so no speculative change was made and DIAG-mask/log-volume reduction has
+  no idle headroom to recover.
+- **Battery drain (T-OR-072) is unmeasurable in the cabled lab** -- the device stays pinned at 100%
+  on USB and does not discharge -- so a drain-by-`ui_level` profile needs a standalone-battery
+  session. Active-LTE CPU/RSS/storage likewise need an active SIM + a client passing traffic. Both
+  are left empty in `docs/PERFORMANCE.md` rather than estimated.
 
 ## [1.3.0] - 2026-11-28
 
