@@ -41,7 +41,7 @@ mapped to v1.6 tickets (T-OR-081..T-OR-088, [ROADMAP.md](../ROADMAP.md)). Vulner
 | `/bin/rootshell` (USB installer only) | setuid root: any local process becomes root | [ref-docs/rayhunter-upstream-overview.md](../ref-docs/rayhunter-upstream-overview.md) section 1 |
 | `AT+SYSCMD` via `atfwd_daemon` | root command execution without authentication over the USB AT interface (PID f601) | [ref-docs/orbic-firmware-v1.2.0.md](../ref-docs/orbic-firmware-v1.2.0.md) section 5 |
 | ADB (f601 / f622) | shell over USB; persistent if the USB installer was used | [ref-docs/orbic-rc400l-hardware.md](../ref-docs/orbic-rc400l-hardware.md) section 3 |
-| Rayhunter HTTP API on `0.0.0.0:8080` | **no authentication**: download all recordings, delete them, read and write config (including `ntfy_url`, WebDAV, analyzer toggles, `wifi_enabled`), trigger Wi-Fi scans, set clock offset, force display state | [ref-docs/rayhunter-upstream-overview.md](../ref-docs/rayhunter-upstream-overview.md) sections 3.3, 7 |
+| Rayhunter HTTP API on `0.0.0.0:8080` | **unauthenticated by default** (v1.7.0, T-OR-081, adds optional HTTP Basic Auth via `[api_auth]`; when unset, as before): download all recordings, delete them, read and write config (including `ntfy_url`, WebDAV, analyzer toggles, `wifi_enabled`), trigger Wi-Fi scans, set clock offset, force display state | [ref-docs/rayhunter-upstream-overview.md](../ref-docs/rayhunter-upstream-overview.md) sections 3.3, 7 |
 | Notification and WebDAV egress | plain HTTP POST to a configured URL; topic-in-URL secrecy; WebDAV basic auth | [ref-docs/rayhunter-upstream-overview.md](../ref-docs/rayhunter-upstream-overview.md) section 6 |
 | Update checker | polls GitHub `releases/latest` every 6 h when enabled; display only, no install | [ref-docs/rayhunter-upstream-overview.md](../ref-docs/rayhunter-upstream-overview.md) section 6 |
 | Install and update path | release zips verified by `.sha256` from the same GitHub release; no signatures; `orx install` will verify `dist/SHA256SUMS` from the same release | [ref-docs/rayhunter-install-orbic.md](../ref-docs/rayhunter-install-orbic.md) section 2 |
@@ -50,8 +50,10 @@ mapped to v1.6 tickets (T-OR-081..T-OR-088, [ROADMAP.md](../ROADMAP.md)). Vulner
 
 Important consequence: on the stock firmware, anyone who knows the admin password (by default the
 Wi-Fi password) already has root through the vendor web UI, independent of Rayhunter. The
-unauthenticated Rayhunter API lowers the bar further: any LAN client can disable detection or
-redirect notifications without any password.
+Rayhunter API, when left unauthenticated (the default), lowers the bar further: any LAN client can
+disable detection or redirect notifications without any password. Setting `[api_auth]` (v1.7.0,
+T-OR-081) closes that specific gap for same-network clients, but over plaintext LAN HTTP it is not
+a confidential channel, so the Wi-Fi key remains the primary boundary.
 
 ## Captured identifiers
 
@@ -67,7 +69,7 @@ redirect notifications without any password.
 
 | Threat | Mitigation | Ticket | Until then |
 |---|---|---|---|
-| LAN client uses the API | authentication for the API and web UI | T-OR-081 | strong, unique Wi-Fi key; no untrusted clients on the AP |
+| LAN client uses the API | **landed (v1.7.0):** optional HTTP Basic Auth via `[api_auth]` (patch 0033) — off by default, enforced on all API + UI routes when a non-empty (non-whitespace) password is set, with an `Origin`-based CSRF check rejecting cross-origin state-changing requests; `orx` sends it from `ORX_API_PASSWORD_FILE`/`ORX_API_PASSWORD`. Bearer-token alternative is T-OR-125 | T-OR-081 | set `[api_auth]`; still keep a strong, unique Wi-Fi key (plaintext HTTP is not a confidential channel) and no untrusted clients on the AP |
 | API reachable from the Wi-Fi client network | configurable bind address / interface restriction | T-OR-082 | `wifi_enabled = false` |
 | Lingering port 24 / 8081 listeners; setuid rootshell | **landed (v1.6.0):** `orx check` asserts :24/:8081 closed over TCP (fails closed); `orx harden` adds the shell-side view (setuid `/bin/rootshell`, listeners, OTA) and `--apply --backup-dir` clears the setuid bit (removal path) after snapshotting the undo. See [STOCK-HARDENING.md](STOCK-HARDENING.md) | T-OR-083 | also spot-check `nmap -Pn -p 24,8081 192.168.1.1` after install/reboot |
 | Admin password equals Wi-Fi key; stock remote-access settings | **landed (v1.6.0):** [STOCK-HARDENING.md](STOCK-HARDENING.md) — because `/action/SetRemoteAccessCfg` is a RE-confirmed *post-auth* root injection, a strong admin password distinct from the Wi-Fi key is the pivotal control (guidance in [STOCK-HARDENING.md](STOCK-HARDENING.md); `orx doctor`'s printed advisory covers the OTA path, T-OR-086) | T-OR-084 | strong, unique Wi-Fi key and admin password |
@@ -101,8 +103,16 @@ sharpened the model:
   GoAhead is one client of a shared OEM IPC bus. An authenticated web session reaches the full
   `qcmap_cm` control surface, reinforcing that an authenticated session is root-equivalent.
 
-No new remotely-exploitable surface was found beyond what this model already lists. The residual
-items remain T-OR-081 (unauthenticated Rayhunter API) and T-OR-085 (unsigned release artifacts).
+No new remotely-exploitable surface was found beyond what this model already lists. T-OR-081
+(unauthenticated Rayhunter API) is addressed in v1.7.0 by optional HTTP Basic Auth (`[api_auth]`),
+with a Bearer-token alternative tracked as T-OR-125; the remaining residual item is T-OR-085
+(unsigned release artifacts).
+
+Known limitations of the v1.7.0 Basic Auth, by design and documented rather than fixed: it is
+plaintext over LAN HTTP (not a confidential channel — the Wi-Fi key stays the primary boundary);
+there is **no failed-login rate limiting**, so a strong password matters and lockout/backoff is a
+possible future hardening; and `[api_auth]` is config-file-only (never settable via the API) so it
+cannot be bootstrapped or changed over the unauthenticated config surface.
 
 Out of scope: defending against an attacker with prolonged physical access and the EDL/firehose
 read path (reachable via the Reset+Power button combo; secure boot not enforced — T-OR-098), and

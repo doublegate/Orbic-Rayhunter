@@ -62,8 +62,11 @@ pub fn http_get(addr: SocketAddr, path: &str, timeout: Duration) -> Result<Strin
     let mut stream =
         TcpStream::connect_timeout(&addr, timeout).map_err(|e| format!("connect: {e}"))?;
     stream.set_write_timeout(Some(timeout)).ok();
-    let req =
-        format!("GET {path} HTTP/1.0\r\nHost: {addr}\r\nConnection: close\r\nAccept: */*\r\n\r\n");
+    // Carry the API credential if one is configured (T-OR-081); empty otherwise.
+    let auth = crate::pull::auth_header_line(addr);
+    let req = format!(
+        "GET {path} HTTP/1.0\r\nHost: {addr}\r\nConnection: close\r\nAccept: */*\r\n{auth}\r\n"
+    );
     stream
         .write_all(req.as_bytes())
         .map_err(|e| format!("write: {e}"))?;

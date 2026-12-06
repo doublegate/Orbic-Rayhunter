@@ -41,10 +41,11 @@ v0.13.0 (`upstream/`, commit cd462a1).
 | v1.3.0 | Storage and retention | 5 | T-OR-065 .. T-OR-068 |
 | v1.4.0 | Performance and battery | 6 | T-OR-069 .. T-OR-074 |
 | v1.5.0 | UI/UX | 6 | T-OR-075 .. T-OR-080 |
-| v1.6.0 | Security hardening | 6 | T-OR-081 .. T-OR-088 |
-| v1.7.0 | Host data pipeline | 7 | T-OR-089 .. T-OR-093 |
-| v1.8.0 | Firmware-level work (aggressive tier) | 7 | T-OR-094 .. T-OR-099 |
-| v1.9.0 | Upstream sync and 72 h soak | 7 | T-OR-100 .. T-OR-103 |
+| v1.6.0 | Security hardening | 6 | T-OR-082 .. T-OR-088 (T-OR-081 carried to v1.7.0) |
+| v1.7.0 | API authentication (carried-forward security) | 7 | T-OR-081, T-OR-125 |
+| v1.8.0 | Host data pipeline | 7 | T-OR-089 .. T-OR-093 |
+| v1.9.0 | Firmware-level work (aggressive tier) | 7 | T-OR-094 .. T-OR-099 |
+| v1.10.0 | Upstream sync and 72 h soak | 7 | T-OR-100 .. T-OR-103 |
 | v2.0.0 | Stable release | 7 | T-OR-104 .. T-OR-105 |
 
 ## v0.1.0 Foundation
@@ -274,7 +275,7 @@ Threat model: [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md).
 
 | ID | Ticket | Tag | Status |
 |---|---|---|---|
-| T-OR-081 | HTTP API and web UI authentication | [UPSTREAM] | open |
+| T-OR-081 | HTTP API and web UI authentication | [UPSTREAM] | done (v1.7.0): optional HTTP Basic Auth via an `[api_auth]` config section (patch 0033); off by default (serde-default, startup warning when unset), enforced by an axum middleware on all API + UI routes when a non-empty password is set; constant-time byte comparison (length not hidden), password redacted from `GET /api/config` (and from `Debug`), an `Origin`-based CSRF check rejecting cross-origin writes, and the `[api_auth]` section is config-file-only (never settable via `POST /api/config`, so an unauthenticated client cannot enable auth); `orx` sends it from `ORX_API_PASSWORD_FILE`/`ORX_API_PASSWORD` (never argv). Bearer-token support is the Phase 2 follow-up T-OR-125 |
 | T-OR-082 | Configurable bind address and interface restriction (today `0.0.0.0:8080`) | [UPSTREAM] | landed (patch 0028): `bind_address` config, default `0.0.0.0`; unparsable falls back with a warning; serde-default for back-compat |
 | T-OR-083 | Remove nc/rootshell exposure: no lingering port 24 or 8081 listener, no setuid `/bin/rootshell` | [LOCAL] host | done (v1.6.0): `orx harden` assesses setuid `/bin/rootshell` + a stale `:8081` listener, `--apply` clears the setuid bit (symlink-safe, gated on a verified backup); `:24` is checked over TCP by `orx check` |
 | T-OR-084 | Stock web admin hardening: admin password, Wi-Fi key, remote-access settings | doc device | done (v1.6.0): [docs/STOCK-HARDENING.md](docs/STOCK-HARDENING.md) -- a strong admin password distinct from the Wi-Fi key is the pivotal control given the RE-confirmed post-auth `SetRemoteAccessCfg` root injection; `orx doctor` OTA advisory |
@@ -283,7 +284,17 @@ Threat model: [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md).
 | T-OR-087 | Secrets at rest on device: permissions of `config.toml` (ntfy topic, WebDAV password) and `wpa_sta.conf` | [UPSTREAM] | landed (patch 0029 + install): config.toml written 0600 by install, re-tightened to 0600 by the daemon on load; GET redaction already in place. wpa_sta.conf is managed by the stock UI (not written by orx) |
 | T-OR-088 | Threat-model review and pre-release security audit | doc | done (v1.6.0): [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md) pre-release review against the v1.5.0 NAND-image RE -- confirmed the post-auth web injection, the `.orx-disabled` OTA block, unenforced secure boot / EDL read path, and the separate QMI backend; residual T-OR-081/T-OR-085 |
 
-## v1.7.0 Host data pipeline
+## v1.7.0 API authentication (carried-forward security)
+
+The two security items carried forward from v1.6.0. T-OR-081 ships here; T-OR-085 and the
+Bearer-token follow-up remain.
+
+| ID | Ticket | Tag | Status |
+|---|---|---|---|
+| T-OR-081 | HTTP API and web UI authentication (see the v1.6.0 security table above) | [UPSTREAM] | done (v1.7.0): optional HTTP Basic Auth, patch 0033 |
+| T-OR-125 | API auth Phase 2: HTTP Bearer-token (`Authorization: Bearer`) as an alternative to Basic, keeping Basic as the fallback; a small web-UI token field and an `orx` token source. A single middleware accepts either scheme when its credential is configured | [UPSTREAM] | open |
+
+## v1.8.0 Host data pipeline
 
 | ID | Ticket | Tag | Status |
 |---|---|---|---|
@@ -293,7 +304,7 @@ Threat model: [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md).
 | T-OR-092 | Reports and sanitized share bundles (for EFF submissions) | host | open |
 | T-OR-093 | Cross-decoding check against SCAT/MobileInsight for parser regressions | host | open |
 
-## v1.8.0 Firmware-level work (aggressive tier)
+## v1.9.0 Firmware-level work (aggressive tier)
 
 Only after T-OR-017; every write has a documented restore. Receive-only rules unchanged.
 
@@ -306,7 +317,7 @@ Only after T-OR-017; every write has a documented restore. Receive-only rules un
 | T-OR-098 | Full raw NAND backup via EDL/firehose (read-only). **ACHIEVED on hardware 2026-11-28** -- see [docs/NAND-BACKUP.md](docs/NAND-BACKUP.md). EDL reached via the Reset+Power button combo (no soldering; first confirmed on the RC400L); the EG25 `prog_nand_firehose_9x07.mbn` loader authenticates (fuse unblown, `PK_HASH 0xcc3153a8...`); `edl rl --memory=nand` (no `--genxml` -- NAND bug) dumped all 17 partitions (total 0x20000000 = 512 MiB, contiguous), sizes matching the MIBIB table, `aboot` byte-identical to an independent `/dev/mtdblock7` pull. `edl reset` returned the device to normal. Logical/no-OOB images (sufficient for backup + offline RE). No NAND writes performed | doc | done |
 | T-OR-099 | `diagchar` driver RE: ioctl conventions, mask sharing with other DIAG clients | doc | open |
 
-## v1.9.0 Upstream sync and 72 h soak
+## v1.10.0 Upstream sync and 72 h soak
 
 | ID | Ticket | Tag | Status |
 |---|---|---|---|

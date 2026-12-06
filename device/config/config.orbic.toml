@@ -7,9 +7,9 @@
 qmdl_store_path = "/data/rayhunter/qmdl"
 port = 8080
 # ORX: v1.6.0 T-OR-082. IP the HTTP API/UI binds to. "0.0.0.0" (default) =
-# all interfaces (upstream behavior). The API has no authentication yet
-# (T-OR-081), so restrict it where the network topology allows: "192.168.1.1"
-# binds only the AP gateway, "127.0.0.1" exposes it to the device only.
+# all interfaces (upstream behavior). The API is unauthenticated unless you set
+# [api_auth] below (T-OR-081), so also restrict it where the network topology
+# allows: "192.168.1.1" binds only the AP gateway, "127.0.0.1" the device only.
 # An unparsable value falls back to 0.0.0.0 with a warning. Shipped as
 # 0.0.0.0 to keep USB/RNDIS access working out of the box.
 bind_address = "0.0.0.0"
@@ -66,6 +66,17 @@ wifi_enabled = false
 # ML1 measurement stream (its consumer is not yet built).
 # capture_profile = "signalling"
 capture_profile = "full"
+
+# ORX: v1.7.0 T-OR-081. Optional HTTP Basic Auth for the API and web UI. Off by
+# default (upstream behavior) -- with no password set, the API is unauthenticated
+# and the daemon logs a startup warning. Set a strong, unique password to require
+# a login on every API + UI request. Over plaintext LAN HTTP this guards against
+# casual same-network clients, not a wire attacker, so keep a strong Wi-Fi key.
+# orx reads the password from ORX_API_PASSWORD_FILE / ORX_API_PASSWORD (never a
+# flag). To undo a lockout, clear the password here and restart the daemon.
+# [api_auth]
+# username = "admin"
+# password = "a-strong-unique-passphrase"
 
 [analyzers]
 imsi_requested = true

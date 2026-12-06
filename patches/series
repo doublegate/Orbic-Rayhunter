@@ -33,4 +33,4 @@
 0030-UPSTREAM-display-probe-framebuffer-geometry-instead-.patch
 0031-UPSTREAM-display-suppress-recording-status-on-charge.patch
 0032-UPSTREAM-analysis-confirm-and-ignore-LTE-MAC-frames-T.patch
-
+0033-UPSTREAM-daemon-optional-HTTP-Basic-Auth-for-API-and.patch

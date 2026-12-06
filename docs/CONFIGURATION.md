@@ -21,8 +21,10 @@ applies).
 | Key | Code default | Upstream template | Ours | Why |
 |---|---|---|---|---|
 | `qmdl_store_path` | `/data/rayhunter/qmdl` | same | same | resolves through the `/data/rayhunter` symlink into `/data/rayhunter-data` |
-| `port` | `8080` | `8080` | `8080` | unchanged; the API has no authentication yet (T-OR-081) |
-| `bind_address` | `0.0.0.0` | absent | `0.0.0.0` | v1.6.0 (patch 0028, T-OR-082): IP the HTTP API/UI binds to. `0.0.0.0` = all interfaces (upstream). Restrict to `192.168.1.1` (AP gateway) or `127.0.0.1` (device-local) where topology allows, since the API is unauthenticated. Unparsable -> falls back to `0.0.0.0` with a warning. Shipped `0.0.0.0` to keep USB/RNDIS access working |
+| `port` | `8080` | `8080` | `8080` | unchanged; the API is unauthenticated by default (set `[api_auth]` to require a login, T-OR-081) |
+| `bind_address` | `0.0.0.0` | absent | `0.0.0.0` | v1.6.0 (patch 0028, T-OR-082): IP the HTTP API/UI binds to. `0.0.0.0` = all interfaces (upstream). Restrict to `192.168.1.1` (AP gateway) or `127.0.0.1` (device-local) where topology allows; complements `[api_auth]` since plaintext HTTP auth is not a confidential channel. Unparsable -> falls back to `0.0.0.0` with a warning. Shipped `0.0.0.0` to keep USB/RNDIS access working |
+| `api_auth.username` | `admin` | absent | `admin` | v1.7.0 (patch 0033, T-OR-081): HTTP Basic Auth username. Not a secret |
+| `api_auth.password` | none | absent | none | v1.7.0 (patch 0033, T-OR-081): HTTP Basic Auth password. When set (non-empty), every API + web-UI request requires a login; when unset, the API is unauthenticated (upstream default) and the daemon logs a startup warning. Secret: redacted from `GET /api/config`. **Config-file-only** -- never settable via `POST /api/config` (see the `[api_auth]` section). Plaintext over LAN HTTP, so it guards against casual same-network clients, not a wire attacker |
 | `debug_mode` | `false` | `false` | `false` | `true` skips DIAG, display, keys, battery and Wi-Fi workers (PC runs only) |
 | `device` | `orbic` | `orbic` (installer rewrites the commented line) | `orbic` | explicit, so the file does not depend on installer rewriting |
 | `ui_level` | `1` | `1` | `1` | subtle status line: visible confirmation without drawing attention. Values: 0 invisible, 1 subtle line, 2 orca GIF, 3 EFF logo, 4 full-screen status |
@@ -65,6 +67,60 @@ Config-file only (no web UI). The upload worker runs only when `url` is non-empt
 | `min_age_secs` | `86400` | commented | absent | |
 | `delete_on_upload` | `false` | commented | absent | |
 
+## `[api_auth]`
+
+v1.7.0 (patch 0033, T-OR-081). Optional HTTP Basic Auth on the API and web UI. **Config-file only**
+(like `[webdav]`): set, change or clear it by editing `config.toml` and restarting the daemon --
+it is **never** settable through the web UI or `POST /api/config`. **Off by default:** with no
+`password`, the daemon behaves exactly as upstream (unauthenticated) and logs a startup warning.
+Set a `password` with at least one non-whitespace character to require a login on every API and
+static-UI route (a missing, empty, or whitespace-only password leaves auth off). The `username`
+must **not** contain `:` (RFC 7617 forbids it in the userid); a `:` makes every login fail, and the
+daemon warns loudly at startup if one is configured.
+
+```toml
+[api_auth]
+username = "admin"     # optional; defaults to "admin"; must not contain ':'
+password = "a-strong-unique-passphrase"
+```
+
+- **Scope.** The daemon serves plaintext HTTP on the LAN, so Basic Auth guards against casual
+  same-network clients reading/deleting recordings or rewriting config; it is **not** a confidential
+  channel against someone who can observe the wire. Keep a strong, unique Wi-Fi key, and consider
+  `bind_address = "192.168.1.1"` or `"127.0.0.1"` to narrow reachability.
+- **Secret handling.** `password` is redacted from `GET /api/config`, and `[api_auth]` is ignored on
+  `POST /api/config` entirely. This is a security boundary, not a convenience limit: because the
+  config API is unauthenticated when auth is off, a request that could set `api_auth` would let an
+  unauthenticated LAN client turn auth on with their own password and lock you out. So auth is only
+  ever bootstrapped out-of-band (in `config.toml`).
+- **Enabling it with `orx`.** Once a password is set, point `orx` at it via the environment (never a
+  flag, so it stays out of the process argument list): `ORX_API_PASSWORD_FILE` (a 0600, regular file
+  whose first line is the password; **preferred** -- an inline `ORX_API_PASSWORD=...` can enter shell
+  history and an env var is readable via `/proc/<pid>/environ` by the same user) or
+  `ORX_API_PASSWORD`, plus `ORX_API_USER` to override the `admin` default. The file read fails closed
+  (unreadable/empty/oversized/non-regular -> error, never silent unauthenticated). `pull-logs`,
+  `doctor`/`check`/`status`, and `alert` then authenticate.
+- **Recovery (no reflash).** If you are ever locked out, clear the password on the device by
+  editing `config.toml`'s `[api_auth]` and restarting the daemon. Editing `config.toml` is a device
+  write, so follow the order below (you cannot run the device-side steps until the shell is open):
+  1. **Ensure a verified, checksummed full backup exists first** (editing the live rootfs is a
+     device write; see [BACKUP-AND-RECOVERY.md](BACKUP-AND-RECOVERY.md) / `orx backup` + `orx verify`).
+  2. Open the `:24` root shell -- it is normally closed after install/hardening -- with
+     `scripts/orbic-open-shell.py` (it authenticates to the stock web UI, independent of the
+     Rayhunter API), or use the stock firmware's own recovery.
+  3. On the device, copy the config aside (`cp /data/rayhunter/config.toml
+     /data/rayhunter/config.toml.bak`), edit `[api_auth]`, restart the daemon, and confirm the API
+     responds (restore the `.bak` if the edit was wrong).
+  4. **Close the `:24` listener again** -- it is an unauthenticated root shell, so leaving it open
+     undoes the hardening. `pkill` it or reboot, then verify with `orx check` that `:24` is closed.
+
+  Enabling auth never requires a firmware reinstall to undo.
+- **No rate limiting.** The daemon does not throttle failed logins (a LAN attacker who already has
+  Wi-Fi access could brute-force a weak password), so choose a strong one. Adding lockout/backoff
+  is a possible future hardening; see [SECURITY-MODEL.md](SECURITY-MODEL.md).
+
+A Bearer-token alternative (keeping Basic as the fallback) is the Phase 2 follow-up, T-OR-125.
+
 ## `[analyzers]`
 
 Identical to upstream in v1.0.0. Descriptions and planned additions:
@@ -95,8 +151,8 @@ Identical to upstream in v1.0.0. Descriptions and planned additions:
 - Edit `device/config/config.orbic.toml` and this file in the same change; mark any deviation from
   upstream with an `ORX:` comment in the TOML.
 - On the device, the web UI's config form writes `config.toml` through `POST /api/config` and
-  restarts the daemon logic in-process. Anyone on the hotspot LAN can do the same, because the API
-  is unauthenticated ([SECURITY-MODEL.md](SECURITY-MODEL.md)).
+  restarts the daemon logic in-process. Anyone on the hotspot LAN can do the same unless `[api_auth]`
+  is set, because the API is unauthenticated by default ([SECURITY-MODEL.md](SECURITY-MODEL.md)).
 - New keys introduced by `[UPSTREAM]` patches (for example notification sinks in v1.2, T-OR-045..
   T-OR-050, or retention in v1.3, T-OR-065) must default to the current behavior when absent.
 
@@ -156,7 +212,8 @@ keeps the historical behavior:
 
 Secret keys (`ntfy_auth`, `gotify_token`, `webhook_url`) are redacted from `GET /api/config` and
 preserved across a config round-trip that omits them; a credential is dropped if its endpoint URL
-changes, so the unauthenticated config API cannot repoint a URL and harvest the stored secret.
+changes, so the config API (unauthenticated by default) cannot repoint a URL and harvest the
+stored secret.
 An **empty or whitespace-only** value for any of these secret keys **clears** the stored secret
 (it is treated as "unset", never persisted as inert whitespace).
 

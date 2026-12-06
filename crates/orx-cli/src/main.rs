@@ -39,6 +39,17 @@ USAGE:
     orx --version
     orx --help
 
+ENVIRONMENT:
+    ORX_API_PASSWORD_FILE  Path to a file whose first line is the daemon API password
+                           (HTTP Basic Auth); preferred over ORX_API_PASSWORD. Use mode 0600.
+    ORX_API_PASSWORD       Daemon API password, if not using a file. Set only when the
+                           daemon's [api_auth] is configured; unset means no auth (default).
+    ORX_API_USER           API username (default: admin; set it empty to use an empty username).
+    The password is read from the environment, never a command-line flag, so it stays out of the
+    process argument list (and `ps`). Prefer ORX_API_PASSWORD_FILE: an inline
+    `ORX_API_PASSWORD=... orx ...` can still land in shell history, and an env var is readable via
+    /proc/<pid>/environ by the same user. It is sent as HTTP Basic Auth to :8080.
+
 Notes:
     install/uninstall WRITE to the device and reboot it; they are dry-run unless --apply,
     and always refuse unless `orx verify --dir <backup>` would pass. --dist defaults to
@@ -982,9 +993,131 @@ fn doctor(ip: &str, json: bool) -> ExitCode {
     }
 }
 
+/// An env var, treated as unset when absent OR empty.
+fn env_nonempty(key: &str) -> Option<String> {
+    std::env::var(key).ok().filter(|v| !v.is_empty())
+}
+
+/// Resolve the daemon API credential from the environment (never argv, so the
+/// password stays out of the process argument list). The username defaults to
+/// "admin" (`ORX_API_USER` overrides; an explicit empty value is kept). The
+/// password comes from the first line of the file named by
+/// `ORX_API_PASSWORD_FILE` (preferred -- an inline `ORX_API_PASSWORD=...` can
+/// enter shell history, and an env var is readable via /proc), else from
+/// `ORX_API_PASSWORD`.
+///
+/// Returns the ready-to-send `Authorization` header value, `Ok(None)` when no
+/// credential is configured (matching the daemon's default-unauthenticated
+/// behavior), or `Err` when a credential was explicitly requested but is
+/// unusable -- an unreadable/empty/oversized `ORX_API_PASSWORD_FILE`, or a
+/// username containing `:`. The caller fails closed on `Err` rather than
+/// silently proceeding unauthenticated against an auth-enabled daemon.
+fn resolve_api_auth() -> Result<Option<String>, String> {
+    // Default to "admin" only when ORX_API_USER is ABSENT; preserve an
+    // explicitly-set empty username (the daemon allows "").
+    let user = std::env::var("ORX_API_USER").unwrap_or_else(|_| "admin".to_string());
+    if user.contains(':') {
+        return Err(
+            "ORX_API_USER must not contain ':' (RFC 7617 forbids it in the Basic-Auth userid)"
+                .to_string(),
+        );
+    }
+
+    // Use the OS string for the path so a non-UTF-8 path is honored rather than
+    // silently dropped (which would fall back to unauthenticated). A
+    // present-but-empty value means unset.
+    let password: Option<String> = match std::env::var_os("ORX_API_PASSWORD_FILE") {
+        Some(p) if !p.is_empty() => Some(read_password_file(Path::new(&p))?),
+        _ => env_nonempty("ORX_API_PASSWORD").filter(|p| !p.trim().is_empty()),
+    };
+
+    Ok(password.map(|p| pull::basic_auth_value(&user, &p)))
+}
+
+/// Read a password from the first line of `path`, failing closed. Only a
+/// regular file is accepted -- a FIFO/device is rejected before `open`, so a
+/// reader can never block waiting for a writer. The read is also byte-bounded,
+/// and a group/other-readable file draws a warning (the docs say mode 0600).
+fn read_password_file(path: &Path) -> Result<String, String> {
+    use std::io::Read;
+    const MAX: u64 = 4096;
+    // Stat first (does not block on a FIFO) and refuse anything but a regular
+    // file, so `File::open` below can't hang on a writer-less pipe/device.
+    let md = fs::metadata(path).map_err(|e| format!("ORX_API_PASSWORD_FILE {path:?}: {e}"))?;
+    if !md.is_file() {
+        return Err(format!(
+            "ORX_API_PASSWORD_FILE {path:?} is not a regular file"
+        ));
+    }
+    let file = fs::File::open(path).map_err(|e| format!("ORX_API_PASSWORD_FILE {path:?}: {e}"))?;
+    // Re-check the OPEN handle (fstat), not just the earlier path lookup, so a
+    // file swapped for a non-regular one between the stat and the open is still
+    // rejected (TOCTOU). (A swap to a writer-less FIFO could still block the
+    // open itself, but that requires write access to the secret's directory,
+    // which already defeats the secret; a full O_NONBLOCK fix would need a
+    // platform dep this zero-dependency crate avoids.)
+    let opened = file
+        .metadata()
+        .map_err(|e| format!("ORX_API_PASSWORD_FILE {path:?}: {e}"))?;
+    if !opened.is_file() {
+        return Err(format!(
+            "ORX_API_PASSWORD_FILE {path:?} is not a regular file"
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if opened.permissions().mode() & 0o077 != 0 {
+            eprintln!(
+                "warning: ORX_API_PASSWORD_FILE {path:?} is group/other-accessible; \
+                 restrict it with `chmod 600`"
+            );
+        }
+    }
+    let mut buf = String::new();
+    file.take(MAX + 1)
+        .read_to_string(&mut buf)
+        .map_err(|e| format!("ORX_API_PASSWORD_FILE {path:?}: {e}"))?;
+    if buf.len() as u64 > MAX {
+        return Err(format!(
+            "ORX_API_PASSWORD_FILE {path:?} is larger than {MAX} bytes; expected a single-line password"
+        ));
+    }
+    match buf.lines().next() {
+        Some(line) if !line.trim().is_empty() => Ok(line.to_string()),
+        _ => Err(format!(
+            "ORX_API_PASSWORD_FILE {path:?} has no password on its first line"
+        )),
+    }
+}
+
+/// Commands that talk to the daemon's HTTP API and therefore need the API
+/// credential resolved. Local-only commands (verify, backup, --help, ...) must
+/// not read the secret file or print its errors.
+fn command_contacts_daemon(subcommand: Option<&str>) -> bool {
+    matches!(
+        subcommand,
+        Some("doctor" | "pull-logs" | "check" | "status" | "alert" | "purge")
+    )
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.first().map(String::as_str) {
+    let subcommand = args.first().map(String::as_str);
+    // Install the API credential (if configured) before any command talks to
+    // the daemon -- but only for those commands, so a secret file is never read
+    // (nor its errors surfaced) for --help/--version/verify/backup/etc. Fail
+    // closed if a credential was explicitly requested but is unusable.
+    if command_contacts_daemon(subcommand) {
+        match resolve_api_auth() {
+            Ok(auth) => pull::set_api_auth(auth),
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    match subcommand {
         Some("doctor") => {
             let mut ip = probe::DEFAULT_DEVICE_IP.to_string();
             let mut json = false;
@@ -1331,5 +1464,64 @@ fn main() -> ExitCode {
             eprintln!("error: unknown command {other:?}\n\n{USAGE}");
             ExitCode::from(2)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A unique temp path (std-only; orx-cli has no dev-dependencies).
+    fn tmp_path(tag: &str) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static N: AtomicU32 = AtomicU32::new(0);
+        std::env::temp_dir().join(format!(
+            "orx-test-{}-{}-{}",
+            tag,
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ))
+    }
+
+    #[test]
+    fn read_password_file_returns_first_line() {
+        let p = tmp_path("pw-ok");
+        fs::write(&p, "s3cret\nignored second line\n").unwrap();
+        assert_eq!(read_password_file(&p).unwrap(), "s3cret");
+        let _ = fs::remove_file(&p);
+    }
+
+    #[test]
+    fn read_password_file_fails_closed_on_missing() {
+        // The key security property: an explicitly requested but unreadable file
+        // is an error, never a silent fall-through to unauthenticated.
+        let p = tmp_path("pw-missing");
+        assert!(read_password_file(&p).is_err());
+    }
+
+    #[test]
+    fn read_password_file_rejects_empty_first_line() {
+        let p = tmp_path("pw-empty");
+        fs::write(&p, "\n").unwrap();
+        assert!(read_password_file(&p).is_err());
+        let _ = fs::remove_file(&p);
+    }
+
+    #[test]
+    fn read_password_file_rejects_oversized() {
+        let p = tmp_path("pw-big");
+        fs::write(&p, "x".repeat(5000)).unwrap();
+        assert!(read_password_file(&p).is_err());
+        let _ = fs::remove_file(&p);
+    }
+
+    #[test]
+    fn read_password_file_rejects_non_regular_file() {
+        // A directory stands in for any non-regular file (FIFO, device): the
+        // stat-before-open guard must reject it so `File::open` can't block.
+        let p = tmp_path("pw-dir");
+        fs::create_dir(&p).unwrap();
+        assert!(read_password_file(&p).is_err());
+        let _ = fs::remove_dir(&p);
     }
 }

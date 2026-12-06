@@ -1,5 +1,33 @@
 ## [Unreleased]
 
+### Added
+
+- Optional HTTP Basic Auth for the Rayhunter daemon API and web UI (T-OR-081, patch 0033,
+  `[UPSTREAM]`). A new `[api_auth]` config section (`username`, optional `password`) enables a
+  login on every API and static-UI route when a non-empty password is set; when unset, the daemon
+  behaves exactly as before (unauthenticated) and logs a startup warning. Additive and off by
+  default (`serde(default)`, so existing `config.toml` files keep working). The password is
+  redacted from `GET /api/config`, and `[api_auth]` is config-file-only: it is never settable
+  through `POST /api/config`, so the unauthenticated config API cannot be used to turn auth on with
+  an attacker-chosen password and lock out the owner (enable/rotate/clear it by editing
+  `config.toml` and restarting the daemon). The password requires at least one non-whitespace
+  character to enable auth. Credentials are compared byte-wise in constant time (the comparison does
+  not branch on content; it does not hide credential length) over a length-bounded base64 decode,
+  and are never logged (`ApiAuthConfig` redacts the password in its `Debug`). When auth is on, a
+  cross-origin state-changing request (its `Origin` is present and does not match `Host`) is
+  rejected `403`, so a logged-in browser's cached credentials cannot be driven cross-origin by a
+  malicious LAN page (CSRF). Scope: plaintext LAN HTTP, so this guards against casual same-network
+  clients, not a wire attacker; the Wi-Fi key remains the primary boundary. Phase 2 (bearer token,
+  keeping Basic as the fallback) is tracked as T-OR-125.
+- `orx` now authenticates to the daemon API when credentials are configured: `ORX_API_PASSWORD_FILE`
+  (preferred; a 0600, regular-file whose first line is the password), else `ORX_API_PASSWORD`, with
+  `ORX_API_USER` (default `admin`). The password is read from the environment, never a command-line
+  flag, so it stays out of the process argument list; the file form is preferred because an inline
+  `ORX_API_PASSWORD=...` can enter shell history and an env var is readable via `/proc`. The file
+  read fails closed (an unreadable/empty/oversized/non-regular file is an error, never silent
+  unauthenticated). `pull-logs`, `doctor`/`check`/`status`, and `alert` all carry the credential,
+  which is only ever sent to the daemon port.
+
 ### Documentation
 
 - `ref-docs/orbic-capture-analysis-2026-11-28.md`: offline analysis of all 10 on-device recordings
