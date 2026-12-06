@@ -93,12 +93,15 @@ sha256sum /etc/init.d/misc-daemon     # equals the stock backup value
 - [ ] T-OR-098: EDL/firehose research: identify a loader candidate for HWID `000480e1`, prove it
       read-only (enumerate, read a partition, compare with the backup) before any write is
       considered; hardware test point documented with photos of our unit
-- [ ] T-OR-170: **establish & test an offline rootfs/init recovery path on a spare** -- test whether
-      stock `recovery`/`recoveryfs` can restore the UBI-backed rootfs on the RC400L, or prove an EDL
-      UBI-rootfs firehose write (distinct from the raw-`boot` path T-OR-147 proves). **This is the
-      ticket that satisfies the Medium-tier recovery gate**: until it succeeds, the `misc-daemon` hook
-      / OTA suppression / service-disable writes (T-OR-095/096/097) stay spare-only; after it, they may
-      go to the primary. Receive-only; no write to the primary during this research.
+- [ ] T-OR-170: **establish & test an offline rootfs/init recovery path on a spare, via stock
+      `recovery`/`recoveryfs` only** -- **no EDL/NAND write in v1.9.0** (consistent with this sprint's
+      "no NAND write over EDL" rule). Verified spare-backup first (`orx backup` + a read-only EDL dump),
+      then test whether stock recovery restores the UBI-backed rootfs. **This satisfies the Medium-tier
+      recovery gate**: until it succeeds, the `misc-daemon` hook / OTA suppression / service-disable
+      writes (T-OR-095/096/097) stay spare-only; after it, they may go to the primary. If stock recovery
+      cannot restore rootfs, the **EDL UBI-rootfs-write fallback is deferred to v2.5.0 behind T-OR-147**
+      (spare-backup + a UBI-aware `ubinize` image, never a raw write). Receive-only; no primary write
+      during this research.
 
 Acceptance criteria: OTA client absent after reboot with the active SIM for an extended period;
 each disabled service has a measured benefit or is reverted; no NAND write over EDL in this

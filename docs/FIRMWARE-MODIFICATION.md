@@ -34,9 +34,11 @@ has **no proven offline unbrick path** today -- on-device restore cannot rewrite
 `rootfs`/`system`, T-OR-147 proves only raw-`boot` recovery (not the UBI-backed rootfs), and stock
 recovery is **unverified** on the RC400L (below). So a **novel, boot-affecting** Medium-tier change
 **to the primary** is gated on **T-OR-170** -- the v1.9.0 ticket that establishes & tests an offline
-rootfs/init recovery path (stock-recovery rootfs restore, or a proven EDL UBI-rootfs write). Until
-T-OR-170 succeeds, such changes are rehearsed on spares and the primary waits; this is a deferral with
-a concrete unblocking ticket, not a deadlock.
+rootfs/init recovery path **via stock `recovery`/`recoveryfs` only (no EDL/NAND write in v1.9.0)**,
+with a verified spare-backup first. Until T-OR-170 succeeds, such changes are rehearsed on spares and
+the primary waits -- a deferral with a concrete unblocking ticket, not a deadlock. If stock recovery
+cannot restore rootfs, the **EDL UBI-rootfs-write fallback is deferred to v2.5.0 behind T-OR-147**
+(spare-backup + a UBI-aware `ubinize` image, never a raw write -- see the target allowlist below).
 
 **Carve-out:** this gate does **not** block the already-validated install/upgrade flow -- `orx install
 --apply` / `orx uninstall` (incl. the `misc-daemon` hook) is spare-tested, boot-verified, and
@@ -96,8 +98,12 @@ not a production target); **`aboot`, `mibib`, `sbl`, `tz`, `rpm`, EFS and the RF
 are never written** by the routine flow (`tz`/`rpm`/`sbl` are secure-boot-chain critical, and **`aboot`
 implements the EDL/recovery-entry path** -- corrupting it removes the very recovery route the restore
 depends on). An `aboot` write, if ever needed, is a separate explicitly-gated exercise, not part of
-this tier. An on-device `ubiupdatevol` of a UBI volume is
-useful but does **not** by itself satisfy the gate -- the gate is the raw-partition EDL write + cold boot.
+this tier. The UBI `system`/rootfs partition is **not** a modification target either; the only write
+to it contemplated anywhere is a **recovery** restore -- stock recovery (T-OR-170, v1.9.0, no EDL) or,
+as a v2.5.0 T-OR-147-gated fallback, an EDL write of a **UBI-aware `ubinize` image** (never a raw
+partition image, which would corrupt the UBI erase counters / BBT). An on-device `ubiupdatevol` of a
+UBI volume is useful but does **not** by itself satisfy the T-OR-147 gate -- that gate is the
+raw-`boot`-partition EDL write + cold boot.
 
 **No High-tier write-class ticket proceeds until T-OR-147 succeeds on a spare**, and High-tier work
 stays on spares until proven. Document the exact loader, verbs, geometry (4096 B page, 256 B OOB,
@@ -116,5 +122,7 @@ BCH8) and hashes here as they are established.
 3. **Stock recovery** (`recovery`/`recoveryfs` partitions) -- **UNVERIFIED on the RC400L**: it is the
    *candidate* route for rewriting the mounted rootfs from a non-running-rootfs context, but whether
    it can restore the rootfs here has not been tested. Do not rely on it as a recovery path until a
-   test establishes it; **T-OR-170** (v1.9.0) is the ticket that proves a rootfs/init offline recovery
-   (via stock recovery or an EDL UBI-rootfs write) and is the prerequisite gating Medium-tier primary writes.
+   test establishes it; **T-OR-170** (v1.9.0) tests exactly this stock-recovery route (no EDL/NAND
+   write) and is the prerequisite gating Medium-tier primary writes. The EDL UBI-rootfs-write fallback
+   (if stock recovery fails) is a separate **v2.5.0, T-OR-147-gated** item (spare-backup + a UBI-aware
+   `ubinize` image, never a raw write).
