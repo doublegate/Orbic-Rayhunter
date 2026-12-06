@@ -67,6 +67,12 @@ orx scrub rec.qmdl -o rec.scrubbed.qmdl --report scrub.txt --imsi <your-imsi>
 grep -c -a '<your-imsi>' rec.scrubbed.qmdl   # 0
 ```
 
+A `--tmsi` value must be `0x`-prefixed hex (a bare-digit string is ambiguous and
+is rejected rather than risk scrubbing the wrong bytes). **Note:** blanking a
+touched frame's CRC means that frame will fail HDLC CRC validation in parsers
+that check it (`rayhunter-check`, SCAT) — scrubbed captures are for sharing, not
+for re-analysis.
+
 ### `orx bundle --dir <archive> --out <dir> [identifiers...] [--allow-ota]` (T-OR-092)
 
 Builds a sanitized share directory: each QMDL scrubbed (frame-aware + re-scan-verified), each report

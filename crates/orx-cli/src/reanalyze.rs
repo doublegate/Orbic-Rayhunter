@@ -154,9 +154,13 @@ pub fn run_check_bin(bin: &Path, qmdl: &Path, out: &Path) -> Result<(), String> 
             qmdl.display()
         ));
     }
-    if !out.is_file() {
+    // Must be a non-empty report (a 0-byte file would, once committed, overwrite
+    // a valid prior report and index as "no messages").
+    let len = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
+    if len == 0 {
+        let _ = std::fs::remove_file(out);
         return Err(format!(
-            "rayhunter-check produced no report for {}",
+            "rayhunter-check produced an empty report for {}",
             qmdl.display()
         ));
     }

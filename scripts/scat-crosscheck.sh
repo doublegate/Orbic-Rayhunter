@@ -68,9 +68,9 @@ pcap_count() {
   if command -v tshark >/dev/null 2>&1; then
     tshark -r "$pcap" 2>/dev/null | wc -l | tr -d ' '
   elif command -v capinfos >/dev/null 2>&1; then
-    # capinfos prints "Number of packets[:=] <N>" (format varies by version);
-    # take the last whitespace token on that line and keep only digits.
-    capinfos -c "$pcap" 2>/dev/null \
+    # -M = machine-readable (plain integer); WITHOUT it capinfos SI-formats large
+    # counts (e.g. "181 k"), which would parse to a bogus value.
+    capinfos -M -c "$pcap" 2>/dev/null \
       | awk 'tolower($0) ~ /number of packets/ {v=$NF; gsub(/[^0-9]/,"",v); print v; exit}'
   else
     echo "NOCOUNTER"

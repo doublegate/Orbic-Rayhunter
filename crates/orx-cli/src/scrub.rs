@@ -36,6 +36,35 @@ use std::path::Path;
 /// unrelated payload; IMSI/IMEI are 15, ICCID ~19-20).
 const MIN_DIGITS: usize = 6;
 
+/// Resolve a path for safe equality/prefix comparison, collapsing `..` and
+/// symlinks: canonicalize it if it exists, else canonicalize its deepest
+/// existing ancestor and re-append the not-yet-created tail. (`std::path::absolute`
+/// does NOT collapse `..` or resolve symlinks, so `a/../b` or a symlink could
+/// otherwise bypass an anti-clobber check.)
+pub fn canonical_ish(path: &std::path::Path) -> std::path::PathBuf {
+    let mut cur = path.to_path_buf();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        if let Ok(c) = std::fs::canonicalize(&cur) {
+            let mut out = c;
+            for comp in tail.iter().rev() {
+                out.push(comp);
+            }
+            return out;
+        }
+        match cur.file_name() {
+            Some(n) => {
+                tail.push(n.to_os_string());
+                match cur.parent() {
+                    Some(p) if !p.as_os_str().is_empty() => cur = p.to_path_buf(),
+                    _ => return path.to_path_buf(),
+                }
+            }
+            None => return path.to_path_buf(),
+        }
+    }
+}
+
 /// NAS type-of-identity values (3GPP TS 24.008 10.5.1.4 / TS 24.301).
 const TYPE_IMSI: u8 = 0b001;
 const TYPE_IMEI: u8 = 0b010;
@@ -139,24 +168,29 @@ pub fn subs_for(label: &str, value: &str) -> Result<Vec<Sub>, String> {
     let low = label.to_ascii_lowercase();
 
     if low == "tmsi" || low == "m-tmsi" || low == "s-tmsi" {
-        // A TMSI/M-TMSI is a 32-bit value, carried as 4 bytes big-endian.
-        let n = parse_u32(value)
-            .ok_or_else(|| format!("{label}: expected a 32-bit value (decimal or 0x-hex)"))?;
+        // A TMSI/M-TMSI is a 32-bit value. REQUIRE a `0x` prefix: a bare-digit
+        // string is ambiguous (e.g. `12345678` could be hex or decimal) and
+        // guessing wrong scrubs the wrong 4 bytes and silently leaves the real
+        // value un-scrubbed. Match it both big- AND little-endian (the MDM9207 is
+        // little-endian, so DIAG structs store it LE).
+        let hex = value
+            .strip_prefix("0x")
+            .or_else(|| value.strip_prefix("0X"))
+            .ok_or_else(|| format!("{label}: must be a 0x-prefixed 32-bit hex value"))?;
+        let n = u32::from_str_radix(hex, 16)
+            .map_err(|_| format!("{label}: not a valid 32-bit hex value"))?;
         push_sub(
             &mut subs,
-            format!("{label} (binary)"),
+            format!("{label} (BE)"),
             n.to_be_bytes().to_vec(),
             false,
         );
-        // Also its ASCII decimal form, if it is long enough to be a safe needle.
-        if value.len() >= MIN_DIGITS && value.bytes().all(|b| b.is_ascii_digit()) {
-            push_sub(
-                &mut subs,
-                format!("{label} (ascii)"),
-                value.as_bytes().to_vec(),
-                true,
-            );
-        }
+        push_sub(
+            &mut subs,
+            format!("{label} (LE)"),
+            n.to_le_bytes().to_vec(),
+            false,
+        );
         return Ok(subs);
     }
 
@@ -289,49 +323,27 @@ pub fn scrub_qmdl(data: &[u8], subs: &[Sub]) -> (Vec<u8>, Vec<(String, usize)>) 
     (out, counts)
 }
 
-/// Scrub plain text (a report/NDJSON, not HDLC): ASCII needles only.
-fn scrub_text(data: &[u8], subs: &[Sub]) -> (Vec<u8>, usize) {
-    let ascii: Vec<&Sub> = subs
-        .iter()
-        .filter(|s| s.label.contains("(ascii)"))
-        .collect();
-    let mut order = ascii.clone();
-    order.sort_by_key(|s| std::cmp::Reverse(s.needle.len()));
-    let (out, _touched, counts) = replace_in_payload(data, &order);
-    (out, counts.iter().map(|(_, c)| c).sum())
-}
-
-/// Re-scan a scrubbed QMDL: de-stuff each frame and report any `Sub` whose
-/// needle still appears in a payload (the sanitization guarantee).
+/// Re-scan a scrubbed QMDL: de-stuff each frame ONCE, then report any `Sub`
+/// whose needle still appears in a de-stuffed payload (or, for an ASCII needle,
+/// the raw stream -- ASCII is never stuffed). This is the sanitization check.
 fn rescan_qmdl(data: &[u8], subs: &[Sub]) -> Vec<String> {
+    let destuffed: Vec<Vec<u8>> = data.split(|&b| b == 0x7E).map(hdlc_destuff).collect();
     let mut leaked = Vec::new();
-    let frames = data.split(|&b| b == 0x7E);
     for s in subs {
         if s.needle.is_empty() {
             continue;
         }
-        let mut found = false;
-        for frame in data.split(|&b| b == 0x7E) {
-            let d = hdlc_destuff(frame);
-            if d.windows(s.needle.len()).any(|w| w == s.needle.as_slice()) {
-                found = true;
-                break;
-            }
-        }
-        // ASCII needles are never stuffed, so also scan the raw stream.
-        if !found
-            && s.label.contains("(ascii)")
+        let in_frame = destuffed
+            .iter()
+            .any(|d| d.windows(s.needle.len()).any(|w| w == s.needle.as_slice()));
+        let in_raw = s.label.contains("(ascii)")
             && data
                 .windows(s.needle.len())
-                .any(|w| w == s.needle.as_slice())
-        {
-            found = true;
-        }
-        if found {
+                .any(|w| w == s.needle.as_slice());
+        if in_frame || in_raw {
             leaked.push(s.label.clone());
         }
     }
-    let _ = frames;
     leaked
 }
 
@@ -357,7 +369,16 @@ pub fn not_identifier_free_reasons(data: &[u8]) -> Vec<String> {
             continue;
         }
         let d = hdlc_destuff(frame);
-        if d.len() >= 8 && d[0] == 0x10 {
+        // Only a well-formed SINGLE-record DIAG_LOG_F with an allowlisted log
+        // code is "safe". Header = cmd(1)+pending(1)+outer_len(2)+inner_len(2),
+        // then the inner log item (inner_len bytes), then a 2-byte CRC, so a
+        // single record is exactly `8 + inner_len` de-stuffed bytes. Anything
+        // else -- short, oversized, or multi-record -- fails closed.
+        let ok_single_record = d.len() >= 8 && d[0] == 0x10 && {
+            let inner = u16::from_le_bytes([d[4], d[5]]) as usize;
+            inner >= 10 && d.len() == 8 + inner
+        };
+        if ok_single_record {
             let code = u16::from_le_bytes([d[6], d[7]]);
             if !is_identifier_free_log_code(code) {
                 reasons.insert(format!("log 0x{code:04X}"));
@@ -381,7 +402,7 @@ fn hex_lower(bytes: &[u8]) -> String {
 /// ASCII text needles for scrubbing a report/JSON (not HDLC): for each declared
 /// identifier, its decimal string, the hex of its binary encodings (TBCD/NAS, or
 /// the 4-byte TMSI) in both cases, and for a TMSI its decimal and `0x`/bare hex.
-/// Each is replaced by an equal-length `X` run (so the string stays the shape).
+/// Each is replaced by an equal-length `9` run (so the string keeps its shape).
 pub fn report_text_subs(identifiers: &[(String, String)]) -> Result<Vec<Sub>, String> {
     let mut subs = Vec::new();
     let mut add = |label: String, s: String| {
@@ -389,10 +410,12 @@ pub fn report_text_subs(identifiers: &[(String, String)]) -> Result<Vec<Sub>, St
             subs.push(Sub {
                 label,
                 needle: s.as_bytes().to_vec(),
-                // '0' (not 'X'): keeps a bare JSON number valid after scrubbing,
-                // and is also valid inside a quoted string; an all-zero run never
-                // reconstructs the identifier.
-                replacement: vec![b'0'; s.len()],
+                // '9' (not '0' or 'X'): a run of 9s is a valid JSON number (no
+                // RFC 8259 leading-zero violation that strict parsers would drop)
+                // and is valid inside a quoted string; it never reconstructs the
+                // identifier (unless the identifier is itself all 9s, in which
+                // case needle == replacement and the re-scan fails closed).
+                replacement: vec![b'9'; s.len()],
             });
         }
     };
@@ -490,9 +513,13 @@ pub fn scrub_file(
         return Err("no identifiers to scrub (pass --imsi/--imei/--iccid/--tmsi/--id)".to_string());
     }
     // Refuse to clobber: output/report must each differ from the input and from
-    // each other (lexical absolute compare, so `.`/`..`/cwd-relative forms match).
-    let abs = |p: &Path| std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
-    let (ai, ao, ar) = (abs(input), abs(output), abs(report));
+    // each other. canonical_ish collapses `..`/symlinks so `sub/../in.qmdl` or a
+    // symlink to the input is still caught.
+    let (ai, ao, ar) = (
+        canonical_ish(input),
+        canonical_ish(output),
+        canonical_ish(report),
+    );
     if ao == ai {
         return Err("scrub: --out must differ from the input QMDL".to_string());
     }
@@ -545,12 +572,6 @@ pub fn scrub_qmdl_checked(data: &[u8], subs: &[Sub]) -> Result<(Vec<u8>, usize),
         return Err(format!("scrub verification failed: {}", leaked.join(", ")));
     }
     Ok((out, counts.iter().map(|(_, c)| c).sum()))
-}
-
-/// Scrub a plain-text report buffer (ASCII needles) -- used by the bundle
-/// builder for `<name>.ndjson`.
-pub fn scrub_report_text(data: &[u8], subs: &[Sub]) -> (Vec<u8>, usize) {
-    scrub_text(data, subs)
 }
 
 #[cfg(test)]

@@ -92,12 +92,11 @@ pub fn build_bundle(
 
     // Refuse to write into (or alongside) the source archive BEFORE creating
     // anything: writing there could overwrite the originals with scrubbed copies
-    // and let the manifest scan pick up un-scrubbed source files. Use lexical
-    // absolute paths so the check does not require `out_dir` to exist yet.
-    let arch = std::path::absolute(archive_dir)
-        .map_err(|e| format!("resolve {}: {e}", archive_dir.display()))?;
-    let out =
-        std::path::absolute(out_dir).map_err(|e| format!("resolve {}: {e}", out_dir.display()))?;
+    // and let the manifest scan pick up un-scrubbed source files. canonical_ish
+    // collapses `..`/symlinks (so `other/../arch/sub` is caught) and works for a
+    // not-yet-created out_dir.
+    let arch = crate::scrub::canonical_ish(archive_dir);
+    let out = crate::scrub::canonical_ish(out_dir);
     if out == arch || out.starts_with(&arch) || arch.starts_with(&out) {
         return Err(format!(
             "refusing to bundle: --out ({}) must be a separate directory from the source archive \
@@ -134,10 +133,12 @@ pub fn build_bundle(
         for s in &name_needles {
             let needle = s.needle.to_ascii_lowercase();
             if !needle.is_empty() && name.windows(needle.len()).any(|w| w == needle.as_slice()) {
+                // Do NOT echo the name: it contains the identifier (privacy rule).
+                // Report only its length so the operator can locate it.
                 return Err(format!(
-                    "refusing to bundle: recording name {:?} contains a declared identifier \
-                     (it would leak into the bundle filename/manifest); rename it first",
-                    e.name
+                    "refusing to bundle: a recording name ({} chars) contains a declared \
+                     identifier and would leak into the bundle filename/manifest; rename it first",
+                    e.name.chars().count()
                 ));
             }
         }
@@ -321,11 +322,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let archive = root.join("a");
         std::fs::create_dir_all(&archive).unwrap();
-        // A DIAG_LOG_F frame carrying LTE NAS OTA log code 0xB0EC (LE bytes EC B0
-        // at offset 6..8), wrapped as one HDLC frame.
-        let mut payload = vec![0x10, 0x00, 0x20, 0x00, 0x14, 0x00, 0xEC, 0xB0];
-        payload.extend_from_slice(&[0u8; 12]); // timestamp + a little body
-        let mut frame = crate::scrub::hdlc_stuff(&payload);
+        // A well-formed single-record DIAG_LOG_F carrying LTE NAS OTA log code
+        // 0xB0EC (LE bytes EC B0 at d[6..8]). Layout: cmd(1) pending(1) outer(2)
+        // inner_len(2)=10 | log_type(2)=0xB0EC + timestamp(8) | crc(2).
+        // De-stuffed length = 8 + inner_len = 18, so it passes the single-record
+        // length check and is refused specifically for its OTA log code.
+        let mut inner = vec![0x10u8, 0x00, 0x00, 0x00, 0x0A, 0x00, 0xEC, 0xB0];
+        inner.extend_from_slice(&[0u8; 8]); // timestamp (rest of the 10-byte inner)
+        inner.extend_from_slice(&[0u8, 0u8]); // 2-byte CRC
+        let mut frame = crate::scrub::hdlc_stuff(&inner);
         frame.push(0x7E);
         std::fs::write(archive.join("r.qmdl"), &frame).unwrap();
 
