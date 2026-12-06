@@ -161,8 +161,11 @@ pub fn subs_for(label: &str, value: &str) -> Result<Vec<Sub>, String> {
     }
 
     if value.len() < MIN_DIGITS || !value.bytes().all(|b| b.is_ascii_digit()) {
+        // Never echo the value: it may be a real subscriber identifier, which must
+        // not reach stderr/logs (project privacy rule). Report only its length.
         return Err(format!(
-            "{label}: must be at least {MIN_DIGITS} decimal digits (got {value:?})"
+            "{label}: must be at least {MIN_DIGITS} decimal digits (got {} chars)",
+            value.chars().count()
         ));
     }
     let d = digit_values(value).ok_or_else(|| format!("{label}: non-decimal"))?;
@@ -386,7 +389,10 @@ pub fn report_text_subs(identifiers: &[(String, String)]) -> Result<Vec<Sub>, St
             subs.push(Sub {
                 label,
                 needle: s.as_bytes().to_vec(),
-                replacement: vec![b'X'; s.len()],
+                // '0' (not 'X'): keeps a bare JSON number valid after scrubbing,
+                // and is also valid inside a quoted string; an all-zero run never
+                // reconstructs the identifier.
+                replacement: vec![b'0'; s.len()],
             });
         }
     };
@@ -562,6 +568,16 @@ mod tests {
         assert!(subs_for("imsi", "123").is_err());
         assert!(subs_for("imsi", "12345x").is_err());
         assert!(subs_for("imsi", "310410123456789").is_ok());
+    }
+
+    #[test]
+    fn subs_error_never_echoes_the_value() {
+        // Privacy: a bad identifier (e.g. a mistyped real IMSI with a dash) must
+        // not appear in the error text, which can reach stderr/logs.
+        let bad = "310-4101-2345";
+        let err = subs_for("imsi", bad).unwrap_err();
+        assert!(!err.contains(bad), "error leaked the value: {err}");
+        assert!(!err.contains("3104101"), "error leaked a digit run: {err}");
     }
 
     #[test]

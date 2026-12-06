@@ -41,7 +41,10 @@ it with `scripts/build.sh`) or via `--check-bin`.
 > hand before any public submission.** The guaranteed, decoder-based sanitizer is **T-OR-145
 > (v2.4.0)**.
 
-### `orx scrub <in.qmdl> -o <out.qmdl> --report <file> [--imsi D] [--imei D] [--imeisv D] [--iccid D] [--tmsi H] [--id D]` (T-OR-091)
+### `orx scrub <in.qmdl> -o <out.qmdl> --report <file> [--imsi D] [--imei D] [--imeisv D] [--iccid D] [--tmsi H] [--id D] [--ids-file F]` (T-OR-091)
+
+Identifiers may be given on the command line or, to keep them out of `/proc/<pid>/cmdline` and shell
+history, in an `--ids-file` (one `<label> <value>` per line; label is `imsi|imei|imeisv|iccid|tmsi|id`).
 
 Frame-aware: de-stuffs each HDLC frame, replaces every known encoding of each declared identifier in
 the de-stuffed payload with an equal-length placeholder, **blanks the CRC of any touched frame** (so

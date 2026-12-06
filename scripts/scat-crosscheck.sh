@@ -66,7 +66,10 @@ pcap_count() {
   if command -v tshark >/dev/null 2>&1; then
     tshark -r "$pcap" 2>/dev/null | wc -l | tr -d ' '
   elif command -v capinfos >/dev/null 2>&1; then
-    capinfos -c "$pcap" 2>/dev/null | awk -F'=' '/Number of packets/ {gsub(/ /,"",$2); print $2}'
+    # capinfos prints "Number of packets[:=] <N>" (format varies by version);
+    # take the last whitespace token on that line and keep only digits.
+    capinfos -c "$pcap" 2>/dev/null \
+      | awk 'tolower($0) ~ /number of packets/ {v=$NF; gsub(/[^0-9]/,"",v); print v; exit}'
   else
     echo "NOCOUNTER"
   fi
@@ -112,23 +115,31 @@ for q in "${qmdls[@]}"; do
   name="$(basename "$q")"
   nd="$tmp/report.ndjson"
   pcap="$tmp/out.pcap"
+  # Clear per-iteration outputs so a tool failure can never be scored against a
+  # previous recording's stale file (no fail-open on stale data).
+  rm -f "$nd" "$pcap"
 
-  # Our parser: analysis rows = report lines minus the 1 metadata line.
-  "$check_bin" -p "$q" -j "$nd" -q >/dev/null 2>&1 || true
-  our=0
-  if [ -s "$nd" ]; then
-    lines="$(wc -l < "$nd" | tr -d ' ')"
-    our=$(( lines > 0 ? lines - 1 : 0 ))
+  # Our parser: analysis rows = report lines minus the 1 metadata line. A failed
+  # run is an explicit error for this recording, not a silent zero.
+  if ! "$check_bin" -p "$q" -j "$nd" -q >/dev/null 2>&1 || [ ! -s "$nd" ]; then
+    printf '%-32s %12s %12s %8s %s\n' "$name" "-" "-" "-" "ERROR(rayhunter-check)"
+    fails=$(( fails + 1 ))
+    continue
   fi
+  lines="$(wc -l < "$nd" | tr -d ' ')"
+  our=$(( lines > 0 ? lines - 1 : 0 ))
 
   # SCAT: decode to pcap, count packets.
   # shellcheck disable=SC2086
-  $scat_cmd -t qc -d "$q" -F "$pcap" >/dev/null 2>&1 || true
-  scat=0
-  if [ -s "$pcap" ]; then
-    scat="$(pcap_count "$pcap")"
-    [ -z "$scat" ] && scat=0
+  if ! $scat_cmd -t qc -d "$q" -F "$pcap" >/dev/null 2>&1 || [ ! -s "$pcap" ]; then
+    printf '%-32s %12s %12s %8s %s\n' "$name" "$our" "-" "-" "ERROR(scat)"
+    fails=$(( fails + 1 ))
+    continue
   fi
+  scat="$(pcap_count "$pcap")"
+  case "$scat" in
+    ''|*[!0-9]*) scat=0 ;;
+  esac
 
   # Divergence as a percentage of the larger count.
   max=$(( our > scat ? our : scat ))

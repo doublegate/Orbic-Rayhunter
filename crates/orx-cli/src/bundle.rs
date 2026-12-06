@@ -42,7 +42,7 @@ pub fn summary_markdown(entries: &[ArchiveEntry]) -> String {
         entries.len(),
         total_alerts
     ));
-    s.push_str("| Recording | Size (bytes) | Report | High | Medium | Low |\n");
+    s.push_str("| Recording | Source size (bytes) | Report | High | Medium | Low |\n");
     s.push_str("|---|---:|---|---:|---:|---:|\n");
     for e in entries {
         let report = if e.report_present {
@@ -59,8 +59,9 @@ pub fn summary_markdown(entries: &[ArchiveEntry]) -> String {
         ));
     }
     s.push_str(
-        "\n> Sanitized with `orx scrub` (T-OR-091): declared subscriber identifiers removed. \
-         Touched-frame CRCs are not recomputed.\n",
+        "\n> Sizes are of the SOURCE QMDL; a scrubbed file may differ slightly (HDLC re-stuffing). \
+         Sanitized with `orx scrub` (T-OR-091, best-effort): declared subscriber identifiers removed; \
+         touched-frame CRCs are not recomputed.\n",
     );
     s
 }
@@ -89,6 +90,22 @@ pub fn build_bundle(
     }
     let subs = crate::scrub::build_subs(identifiers)?;
     std::fs::create_dir_all(out_dir).map_err(|e| format!("create {}: {e}", out_dir.display()))?;
+
+    // Refuse to write into (or alongside) the source archive: that could
+    // overwrite the originals with scrubbed copies and let the manifest scan pick
+    // up un-scrubbed source files.
+    let arch = std::fs::canonicalize(archive_dir)
+        .map_err(|e| format!("resolve {}: {e}", archive_dir.display()))?;
+    let out = std::fs::canonicalize(out_dir)
+        .map_err(|e| format!("resolve {}: {e}", out_dir.display()))?;
+    if out == arch || out.starts_with(&arch) || arch.starts_with(&out) {
+        return Err(format!(
+            "refusing to bundle: --out ({}) must be a separate directory from the source archive \
+             ({}), not the archive itself or nested with it",
+            out.display(),
+            arch.display()
+        ));
+    }
 
     // Index the SOURCE archive for the summary (names, sizes, alerts).
     let entries = crate::archive::build_index(archive_dir)?;
@@ -149,11 +166,12 @@ pub fn build_bundle(
         }
     }
 
-    // SUMMARY.md from the index.
-    crate::pull::write_atomic(
-        &out_dir.join("SUMMARY.md"),
-        summary_markdown(&entries).as_bytes(),
-    )?;
+    // SUMMARY.md from the index, scrubbed too (defence: a recording name could
+    // contain an identifier). Fails closed if a declared identifier survives.
+    let summary = summary_markdown(&entries);
+    let (summary_scrubbed, _) =
+        crate::scrub::scrub_report_text_checked(summary.as_bytes(), identifiers)?;
+    crate::pull::write_atomic(&out_dir.join("SUMMARY.md"), &summary_scrubbed)?;
     outcome.files += 1;
 
     // BUNDLE-MANIFEST.txt: sha256 of every file now in the bundle (except the
@@ -287,6 +305,29 @@ mod tests {
         );
         // ...but proceeds with the acknowledgement.
         assert!(build_bundle(&archive, &root.join("b2"), &ids, true).is_ok());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn build_bundle_refuses_out_inside_archive() {
+        let root = std::env::temp_dir().join(format!("orx-bundle-clobber-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let archive = root.join("arch");
+        std::fs::create_dir_all(&archive).unwrap();
+        std::fs::write(archive.join("r.qmdl"), b"x").unwrap();
+        let ids = [("imsi".to_string(), "310410123456789".to_string())];
+        // out == archive, and out nested in archive: both refused.
+        assert!(
+            build_bundle(&archive, &archive, &ids, true)
+                .unwrap_err()
+                .contains("separate")
+        );
+        let nested = archive.join("bundle");
+        assert!(
+            build_bundle(&archive, &nested, &ids, true)
+                .unwrap_err()
+                .contains("separate")
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -104,15 +104,21 @@ where
 
 /// Run the real `rayhunter-check` once over `qmdl`, writing its report to `out`.
 pub fn run_check_bin(bin: &Path, qmdl: &Path, out: &Path) -> Result<(), String> {
+    // Stage to a temp beside the target and rename on success only, so a failed
+    // or crashed run never truncates/destroys the recording's existing report
+    // (fail-closed: the prior report survives an error).
+    let tmp = out.with_extension("ndjson.part");
+    let _ = std::fs::remove_file(&tmp);
     let status = std::process::Command::new(bin)
         .arg("-p")
         .arg(qmdl)
         .arg("-j")
-        .arg(out)
+        .arg(&tmp)
         .arg("-q")
         .status()
         .map_err(|e| format!("spawn {}: {e}", bin.display()))?;
     if !status.success() {
+        let _ = std::fs::remove_file(&tmp);
         return Err(format!(
             "rayhunter-check exited with {} for {}",
             status
@@ -122,12 +128,13 @@ pub fn run_check_bin(bin: &Path, qmdl: &Path, out: &Path) -> Result<(), String> 
             qmdl.display()
         ));
     }
-    if !out.is_file() {
+    if !tmp.is_file() {
         return Err(format!(
-            "rayhunter-check produced no report at {}",
-            out.display()
+            "rayhunter-check produced no report for {}",
+            qmdl.display()
         ));
     }
+    std::fs::rename(&tmp, out).map_err(|e| format!("rename {}: {e}", tmp.display()))?;
     Ok(())
 }
 

@@ -23,9 +23,9 @@ USAGE:
                                          Download recordings (QMDL + analysis ndjson) from :8080
     orx reanalyze --dir <dir> [--check-bin <path>]
                                          Re-score a pulled archive with the patched rayhunter-check
-    orx scrub <in.qmdl> -o <out.qmdl> --report <file> [--imsi D] [--imei D] [--iccid D] [--id D]
+    orx scrub <in.qmdl> -o <out.qmdl> --report <file> [--imsi D] [--imei D] [--iccid D] [--tmsi H] [--id D] [--ids-file F]
                                          Remove subscriber identifiers from a QMDL for sharing
-    orx bundle --dir <dir> --out <dir> [--imsi D] [--tmsi H] [--id D] [--allow-ota]
+    orx bundle --dir <dir> --out <dir> [--imsi D] [--tmsi H] [--id D] [--ids-file F] [--allow-ota]
                                          Build a BEST-EFFORT share bundle (scrubbed + SUMMARY + manifest;
                                          refuses on RRC/NAS OTA frames unless --allow-ota)
     orx check [--ip <addr>]              Read-only device health report (daemon, stats, ports)
@@ -620,6 +620,35 @@ fn cmd_reanalyze(dir: &Path, check_bin: Option<&Path>) -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+/// Read identifiers from a file so they need not appear on argv (which leaks via
+/// `/proc/<pid>/cmdline` and shell history). One per line: `<label> <value>`
+/// where label is imsi|imei|imeisv|iccid|tmsi|id; blank lines and `#` comments
+/// are ignored. Never echoes a value on error.
+fn read_ids_file(path: &Path) -> Result<Vec<(String, String)>, String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let mut ids = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut it = line.split_whitespace();
+        let label = it.next().unwrap_or("");
+        let value = it.next().unwrap_or("");
+        if !matches!(label, "imsi" | "imei" | "imeisv" | "iccid" | "tmsi" | "id")
+            || value.is_empty()
+        {
+            return Err(format!(
+                "{}:{}: expected `<label> <value>` with label imsi|imei|imeisv|iccid|tmsi|id",
+                path.display(),
+                n + 1
+            ));
+        }
+        ids.push((label.to_string(), value.to_string()));
+    }
+    Ok(ids)
 }
 
 /// `orx bundle`: build a sanitized share bundle from a pulled archive
@@ -1542,6 +1571,7 @@ fn main() -> ExitCode {
                     "--imei" => Some("imei"),
                     "--imeisv" => Some("imeisv"),
                     "--iccid" => Some("iccid"),
+                    "--tmsi" => Some("tmsi"),
                     "--id" => Some("id"),
                     _ => None,
                 };
@@ -1560,6 +1590,13 @@ fn main() -> ExitCode {
                     "--report" => match rest.next() {
                         Some(v) if !v.is_empty() => report = Some(v.clone()),
                         _ => return usage_err("--report needs a value"),
+                    },
+                    "--ids-file" => match rest.next() {
+                        Some(v) if !v.is_empty() => match read_ids_file(Path::new(v)) {
+                            Ok(mut f) => ids.append(&mut f),
+                            Err(e) => return usage_err(&e),
+                        },
+                        _ => return usage_err("--ids-file needs a value"),
                     },
                     "--coarsen-gps" | "--coarsen-cells" => {
                         return usage_err(
@@ -1612,6 +1649,13 @@ fn main() -> ExitCode {
                     "--out" => match rest.next() {
                         Some(v) if !v.is_empty() => out = Some(v.clone()),
                         _ => return usage_err("--out needs a value"),
+                    },
+                    "--ids-file" => match rest.next() {
+                        Some(v) if !v.is_empty() => match read_ids_file(Path::new(v)) {
+                            Ok(mut f) => ids.append(&mut f),
+                            Err(e) => return usage_err(&e),
+                        },
+                        _ => return usage_err("--ids-file needs a value"),
                     },
                     "--allow-ota" => allow_ota = true,
                     other => return usage_err(&format!("unexpected argument {other:?}")),
