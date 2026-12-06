@@ -5,6 +5,7 @@
 //! (see `to-dos/`).
 
 pub mod alert;
+pub mod archive;
 pub mod backup;
 pub mod check;
 pub mod harden;
@@ -13,6 +14,7 @@ pub mod json;
 pub mod probe;
 pub mod pull;
 pub mod purge;
+pub mod reanalyze;
 pub mod rescue;
 pub mod sha256;
 pub mod status;

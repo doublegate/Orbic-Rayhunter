@@ -43,7 +43,7 @@ v0.13.0 (`upstream/`, commit cd462a1).
 | v1.5.0 | UI/UX | 6 | T-OR-075 .. T-OR-080 |
 | v1.6.0 | Security hardening | 6 | T-OR-082 .. T-OR-088 (T-OR-081 carried to v1.7.0) |
 | v1.7.0 | API authentication (carried-forward security) | 7 | T-OR-081, T-OR-125 |
-| v1.8.0 | Host data pipeline | 7 | T-OR-089 .. T-OR-093 |
+| v1.8.0 | Host data pipeline (read/catalog/verify) | 7 | T-OR-089, T-OR-090, T-OR-093 (T-OR-091/092 deferred to T-OR-145) |
 | v1.9.0 | Firmware-level work (aggressive tier) | 7 | T-OR-094 .. T-OR-099, T-OR-170 |
 | v1.10.0 | Upstream sync and 72 h soak | 7 | T-OR-100 .. T-OR-103 |
 | v2.0.0 | Stable release | 7 | T-OR-104 .. T-OR-105 |
@@ -308,8 +308,8 @@ Bearer-token follow-up remain.
 |---|---|---|---|
 | T-OR-089 | Incremental `orx pull-logs` sync with a local archive index | host | open |
 | T-OR-090 | Host batch re-analysis with `rayhunter-check` over the archive | host | open |
-| T-OR-091 | `orx scrub`: replace IMSI/IMEI/GUTI/S-TMSI, coarsen cell IDs and GPS, keep message structure | host | open |
-| T-OR-092 | Reports and sanitized share bundles (for EFF submissions) | host | open |
+| T-OR-091 | `orx scrub`: remove IMSI/IMEI/GUTI/S-TMSI, coarsen cell IDs and GPS. **Deferred out of v1.8.0** -- byte-matching cannot guarantee sanitizing NAS/RRC (bit-packed identifiers); requires the NAS/RRC decoder, so aligned with **T-OR-145 (v2.4.0)** | host | open (deferred to T-OR-145) |
+| T-OR-092 | Reports and sanitized share bundles (for EFF submissions). **Deferred with T-OR-091** to the T-OR-145-aligned follow-up | host | open (deferred to T-OR-145) |
 | T-OR-093 | Cross-decoding check against SCAT/MobileInsight for parser regressions | host | open |
 
 ## v1.9.0 Firmware-level work (aggressive tier)
@@ -408,7 +408,7 @@ evidence. See [docs/CELL-DATABASE.md](docs/CELL-DATABASE.md).
 | T-OR-142 | Long-term cell-observation DB (ECGI/PCI/EARFCN/TAC/RSRP/time/location) | host | open |
 | T-OR-143 | Known-cell cross-check vs OpenCelliD / beaconDB (Mozilla Location Service is retired) -- flag unknown cells | host | open |
 | T-OR-144 | GPS intake (companion/API, GPSD-style) + geotagged war-driving map + per-recording metadata (upstream #971/#1047/#1133) | host | open |
-| T-OR-145 | Signed / hash-chained reproducible evidence bundles (extends the v1.8.0 `orx scrub` T-OR-091/092) | host | open |
+| T-OR-145 | **Decoder-based identifier scrubbing + signed/hash-chained reproducible evidence bundles.** Subsumes the deferred `orx scrub`/`orx bundle` (T-OR-091/092): a NAS/RRC decoder is required to *guarantee* removal of bit-packed IMSI/IMEI/TMSI (byte-matching cannot), which is the prerequisite for a safe public-sharing tool | host | open |
 | T-OR-146 | SCAT/QCSuper cross-decode interop finalized (extends T-OR-093) | host | open |
 
 ## v2.5.0 Firmware / low-level tier

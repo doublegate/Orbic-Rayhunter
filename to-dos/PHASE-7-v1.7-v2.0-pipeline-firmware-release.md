@@ -10,14 +10,25 @@ verified backup and a documented reversal for every write), a rebase onto curren
 
 ## Sprint 7.1: Host data pipeline (v1.8.0)
 
-- [ ] T-OR-089: incremental `orx pull-logs` with a local archive index (recording, hashes,
-      analyzer versions, alert summary)
-- [ ] T-OR-090: batch re-analysis of the archive with `rayhunter-check` from our patched build
-- [ ] T-OR-091: `orx scrub`: IMSI, IMEI/IMEISV, GUTI/S-TMSI replaced; cell IDs and GPS coarsened
-      on request; message structure preserved; scrub report written
-- [ ] T-OR-092: report generation and sanitized share bundles for EFF submissions
-- [ ] T-OR-093: cross-decode a sample of recordings with SCAT and compare message counts with our
-      parser (regression check)
+- [x] T-OR-089: incremental `orx pull-logs` with a local `archive-index.json` (per recording: QMDL
+      hash + size, report presence, report-format version, analyzer set, alert tally). **Done**
+      (`crates/orx-cli/src/archive.rs`; auto-refreshes after `pull-logs`).
+- [x] T-OR-090: batch re-analysis with `rayhunter-check` from our patched build -- `orx reanalyze`
+      (`src/reanalyze.rs`; one invocation per QMDL to keep per-recording reports, then refresh the
+      index). **Done.**
+- [ ] T-OR-091: `orx scrub` -- remove IMSI/IMEI/IMEISV/ICCID/TMSI from a capture. **DEFERRED out of
+      v1.8.0 to a dedicated follow-up aligned with T-OR-145 (v2.4.0).** A prototype byte-matching
+      scrubber went through 7 review rounds of genuine identifier-leak bugs; byte-matching cannot
+      *guarantee* sanitization (NAS/RRC pack identifiers at arbitrary bit offsets), so a tool for the
+      privacy-critical public-sharing path requires the NAS/RRC decoder (T-OR-145). Not shipped
+      best-effort.
+- [ ] T-OR-092: `orx bundle` -- sanitized share bundle for EFF submission. **DEFERRED with T-OR-091**
+      to the T-OR-145-aligned follow-up (depends on a guaranteed scrubber).
+- [x] T-OR-093: SCAT cross-decode regression check -- `scripts/scat-crosscheck.sh` (compares SCAT's
+      pcap packet count to our parser's analysis-row count; skips cleanly when SCAT absent). **Done.**
+
+v1.8.0 ships T-OR-089, T-OR-090, T-OR-093 (the read/catalog/verify side); T-OR-091/092 are the
+privacy-critical write/share side, deferred to T-OR-145.
 
 Acceptance criteria: scrubber unit tests prove no original identifier survives (search for the
 original byte patterns); re-analysis is reproducible (same input, same output).

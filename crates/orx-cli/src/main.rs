@@ -6,8 +6,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use orx_cli::{
-    alert, backup, check, harden, install, probe, pull, purge, rescue, status, transport, usb,
-    verify,
+    alert, archive, backup, check, harden, install, probe, pull, purge, reanalyze, rescue, status,
+    transport, usb, verify,
 };
 use transport::Shell;
 
@@ -21,6 +21,8 @@ USAGE:
     orx verify --dir <dir>               Re-hash a backup dir against its MANIFEST.txt
     orx pull-logs --to <dir> [--ip <addr>]
                                          Download recordings (QMDL + analysis ndjson) from :8080
+    orx reanalyze --dir <dir> [--check-bin <path>]
+                                         Re-score a pulled archive with the patched rayhunter-check
     orx check [--ip <addr>]              Read-only device health report (daemon, stats, ports)
     orx status [--ip <addr>]             Live at-a-glance snapshot (recording, detectors, storage)
     orx purge [--apply --pulled <dir>|--force] [--ip <addr>]
@@ -562,6 +564,21 @@ fn cmd_pull_logs(ip: &str, to: &Path) -> ExitCode {
                 o.bytes,
                 to.display()
             );
+            // T-OR-089: refresh the local archive index from the files now on
+            // disk. A failure here must not mask a successful pull (the captures
+            // are safely downloaded) -- report it and still exit success.
+            match archive::update(to) {
+                Ok(entries) => {
+                    let alerts: u32 = entries.iter().map(|e| e.alerts.total()).sum();
+                    println!(
+                        "archive-index: {} recording(s), {} alert(s) -> {}",
+                        entries.len(),
+                        alerts,
+                        to.join("archive-index.json").display()
+                    );
+                }
+                Err(e) => eprintln!("warning: archive index not updated: {e}"),
+            }
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -569,6 +586,54 @@ fn cmd_pull_logs(ip: &str, to: &Path) -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+/// `orx reanalyze`: re-run the patched `rayhunter-check` over a pulled archive
+/// and refresh its index (T-OR-090). Local-only; no device contact.
+fn cmd_reanalyze(dir: &Path, check_bin: Option<&Path>) -> ExitCode {
+    let bin = match reanalyze::resolve_check_bin(check_bin) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    match reanalyze::reanalyze(dir, &bin) {
+        Ok(o) => {
+            println!(
+                "reanalyze: {} recording(s) re-analyzed with {}; \
+                 index now {} recording(s), {} alert(s)",
+                o.analyzed,
+                bin.display(),
+                o.index_entries,
+                o.total_alerts
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// Redact an unexpected CLI argument before echoing it: a token that contains a
+/// digit or an `=` may carry a subscriber identifier (e.g. `--imsi=310410...`),
+/// so it is reduced to its flag-name prefix / a length note rather than printed.
+fn redact_arg(s: &str) -> String {
+    // Keep the flag-name prefix of `--flag=value` ONLY when it is clearly an
+    // option name (starts with `-`, no digits); otherwise the prefix itself might
+    // be an identifier (e.g. `310410123456789=x`), so redact the whole token.
+    if let Some((flag, _)) = s.split_once('=') {
+        if flag.starts_with('-') && !flag.bytes().any(|b| b.is_ascii_digit()) {
+            return format!("{flag}=(redacted)");
+        }
+        return format!("(redacted, {} chars)", s.chars().count());
+    }
+    if s.bytes().any(|b| b.is_ascii_digit()) {
+        return format!("(redacted, {} chars)", s.chars().count());
+    }
+    format!("{s:?}")
 }
 
 /// Print a usage error and return exit code 2.
@@ -1236,7 +1301,9 @@ fn main() -> ExitCode {
                     "--clear" => clear = true,
                     "--apply" => apply = true,
                     s @ ("status" | "test" | "set") if sub.is_none() => sub = Some(s.to_string()),
-                    other => return usage_err(&format!("unexpected argument {other:?}")),
+                    other => {
+                        return usage_err(&format!("unexpected argument {}", redact_arg(other)));
+                    }
                 }
             }
             match sub.as_deref() {
@@ -1275,7 +1342,9 @@ fn main() -> ExitCode {
                         Some(v) if !v.is_empty() => ip = v.clone(),
                         _ => return usage_err("--ip needs a value"),
                     },
-                    other => return usage_err(&format!("unexpected argument {other:?}")),
+                    other => {
+                        return usage_err(&format!("unexpected argument {}", redact_arg(other)));
+                    }
                 }
             }
             cmd_rescue(&ip)
@@ -1298,7 +1367,9 @@ fn main() -> ExitCode {
                         Some(v) if !v.is_empty() => ip = v.clone(),
                         _ => return usage_err("--ip needs a value"),
                     },
-                    other => return usage_err(&format!("unexpected argument {other:?}")),
+                    other => {
+                        return usage_err(&format!("unexpected argument {}", redact_arg(other)));
+                    }
                 }
             }
             if !apply && (force || pulled.is_some()) {
@@ -1330,7 +1401,9 @@ fn main() -> ExitCode {
                         Some(v) if !v.is_empty() => ip = v.clone(),
                         _ => return usage_err("--ip needs a value"),
                     },
-                    other => return usage_err(&format!("unexpected argument {other:?}")),
+                    other => {
+                        return usage_err(&format!("unexpected argument {}", redact_arg(other)));
+                    }
                 }
             }
             cmd_check(&ip)
@@ -1351,7 +1424,9 @@ fn main() -> ExitCode {
                         Some(v) if !v.is_empty() => ip = v.clone(),
                         _ => return usage_err("--ip needs a value"),
                     },
-                    other => return usage_err(&format!("unexpected argument {other:?}")),
+                    other => {
+                        return usage_err(&format!("unexpected argument {}", redact_arg(other)));
+                    }
                 }
             }
             if backup_dir.is_some() && !apply {
@@ -1368,7 +1443,9 @@ fn main() -> ExitCode {
                         Some(v) if !v.is_empty() => ip = v.clone(),
                         _ => return usage_err("--ip needs a value"),
                     },
-                    other => return usage_err(&format!("unexpected argument {other:?}")),
+                    other => {
+                        return usage_err(&format!("unexpected argument {}", redact_arg(other)));
+                    }
                 }
             }
             cmd_status(&ip)
@@ -1387,12 +1464,38 @@ fn main() -> ExitCode {
                         Some(v) if !v.is_empty() => to = Some(v.clone()),
                         _ => return usage_err("--to needs a value"),
                     },
-                    other => return usage_err(&format!("unexpected argument {other:?}")),
+                    other => {
+                        return usage_err(&format!("unexpected argument {}", redact_arg(other)));
+                    }
                 }
             }
             match to {
                 Some(d) => cmd_pull_logs(&ip, Path::new(&d)),
                 None => usage_err("pull-logs needs --to <dir>"),
+            }
+        }
+        Some("reanalyze") => {
+            let mut dir: Option<String> = None;
+            let mut check_bin: Option<String> = None;
+            let mut rest = args[1..].iter();
+            while let Some(arg) = rest.next() {
+                match arg.as_str() {
+                    "--dir" => match rest.next() {
+                        Some(v) if !v.is_empty() => dir = Some(v.clone()),
+                        _ => return usage_err("--dir needs a value"),
+                    },
+                    "--check-bin" => match rest.next() {
+                        Some(v) if !v.is_empty() => check_bin = Some(v.clone()),
+                        _ => return usage_err("--check-bin needs a value"),
+                    },
+                    other => {
+                        return usage_err(&format!("unexpected argument {}", redact_arg(other)));
+                    }
+                }
+            }
+            match dir {
+                Some(d) => cmd_reanalyze(Path::new(&d), check_bin.as_deref().map(Path::new)),
+                None => usage_err("reanalyze needs --dir <archive>"),
             }
         }
         Some(cmd @ ("install" | "uninstall")) => {
@@ -1431,7 +1534,9 @@ fn main() -> ExitCode {
                         Ok(v) => config = v,
                         Err(()) => return usage_err("--config needs a value"),
                     },
-                    other => return usage_err(&format!("unexpected argument {other:?}")),
+                    other => {
+                        return usage_err(&format!("unexpected argument {}", redact_arg(other)));
+                    }
                 }
             }
             let Some(backup) = backup else {

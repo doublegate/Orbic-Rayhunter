@@ -1,7 +1,36 @@
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-06
+
+Host data pipeline (read side). New `orx` subcommands turn pulled recordings into a local,
+re-analyzable, catalogued archive: an incremental archive index, batch re-analysis with the patched
+`rayhunter-check`, and a SCAT cross-decode regression harness (T-OR-089, T-OR-090, T-OR-093). No
+device or daemon changes; `orx` host tool only.
+
+**Deferred from this release:** identifier scrubbing / sanitized share bundles (`orx scrub`,
+`orx bundle`; T-OR-091/092). Byte-matching removal of IMSI/IMEI/TMSI cannot be *guaranteed* (NAS/RRC
+pack identifiers at arbitrary bit offsets), and a safe sanitizer for public sharing needs the NAS/RRC
+decoder -- split into a dedicated follow-up aligned with **T-OR-145 (v2.4.0)** rather than ship a
+best-effort scrubber for a privacy-critical path.
+
+### Added
+
+- `orx pull-logs` now writes and refreshes `archive-index.json`, cataloguing each recording by QMDL
+  SHA-256 + size, whether an analysis report is present, the report-format version, the analyzer set
+  (name + deployed version), and an alert tally by severity (T-OR-089).
+- `orx reanalyze --dir <archive> [--check-bin <path>]`: re-scores a pulled archive with the patched
+  `rayhunter-check` (one invocation per QMDL to preserve per-recording reports, written atomically
+  all-or-nothing), then refreshes the archive index (T-OR-090).
+- `scripts/scat-crosscheck.sh`: cross-decodes recordings with SCAT and compares message counts to our
+  parser as a regression check; skips cleanly when SCAT/tools are absent (T-OR-093).
+
 ### Documentation
 
+- Planned the full **v2.1.0 -> v3.0.0** arc (Phases 8-14, tickets T-OR-126..171): advanced passive
+  detection, a host data/interop platform, a shielded lab-validation rig + ML, a firmware/low-level
+  tier, and fleet/power-user features, with four dated `ref-docs/` and four new `docs/`
+  (DETECTION-HEURISTICS, CELL-DATABASE, LAB-VALIDATION, FIRMWARE-MODIFICATION) and ADR 0003
+  (`proposed`) for the lab RF-containment model. Planning only; no code or device behaviour.
 - `ref-docs/orbic-capture-analysis-2026-12-06.md`: offline re-analysis of all 12 on-device
   recordings (181,599 DIAG messages, 2.2x the 2026-11-28 corpus) on the v1.7.0 analyzer -- still
   0 warnings / 0 skipped, and the inactive SIM now draws four distinct EMM reject causes

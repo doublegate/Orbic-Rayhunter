@@ -34,8 +34,11 @@ back to EFForg/rayhunter.
 > on-device daemon SHA-256 matches the released asset, config preserved; 33 patches, stripped
 > release; see [PROJECT-STATUS.md](PROJECT-STATUS.md)).
 > The full `orx` tooling (doctor, backup, verify, install, uninstall, pull-logs, check, purge,
-> rescue, alert, status, and `orx harden`) is backup-gated. Carried forward: signed release
-> artifacts (T-OR-085) and a Bearer-token auth alternative (T-OR-125).
+> rescue, alert, status, and `orx harden`) is backup-gated. **v1.8.0** adds the host data pipeline
+> -- `orx pull-logs` archive index, `orx reanalyze`, and a SCAT cross-decode check; see
+> [docs/HOST-PIPELINE.md](docs/HOST-PIPELINE.md). (Identifier scrubbing / share bundles are deferred
+> to a follow-up aligned with the T-OR-145 decoder.) Carried forward: signed release artifacts
+> (T-OR-085) and a Bearer-token auth alternative (T-OR-125).
 
 ## Support matrix
 
@@ -162,11 +165,12 @@ Details, ticket IDs and exit criteria: [ROADMAP.md](ROADMAP.md).
 | Topic | Document |
 |---|---|
 | Current state, risks, next steps | [PROJECT-STATUS.md](PROJECT-STATUS.md) |
-| Releases v0.1.0 to v2.0.0, tickets T-OR-001 to T-OR-105 | [ROADMAP.md](ROADMAP.md) |
+| Releases v0.1.0 to v3.0.0, tickets T-OR-001 to T-OR-171 | [ROADMAP.md](ROADMAP.md) |
 | Architecture and decisions | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/adr/](docs/adr/) |
 | Device facts (measured vs TBD) | [docs/DEVICE-PROFILE.md](docs/DEVICE-PROFILE.md) |
 | Backup, recovery, install | [docs/BACKUP-AND-RECOVERY.md](docs/BACKUP-AND-RECOVERY.md), [docs/INSTALL.md](docs/INSTALL.md) |
 | Configuration and analyzers | [docs/CONFIGURATION.md](docs/CONFIGURATION.md), [docs/ANALYZERS.md](docs/ANALYZERS.md) |
+| Host data pipeline (pull/reanalyze/scrub/bundle) | [docs/HOST-PIPELINE.md](docs/HOST-PIPELINE.md) |
 | Build, patches, CI, testing, performance | [docs/BUILD.md](docs/BUILD.md), [docs/PATCH-POLICY.md](docs/PATCH-POLICY.md), [docs/CI.md](docs/CI.md), [docs/TESTING.md](docs/TESTING.md), [docs/PERFORMANCE.md](docs/PERFORMANCE.md) |
 | Security model, RE method, releases | [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md), [docs/RE-METHODOLOGY.md](docs/RE-METHODOLOGY.md), [docs/RELEASE-PROCESS.md](docs/RELEASE-PROCESS.md) |
 | Research corpus | [ref-docs/](ref-docs/) (upstream, install, hardware, firmware, DIAG/QMDL, detection literature, legal) |
