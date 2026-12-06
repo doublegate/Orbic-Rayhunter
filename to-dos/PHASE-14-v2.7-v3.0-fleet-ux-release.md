@@ -10,10 +10,12 @@ the generic heuristics, soak with an active SIM, and ship **v3.0.0**. Tickets T-
       (approximates the coverage a single modem lacks) + pluggable alert sinks (MQTT/Matrix/syslog/
       email). Fulfilling **T-OR-050 requires a persistent retry queue that survives backhaul loss AND
       a daemon restart** (durable, not in-memory) -- include it, not just the sinks (T-OR-048).
-      **Privacy:** fleet upload + external sinks are new OUTBOUND paths, opt-in. Scrubbing here removes
-      **subscriber** identifiers (IMSI/IMEI/ICCID) but, by design, **retains the cell identity**
-      (ECGI/PCI/EARFCN) that aggregation needs -- the network-side anomaly data, not the user. Precise
-      GPS is coarsened and never egressed raw without explicit configuration. See
+      **Privacy:** fleet upload + external sinks are new OUTBOUND paths, opt-in. Scrubbing removes
+      **subscriber** identifiers (IMSI/IMEI/ICCID). **Exact cell identity (ECGI/PCI/EARFCN) is sent only
+      to the opted-in, authenticated fleet collector** (aggregation needs it) -- note exact cell IDs
+      can themselves approximate location, so **external alert sinks (MQTT/Matrix/syslog/email) receive
+      a coarsened summary** (detector + severity, not raw ECGI or fine GPS) unless explicitly
+      configured otherwise. Precise GPS is never egressed raw. See
       [CELL-DATABASE.md](../docs/CELL-DATABASE.md), [SECURITY-MODEL.md](../docs/SECURITY-MODEL.md).
 - [ ] T-OR-161: finder / foxhunt "proximity mode" after an alert (RSRP-trend UI to home in on an
       emitter; receive-only; upstream #736).

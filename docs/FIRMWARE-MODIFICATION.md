@@ -54,9 +54,11 @@ T-OR-147 (on a spare unit) must:
 
 1. Capture a verified backup of the spare: the logical `edl rl` dump + per-UBI-volume images
    (`ubireader`). These payload-only images are what the primary restore paths consume.
-2. Validate a write-capable firehose loader for HWID 000480e1 with a non-destructive scratch write to
-   the `scrub` partition in default ECC mode (read-back verified -- proves the controller regenerates
-   valid BCH8 ECC).
+2. Validate a write-capable firehose loader for HWID 000480e1 with a scratch write to the `scrub`
+   partition in default ECC mode. **First confirm `scrub` is genuinely unused** (inspect the partition
+   table/contents). A read-back byte-match is **necessary but not sufficient** -- the ECC-enabled read
+   masks a mis-written spare area; inspect OOB via a raw read where possible, and treat the cold boot
+   in step 3 as the real proof that ECC was regenerated correctly.
 3. **Gating proof** -- the specific recovery the High tier depends on: with the spare powered off /
    forced into EDL, write a RAW `boot`-class partition back over the firehose `program` (default ECC)
    from the payload-only logical dump and **cold-boot from that non-booting state** -- the recovery
@@ -70,9 +72,11 @@ T-OR-147 (on a spare unit) must:
 
 **No full or blanket NAND erase at any point** -- a full erase would wipe `mibib`/`sbl`/`tz`/`rpm` and
 the EFS/RF-calibration partitions and permanently brick even a spare. All writes are targeted and
-per-partition. **Writable targets are limited to the `boot`/`aboot`-class partitions; `mibib`, `sbl`,
-`tz`, `rpm`, EFS and the RF-calibration partitions are never written** (bricking them is unrecoverable
-and `tz`/`rpm`/`sbl` are secure-boot-chain critical). An on-device `ubiupdatevol` of a UBI volume is
+per-partition. **Writable targets are limited to the `boot` (kernel/ramdisk) partition; `aboot`,
+`mibib`, `sbl`, `tz`, `rpm`, EFS and the RF-calibration partitions are never written** by the routine
+flow (`tz`/`rpm`/`sbl` are secure-boot-chain critical, and **`aboot` implements the EDL/recovery-entry
+path** -- corrupting it removes the very recovery route the restore depends on). An `aboot` write, if
+ever needed, is a separate explicitly-gated exercise, not part of this tier. An on-device `ubiupdatevol` of a UBI volume is
 useful but does **not** by itself satisfy the gate -- the gate is the raw-partition EDL write + cold boot.
 
 **No High-tier write-class ticket proceeds until T-OR-147 succeeds on a spare**, and High-tier work
@@ -82,10 +86,12 @@ BCH8) and hashes here as they are established.
 ## Restore paths (in order of preference)
 
 1. **On-device** (device still boots), for a **non-mounted** target only: `ubiupdatevol` /
-   `flash_erase`+`nandwrite` from backup over the `:24` shell. Note a **mounted** volume (the live
-   `rootfs`/`system`) cannot be rewritten in place from the running system -- restoring the active
-   rootfs requires booting from recovery or the EDL path below, not this route.
-2. **EDL firehose write** (device does not boot, or the target is the mounted rootfs): requires the
-   validated write loader from T-OR-147. This is the route the T-OR-147 drill proves.
-3. **Stock recovery** (`recovery`/`recoveryfs` partitions) where applicable -- e.g. to rewrite the
-   mounted rootfs from a non-running-rootfs context.
+   `flash_erase`+`nandwrite` from backup over the `:24` shell. A **mounted** volume (the live
+   `rootfs`/`system`) cannot be rewritten in place from the running system.
+2. **EDL firehose write** of a **raw partition** (device does not boot): requires the validated write
+   loader from T-OR-147 -- which proves recovery of a **raw `boot`-class partition only**. Restoring
+   the **UBI-backed `system`/rootfs** over EDL is a *different* operation (UBI volume semantics, not a
+   raw-partition write) and is **not** established by T-OR-147; it needs its own separate validation
+   before being relied on.
+3. **Stock recovery** (`recovery`/`recoveryfs` partitions) where applicable -- the route for rewriting
+   the mounted rootfs from a non-running-rootfs context (not a mounted-in-place EDL write).

@@ -18,11 +18,13 @@ noted; promotion to on-by-default is justified by a measured false-positive rate
 
 - **Shipped**: landed in the patch series (v1.2.x detector suite).
 - **Planned vX.Y.0 (T-OR-NNN)**: scheduled; see [../ROADMAP.md](../ROADMAP.md).
-- **Calibration**: a new detector is **`uncalibrated`** until it has both (a) a **lab true-positive
-  rate** against the known-attack corpus (T-OR-157, Phase 13) and (b) a **live-carrier false-positive
-  baseline** from the active-SIM soak (T-OR-167). "Validated against the inactive-SIM corpus" is only a
-  no-false-positive-here spot check, **not** FP calibration, and does not mark a detector calibrated.
-  A detector is enabled by default only once **both** (a) and (b) justify it.
+- **Calibration** has three states: **`uncalibrated`** (default for a new detector; no measured rates
+  yet) -> **`lab-TP-only`** (a lab true-positive rate against the known-attack corpus exists, T-OR-157
+  Phase 13, but the live false-positive baseline does not yet) -> **`calibrated`** (also has a
+  **live-carrier false-positive baseline** from the active-SIM soak, T-OR-167). "Validated against the
+  inactive-SIM corpus" is only a no-false-positive-here spot check, **not** FP calibration. A detector
+  is enabled by default **only when `calibrated`** -- both the lab TP rate and the live FP baseline
+  must justify it; `lab-TP-only` is never sufficient for default-on.
 
 ## Catalog
 
