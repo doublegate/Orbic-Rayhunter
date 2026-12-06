@@ -95,7 +95,11 @@ sha256sum /etc/init.d/misc-daemon     # equals the stock backup value
       considered; hardware test point documented with photos of our unit
 - [ ] T-OR-170: **establish & test an offline rootfs/init recovery path on a spare, via stock
       `recovery`/`recoveryfs` only** -- **no EDL/NAND write in v1.9.0** (consistent with this sprint's
-      "no NAND write over EDL" rule). **Pass criteria (induced-failure drill, like T-OR-147):** verified
+      "no NAND write over EDL" rule). **Prerequisite -- prove a restore mechanism EXISTS before
+      breaking anything:** first a **read-only offline RE of the T-OR-098 `recovery`/`recoveryfs` dump**
+      (already captured) to establish that stock recovery actually has a `ubi0:rootfs` restore path (not
+      just a `usrdata` wipe). Only if that inspection shows a plausible rootfs-restore mechanism does
+      the destructive drill proceed. **Pass criteria (induced-failure drill, like T-OR-147):** verified
       spare-backup first (`orx backup` + a read-only EDL dump); then **deliberately break the spare's
       rootfs/init** (e.g. corrupt `/etc/init.d` so it will not boot); confirm the device no longer
       boots; then invoke stock recovery and confirm it **restores `ubi0:rootfs`/`system` and the device
