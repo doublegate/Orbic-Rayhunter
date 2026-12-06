@@ -18,17 +18,19 @@ See [docs/LAB-VALIDATION.md](../docs/LAB-VALIDATION.md),
 ## Sprint 13.1: Build the rig + corpus (v2.6.0, part 1)
 
 - [ ] T-OR-155: build the rig -- srsRAN / OpenAirInterface (LTE), optionally YateBTS/OpenBTS (2G/3G),
-      Open5GS core. **First resolve UE coupling (ADR 0003):** a conducted tap (if a teardown exposes an
-      RF port + the internal antenna can be disconnected) or a shielded RF-isolation enclosure;
-      establish and **measure a calibrated absolute leakage ceiling** before any active RF. Base
+      Open5GS core. **First set up containment (ADR 0003):** the whole radiating setup (SDR + the
+      opened/tapped UE, whose PCB/PA radiate) inside a **certified RF-isolation enclosure** at the
+      target LTE bands -- a conducted tap is optional, inside the enclosure, for equipment protection
+      only (not a substitute for it); establish the **calibrated absolute leakage ceiling** (certified
+      enclosure + link budget, or under a Part 5 license) before any active RF. Base
       stations configured so **only our own programmed test SIMs attach**; minimal power, no jamming.
       Populate `docs/LAB-VALIDATION.md` (setup + safety + ethics + reproducibility).
 - [ ] T-OR-156: generate the graded attacker-level (0-4: naive -> fully cloned -> reshaping) +
       multi-step-attack (DoS, downgrade, battery-drain, location-leak) test corpus; map each vector to
       the detector(s) it should trip; capture the Orbic's DIAG as labeled QMDL.
 
-Acceptance: UE coupling (conducted tap with inline attenuation + DC block, or shielded enclosure) is
-established and the **absolute leakage ceiling is characterized FIRST without emitting on licensed
+Acceptance: the whole radiating setup is inside a certified RF-isolation enclosure (conducted tap, if
+used, is inside it with inline attenuation + DC block) and the **absolute leakage ceiling is characterized FIRST without emitting on licensed
 spectrum** -- by exactly one of ADR 0003's two permitted methods: **(i)** a certified chamber /
 passive-chain S21 spec **covering the target cellular bands** + link budget vs max TX power, or
 **(ii)** a cellular-band measurement only **after** an FCC Part 5 license/STA is in hand (an ISM-band
@@ -68,7 +70,7 @@ Phase 13. Phase 13 does not promote any detector to on-by-default.
 
 ## Verification
 
-- Rig is contained per ADR 0003 (conducted tap or shielded RF-isolation enclosure) with a calibrated
+- Rig is contained per ADR 0003 (whole radiating setup inside a certified RF-isolation enclosure; any conducted tap is inside it) with a calibrated
   absolute leakage ceiling verified before any active RF; test-SIM allowlist enforced; regulatory
   basis stated.
 - Calibration reproducible from the committed (synthetic/public-vector) corpus; captured real test-SIM

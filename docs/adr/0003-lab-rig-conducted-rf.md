@@ -52,8 +52,9 @@ leakage ceiling**, under a stated regulatory basis -- not by assuming pure condu
 
 - **Honest and realizable:** acknowledges the sealed device's internal antenna instead of assuming it
   away; the invariant is kept by containment + measurement, which is independently checkable.
-- **Harder:** requires either a teardown + antenna-port work or a shielded enclosure + a calibrated
-  measurement setup and a regulatory basis before any active RF -- a real prerequisite, not a given.
+- **Harder:** requires a certified RF-isolation enclosure around the whole radiating setup (plus,
+  optionally, a teardown conducted tap inside it for equipment protection) and a stated regulatory
+  basis before any active RF -- a real prerequisite, not a given.
 - **Given up:** the earlier "strictly conducted, no measurement needed" framing (it was not realizable
   on this device). An unshielded over-the-air rig with no ceiling remains prohibited.
 - Test PLMN `001/01` and the test-SIM allowlist stay **identity** controls; containment + the measured
