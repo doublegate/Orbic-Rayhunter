@@ -12,10 +12,11 @@ Untrusted third-party data, reference only.
   over-the-air radiation. A conducted closed loop does **not emit into licensed spectrum**, so the
   project's "never transmit on licensed spectrum" invariant is **genuinely unchanged** (not carved
   out). This is how the published datasets (Marlin NDSS'25, the FBS/MSAD survey) were built.
-- **Any over-the-air variant is OUT OF SCOPE here and requires a dedicated ADR** (regulatory basis --
-  e.g. an experimental license, or a verified non-radiating shielded enclosure -- **plus** a concrete
-  numeric leakage ceiling in dBm or dBuV/m at a stated distance, measured with a calibrated
-  instrument). It is not authorized by this planning doc. See `docs/adr/0003-lab-rig-conducted-rf.md`.
+- **Any over-the-air variant is PROHIBITED by ADR 0003** (`docs/adr/0003-lab-rig-conducted-rf.md`,
+  which mandates the conducted path). Adopting OTA would require a **future ADR that supersedes 0003**,
+  stating a regulatory basis (an experimental license, or a verified non-radiating shielded enclosure)
+  **plus** a concrete numeric leakage ceiling in dBm or dBuV/m at a stated distance, measured with a
+  calibrated instrument. It is not authorized by this planning doc.
 - **Test PLMN `001/01` only.** The lab eNB/core uses the reserved test PLMN, never a real carrier
   MCC/MNC -- critical for the "Level-2+ cloned" vectors that mimic real carrier parameters.
 - **Test SIMs only.** The base stations accept **only our own programmed test SIMs**; a stray device
@@ -32,7 +33,8 @@ Untrusted third-party data, reference only.
 - **UE:** the Orbic RC400L with a test SIM, capturing DIAG as labeled QMDL.
 - **SDR:** a lab SDR (e.g. USRP/BladeRF/LimeSDR) on the conducted path.
 - **Coupling:** coaxial cable + fixed attenuators into matched terminations -- non-radiating. (An OTA
-  shielded enclosure is only permissible under the ADR above, with its numeric leakage ceiling.)
+  shielded enclosure is prohibited by ADR 0003 and would need a future superseding ADR with a numeric
+  leakage ceiling.)
 
 ## Test vectors the rig produces (mapped to detectors)
 

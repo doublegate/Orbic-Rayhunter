@@ -5,9 +5,10 @@ honest detector claims and the ML fusion layer, and finally calibrates the off-b
 (realizes T-OR-061). **The rig must be STRICTLY CONDUCTED and non-radiating** -- base-station SDR and
 UE coupled over coaxial cable + fixed attenuators into matched terminations, no antennas, no OTA
 radiation -- so it emits nothing into licensed spectrum and the "never transmit on licensed spectrum"
-invariant genuinely holds. An over-the-air variant is **out of scope without a dedicated ADR**
-([../docs/adr/0003-lab-rig-conducted-rf.md](../docs/adr/0003-lab-rig-conducted-rf.md): regulatory
-basis + numeric leakage ceiling). Test PLMN `001/01` + test-SIMs only.
+invariant genuinely holds. An over-the-air variant is **prohibited by ADR 0003**
+([../docs/adr/0003-lab-rig-conducted-rf.md](../docs/adr/0003-lab-rig-conducted-rf.md)); adopting one
+would require a **future ADR superseding 0003** (regulatory basis + numeric leakage ceiling). Test
+PLMN `001/01` + test-SIMs only.
 Tickets T-OR-155..159 ([ROADMAP.md](../ROADMAP.md)).
 See [docs/LAB-VALIDATION.md](../docs/LAB-VALIDATION.md),
 [ref-docs/css-lab-validation-rig-2026-12-06.md](../ref-docs/css-lab-validation-rig-2026-12-06.md).
@@ -50,6 +51,6 @@ promotions are justified by the numbers.
 ## Verification
 
 - Rig is conducted/non-radiating (no OTA emission); test-SIM allowlist enforced; any OTA variant only
-  under the ADR with its numeric leakage ceiling.
+  under a future ADR superseding 0003, with its numeric leakage ceiling.
 - Calibration reproducible from the committed (synthetic/public-vector) corpus; captured real test-SIM
   QMDL stays gitignored. ML training data provenance documented.

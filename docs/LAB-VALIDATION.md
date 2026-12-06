@@ -14,10 +14,11 @@ invariant is kept by emitting nothing OTA, not by carving the rule out.
   cable with fixed attenuators into matched terminations** -- no antennas, no over-the-air radiation.
   A conducted closed loop radiates nothing into licensed spectrum, so the receive-only / no-licensed-TX
   invariant genuinely holds.
-- **Over-the-air is OUT OF SCOPE without an ADR.** An OTA shielded-enclosure rig is permitted only
-  under a dedicated ADR ([../docs/adr/0003-lab-rig-conducted-rf.md](adr/0003-lab-rig-conducted-rf.md))
-  stating the regulatory basis (experimental license, or a verified non-radiating enclosure) **and** a
-  concrete **absolute** numeric leakage ceiling (dBm or dBuV/m at a stated distance, measured with a
+- **Over-the-air is PROHIBITED by ADR 0003.** [ADR 0003](adr/0003-lab-rig-conducted-rf.md) mandates
+  the conducted path and puts any OTA/shielded-enclosure rig out of scope. Adopting OTA would require a
+  **future ADR that supersedes 0003**, stating the regulatory basis (experimental license, or a
+  verified non-radiating enclosure) **and** a concrete **absolute** numeric leakage ceiling (dBm or
+  dBuV/m at a stated distance, measured with a
   calibrated instrument -- never "below the instrument noise floor", which hides interfering
   emissions). This planning doc does not authorize an OTA rig.
 - **Test PLMN `001/01` -- an identity control, not a containment control.** Configure the lab eNB/core
@@ -37,7 +38,7 @@ invariant is kept by emitting nothing OTA, not by carving the rule out.
 | Core network | Open5GS |
 | SDR | lab SDR (USRP / BladeRF / LimeSDR) on the conducted path |
 | UE under test | Orbic RC400L + test SIM, capturing DIAG as labeled QMDL |
-| Coupling | coaxial cable + fixed attenuators into matched terminations (non-radiating); OTA only under the ADR |
+| Coupling | coaxial cable + fixed attenuators into matched terminations (non-radiating); OTA prohibited by ADR 0003 (needs a future superseding ADR) |
 
 ## Test corpus (T-OR-156)
 

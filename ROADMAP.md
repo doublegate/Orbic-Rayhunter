@@ -437,7 +437,7 @@ See [docs/LAB-VALIDATION.md](docs/LAB-VALIDATION.md) and
 
 | ID | Ticket | Tag | Status |
 |---|---|---|---|
-| T-OR-155 | Build the shielded rig (srsRAN/OAI/Open5GS + test SIMs; conducted-coax + fixed attenuation preferred, else Faraday box with RF-filtered feedthroughs + a measured leakage ceiling; eNB restricted to test PLMN 001/01; only-own-SIM-attaches). The rig EMITS RF (contained) -- it is not "receive-only". Populate `docs/LAB-VALIDATION.md` | lab doc | open |
+| T-OR-155 | Build the **strictly conducted, non-radiating** rig (srsRAN/OAI/Open5GS + test SIMs; coaxial cable + fixed attenuators into matched terminations -- no antennas, no OTA radiation; eNB on test PLMN 001/01; only-own-SIM-attaches). Emits nothing into licensed spectrum, so the no-licensed-TX invariant holds. Per ADR 0003 any over-the-air variant is **out of scope** and needs a **future ADR superseding 0003** (regulatory basis + numeric leakage ceiling). Populate `docs/LAB-VALIDATION.md` | lab doc | open |
 | T-OR-156 | Graded attacker-level (0-4) + multi-step-attack test corpus -> labeled TP/FP vectors per detector | lab | open |
 | T-OR-157 | True-positive calibration of all off-by-default detectors against the lab corpus -- the **TP half of T-OR-061**; set severities. The real-carrier **false-positive baseline** comes from the active-SIM field soak (T-OR-167), not the lab; promote to on-by-default only once BOTH justify it | lab | open |
 | T-OR-158 | ML / graph anomaly fusion (offline/companion; message-transition graph or sequence model) trained on the lab corpus; not on-device armv7 | host | open |
