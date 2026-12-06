@@ -191,6 +191,25 @@ pub fn subs_for(label: &str, value: &str) -> Result<Vec<Sub>, String> {
             n.to_le_bytes().to_vec(),
             false,
         );
+        // ASCII text forms too (in case the value appears as text in the stream),
+        // labeled "(ascii)" so rescan_qmdl also scans the raw stream. Each is
+        // length-gated (>= MIN_DIGITS) so a short form cannot clobber unrelated
+        // bytes; the binary BE/LE needles cover the real on-wire case regardless.
+        for (suffix, s) in [
+            ("dec", n.to_string()),
+            ("hex", format!("{n:x}")),
+            ("HEX", format!("{n:X}")),
+            ("0xhex", format!("0x{n:x}")),
+        ] {
+            if s.len() >= MIN_DIGITS {
+                push_sub(
+                    &mut subs,
+                    format!("{label} {suffix} (ascii)"),
+                    s.into_bytes(),
+                    true,
+                );
+            }
+        }
         return Ok(subs);
     }
 
