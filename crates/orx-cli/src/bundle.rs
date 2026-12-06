@@ -194,65 +194,82 @@ pub fn build_bundle(
         ));
     }
 
-    let mut outcome = BundleOutcome {
-        total_alerts,
-        ..Default::default()
-    };
+    // Everything below WRITES into out_dir. Wrap it so a mid-run failure removes
+    // the partially-written bundle (no stale files, no "not empty" on retry).
+    let write = || -> Result<BundleOutcome, String> {
+        let mut outcome = BundleOutcome {
+            total_alerts,
+            ..Default::default()
+        };
 
-    // Sanitize each recording's QMDL and (if present) its report into the bundle.
-    for e in &entries {
-        let src_qmdl = archive_dir.join(format!("{}.qmdl", e.name));
-        let data =
-            std::fs::read(&src_qmdl).map_err(|e| format!("read {}: {e}", src_qmdl.display()))?;
-        // Frame-aware, re-scan-verified scrub; fails closed if anything leaks.
-        let (scrubbed, reps) = crate::scrub::scrub_qmdl_checked(&data, &subs)
-            .map_err(|e| format!("{}: {e}", src_qmdl.display()))?;
-        outcome.replacements += reps;
-        crate::pull::write_atomic(&out_dir.join(format!("{}.qmdl", e.name)), &scrubbed)?;
-        outcome.recordings += 1;
+        // Sanitize each recording's QMDL and (if present) its report into the bundle.
+        for e in &entries {
+            let src_qmdl = archive_dir.join(format!("{}.qmdl", e.name));
+            let data = std::fs::read(&src_qmdl)
+                .map_err(|e| format!("read {}: {e}", src_qmdl.display()))?;
+            // Frame-aware, re-scan-verified scrub; fails closed if anything leaks.
+            let (scrubbed, reps) = crate::scrub::scrub_qmdl_checked(&data, &subs)
+                .map_err(|e| format!("{}: {e}", src_qmdl.display()))?;
+            outcome.replacements += reps;
+            crate::pull::write_atomic(&out_dir.join(format!("{}.qmdl", e.name)), &scrubbed)?;
+            outcome.recordings += 1;
+            outcome.files += 1;
+
+            let src_nd = archive_dir.join(format!("{}.ndjson", e.name));
+            if src_nd.is_file() {
+                let nd = std::fs::read(&src_nd)
+                    .map_err(|e| format!("read {}: {e}", src_nd.display()))?;
+                // Checked text scrub (decimal + hex forms); fails closed if any remain.
+                let (scrubbed_nd, nd_reps) =
+                    crate::scrub::scrub_report_text_checked(&nd, identifiers)
+                        .map_err(|e| format!("{}: {e}", src_nd.display()))?;
+                outcome.replacements += nd_reps;
+                crate::pull::write_atomic(
+                    &out_dir.join(format!("{}.ndjson", e.name)),
+                    &scrubbed_nd,
+                )?;
+                outcome.files += 1;
+            }
+        }
+
+        // SUMMARY.md from the index, scrubbed too (defence: a recording name could
+        // contain an identifier). Fails closed if a declared identifier survives.
+        let summary = summary_markdown(&entries, allow_ota);
+        let (summary_scrubbed, _) =
+            crate::scrub::scrub_report_text_checked(summary.as_bytes(), identifiers)?;
+        crate::pull::write_atomic(&out_dir.join("SUMMARY.md"), &summary_scrubbed)?;
         outcome.files += 1;
 
-        let src_nd = archive_dir.join(format!("{}.ndjson", e.name));
-        if src_nd.is_file() {
-            let nd =
-                std::fs::read(&src_nd).map_err(|e| format!("read {}: {e}", src_nd.display()))?;
-            // Checked text scrub (decimal + hex forms); fails closed if any remain.
-            let (scrubbed_nd, nd_reps) = crate::scrub::scrub_report_text_checked(&nd, identifiers)
-                .map_err(|e| format!("{}: {e}", src_nd.display()))?;
-            outcome.replacements += nd_reps;
-            crate::pull::write_atomic(&out_dir.join(format!("{}.ndjson", e.name)), &scrubbed_nd)?;
-            outcome.files += 1;
+        // BUNDLE-MANIFEST.txt: sha256 of every file now in the bundle (except the
+        // manifest itself), sorted.
+        let mut lines = Vec::new();
+        for ent in
+            std::fs::read_dir(out_dir).map_err(|e| format!("read {}: {e}", out_dir.display()))?
+        {
+            let path = ent.map_err(|e| format!("read dir entry: {e}"))?.path();
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if path.is_file() && name != "BUNDLE-MANIFEST.txt" {
+                lines.push(format!("{}  {name}", crate::pull::file_sha256(&path)?));
+            }
+        }
+        lines.sort();
+        let manifest = format!(
+            "# orx bundle manifest\n# {} file(s)\n{}\n",
+            lines.len(),
+            lines.join("\n")
+        );
+        crate::pull::write_atomic(&out_dir.join("BUNDLE-MANIFEST.txt"), manifest.as_bytes())?;
+        outcome.files += 1;
+
+        Ok(outcome)
+    };
+    match write() {
+        Ok(o) => Ok(o),
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(out_dir);
+            Err(e)
         }
     }
-
-    // SUMMARY.md from the index, scrubbed too (defence: a recording name could
-    // contain an identifier). Fails closed if a declared identifier survives.
-    let summary = summary_markdown(&entries, allow_ota);
-    let (summary_scrubbed, _) =
-        crate::scrub::scrub_report_text_checked(summary.as_bytes(), identifiers)?;
-    crate::pull::write_atomic(&out_dir.join("SUMMARY.md"), &summary_scrubbed)?;
-    outcome.files += 1;
-
-    // BUNDLE-MANIFEST.txt: sha256 of every file now in the bundle (except the
-    // manifest itself), sorted.
-    let mut lines = Vec::new();
-    for ent in std::fs::read_dir(out_dir).map_err(|e| format!("read {}: {e}", out_dir.display()))? {
-        let path = ent.map_err(|e| format!("read dir entry: {e}"))?.path();
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if path.is_file() && name != "BUNDLE-MANIFEST.txt" {
-            lines.push(format!("{}  {name}", crate::pull::file_sha256(&path)?));
-        }
-    }
-    lines.sort();
-    let manifest = format!(
-        "# orx bundle manifest\n# {} file(s)\n{}\n",
-        lines.len(),
-        lines.join("\n")
-    );
-    crate::pull::write_atomic(&out_dir.join("BUNDLE-MANIFEST.txt"), manifest.as_bytes())?;
-    outcome.files += 1;
-
-    Ok(outcome)
 }
 
 #[cfg(test)]

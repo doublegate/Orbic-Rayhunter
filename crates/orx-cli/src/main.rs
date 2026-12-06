@@ -626,8 +626,14 @@ fn cmd_reanalyze(dir: &Path, check_bin: Option<&Path>) -> ExitCode {
 /// digit or an `=` may carry a subscriber identifier (e.g. `--imsi=310410...`),
 /// so it is reduced to its flag-name prefix / a length note rather than printed.
 fn redact_arg(s: &str) -> String {
+    // Keep the flag-name prefix of `--flag=value` ONLY when it is clearly an
+    // option name (starts with `-`, no digits); otherwise the prefix itself might
+    // be an identifier (e.g. `310410123456789=x`), so redact the whole token.
     if let Some((flag, _)) = s.split_once('=') {
-        return format!("{flag}=(redacted)");
+        if flag.starts_with('-') && !flag.bytes().any(|b| b.is_ascii_digit()) {
+            return format!("{flag}=(redacted)");
+        }
+        return format!("(redacted, {} chars)", s.chars().count());
     }
     if s.bytes().any(|b| b.is_ascii_digit()) {
         return format!("(redacted, {} chars)", s.chars().count());

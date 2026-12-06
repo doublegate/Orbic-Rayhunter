@@ -25,11 +25,12 @@ scat_cmd=""
 check_bin=""
 tolerance=5
 
+need_arg() { [ "$2" -ge 2 ] || { echo "error: $1 needs a value" >&2; exit 2; }; }
 while [ $# -gt 0 ]; do
   case "$1" in
-    --scat) scat_cmd="${2:-}"; shift 2 ;;
-    --check-bin) check_bin="${2:-}"; shift 2 ;;
-    --tolerance) tolerance="${2:-5}"; shift 2 ;;
+    --scat) need_arg "$1" "$#"; scat_cmd="$2"; shift 2 ;;
+    --check-bin) need_arg "$1" "$#"; check_bin="$2"; shift 2 ;;
+    --tolerance) need_arg "$1" "$#"; tolerance="$2"; shift 2 ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *) target="$1"; shift ;;
   esac
@@ -39,6 +40,12 @@ if [ -z "$target" ]; then
   echo "usage: scripts/scat-crosscheck.sh <qmdl-or-dir> [--scat <cmd>] [--check-bin <path>] [--tolerance <pct>]" >&2
   exit 2
 fi
+# --tolerance must be a non-negative integer; otherwise `[ "$pct" -gt "$tolerance" ]`
+# inside an `if` would error (exit 2) and be read as false, silently passing a
+# real divergence.
+case "$tolerance" in
+  ''|*[!0-9]*) echo "error: --tolerance must be a non-negative integer (got: $tolerance)" >&2; exit 2 ;;
+esac
 
 # Resolve SCAT into an argv ARRAY (so "python3 -m scat" word-splits correctly
 # and a path with spaces stays intact -- never an unquoted expansion).
@@ -53,9 +60,11 @@ elif python3 -c "import scat" >/dev/null 2>&1; then
   scat_argv=(python3 -m scat)
 fi
 
-# Resolve rayhunter-check.
+# Resolve rayhunter-check (same locations as `orx reanalyze`).
 if [ -z "$check_bin" ]; then
-  if [ -x "$root/dist/rayhunter-check" ]; then
+  if [ -x "$root/build/rayhunter/target/release/rayhunter-check" ]; then
+    check_bin="$root/build/rayhunter/target/release/rayhunter-check"
+  elif [ -x "$root/dist/rayhunter-check" ]; then
     check_bin="$root/dist/rayhunter-check"
   elif command -v rayhunter-check >/dev/null 2>&1; then
     check_bin="rayhunter-check"
@@ -82,7 +91,7 @@ if [ "${#scat_argv[@]}" -eq 0 ]; then
   exit 0
 fi
 if [ -z "$check_bin" ]; then
-  echo "SKIP: rayhunter-check not found; build it (scripts/build.sh) or pass --check-bin <path>."
+  echo "SKIP: rayhunter-check not found; build it with 'cargo build --release -p rayhunter-check --manifest-path build/rayhunter/Cargo.toml' (after scripts/apply-patches.sh) or pass --check-bin <path>."
   exit 0
 fi
 if [ "$(pcap_count /dev/null 2>/dev/null || true)" = "NOCOUNTER" ]; then

@@ -71,7 +71,10 @@ fn qmdl_files(dir: &Path) -> Result<Vec<PathBuf>, String> {
             && path
                 .file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.ends_with(".qmdl"));
+                // a non-empty stem before ".qmdl" (skip a literal ".qmdl", as
+                // archive::build_index does, so the two stay consistent).
+                .and_then(|n| n.strip_suffix(".qmdl"))
+                .is_some_and(|stem| !stem.is_empty());
         if is_qmdl {
             out.push(path);
         }

@@ -754,9 +754,7 @@ mod tests {
     }
 
     #[test]
-    fn scrub_file_fails_closed_if_rescan_would_leak() {
-        // Not directly triggerable with the real scrubber (it removes what it
-        // scans for); assert the happy path writes output + report instead.
+    fn scrub_file_happy_path_writes_output_and_report() {
         let dir = std::env::temp_dir().join(format!("orx-scrub-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -781,6 +779,31 @@ mod tests {
                 .unwrap()
                 .contains("verification")
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scrub_file_fails_closed_and_writes_nothing_when_rescan_leaks() {
+        // An all-zero identifier has needle == replacement (all '0'), so the
+        // "replacement" leaves it in place and the re-scan finds it -> the whole
+        // scrub must FAIL and write neither output nor report.
+        let dir = std::env::temp_dir().join(format!("orx-scrub-fc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("in.qmdl");
+        let output = dir.join("out.qmdl");
+        let report = dir.join("scrub.txt");
+        std::fs::write(&input, frame(b"prefix-000000-suffix", [0x01, 0x02])).unwrap();
+
+        let r = scrub_file(
+            &input,
+            &output,
+            &[("id".to_string(), "000000".to_string())],
+            &report,
+        );
+        assert!(r.is_err(), "expected fail-closed");
+        assert!(!output.exists(), "output must not be written");
+        assert!(!report.exists(), "report must not be written");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
