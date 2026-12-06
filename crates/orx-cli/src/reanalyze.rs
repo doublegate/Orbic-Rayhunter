@@ -40,16 +40,24 @@ pub fn resolve_check_bin(explicit: Option<&Path>) -> Result<PathBuf, String> {
         }
         return Err(format!("--check-bin {} does not exist", p.display()));
     }
-    // Only the project build output `dist/rayhunter-check`. Deliberately NOT a
+    // The host `rayhunter-check` is the upstream `check` crate, NOT produced by
+    // scripts/build.sh (which cross-compiles the armv7 daemon). Look in its
+    // natural host build-output location and a dist/ drop. Deliberately NOT a
     // bare `./rayhunter-check` or a PATH lookup: auto-running a binary from the
     // current directory would execute an attacker-planted `rayhunter-check`.
-    let p = PathBuf::from("dist/rayhunter-check");
-    if p.is_file() {
-        return Ok(p);
+    for cand in [
+        "build/rayhunter/target/release/rayhunter-check",
+        "dist/rayhunter-check",
+    ] {
+        let p = PathBuf::from(cand);
+        if p.is_file() {
+            return Ok(p);
+        }
     }
     Err(
-        "rayhunter-check not found; build it with scripts/build.sh and pass \
-         --check-bin <path> (expected dist/rayhunter-check)"
+        "rayhunter-check not found; after scripts/apply-patches.sh build it with \
+         `cargo build --release -p rayhunter-check` (in build/rayhunter) and pass --check-bin \
+         <path>, or copy it to dist/rayhunter-check"
             .to_string(),
     )
 }
@@ -82,17 +90,36 @@ where
     R: Fn(&Path, &Path) -> Result<(), String>,
 {
     let qmdls = qmdl_files(dir)?;
-    let mut analyzed = 0;
+    // All-or-nothing: run each into a `.part`, and only after EVERY run succeeds
+    // rename them onto the live reports. A failure partway through removes the
+    // staged parts and leaves the existing reports (and index) untouched, so the
+    // archive never ends up in a mixed state (the fail-closed contract).
+    let mut staged: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let cleanup = |staged: &[(PathBuf, PathBuf)]| {
+        for (part, _) in staged {
+            let _ = std::fs::remove_file(part);
+        }
+    };
     for qmdl in &qmdls {
-        // `foo.qmdl` -> `foo.ndjson` (strip only the final `.qmdl`).
         let stem = qmdl
             .file_name()
             .and_then(|n| n.to_str())
             .and_then(|n| n.strip_suffix(".qmdl"))
             .ok_or_else(|| format!("bad qmdl name: {}", qmdl.display()))?;
         let out = dir.join(format!("{stem}.ndjson"));
-        run(qmdl, &out).map_err(|e| format!("reanalyze {}: {e}", qmdl.display()))?;
-        analyzed += 1;
+        let part = dir.join(format!("{stem}.ndjson.part"));
+        let _ = std::fs::remove_file(&part);
+        if let Err(e) = run(qmdl, &part) {
+            cleanup(&staged);
+            let _ = std::fs::remove_file(&part);
+            return Err(format!("reanalyze {}: {e}", qmdl.display()));
+        }
+        staged.push((part, out));
+    }
+    let analyzed = staged.len();
+    // Commit: rename every staged report onto its live path.
+    for (part, out) in &staged {
+        std::fs::rename(part, out).map_err(|e| format!("commit {}: {e}", out.display()))?;
     }
     let entries = crate::archive::update(dir)?;
     let total_alerts = entries.iter().map(|e| e.alerts.total()).sum();
@@ -104,22 +131,20 @@ where
 }
 
 /// Run the real `rayhunter-check` once over `qmdl`, writing its report to `out`.
+/// `out` is the caller's staging path (`reanalyze_with` owns the atomic rename);
+/// on any failure the partial `out` is removed so nothing stale is committed.
 pub fn run_check_bin(bin: &Path, qmdl: &Path, out: &Path) -> Result<(), String> {
-    // Stage to a temp beside the target and rename on success only, so a failed
-    // or crashed run never truncates/destroys the recording's existing report
-    // (fail-closed: the prior report survives an error).
-    let tmp = out.with_extension("ndjson.part");
-    let _ = std::fs::remove_file(&tmp);
+    let _ = std::fs::remove_file(out);
     let status = std::process::Command::new(bin)
         .arg("-p")
         .arg(qmdl)
         .arg("-j")
-        .arg(&tmp)
+        .arg(out)
         .arg("-q")
         .status()
         .map_err(|e| format!("spawn {}: {e}", bin.display()))?;
     if !status.success() {
-        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(out);
         return Err(format!(
             "rayhunter-check exited with {} for {}",
             status
@@ -129,13 +154,12 @@ pub fn run_check_bin(bin: &Path, qmdl: &Path, out: &Path) -> Result<(), String> 
             qmdl.display()
         ));
     }
-    if !tmp.is_file() {
+    if !out.is_file() {
         return Err(format!(
             "rayhunter-check produced no report for {}",
             qmdl.display()
         ));
     }
-    std::fs::rename(&tmp, out).map_err(|e| format!("rename {}: {e}", tmp.display()))?;
     Ok(())
 }
 
@@ -189,6 +213,33 @@ mod tests {
         let index = std::fs::read_to_string(dir.join("archive-index.json")).unwrap();
         assert!(index.contains("\"high\":1") || index.contains("\"high\": 1"));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reanalyze_is_all_or_nothing_on_partial_failure() {
+        let dir = std::env::temp_dir().join(format!("orx-reanalyze-atomic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.qmdl"), b"qa").unwrap();
+        std::fs::write(dir.join("b.qmdl"), b"qb").unwrap();
+        // Pre-existing reports that must survive a failed batch untouched.
+        std::fs::write(dir.join("a.ndjson"), b"old-a").unwrap();
+        std::fs::write(dir.join("b.ndjson"), b"old-b").unwrap();
+
+        // Runner succeeds for `a`, fails for `b`.
+        let run = |qmdl: &Path, out: &Path| -> Result<(), String> {
+            if qmdl.file_name().unwrap() == "b.qmdl" {
+                return Err("boom".into());
+            }
+            std::fs::write(out, b"new-a").map_err(|e| e.to_string())
+        };
+        assert!(reanalyze_with(&dir, run).is_err());
+        // Existing reports untouched, and no staged .part left behind.
+        assert_eq!(std::fs::read(dir.join("a.ndjson")).unwrap(), b"old-a");
+        assert_eq!(std::fs::read(dir.join("b.ndjson")).unwrap(), b"old-b");
+        assert!(!dir.join("a.ndjson.part").exists());
+        assert!(!dir.join("b.ndjson.part").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

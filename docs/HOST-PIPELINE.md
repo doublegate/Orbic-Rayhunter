@@ -28,8 +28,18 @@ survives even after the recording is purged off the device).
 Re-scores the archive with **our patched `rayhunter-check`** (the newer/extra detectors), rather than
 whatever analyzer set the device was running. It invokes `rayhunter-check` once per QMDL (the binary
 writes one combined report per run, so per-recording invocation preserves the `<name>.ndjson`
-convention), then refreshes the archive index. The binary is found at `dist/rayhunter-check` (build
-it with `scripts/build.sh`) or via `--check-bin`.
+convention), then refreshes the archive index.
+
+`rayhunter-check` is the upstream `check` crate — a **host** binary, not the armv7 daemon that
+`scripts/build.sh` produces. Build it from the patched tree:
+
+```sh
+scripts/apply-patches.sh                       # stages patched upstream into build/rayhunter
+cargo build --release -p rayhunter-check --manifest-path build/rayhunter/Cargo.toml
+```
+
+`orx reanalyze` finds it at `build/rayhunter/target/release/rayhunter-check` or `dist/rayhunter-check`,
+or pass `--check-bin <path>`. It never runs a bare `./rayhunter-check` from the current directory.
 
 ## `orx scrub` and `orx bundle` -- BEST-EFFORT sanitization
 
