@@ -38,7 +38,8 @@ back to EFForg/rayhunter.
 > -- `orx pull-logs` archive index, `orx reanalyze`, and a SCAT cross-decode check; see
 > [docs/HOST-PIPELINE.md](docs/HOST-PIPELINE.md). (Identifier scrubbing / share bundles are deferred
 > to a follow-up aligned with the T-OR-145 decoder.) **v1.9.0** makes `orx install` keep the stock
-> `misc-daemon` and insert a minimal boot hook instead of overwriting it, and documents the
+> `misc-daemon` and insert a minimal boot hook instead of overwriting it (written only when it
+> matches the hash of the hook already boot-verified on this firmware), and documents the
 > firmware-level findings: boot-image signatures are enforced and stock recovery cannot repair the
 > root filesystem, so firmware writes stay spare-only until the EDL restore path is proven (see
 > [docs/FIRMWARE-MODIFICATION.md](docs/FIRMWARE-MODIFICATION.md)). It also fixes the on-device
