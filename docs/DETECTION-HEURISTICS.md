@@ -23,16 +23,16 @@ noted; promotion to on-by-default is justified by a measured false-positive rate
 
 ## Catalog
 
-### Shipped (v1.2.x; off by default pending calibration)
+### Shipped (v1.2.x)
 
-| Heuristic | Flags | DIAG source | FP risk | Status |
-|---|---|---|---|---|
-| `imsi_requested` | Identity Request for IMSI/IMEI in a suspicious sequence | NAS OTA | low-med (home-PLMN filter) | shipped, on |
-| `nas_reject_identity` | Attach/TAU Reject with identity-forcing cause #9/#10 (pre-security) | NAS OTA | med (MME restart, GUTI mismatch) | shipped, off; `[SIM-cal]` |
-| `auth_failure` | Auth Reject / failure #20/#21/#26 | NAS OTA | med (SQN resync, unprovisioned SIM) | shipped, off; `[SIM-cal]` |
-| `null_integrity` / `rrc_null_integrity` | EIA0 in NAS/AS Security Mode | NAS/RRC OTA | med (legit emergency calls) | shipped, off; `[SIM-cal]` |
-| `connection_redirect_2g_downgrade`, `lte_sib6_and_7_downgrade` | 2G redirect / SIB6-7 2G-priority | RRC OTA | med (genuine 2G) | shipped, on |
-| `null_cipher` / `nas_null_cipher`, `incomplete_sib` | EEA0 / truncated SIB schedule | RRC/NAS OTA | low-med | shipped, on |
+The shipped v1.2.x suite -- which analyzers exist, their exact names, and each one's **default
+on/off state** -- is specified authoritatively in [ANALYZERS.md](ANALYZERS.md); it is not duplicated
+here to avoid drift. In brief: the upstream-inherited detectors (`imsi_requested`, 2G-downgrade,
+null-cipher, incomplete-SIB) are **on by default**; the project's added NAS/RRC detectors
+(`nas_reject_identity`, `auth_failure`, `null_integrity`/`rrc_null_integrity`, `rat_downgrade`,
+`cell_consistency` T-OR-059, `identity_exposure` T-OR-060) ship **off by default** pending
+true-positive calibration (T-OR-061/157), and several are `[SIM-cal]` (need an active SIM / lab CSS
+to calibrate). See `PROJECT-STATUS.md` for the current landed set.
 
 ### Planned v2.1.0-v2.3.0 (detection depth)
 

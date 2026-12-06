@@ -40,20 +40,23 @@ Qualcomm MDM9207 (unblown secure-boot fuse) running Linux 3.18.48 on UBI-over-NA
 ## The gating milestone: T-OR-147 (EDL write-restore proof)
 
 No NAND write over EDL has ever been proven on this device, and there is **no confirmed software
-unbrick path**. The existing T-OR-098 dump is ECC-corrected logical partition data **with no OOB** --
-not a UBI volume-content image and not a raw+OOB image, so it is not restorable by itself (see
+unbrick path**. The existing T-OR-098 dump is ECC-corrected logical partition data with no OOB -- which
+**is** the correct input for the two primary restore paths (an ECC-regenerating firehose `program`/
+`nandwrite` for raw partitions; `ubireader` -> `ubiupdatevol` for UBI volumes), so the gap is not the
+dump representation but the unexercised write verb (see
 [../ref-docs/orbic-edl-write-restore-2026-12-06.md](../ref-docs/orbic-edl-write-restore-2026-12-06.md)).
 T-OR-147 (on a spare unit) must:
 
-1. Capture a **restore-capable** backup of the spare: per-UBI-volume images (`ubireader`) for the UBI
-   partitions, and a **raw+OOB** dump of the raw partitions T-OR-153 will touch.
+1. Capture a verified backup of the spare: the logical `edl rl` dump + per-UBI-volume images
+   (`ubireader`). These payload-only images are what the primary restore paths consume.
 2. Validate a write-capable firehose loader for HWID 000480e1 with a non-destructive scratch write to
-   the `scrub` partition (read-back verified).
+   the `scrub` partition in default ECC mode (read-back verified -- proves the controller regenerates
+   valid BCH8 ECC).
 3. **Gating proof** -- the specific recovery the High tier depends on: with the spare powered off /
-   forced into EDL, write a RAW `boot`-class partition back over the firehose from the raw+OOB backup
-   and **cold-boot from that non-booting state**. Rehearse on a non-critical raw region first; verify
-   the restored partition by read-back + SHA and a successful boot. Also confirm `edl reset`/Sahara
-   recovers from an aborted write.
+   forced into EDL, write a RAW `boot`-class partition back over the firehose `program` (default ECC)
+   from the payload-only logical dump and **cold-boot from that non-booting state**. Rehearse on a
+   non-critical raw region first; verify by read-back + SHA and a successful boot. Also confirm
+   `edl reset`/Sahara recovers from an aborted write.
 
 **No full or blanket NAND erase at any point** -- a full erase would wipe `mibib`/`sbl`/`tz`/`rpm` and
 the EFS/RF-calibration partitions and permanently brick even a spare. All writes are targeted and

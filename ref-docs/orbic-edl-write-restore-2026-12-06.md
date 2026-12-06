@@ -27,20 +27,28 @@ the "no proven unbrick path" risk, not an afterthought:
   OOB.** The firehose read applies BCH8 ECC and strips the spare/OOB area (bad-block markers and the
   raw-NAND metadata live in OOB). It is **not** a UBI volume-content image, and **not** a bit-exact
   raw-NAND image -- so it is not directly restorable by either method below.
-- **UBI volumes** are restored with `ubiupdatevol`, which needs a **UBI volume image** (the logical
-  contents of one volume, e.g. extracted with `ubireader`), **not** the ECC-corrected partition dump
-  of the whole `system` MTD partition. Raw-writing a partition image over a UBI device destroys erase
-  counters and bad-block management and corrupts the volume.
-- **Raw partitions** (`sbl`, `tz`, `rpm`, `aboot`, `boot`, `mibib`) need `flash_erase` + `nandwrite`
-  (OOB/BCH8-aware), or a write-capable firehose `program` that regenerates valid ECC/OOB -- which
-  needs a **raw image with OOB**, not the logical dump.
+- **UBI volumes** are restored with `ubiupdatevol`, which takes a **UBI volume image** -- the logical
+  contents of one volume, extracted by `ubireader` **from the logical ECC-corrected partition dump**
+  of the `system` MTD partition (not from a raw+OOB image). Raw-writing a whole-partition image over a
+  UBI device destroys erase counters and bad-block management and corrupts the volume.
+- **Raw partitions** (`sbl`, `tz`, `rpm`, `aboot`, `boot`, `mibib`) are restored by an **ECC-
+  regenerating writer** -- a firehose `program` in default ECC mode (`SECTOR_SIZE_IN_BYTES=4096`) or
+  on-device `nandwrite` in default ECC mode. These take a **payload-only (no-OOB)** image and let the
+  NAND controller compute the BCH8 ECC into the spare area, so the **logical/no-OOB `edl rl` dump is
+  the correct input**. A raw+OOB image is the WRONG input here: feeding 4352 B/page into an
+  ECC-regenerating writer shifts every page by the 256 B OOB and corrupts the flash.
+- **Raw-with-OOB writes** (`nandwrite --raw --oob`, ECC disabled) are the only path that consumes a
+  raw+OOB image; they are fragile (you supply ECC + bad-block handling yourself, and they break across
+  bad blocks) and are NOT the primary restore path.
 - **`dd` onto `/dev/mtdblockN`** (e.g. aboot patching) is documented on XDA but known-dangerous; not a
   restore strategy.
 
-**Implication:** before ANY write-class work, T-OR-147 must FIRST establish a restore-capable backup
-in the right representation -- per-UBI-volume images for the UBI partitions, and a raw+OOB dump (or a
-confirmed firehose `program` that regenerates ECC) for the raw partitions T-OR-153 will touch. A
-logical/no-OOB dump alone does not prove restorability.
+**Implication:** the existing logical/no-OOB `edl rl` dump (T-OR-098) **is** the right representation
+for both primary paths -- an ECC-regenerating firehose `program`/`nandwrite` for raw partitions, and
+`ubireader` -> `ubiupdatevol` for UBI volumes (both consume payload-only logical data, never OOB). So
+T-OR-147 does not need a different dump representation; what it must PROVE is that the firehose
+`program` verb works for this geometry (4096 B page, BCH8), regenerates valid ECC, and yields a
+partition that cold-boots -- the step never exercised on this device.
 
 ## Candidate write paths to validate (on a SPARE unit)
 
@@ -65,15 +73,17 @@ blanket NAND erase** -- a full erase would wipe `mibib`/`sbl`/`tz`/`rpm` and the
 partitions and permanently brick even a spare. All writes are targeted, per-partition, and never touch
 `mibib`/`sbl`/EFS/RF-cal.
 
-1. Full verified backup of the spare **in restore-capable form**: per-UBI-volume images (`ubireader`)
-   for the UBI partitions, and a **raw+OOB** dump for the raw partitions T-OR-153 will touch (not only
-   the logical `edl rl` dump, which lacks OOB).
-2. Non-destructive scratch write: write the small `scrub` partition over the firehose `program` verb;
-   verify read-back == written bytes (proves the write loader + geometry + ECC/OOB handling).
+1. Full verified backup of the spare: the logical `edl rl` dump (T-OR-098 form) + per-UBI-volume
+   images via `ubireader` for the UBI partitions -- these payload-only images are what the primary
+   restore paths consume. (A raw+OOB dump is optional, only for the ECC-disabled fallback.)
+2. Non-destructive scratch write: write the small `scrub` partition over the firehose `program` verb
+   in default ECC mode; verify read-back == written bytes (proves the write loader + geometry + that
+   the controller regenerates valid ECC).
 3. **EDL raw-partition write + cold-boot drill (the gating proof):** with the spare powered off /
-   forced into EDL, write a RAW partition back over the firehose from the raw+OOB backup and confirm
-   it boots from that state. Rehearse on a non-critical raw region first; only then on a `boot`-class
-   partition, with that exact partition's restore verified by read-back + SHA and a successful cold boot.
+   forced into EDL, write a RAW partition back over the firehose `program` (default ECC) from the
+   payload-only logical dump and confirm it cold-boots from that state. Rehearse on a non-critical raw
+   region first; only then a `boot`-class partition, with the restore verified by read-back + SHA and
+   a successful cold boot.
 4. Confirm `edl reset` / Sahara recovers after an ABORTED/failed write session (not only after a read).
 5. Only after 1-4 succeed on the spare is any write-class ticket (T-OR-153, NV) allowed -- still on a
    spare first; the primary is never the first target.

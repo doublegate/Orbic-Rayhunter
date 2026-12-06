@@ -18,17 +18,23 @@ message; the harness accepts a synthetic non-DIAG event.
 
 ## Sprint 8.2: Reject-cause / bidding-down analyzer (v2.1.0, part 2)
 
-- [ ] T-OR-128: new analyzer covering the full NAS/MM reject-cause catalog (Attach/TAU/Service/LAU/
-      RAU/CM-Service/Auth reject with the specific causes in the SOTA ref-doc), pre- vs post-security
-      gating, forced frequency/band downgrade (EARFCN change via `redirectedCarrierInfo`), and an
-      NSA-release/5G-downgrade indicator. Extends `nas_reject_identity` + `rat_downgrade`; off by
-      default pending calibration (T-OR-157).
-- [ ] T-OR-129: author `docs/DETECTION-HEURISTICS.md` (per-detector: indicator, DIAG source, FP risk,
-      calibration status, severity) and correct the RC400L-is-not-5G claims (upstream #1129).
+- [ ] T-OR-128: new analyzer that **parses and classifies** the full NAS/MM reject-cause catalog
+      (Attach/TAU/Service/LAU/RAU/CM-Service/Auth reject, incl. the benign/operational causes
+      #8/#11/#13/#15 **and** the attack-indicative ones), with pre- vs post-security gating and forced
+      frequency/band downgrade (EARFCN change via `redirectedCarrierInfo`). Per-cause **alert severity**
+      is configurable: benign/operational causes default to **non-alerting (info/score-only)**, the
+      identity-forcing/downgrade causes **alert**. Extends `nas_reject_identity` + `rat_downgrade`; off
+      by default pending calibration (T-OR-157). The 5G-NSA-release signal is **not observable on the
+      LTE-only MDM9207** (no EN-DC) -- limit to passive SIB2 `upperLayerIndication` here; the active
+      NSA-release signal is for 5G-capable targets only.
+- [ ] T-OR-129: populate `docs/DETECTION-HEURISTICS.md` (scaffolded in this PR: per-detector
+      indicator, DIAG source, FP risk, calibration status, severity) and correct the RC400L-is-not-5G
+      claims (upstream #1129).
 
-Acceptance: golden QMDL/synthetic vectors (test PLMN 001/01) for each reject cause; the analyzer is
-silent on the benign causes already seen on the inactive SIM (#8/#11/#13/#15) and fires on the
-identity-forcing / downgrade causes; `rayhunter-check` over the existing corpus stays 0-warning with
+Acceptance: golden QMDL/synthetic vectors (test PLMN 001/01) for each reject cause; the analyzer
+**classifies** all causes but **does not alert** on the benign/operational causes seen on the inactive
+SIM (#8/#11/#13/#15) at their default severity, and alerts on the identity-forcing / downgrade causes;
+`rayhunter-check` over the existing corpus stays 0-warning with
 the detector off and produces only the expected events when forced on.
 
 ## Verification

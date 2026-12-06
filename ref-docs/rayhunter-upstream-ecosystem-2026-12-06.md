@@ -3,7 +3,10 @@
 Research synthesis for the v2.1.0->v3.0.0 program: what EFForg/rayhunter has in flight, which
 branches/forks to adopt or track, and which ecosystem capabilities map to our tickets. Untrusted
 third-party data, reference only. Upstream pinned here at v0.13.0; this surveys `main` + branches
-ahead of it.
+ahead of it **as of 2026-12-06**. Unmerged branches (`jacklund-wifi-based-heuristics`, `fix-81-2`,
+`fix-457`) and fork ahead-counts (`holdTheDoorHoid`) drift or disappear after rebases -- **record the
+exact surveyed commit SHA when a branch is actually adopted** (T-OR-130/131/159/165) so the adoption
+is reproducible; the names below are pointers, not pins.
 
 ## Upstream `main` recent direction
 

@@ -7,38 +7,55 @@ write-restore path -- never the primary. Tickets T-OR-147..154 ([ROADMAP.md](../
 [docs/FIRMWARE-MODIFICATION.md](../docs/FIRMWARE-MODIFICATION.md),
 [ref-docs/orbic-edl-write-restore-2026-12-06.md](../ref-docs/orbic-edl-write-restore-2026-12-06.md).
 
+**Relationship to v1.9.0 (Phase 7) -- read first.** The low/medium-risk firmware (boot hook, OTA
+suppression, service disable, diagchar contention check) is **first delivered in v1.9.0**
+(T-OR-094..099), which precedes this release. To avoid a safety-gate bypass, the T-OR-147 EDL
+write-restore proof is the gate for **every** device write of partition/boot/kernel/NV class
+**anywhere, including v1.9.0** -- see the gate note in
+[PHASE-7](PHASE-7-v1.7-v2.0-pipeline-firmware-release.md). v1.9.0 performs only reversible,
+backup-gated, file/config-level writes and defers any true high-risk (raw-partition/boot/kernel/NV)
+write until T-OR-147 is proven. The Sprint 12.2 tickets below therefore **consolidate/harden the
+v1.9.0 work under the now-proven restore and finalize anything v1.9.0 deferred** -- they do not
+re-execute items v1.9.0 already completed (close those as done-in-v1.9.0). Sprint 12.3 is the net-new
+high-risk tier.
+
 ## Sprint 12.1: Safety prerequisites (v2.5.0, part 1) -- do first
 
-- [ ] T-OR-147: **prove an EDL write-restore path on a spare unit.** First capture a restore-capable
-      backup (per-UBI-volume images + a raw+OOB dump of the raw partitions T-OR-153 touches -- the
-      logical `edl rl` dump lacks OOB and is not restorable alone). Validate a write-capable firehose
-      loader for HWID 000480e1 with a non-destructive scratch write; then the **gating proof**: write a
-      RAW partition back over the firehose and **cold-boot from a powered-off state** (the real
-      T-OR-153 recovery), rehearsed on a non-critical raw region before any `boot`-class partition.
-      **No full/blanket NAND erase** -- targeted per-partition only, never `mibib`/`sbl`/EFS/RF-cal.
-      Author `docs/FIRMWARE-MODIFICATION.md`. **This GATES every high-risk write below.**
-- [ ] T-OR-148: diagchar driver RE + DIAG-client contention check -- realizes T-OR-099; de-risks the
-      capture-profile mask changes (T-OR-137) by confirming no stock DIAG consumer contends.
+- [ ] T-OR-147: **prove an EDL write-restore path on a spare unit.** Capture a verified backup (the
+      logical `edl rl` dump + per-UBI-volume `ubireader` images -- the payload-only form both primary
+      restore paths consume). Validate a write-capable firehose loader for HWID 000480e1 with a
+      non-destructive scratch write in default ECC mode (proves the controller regenerates BCH8 ECC);
+      then the **gating proof**: write a RAW partition back over the firehose `program` (default ECC)
+      from the payload-only dump and **cold-boot from a powered-off state** (the real T-OR-153
+      recovery), rehearsed on a non-critical raw region before any `boot`-class partition. **No
+      full/blanket NAND erase** -- targeted per-partition only, never `mibib`/`sbl`/EFS/RF-cal.
+      Populate `docs/FIRMWARE-MODIFICATION.md` with the proven loader/verbs/geometry/hashes. **This
+      GATES every high-risk write (here and in v1.9.0).**
+- [ ] T-OR-148: **deeper** diagchar driver RE (beyond the read-only contention check, which is
+      T-OR-099 in v1.9.0 and already gates T-OR-137) -- map the ioctl/log-mask interface for any
+      capture-profile work that needs more than the stock client exposes. Optional; only if a profile
+      requires it.
 
-Acceptance: on a spare unit, a RAW `boot`-class partition is written back over EDL firehose from a
-raw+OOB backup and the unit **cold-boots from a powered-off state**; `edl reset`/Sahara is confirmed
-to recover from an aborted write; the restore procedure (per representation) is documented and
-rehearsed; no step full-erases NAND or touches `mibib`/`sbl`/EFS/RF-cal; the diagchar contention
-question is answered with on-device evidence.
+Acceptance: on a spare unit, a RAW `boot`-class partition is written back over the EDL firehose
+`program` (default ECC) from the payload-only logical dump and the unit **cold-boots from a
+powered-off state**; `edl reset`/Sahara is confirmed to recover from an aborted write; the restore
+procedure is documented and rehearsed; no step full-erases NAND or touches `mibib`/`sbl`/EFS/RF-cal.
 
 ## Sprint 12.2: Low/medium-risk firmware (v2.5.0, part 2) -- backup-gated, reversible
 
 - [ ] T-OR-149: minimal boot hook replacing the whole-file `misc-daemon` overwrite (preserve the
-      stock script; append only the Rayhunter start line) -- realizes T-OR-095. Uninstall restores
-      `misc-daemon` byte-for-byte (verify `sha256sum` == stock backup).
-- [ ] T-OR-150: permanent, reboot-persistent OTA suppression across an active SIM -- realizes T-OR-096
-      (builds on the T-OR-018 `.orx-disabled` block). Tested over an extended period with an active SIM.
+      stock script; append only the Rayhunter start line) -- **consolidates T-OR-095** (first delivered
+      in v1.9.0); if v1.9.0 completed it, close as done-in-v1.9.0. Uninstall restores `misc-daemon`
+      byte-for-byte (verify `sha256sum` == stock backup).
+- [ ] T-OR-150: permanent, reboot-persistent OTA suppression across an active SIM -- **consolidates
+      T-OR-096** (first delivered in v1.9.0, builds on the T-OR-018 `.orx-disabled` block). Tested over
+      an extended period with an active SIM.
 - [ ] T-OR-151: disable unneeded stock services one-at-a-time (`init_qcom_audio`, `start_loc_launcher`,
       FOTA web flow, unused QCMAP) with before/after RAM/CPU/battery and an explicit revert each --
-      realizes T-OR-097. Keep the hotspot + modem + Rayhunter functional.
+      **consolidates T-OR-097** (first delivered in v1.9.0). Keep the hotspot + modem + Rayhunter functional.
 - [ ] T-OR-152: perf/battery/thermal (sysfs cpufreq governor, `lpm_levels`) + display/LED +
-      keep-screen-on (upstream #916) -- realizes T-OR-075. sysfs-runtime tuning only (reversible by
-      reboot); NO cmdline/`boot` reflash in this ticket.
+      keep-screen-on (upstream #916) -- the firmware-side perf/thermal follow-up to the v1.5.0 UI work
+      (T-OR-075). sysfs-runtime tuning only (reversible by reboot); NO cmdline/`boot` reflash here.
 
 Acceptance: each change preceded by a verified full backup; each has a measured before/after and a
 tested revert; `orx check` + on-device daemon-SHA parity after each install; the device still serves

@@ -7,16 +7,23 @@ Untrusted third-party data, reference only.
 
 ## Non-negotiable safety / legal frame
 
-- **Receive-only into a sealed enclosure.** Everything RF-emitting lives inside a **Faraday
-  enclosure or a fully cabled** path; nothing enters or leaves. This is how the published datasets
-  (Marlin NDSS'25, the FBS/MSAD survey) were built -- explicitly "to prevent loss of control over
-  nearby people."
-- **Test SIMs only.** The SDR base stations are configured so **only our own programmed test SIMs
-  can attach**; a stray device cannot connect even if it detects the cell. The Orbic runs with a
-  **test SIM** inside the box -- this is the `[SIM]` calibration path for every SIM-gated heuristic.
-- **No aggressive RF:** no jamming, minimal power, frequency chosen only so the controlled test UE
-  camps. Contained within shielding -> no licensed-spectrum emission. Project rule unchanged: never
-  transmit on licensed spectrum.
+- **The rig EMITS RF and must be fully contained -- it is NOT "receive-only".** The SDR transmits
+  downlink and the Orbic UE (active test SIM) transmits uplink. Contain it, strongest first: a
+  **conducted/coaxial path** with fixed attenuators (no OTA radiation) is preferred; an OTA **Faraday
+  enclosure** is acceptable only if every exiting cable (USB/power/Ethernet) passes an **RF-filtered
+  bulkhead feedthrough** (an unfiltered cable radiates as an antenna). This is how the published
+  datasets (Marlin NDSS'25, the FBS/MSAD survey) were built -- "to prevent loss of control over nearby
+  people." The project's receive-only rule governs operational use, not this contained lab.
+- **Measured leakage ceiling.** Define an explicit out-of-enclosure leakage threshold at the operating
+  band and verify it with a spectrum analyzer / SDR **before each session**; do not run until leakage
+  is below the ceiling.
+- **Test PLMN `001/01` only.** The lab eNB/core uses the reserved test PLMN, never a real carrier
+  MCC/MNC -- critical for the "Level-2+ cloned" vectors that mimic real carrier parameters.
+- **Test SIMs only.** The base stations accept **only our own programmed test SIMs**; a stray device
+  cannot connect even if it detects the cell. The Orbic runs a **test SIM** -- the `[SIM]` calibration
+  path for every SIM-gated heuristic.
+- **No aggressive RF:** no jamming, lowest power that lets the controlled UE camp, narrow to the band
+  under test.
 
 ## The rig
 

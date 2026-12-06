@@ -130,6 +130,23 @@ keeps NV/EFS2 writes out of scope until that restore is proven. Receive-only and
 rule are unchanged; the lab validation rig (Phase 13) emits only inside a shielded/cabled enclosure
 with test SIMs ([LAB-VALIDATION.md](LAB-VALIDATION.md)).
 
+## New endpoints in the v2.x arc (planned)
+
+Several v2.x features add network surfaces; each carries explicit controls so it cannot leak
+identifiers or widen the attack surface:
+
+- **Raw `/dev/diag` tap (T-OR-141, v2.4.0, on-device daemon).** Streams **unredacted**
+  IMSI/IMEI/ICCID/SMS/signaling for concurrent SCAT/QCSuper. **Off by default**, requires HTTP auth
+  (T-OR-081), and binds **loopback / USB-only -- never Wi-Fi or `0.0.0.0`**. It is the highest-exposure
+  endpoint in the project and is treated as such.
+- **GPS intake API (T-OR-144) and fleet aggregation endpoint (T-OR-160), host-side.** Authenticated,
+  bound to loopback by default, with input validation at the boundary; they never accept or emit raw
+  subscriber identifiers (scrubbed per [CELL-DATABASE.md](CELL-DATABASE.md)).
+- **Evidence-bundle signing (T-OR-145).** Keys live outside the repo (env/secret store); the signing
+  posture and key management are documented with the ticket.
+- The mutable cell-observation DB lives in a dedicated gitignored `data/`/`archive/` tree, **not** in
+  `backups/` (which holds immutable device-recovery images), to avoid mixing live state with recovery backups.
+
 ## Detection blind spots (honesty)
 
 Detection efficacy is specified and calibrated in [DETECTION-HEURISTICS.md](DETECTION-HEURISTICS.md).

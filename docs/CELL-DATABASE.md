@@ -26,9 +26,13 @@ One observation row per decoded serving/neighbour cell sighting:
 Derived views: per-cell first/last-seen + location cluster; per-location expected cell set;
 new-cell-here query; TAC-change-while-stationary query.
 
-Storage: a local embedded store under the host archive (the v1.8.0 archive index extends into this);
-identifier-bearing rows live in the gitignored `backups/` tree and are never committed. A scrubbed
-(T-OR-091) export is what leaves the host.
+Storage: a local embedded store in a **dedicated gitignored `data/` (or `archive/`) tree -- NOT
+`backups/`**, which holds immutable device-recovery images; mixing mutable working state with recovery
+backups risks accidental pruning or verification conflicts. The v1.8.0 archive index extends into this
+store. Identifier-bearing rows are never committed; a scrubbed (T-OR-091) export is what leaves the
+host. The GPS-intake (T-OR-144) and fleet-aggregation (T-OR-160) endpoints are authenticated,
+loopback-bound by default, and validate input at the boundary (see
+[SECURITY-MODEL.md](SECURITY-MODEL.md)).
 
 ## Known-cell cross-check (T-OR-143)
 

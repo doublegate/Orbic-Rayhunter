@@ -39,6 +39,14 @@ grep -c -a '<original-imsi-digits>' <out>.qmdl     # must print 0
 
 ## Sprint 7.2: Boot chain and init (v1.9.0, part 1)
 
+> **Write-restore gate.** v1.9.0 is the first release that writes device firmware. Any
+> partition/boot/kernel/NV-class write anywhere is gated on the EDL write-restore proof (T-OR-147,
+> see [PHASE-12](PHASE-12-v2.5-firmware-tier.md) and
+> [docs/FIRMWARE-MODIFICATION.md](../docs/FIRMWARE-MODIFICATION.md)). Until that proof lands, v1.9.0
+> performs only reversible, backup-gated **file/config-level** writes (e.g. the `misc-daemon` hook,
+> the `.orx-disabled` OTA block, service toggles) and **defers** any raw-partition/boot/kernel/NV
+> write to v2.5.0. Every write is preceded by a verified full backup and has a tested reversal.
+
 - [ ] T-OR-094: read-only RE of `aboot`, `boot` and kernel command line from the backup images;
       document signing (test key) and boot order
 - [ ] T-OR-095: `[LOCAL]` replace the whole-file `misc-daemon` overwrite with a minimal hook that

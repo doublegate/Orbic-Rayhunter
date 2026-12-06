@@ -1,15 +1,20 @@
 # Phase 11: Host data platform & interop (v2.4.0)
 
 Goal: extend the v1.8.0 host pipeline (archive index, batch re-analysis, `orx scrub`) into a
-cell-observation platform with ecosystem interop and signed, shareable evidence. All host-side.
+cell-observation platform with ecosystem interop and signed, shareable evidence. Mostly host-side;
+the one exception is the raw-diag tap (T-OR-141), which is an on-device daemon change.
 Tickets T-OR-141..146 ([ROADMAP.md](../ROADMAP.md)). See
 [docs/CELL-DATABASE.md](../docs/CELL-DATABASE.md).
 
 ## Sprint 11.1: Interop (v2.4.0, part 1)
 
-- [ ] T-OR-141: opt-in HTTP tap of the raw `/dev/diag` byte stream so a second tool (SCAT/QCSuper)
-      can consume DIAG concurrently without the single-consumer `EBUSY` (upstream #984) + a
-      live-to-Wireshark path.
+- [ ] T-OR-141: `[UPSTREAM]`/**device** -- opt-in raw `/dev/diag` fan-out served **by the on-device
+      daemon** (the single DIAG consumer) so a second tool (SCAT/QCSuper) can consume concurrently
+      without `EBUSY` (upstream #984) + a live-to-Wireshark path. The stream carries **unredacted
+      IMSI/IMEI/ICCID/SMS/signaling**, so: **OFF by default**, behind **HTTP auth (T-OR-081)**, bound
+      **loopback / USB-only, never Wi-Fi or 0.0.0.0**, and documented in
+      [docs/SECURITY-MODEL.md](../docs/SECURITY-MODEL.md). This is the only device-writing/daemon item
+      in the phase.
 - [ ] T-OR-146: finalize SCAT/QCSuper cross-decode interop (extends T-OR-093) -- import their
       GSMTAP/PCAP output and compare message counts with our parser as a regression check.
 
@@ -35,4 +40,6 @@ report proves no raw identifier survives); all identifier-bearing data stays in 
 ## Verification
 
 - Host gate + markdownlint + orx-cli tests (scrubber property test: no original identifier byte
-  pattern survives; DB round-trip; bundle verify). No device writes in this phase.
+  pattern survives; DB round-trip; bundle verify). The only device-side change is the T-OR-141 daemon
+  raw-diag tap (off by default, authenticated, loopback/USB-only); daemon unit tests cover that it
+  refuses to serve when disabled, unauthenticated, or bound to a non-loopback/USB address.

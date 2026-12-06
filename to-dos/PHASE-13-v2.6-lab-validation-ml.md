@@ -2,8 +2,11 @@
 
 Goal: the shielded lab rig produces the labeled true-positive/false-positive corpus that unlocks
 honest detector claims and the ML fusion layer, and finally calibrates the off-by-default detectors
-(realizes T-OR-061). **Active SIM + shielded/cabled lab, test-SIMs only, no licensed-spectrum
-emission -- receive-only into a sealed enclosure.** Tickets T-OR-155..159 ([ROADMAP.md](../ROADMAP.md)).
+(realizes T-OR-061). **The rig EMITS RF (SDR downlink + active-SIM UE uplink) and must be fully
+contained -- conducted/coaxial path preferred, else a Faraday box with RF-filtered feedthroughs,
+a measured leakage ceiling verified before each session, and test PLMN `001/01` + test-SIMs only.**
+It is NOT "receive-only" -- that rule governs operational use, not this contained lab.
+Tickets T-OR-155..159 ([ROADMAP.md](../ROADMAP.md)).
 See [docs/LAB-VALIDATION.md](../docs/LAB-VALIDATION.md),
 [ref-docs/css-lab-validation-rig-2026-12-06.md](../ref-docs/css-lab-validation-rig-2026-12-06.md).
 

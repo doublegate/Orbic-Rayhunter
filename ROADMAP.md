@@ -315,6 +315,11 @@ Bearer-token follow-up remain.
 ## v1.9.0 Firmware-level work (aggressive tier)
 
 Only after T-OR-017; every write has a documented restore. Receive-only rules unchanged.
+**Write-restore gate:** this is the first firmware-writing release, so any raw-partition/boot/kernel/NV
+write here is gated on the T-OR-147 EDL write-restore proof (v2.5.0). Until that lands, v1.9.0 performs
+only reversible file/config-level writes (the `misc-daemon` hook, OTA `.orx-disabled` block, service
+toggles) and defers higher-risk writes to v2.5.0, where T-OR-149..152 consolidate/harden this work
+under the proven restore rather than re-doing it.
 
 | ID | Ticket | Tag | Status |
 |---|---|---|---|
@@ -359,8 +364,8 @@ structural refactors the later detection work needs. See
 |---|---|---|---|
 | T-OR-126 | Analysis format: allow >1 event per (analyzer, message) -- prerequisite for scoring and multi-flag alerts (upstream #1139) | [UPSTREAM] | open |
 | T-OR-127 | Single heuristic harness in `main` that can be fed non-DIAG inputs (Wi-Fi/GPS/timing), mirroring the upstream #1185 harness refactor | [UPSTREAM] | open |
-| T-OR-128 | Full NAS/MM reject-cause + bidding-down analyzer (Marlin family): Attach/TAU/Service/LAU/RAU/CM-Service/Auth reject with specific causes 2G/3G/4G, pre- vs post-security gating, forced frequency/band downgrade, NSA-release/5G-downgrade indicator; extends `nas_reject_identity` + `rat_downgrade` | [UPSTREAM] | open |
-| T-OR-129 | Correct the RC400L-is-not-5G claims (upstream #1129) and author `docs/DETECTION-HEURISTICS.md` | doc | open |
+| T-OR-128 | Full NAS/MM reject-cause + bidding-down analyzer (Marlin family): Attach/TAU/Service/LAU/RAU/CM-Service/Auth reject with specific causes 2G/3G/4G, pre- vs post-security gating, forced frequency/band downgrade; extends `nas_reject_identity` + `rat_downgrade`. The 5G-NSA-release indicator is NOT observable on the LTE-only MDM9207 (no EN-DC) -- at most passive SIB2 `upperLayerIndication`; the active NSA-release signal applies only to 5G-capable targets | [UPSTREAM] | open |
+| T-OR-129 | Correct the RC400L-is-not-5G claims (upstream #1129) and populate `docs/DETECTION-HEURISTICS.md` (scaffolded in this PR) | doc | open |
 
 ## v2.2.0 Detection depth II -- signal / cell-identity / measurement
 
@@ -369,14 +374,14 @@ the long-pending T-OR-058 / T-OR-117 / T-OR-118.
 
 | ID | Ticket | Tag | Status |
 |---|---|---|---|
-| T-OR-130 | Serving + neighbour RSRP/RSRQ/PCI/EARFCN via ML1 0xB17F/0xB180 (adopt/rebase upstream `fix-81-2`, modularizing `lib/diag`) -- realizes T-OR-058 | [UPSTREAM] | open |
+| T-OR-130 | Serving + neighbour RSRP/RSRQ/PCI/EARFCN via ML1 0xB17F/0xB180 (adopt/rebase upstream `fix-81-2`, modularizing `lib/diag`) -- extends the T-OR-058 measurement plumbing (done, patch 0018) to neighbour cells | [UPSTREAM] | open |
 | T-OR-131 | LTE MAC DL/UL parsing -> GSMTAP/PCAP (adopt upstream `fix-457`) for foxhunting data | [UPSTREAM] | open |
 | T-OR-132 | Cell-identity consistency monitor (ECGI/PCI/EARFCN/TAC churn, TAC-change-while-stationary) -- realizes T-OR-118 | [UPSTREAM] | open |
 | T-OR-133 | Anomalous-propagation / RSRP fingerprint feature (impossible power, post-reselection dominance); corroborating-weight only | [UPSTREAM] | open |
 | T-OR-134 | SIB/MIB distribution monitor (learn per-operator SIB1/SIB2 fields; harden SIB6/7 + incomplete-SIB) | [UPSTREAM] | open |
 | T-OR-135 | RACH timing-advance outlier (0xB167/0xB168/0xB062 -> `report_measurement`) -- realizes T-OR-117 (upstream #756) | [UPSTREAM] | open |
 | T-OR-136 | Paging anomaly + pre-security measurement/UEInformationRequest-solicitation flags | [UPSTREAM] | open |
-| T-OR-137 | Detector-targeted DIAG capture profiles (forensic/rach/measurement) enabling 0xB0C1/0xB0C2/0xB0EA/0xB0EB/0xB061/0xB167/0xB168; config-only (low-risk), gated on the diagchar-contention check T-OR-148 | [UPSTREAM] device | open |
+| T-OR-137 | Detector-targeted DIAG capture profiles (forensic/rach/measurement) enabling 0xB0C1/0xB0C2/0xB0EA/0xB0EB/0xB061/0xB167/0xB168; config-only (low-risk), gated on the read-only diagchar-contention check T-OR-099 (v1.9.0, precedes this release) | [UPSTREAM] device | open |
 
 ## v2.3.0 Marlin Identity-Exposure engine + scoring + 2G/3G
 
@@ -396,7 +401,7 @@ evidence. See [docs/CELL-DATABASE.md](docs/CELL-DATABASE.md).
 
 | ID | Ticket | Tag | Status |
 |---|---|---|---|
-| T-OR-141 | Opt-in raw `/dev/diag` HTTP tap for concurrent SCAT/QCSuper + live-to-Wireshark (upstream #984) | host | open |
+| T-OR-141 | Opt-in raw `/dev/diag` HTTP tap for concurrent SCAT/QCSuper + live-to-Wireshark (upstream #984) -- runs IN the on-device daemon (single-consumer fan-out). Streams UNREDACTED IMSI/IMEI/ICCID/signaling, so: OFF by default, behind HTTP auth (T-OR-081), bound loopback/USB-only (never Wi-Fi/0.0.0.0) | [UPSTREAM] device | open |
 | T-OR-142 | Long-term cell-observation DB (ECGI/PCI/EARFCN/TAC/RSRP/time/location) | host | open |
 | T-OR-143 | Known-cell cross-check vs OpenCelliD / beaconDB (Mozilla Location Service is retired) -- flag unknown cells | host | open |
 | T-OR-144 | GPS intake (companion/API, GPSD-style) + geotagged war-driving map + per-recording metadata (upstream #971/#1047/#1133) | host | open |
@@ -413,8 +418,8 @@ Every device write is gated on a verified full backup (T-OR-017) and must be rev
 
 | ID | Ticket | Tag | Status |
 |---|---|---|---|
-| T-OR-147 | **Prove an EDL write-restore path on a spare unit** (write loader for HWID 000480e1, non-destructive scratch write, full restore-from-backup rehearsal, `ubiupdatevol` semantics). GATES every high-risk write | doc device | open |
-| T-OR-148 | diagchar driver RE + DIAG-client contention check -- realizes T-OR-099 (de-risks capture-profile mask changes) | doc | open |
+| T-OR-147 | **Prove an EDL write-restore path on a spare unit**: ECC-regenerating firehose `program` (default mode, payload-only input) raw-partition write + cold-boot from a powered-off state; non-destructive scratch write first; `ubireader`->`ubiupdatevol` for UBI volumes. No full erase. GATES every partition/boot/kernel/NV write everywhere (incl. v1.9.0). Populates `docs/FIRMWARE-MODIFICATION.md` | doc device | open |
+| T-OR-148 | Deeper `diagchar` driver RE (beyond the read-only contention check, which is T-OR-099 in v1.9.0); optional, only if a capture profile needs more than the stock client exposes | doc | open |
 | T-OR-149 | Minimal boot hook replacing the whole-file `misc-daemon` overwrite -- realizes T-OR-095 (backup-gated) | [LOCAL] | open |
 | T-OR-150 | Permanent, reboot-persistent OTA suppression across an active SIM -- realizes T-OR-096 | device | open |
 | T-OR-151 | Disable unneeded stock services one-at-a-time with before/after RAM/CPU/battery -- realizes T-OR-097 | device | open |
@@ -431,7 +436,7 @@ See [docs/LAB-VALIDATION.md](docs/LAB-VALIDATION.md) and
 
 | ID | Ticket | Tag | Status |
 |---|---|---|---|
-| T-OR-155 | Build the shielded rig (srsRAN/OAI/Open5GS + test SIMs, Faraday enclosure, only-own-SIM-attaches, no aggressive RF); author `docs/LAB-VALIDATION.md` | lab doc | open |
+| T-OR-155 | Build the shielded rig (srsRAN/OAI/Open5GS + test SIMs; conducted-coax + fixed attenuation preferred, else Faraday box with RF-filtered feedthroughs + a measured leakage ceiling; eNB restricted to test PLMN 001/01; only-own-SIM-attaches). The rig EMITS RF (contained) -- it is not "receive-only". Populate `docs/LAB-VALIDATION.md` | lab doc | open |
 | T-OR-156 | Graded attacker-level (0-4) + multi-step-attack test corpus -> labeled TP/FP vectors per detector | lab | open |
 | T-OR-157 | True-positive calibration of all off-by-default detectors -- realizes T-OR-061; set severities; promote to on-by-default where justified | lab | open |
 | T-OR-158 | ML / graph anomaly fusion (offline/companion; message-transition graph or sequence model) trained on the lab corpus; not on-device armv7 | host | open |

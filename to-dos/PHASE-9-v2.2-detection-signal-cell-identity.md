@@ -1,7 +1,8 @@
 # Phase 9: Detection depth II -- signal / cell-identity / measurement (v2.2.0)
 
 Goal: adopt the upstream measurement-parsing branches and build the heuristics they unlock. Realizes
-the long-pending T-OR-058 (measurement plumbing), T-OR-117 (RACH TA), T-OR-118 (cell consistency).
+the long-pending follow-ups T-OR-117 (RACH TA) and T-OR-118 (cell consistency), extending the
+T-OR-058 measurement plumbing (done) to neighbour cells.
 Parse-only; the one device-touching item (T-OR-137) is config-only. Tickets T-OR-130..137
 ([ROADMAP.md](../ROADMAP.md)).
 
@@ -9,7 +10,7 @@ Parse-only; the one device-touching item (T-OR-137) is config-only. Tickets T-OR
 
 - [ ] T-OR-130: adopt/rebase upstream `fix-81-2` -- serving + neighbour RSRP/RSRQ/PCI/EARFCN via ML1
       0xB17F/0xB180, modularizing `lib/diag`. Feeds the `Ml1Measurement`/`report_measurement` trait
-      already landed by T-OR-058 (patch 0018). Realizes T-OR-058.
+      already landed by T-OR-058 (patch 0018, done), extending it to serving + neighbour cells.
 - [ ] T-OR-131: adopt upstream `fix-457` -- LTE MAC DL/UL parsing into GSMTAP/PCAP (foxhunting data).
 
 Acceptance: RSRP/RSRQ/PCI/EARFCN for serving + neighbours surface in the measurement stream and the
@@ -37,7 +38,8 @@ inactive-SIM corpus.
 - [ ] T-OR-137: detector-targeted DIAG capture profiles (forensic/rach/measurement) enabling
       0xB0C1/0xB0C2/0xB0EA/0xB0EB/0xB061/0xB167/0xB168, plugging into the existing `capture_profile`
       config + configurable `DiagDevice` log set (T-OR-067, patch 0024). Config-only (low-risk).
-      **Gated on T-OR-148** (diagchar-contention check) landing first in Phase 12.
+      **Gated on the read-only diagchar-contention check T-OR-099 (v1.9.0, Phase 7)**, which precedes
+      this release -- confirming no stock DIAG client contends before enabling the added log codes.
 
 Acceptance: config-only change; on-device the modem emits the added codes (verify packet versions);
 no contention with any stock DIAG client (per T-OR-148); storage growth measured.

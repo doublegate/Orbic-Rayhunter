@@ -6,12 +6,24 @@ calibrate the detectors and train the ML layer (T-OR-155..158). Research + safet
 
 ## Safety / legal (non-negotiable)
 
-- **Receive-only into a sealed enclosure.** All RF-emitting equipment is inside a Faraday enclosure
-  or on a fully cabled, attenuated path; verify leakage is below noise before each session. Nothing
-  reaches licensed spectrum. This is a validation rig, **not** an operational CSS.
+This rig **emits RF** -- the SDR base station transmits downlink and the Orbic UE (active test SIM)
+transmits uplink (RACH/NAS). It is **not** "receive-only"; the project's receive-only rule governs
+*operational* use, not this lab. The emission must be **fully contained**:
+
+- **Containment, strongest first.** Prefer a **conducted/coaxial path** (SDR <-> UE over cable with
+  fixed attenuators, no over-the-air radiation). If an over-the-air Faraday enclosure is used, every
+  cable leaving it (USB, power, Ethernet) MUST pass through an **RF-filtered bulkhead feedthrough** --
+  an unfiltered cable exiting a Faraday box radiates as an antenna and defeats the shield.
+- **Measured leakage ceiling.** Define an explicit leakage threshold (e.g. emission at the operating
+  band measured outside the enclosure at the noise floor) and **verify it with a spectrum analyzer /
+  SDR before each session**. No session runs until leakage is confirmed below the ceiling.
+- **Test PLMN only.** The lab eNB/core is configured to **test PLMN `001/01`** (not any real carrier
+  MCC/MNC), especially for "Level-2+ cloned" vectors that otherwise mimic a real carrier's parameters
+  and would cause licensed-spectrum interference if they leaked.
 - **Test SIMs only.** Base stations accept only our own programmed test SIMs; a stray device cannot
   attach. The Orbic under test carries a test SIM.
-- **Minimal power, no jamming.** Frequency/power chosen only so the controlled test UE camps.
+- **Minimal power, no jamming.** Lowest power that lets the controlled UE camp; narrow to the band
+  under test.
 - Device rules still apply (verified backup before any device change; `adb -s <serial>`).
 
 ## Rig components

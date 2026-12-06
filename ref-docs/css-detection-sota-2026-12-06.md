@@ -36,7 +36,11 @@ frequency. LTE causes of interest: Attach Reject #3,6-8,11-15,35; TAU Reject #3,
 Service Reject #3,6-7,9,11-12 (TS 24.301); the identity-forcing #9/#10 that `nas_reject_identity`
 already keys on are a subset. Extends the existing 2G-only redirect rule to the full family.
 -> **T-OR-128**. FP risk moderate (legit load-balancing / genuine 2G); per-region tuning + pre/post
--security gating. ([arXiv 2401.04958](https://arxiv.org/html/2401.04958v3))
+-security gating. The analyzer **classifies every cause** but **alerts selectively** via per-cause
+severity -- the benign/operational causes seen on this network (e.g. #8/#11/#13/#15) default to
+non-alerting (info/score-only), the identity-forcing (#9/#10) and downgrade causes alert. So
+"covering" a cause means parsing+classifying it, not necessarily warning on it.
+([arXiv 2401.04958](https://arxiv.org/html/2401.04958v3))
 
 ## Signal / cell-identity family
 
@@ -82,8 +86,11 @@ use **OpenCelliD** or **beaconDB**. Defeated by a Level-2+ clone (pair with the 
 The device is LTE-only, but 5G SA hides the long-term ID in the SUCI, so modern catchers **downgrade
 the victim to LTE/NSA** -- the real catch happens on the band this device monitors. 5G-NSA reuses LTE
 control messages before the 5G leg, so the reject-cause + identity-exposure logic already covers the
-NSA anchor. Add a "redirect-away-from-5G / NSA-release" indicator to T-OR-128. SUCI-catcher research
-is SA-only (document-only). ([Black Hat USA'21](https://i.blackhat.com/USA21/Wednesday-Handouts/us-21-5G-IMSI-Catchers-Mirage.pdf),
+NSA anchor. **Caveat on the RC400L:** the MDM9207 is LTE Cat 4 (Rel-10) with no EN-DC, so it never
+establishes or receives a release for a 5G-NSA leg -- an *active* NSA-release indicator is not
+observable here and applies only to 5G-capable upstream targets. On this device the only 5G-downgrade
+signal is **passive SIB2 `upperLayerIndication`** inspection. SUCI-catcher research is SA-only
+(document-only). ([Black Hat USA'21](https://i.blackhat.com/USA21/Wednesday-Handouts/us-21-5G-IMSI-Catchers-Mirage.pdf),
 [arXiv 1811.02293](https://arxiv.org/pdf/1811.02293))
 
 ## Honest blind spot
