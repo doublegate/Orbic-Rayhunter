@@ -6,8 +6,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use orx_cli::{
-    alert, archive, backup, check, harden, install, probe, pull, purge, reanalyze, rescue, status,
-    transport, usb, verify,
+    alert, archive, backup, check, harden, install, probe, pull, purge, reanalyze, rescue, scrub,
+    status, transport, usb, verify,
 };
 use transport::Shell;
 
@@ -23,6 +23,8 @@ USAGE:
                                          Download recordings (QMDL + analysis ndjson) from :8080
     orx reanalyze --dir <dir> [--check-bin <path>]
                                          Re-score a pulled archive with the patched rayhunter-check
+    orx scrub <in.qmdl> -o <out.qmdl> --report <file> [--imsi D] [--imei D] [--iccid D] [--id D]
+                                         Remove subscriber identifiers from a QMDL for sharing
     orx check [--ip <addr>]              Read-only device health report (daemon, stats, ports)
     orx status [--ip <addr>]             Live at-a-glance snapshot (recording, detectors, storage)
     orx purge [--apply --pulled <dir>|--force] [--ip <addr>]
@@ -608,6 +610,32 @@ fn cmd_reanalyze(dir: &Path, check_bin: Option<&Path>) -> ExitCode {
                 o.index_entries,
                 o.total_alerts
             );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// `orx scrub`: remove subscriber identifiers from a QMDL for sharing
+/// (T-OR-091). Local-only.
+fn cmd_scrub(input: &Path, output: &Path, ids: &[(String, String)], report: &Path) -> ExitCode {
+    match scrub::scrub_file(input, output, ids, report) {
+        Ok(o) => {
+            println!(
+                "scrub: {} replacement(s) across {} byte(s) -> {} (report: {})",
+                o.total_replacements(),
+                o.bytes,
+                output.display(),
+                report.display()
+            );
+            for (label, count) in &o.counts {
+                if *count > 0 {
+                    println!("  {label}: {count}");
+                }
+            }
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -1461,6 +1489,58 @@ fn main() -> ExitCode {
             match dir {
                 Some(d) => cmd_reanalyze(Path::new(&d), check_bin.as_deref().map(Path::new)),
                 None => usage_err("reanalyze needs --dir <archive>"),
+            }
+        }
+        Some("scrub") => {
+            let mut input: Option<String> = None;
+            let mut output: Option<String> = None;
+            let mut report: Option<String> = None;
+            let mut ids: Vec<(String, String)> = Vec::new();
+            let mut rest = args[1..].iter();
+            while let Some(arg) = rest.next() {
+                let arg = arg.as_str();
+                // Identifier flags: label -> next value.
+                let id_label = match arg {
+                    "--imsi" => Some("imsi"),
+                    "--imei" => Some("imei"),
+                    "--imeisv" => Some("imeisv"),
+                    "--iccid" => Some("iccid"),
+                    "--id" => Some("id"),
+                    _ => None,
+                };
+                if let Some(label) = id_label {
+                    match rest.next() {
+                        Some(v) if !v.is_empty() => ids.push((label.to_string(), v.clone())),
+                        _ => return usage_err(&format!("{arg} needs a value")),
+                    }
+                    continue;
+                }
+                match arg {
+                    "-o" | "--out" => match rest.next() {
+                        Some(v) if !v.is_empty() => output = Some(v.clone()),
+                        _ => return usage_err("--out needs a value"),
+                    },
+                    "--report" => match rest.next() {
+                        Some(v) if !v.is_empty() => report = Some(v.clone()),
+                        _ => return usage_err("--report needs a value"),
+                    },
+                    "--coarsen-gps" | "--coarsen-cells" => {
+                        return usage_err(
+                            "GPS/cell-ID coarsening is not implemented by scrub; it is the \
+                             v2.4.0 evidence-bundle work (T-OR-145)",
+                        );
+                    }
+                    other if input.is_none() && !other.starts_with('-') => {
+                        input = Some(other.to_string())
+                    }
+                    other => return usage_err(&format!("unexpected argument {other:?}")),
+                }
+            }
+            match (input, output, report) {
+                (Some(i), Some(o), Some(r)) => {
+                    cmd_scrub(Path::new(&i), Path::new(&o), &ids, Path::new(&r))
+                }
+                _ => usage_err("scrub needs <input.qmdl> -o <output.qmdl> --report <file>"),
             }
         }
         Some(cmd @ ("install" | "uninstall")) => {
