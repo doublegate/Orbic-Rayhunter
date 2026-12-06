@@ -125,7 +125,7 @@ the OEM, not to this public repository
 The v2.5.0 firmware tier (Phase 12) writes to the device. Its own threat is **bricking**: there is no
 proven software unbrick path, so the policy in [FIRMWARE-MODIFICATION.md](FIRMWARE-MODIFICATION.md)
 gates every write on a verified full backup + tested reversal, bring-up's all write-class work
-(custom kernel/boot/NV) on a **spare unit behind a proven EDL write-restore path** (T-OR-147), and
+(custom kernel/boot; NV/EFS2 out of scope regardless) on a **spare unit behind a proven EDL write-restore path** (T-OR-147), and
 keeps NV/EFS2 writes out of scope **regardless** of T-OR-147 (boot/raw recovery is a different
 mechanism from NV restore, which needs its own proof; T-OR-154 is read-only). Receive-only and the no-licensed-TX
 rule are unchanged: the lab validation rig (Phase 13) is **strictly conducted (coaxial + attenuators

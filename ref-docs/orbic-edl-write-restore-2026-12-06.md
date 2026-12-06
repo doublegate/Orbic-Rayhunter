@@ -74,8 +74,9 @@ The protocol must prove the SPECIFIC recovery the High-risk tier depends on: wri
 (the `boot`/kernel class) back and cold-booting from a powered-off / non-booting state over EDL. An
 on-device `ubiupdatevol` of a UBI volume does NOT prove that path. **No step performs a full or
 blanket NAND erase** -- a full erase would wipe `mibib`/`sbl`/`tz`/`rpm` and the EFS/RF-calibration
-partitions and permanently brick even a spare. All writes are targeted, per-partition, and never touch
-`mibib`/`sbl`/EFS/RF-cal.
+partitions and permanently brick even a spare. All writes are targeted, per-partition (the writable
+target is `boot`), and never touch `mibib`/`sbl`/`tz`/`rpm`/`aboot`/EFS/RF-cal (`aboot` is the
+recovery-entry path).
 
 1. Full verified backup of the spare: the logical `edl rl` dump (T-OR-098 form) + per-UBI-volume
    images via `ubireader` for the UBI partitions -- these payload-only images are what the primary

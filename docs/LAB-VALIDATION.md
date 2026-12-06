@@ -56,7 +56,9 @@ Each vector is labeled and mapped to the detector(s) it should trip (see
 
 For every off-by-default detector: a measured true-positive rate and false-positive boundary, a
 severity, and a calibration date recorded in [DETECTION-HEURISTICS.md](DETECTION-HEURISTICS.md).
-Detectors are promoted to on-by-default only where the measured FP rate justifies it. **Lab TP
+Detectors are promoted to on-by-default only once **both** the lab true-positive rate (T-OR-157) AND
+the live-carrier false-positive baseline (T-OR-167) justify it -- a measured FP rate alone is not
+sufficient, and the lab provides only the TP half. **Lab TP
 calibration is only half of T-OR-061:** it establishes the true-positive side against known attacks;
 the real-world **false-positive baseline on live carrier traffic** comes from the active-SIM field
 soak (T-OR-167), not the lab. T-OR-157 completes the TP-calibration half and records it; the FP

@@ -33,7 +33,9 @@ Qualcomm MDM9207 (unblown secure-boot fuse) running Linux 3.18.48 on UBI-over-NA
   suppression (T-OR-150), disabling stock services one-at-a-time with before/after RAM/CPU/battery
   (T-OR-151). Each: backup -> change -> measure -> verify revert; keep hotspot + modem + Rayhunter up.
 
-**High (kernel / aboot / NV writes)** -- **gated behind T-OR-147 and done on a spare unit**:
+**High (kernel / `boot` writes)** -- **gated behind T-OR-147 and done on a spare unit** (`aboot` is
+not a routine target -- it is the recovery-entry path; NV/EFS2 writes are out of scope regardless of
+T-OR-147, see below):
 
 - Custom kernel module / boot-image tweak (T-OR-153). Requires a rebuilt 3.18.48 + bootimg repack;
   the unblown fuse *may* boot a test-key/unsigned image (untested). Any NV/EFS2 **write** is

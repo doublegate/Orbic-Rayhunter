@@ -50,5 +50,6 @@ images); any bundled config is secret-redacted.
 
 - Host gate + markdownlint + orx-cli tests (scrubber property test: no original identifier byte
   pattern survives; DB round-trip; bundle verify). The only device-side change is the T-OR-141 daemon
-  raw-diag tap (off by default, authenticated, loopback/USB-only); daemon unit tests cover that it
-  refuses to serve when disabled, unauthenticated, or bound to a non-loopback/USB address.
+  raw-diag tap (off by default, authenticated, bound `127.0.0.1` only + reached via `adb forward`);
+  daemon unit tests cover that it refuses to serve when disabled, unauthenticated, or bound to
+  anything other than `127.0.0.1` (never the shared 192.168.1.1 LAN IP or 0.0.0.0).

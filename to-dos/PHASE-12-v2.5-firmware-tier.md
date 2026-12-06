@@ -2,18 +2,20 @@
 
 Goal: the firmware/low-level tier. **Every device write is gated on a verified full backup (T-OR-017)
 and must have a documented, tested reversal; receive-only; `adb -s <serial>` only.** The high-risk
-write-class work (kernel/boot/NV) is bring-up'd on a **spare RC400L unit** behind a proven EDL
-write-restore path -- never the primary. Tickets T-OR-147..154 ([ROADMAP.md](../ROADMAP.md)). See
+write-class work (custom **kernel/boot**) is bring-up'd on a **spare RC400L unit** behind a proven EDL
+write-restore path -- never the primary. **NV/EFS2 writes are out of scope regardless of T-OR-147**
+(boot/raw recovery is a different mechanism from NV restore); `aboot` is not a routine write target
+(it is the recovery-entry path). Tickets T-OR-147..154 ([ROADMAP.md](../ROADMAP.md)). See
 [docs/FIRMWARE-MODIFICATION.md](../docs/FIRMWARE-MODIFICATION.md),
 [ref-docs/orbic-edl-write-restore-2026-12-06.md](../ref-docs/orbic-edl-write-restore-2026-12-06.md).
 
 **Relationship to v1.9.0 (Phase 7) -- read first.** The low/medium-risk firmware (boot hook, OTA
 suppression, service disable, diagchar contention check) is **first delivered in v1.9.0**
 (T-OR-094..099), which precedes this release. To avoid a safety-gate bypass, the T-OR-147 EDL
-write-restore proof is the gate for **every** device write of partition/boot/kernel/NV class
-**anywhere, including v1.9.0** -- see the gate note in
-[PHASE-7](PHASE-7-v1.7-v2.0-pipeline-firmware-release.md). v1.9.0 performs only reversible,
-backup-gated, file/config-level writes and defers any true high-risk (raw-partition/boot/kernel/NV)
+write-restore proof is the gate for **every** device write of **raw-partition/boot/kernel** class
+**anywhere, including v1.9.0** (NV/EFS2 writes are out of scope entirely, not gated) -- see the gate
+note in [PHASE-7](PHASE-7-v1.7-v2.0-pipeline-firmware-release.md). v1.9.0 performs only reversible,
+backup-gated, file/config-level writes and defers any true high-risk (raw-partition/boot/kernel)
 write until T-OR-147 is proven. The Sprint 12.2 tickets below therefore **consolidate/harden the
 v1.9.0 work under the now-proven restore and finalize anything v1.9.0 deferred** -- they do not
 re-execute items v1.9.0 already completed (close those as done-in-v1.9.0). Sprint 12.3 is the net-new
@@ -28,7 +30,8 @@ high-risk tier.
       then the **gating proof**: write a RAW partition back over the firehose `program` (default ECC)
       from the payload-only dump and **cold-boot from a powered-off state** (the real T-OR-153
       recovery), rehearsed on a non-critical raw region before any `boot`-class partition. **No
-      full/blanket NAND erase** -- targeted per-partition only, never `mibib`/`sbl`/EFS/RF-cal.
+      full/blanket NAND erase** -- targeted per-partition only (the writable target is `boot`); never
+`mibib`/`sbl`/`tz`/`rpm`/`aboot`/EFS/RF-cal.
       Populate `docs/FIRMWARE-MODIFICATION.md` with the proven loader/verbs/geometry/hashes. **This
       GATES every high-risk write (here and in v1.9.0).**
 - [ ] T-OR-148: **deeper** diagchar driver RE (beyond the read-only contention check, which is
@@ -40,7 +43,8 @@ Acceptance: on a spare unit, after a **deliberately-induced boot failure** (alte
 non-boot confirmed), a RAW `boot`-class partition is restored over the EDL firehose `program` (default
 ECC) from the payload-only logical dump and the unit **cold-boots from that powered-off/non-booting
 state**; `edl reset`/Sahara is confirmed to recover from an aborted write; the restore
-procedure is documented and rehearsed; no step full-erases NAND or touches `mibib`/`sbl`/EFS/RF-cal.
+procedure is documented and rehearsed; no step full-erases NAND or touches
+`mibib`/`sbl`/`tz`/`rpm`/`aboot`/EFS/RF-cal.
 
 ## Sprint 12.2: Low/medium-risk firmware (v2.5.0, part 2) -- backup-gated, reversible
 

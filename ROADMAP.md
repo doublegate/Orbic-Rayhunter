@@ -402,7 +402,7 @@ evidence. See [docs/CELL-DATABASE.md](docs/CELL-DATABASE.md).
 
 | ID | Ticket | Tag | Status |
 |---|---|---|---|
-| T-OR-141 | Opt-in raw `/dev/diag` HTTP tap for concurrent SCAT/QCSuper + live-to-Wireshark (upstream #984) -- runs IN the on-device daemon (single-consumer fan-out). Streams UNREDACTED IMSI/IMEI/ICCID/signaling, so: OFF by default, behind HTTP auth (T-OR-081), bound loopback/USB-only (never Wi-Fi/0.0.0.0) | [UPSTREAM] device | open |
+| T-OR-141 | Opt-in raw `/dev/diag` HTTP tap for concurrent SCAT/QCSuper + live-to-Wireshark (upstream #984) -- runs IN the on-device daemon (single-consumer fan-out). Streams UNREDACTED IMSI/IMEI/ICCID/signaling, so: OFF by default, behind HTTP auth (T-OR-081), bound **`127.0.0.1` only** and reached via `adb forward` over USB (the device shares 192.168.1.1 across USB+Wi-Fi, so any non-loopback bind would expose Wi-Fi clients); never a LAN IP or 0.0.0.0 | [UPSTREAM] device | open |
 | T-OR-142 | Long-term cell-observation DB (ECGI/PCI/EARFCN/TAC/RSRP/time/location) | host | open |
 | T-OR-143 | Known-cell cross-check vs OpenCelliD / beaconDB (Mozilla Location Service is retired) -- flag unknown cells | host | open |
 | T-OR-144 | GPS intake (companion/API, GPSD-style) + geotagged war-driving map + per-recording metadata (upstream #971/#1047/#1133) | host | open |
