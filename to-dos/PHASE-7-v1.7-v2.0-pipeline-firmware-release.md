@@ -1,10 +1,14 @@
-# Phase 7: Host pipeline, firmware level, soak, release (v1.7.0..v2.0.0)
+# Phase 7: Host pipeline, firmware level, soak, release (v1.8.0..v2.0.0)
 
 Goal: a host-side data pipeline for captures, the aggressive firmware-level tier (only with a
 verified backup and a documented reversal for every write), a rebase onto current upstream with a
 72 h soak, and v2.0.0. Tickets T-OR-089..T-OR-105 ([ROADMAP.md](../ROADMAP.md)).
 
-## Sprint 7.1: Host data pipeline (v1.7.0)
+> Note: **v1.7.0 shipped API authentication (T-OR-081)** -- one of the two carried-forward v1.6
+> security items -- in Phase 6 (Sprint 6.4), so the version line in this phase shifts up by one:
+> host pipeline is **v1.8.0**, firmware **v1.9.0**, upstream-sync **v1.10.0**, release **v2.0.0**.
+
+## Sprint 7.1: Host data pipeline (v1.8.0)
 
 - [ ] T-OR-089: incremental `orx pull-logs` with a local archive index (recording, hashes,
       analyzer versions, alert summary)
@@ -33,7 +37,7 @@ grep -c -a '<original-imsi-digits>' <out>.qmdl     # must print 0
   [ref-docs/qualcomm-diag-qmdl.md](../ref-docs/qualcomm-diag-qmdl.md) section 7).
 - Upstream `doc/faq.md` (what EFF wants in a submission).
 
-## Sprint 7.2: Boot chain and init (v1.8.0, part 1)
+## Sprint 7.2: Boot chain and init (v1.9.0, part 1)
 
 - [ ] T-OR-094: read-only RE of `aboot`, `boot` and kernel command line from the backup images;
       document signing (test key) and boot order
@@ -63,7 +67,7 @@ sha256sum /etc/init.d/misc-daemon     # equals the stock backup value
 - mjg59 posts on aboot and test-key signing ([ref-docs/orbic-firmware-v1.2.0.md](../ref-docs/orbic-firmware-v1.2.0.md)
   section 7).
 
-## Sprint 7.3: OTA suppression, services, recovery research (v1.8.0, part 2)
+## Sprint 7.3: OTA suppression, services, recovery research (v1.9.0, part 2)
 
 - [ ] T-OR-096: permanent OTA suppression from the T-OR-018 findings, with exact reversal
 - [ ] T-OR-097: disable stock services not needed for the hotspot or Rayhunter, one at a time,
@@ -93,7 +97,7 @@ lsusb -d 05c6:9008
   ([ref-docs/orbic-rc400l-hardware.md](../ref-docs/orbic-rc400l-hardware.md) section 4).
 - XDA "Resetting Verizon Orbic Speed RC400L" thread (test point, Sahara IDs).
 
-## Sprint 7.4: Upstream sync and soak (v1.9.0)
+## Sprint 7.4: Upstream sync and soak (v1.10.0)
 
 - [ ] T-OR-100: `scripts/sync-upstream.sh <latest>`; re-create failing patches on the new tag
 - [ ] T-OR-101: drop `[UPSTREAM]` patches merged upstream; CHANGELOG entry per dropped patch

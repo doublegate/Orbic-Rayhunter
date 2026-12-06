@@ -1,5 +1,21 @@
 ## [Unreleased]
 
+### Documentation
+
+- `ref-docs/orbic-capture-analysis-2026-12-06.md`: offline re-analysis of all 12 on-device
+  recordings (181,599 DIAG messages, 2.2x the 2026-11-28 corpus) on the v1.7.0 analyzer -- still
+  0 warnings / 0 skipped, and the inactive SIM now draws four distinct EMM reject causes
+  (#8/#15/#13/#11), none of them the identity-forcing #9/#10, which is a broader false-positive
+  negative test for `nas_reject_identity`. The LTE-MAC RACH pool grew to 17 complete attempts
+  (T-OR-117 test data). Aggregate counts only; captures stay gitignored.
+- Settled the modem SoC label as **MDM9207** from the device's own authoritative self-identification
+  (`/sys/devices/soc0/soc_id` = 297, `/sys/devices/soc0/machine` = `MDM9207`, USB descriptor
+  `MDM9207-MTP`). An earlier same-day rename to "MDM9607" (based only on the weaker `uname`
+  `Linux mdm9607` and device-tree `qcom,mdm9607-mtp` labels, which are the generic 9x07-platform
+  name) was **reverted**: the socinfo/USB evidence outweighs the kernel/DT labels. Recorded in
+  `ref-docs/orbic-soc-identity-2026-12-06.md`; no functional impact (kernel, toolchain target and
+  on-device behaviour unchanged). RE `ref-docs/` that say "MDM9607" refer to the same 9x07-family part.
+
 ## [1.7.0] - 2026-12-06
 
 API authentication. Optional HTTP Basic Auth for the Rayhunter daemon API and web UI via a new

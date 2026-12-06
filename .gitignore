@@ -45,6 +45,11 @@ wpa_sta.conf
 .claude/settings.local.json
 CLAUDE.local.md
 
+# Patch-apply leftovers (git am --reject / 3-way conflict artifacts). The patch
+# series is applied constantly; these are transient and must never be committed.
+*.orig
+*.rej
+
 # Editors / OS
 .idea/
 .vscode/
