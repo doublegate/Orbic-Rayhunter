@@ -40,11 +40,13 @@ the primary waits -- a deferral with a concrete unblocking ticket, not a deadloc
 cannot restore rootfs, the **EDL UBI-rootfs-write fallback is deferred to v2.5.0 behind T-OR-147**
 (spare-backup + a UBI-aware `ubinize` image, never a raw write -- see the target allowlist below).
 
-**Carve-out:** this gate does **not** block the already-validated install/upgrade flow -- `orx install
---apply` / `orx uninstall` (incl. the `misc-daemon` hook) is spare-tested, boot-verified, and
-**byte-for-byte reversible on a booting device** (uninstall restores the stock files, SHA-checked), so
-it runs under the normal verified-backup rule. The gate targets *novel* init/rootfs edits whose boot
-effect is not yet validated; a future install that introduces such a change falls under the gate.
+**Carve-out (narrow):** the gate does **not** block the **existing shipped install/upgrade flow** --
+`orx install --apply` / `orx uninstall` as it ships today, i.e. the current **whole-file `misc-daemon`
+overwrite** -- which is spare-tested, boot-verified, and **byte-for-byte reversible on a booting
+device** (uninstall restores the stock files, SHA-checked). This carve-out is **only** that existing
+overwrite. It does **NOT** exempt the *novel* **T-OR-095 / T-OR-149 minimal boot hook** that
+*replaces* the whole-file overwrite, nor any other novel init/rootfs edit whose boot effect is not yet
+validated -- those remain gated on T-OR-170.
 
 - Minimal boot hook replacing the whole-file `misc-daemon` overwrite (T-OR-149), permanent OTA
   suppression (T-OR-150), disabling stock services one-at-a-time with before/after RAM/CPU/battery

@@ -65,10 +65,12 @@ partition that cold-boots -- the step never exercised on this device.
    supports the `program`/`erase` firehose verbs for this NAND geometry (4096 B page, 256 B OOB,
    BCH8). Validate with a **non-destructive scratch write** first (e.g. the small `scrub` 768K
    partition), verify read-back, before anything load-bearing.
-2. **On-device restore via the rootshell** (no EDL): with a booting device, `ubiupdatevol` for UBI
-   volumes and `flash_erase`+`nandwrite` for raw partitions from the backup files pushed over `:24` /
-   `:8081`. This is the primary restore path when the device still boots; EDL is the last resort when
-   it does not.
+2. **On-device restore via the rootshell** (no EDL), **for a non-mounted target only**: with a booting
+   device, `ubiupdatevol` for UBI volumes and `flash_erase`+`nandwrite` for raw partitions from the
+   backup files pushed over `:24` / `:8081`. **It cannot rewrite the live mounted `ubi0:rootfs`/`system`
+   in place** -- restoring the active rootfs needs stock recovery (T-OR-170) or the EDL path, from a
+   non-running-rootfs context. This is the primary route for non-mounted targets when the device boots;
+   EDL is the last resort when it does not.
 3. **`edl reset` / Sahara dload** recovery behaviour already observed (returns to normal boot after a
    read session) -- confirm it also recovers after an aborted/failed write session.
 

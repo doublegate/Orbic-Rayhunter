@@ -16,12 +16,15 @@ NOT an operational CSS. Untrusted third-party data, reference only.
   disconnected/terminated) or a **shielded RF-isolation enclosure** (`docs/adr/0003-lab-rig-conducted-rf.md`),
   resolved in T-OR-155 before any active RF. This is how the published datasets (Marlin NDSS'25, the
   FBS/MSAD survey) were built.
-- **Calibrated absolute leakage ceiling + regulatory basis (required).** Define an **absolute** ceiling
-  (dBm or dBuV/m at a stated distance), measured with a calibrated instrument of known gain -- never
-  "below the instrument noise floor" -- and verify it **before each session**; no active RF until
-  leakage is confirmed below it. State the regulatory basis (experimental/STA license, or an
-  independently verified non-radiating enclosure). Containment + this measurement keep emissions off
-  licensed spectrum, honoring the project's "shielded box / cabled" allowance.
+- **Calibrated absolute leakage ceiling + regulatory basis (required), characterized FIRST without
+  keying the cellular rig.** Define an **absolute** ceiling (dBm or dBuV/m at a stated distance -- e.g.
+  FCC Part 15 spurious limits; never "below the instrument noise floor"). Establish that containment
+  holds the worst-case emission below it **with a calibrated signal generator + spectrum analyzer / VNA**
+  (or a certified chamber spec + link budget vs max TX power), at the session's operating band/power/
+  duty cycle -- **do not transmit on cellular bands to test for leakage**. Only then is the active rig
+  keyed. State the regulatory basis (FCC Part 5 experimental/STA license, or an independently certified
+  non-radiating enclosure). Containment + this measurement keep emissions off licensed spectrum,
+  honoring the project's "shielded box / cabled" allowance; see `docs/adr/0003-lab-rig-conducted-rf.md`.
 - **Test PLMN `001/01` only.** The lab eNB/core uses the reserved test PLMN, never a real carrier
   MCC/MNC -- critical for the "Level-2+ cloned" vectors that mimic real carrier parameters.
 - **Test SIMs only.** The base stations accept **only our own programmed test SIMs**; a stray device
