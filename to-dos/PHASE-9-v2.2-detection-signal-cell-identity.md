@@ -1,0 +1,49 @@
+# Phase 9: Detection depth II -- signal / cell-identity / measurement (v2.2.0)
+
+Goal: adopt the upstream measurement-parsing branches and build the heuristics they unlock. Realizes
+the long-pending T-OR-058 (measurement plumbing), T-OR-117 (RACH TA), T-OR-118 (cell consistency).
+Parse-only; the one device-touching item (T-OR-137) is config-only. Tickets T-OR-130..137
+([ROADMAP.md](../ROADMAP.md)).
+
+## Sprint 9.1: Measurement + MAC parsing (v2.2.0, part 1)
+
+- [ ] T-OR-130: adopt/rebase upstream `fix-81-2` -- serving + neighbour RSRP/RSRQ/PCI/EARFCN via ML1
+      0xB17F/0xB180, modularizing `lib/diag`. Feeds the `Ml1Measurement`/`report_measurement` trait
+      already landed by T-OR-058 (patch 0018). Realizes T-OR-058.
+- [ ] T-OR-131: adopt upstream `fix-457` -- LTE MAC DL/UL parsing into GSMTAP/PCAP (foxhunting data).
+
+Acceptance: RSRP/RSRQ/PCI/EARFCN for serving + neighbours surface in the measurement stream and the
+web System-Stats panel; MAC frames appear in `--pcapify` output; `rayhunter-check` re-analysis of the
+existing corpus is reproducible.
+
+## Sprint 9.2: Signal / cell-identity heuristics (v2.2.0, part 2)
+
+- [ ] T-OR-132: cell-identity consistency monitor (ECGI/PCI/EARFCN/TAC churn; TAC-change-while-
+      stationary using GPS when available) -- realizes T-OR-118. Corroborating-weight; per-region tuning.
+- [ ] T-OR-133: anomalous-propagation / RSRP fingerprint (impossible power; post-reselection
+      dominance). Corroborating-weight only (RF swings from mobility/multipath = high FP alone).
+- [ ] T-OR-134: SIB/MIB distribution monitor -- learn per-operator SIB1/SIB2 field distributions and
+      flag outliers; harden the existing SIB6/7 + incomplete-SIB rules.
+- [ ] T-OR-135: RACH timing-advance outlier (0xB167/0xB168/0xB062 -> `report_measurement`) -- realizes
+      T-OR-117 (upstream #756). Single-sample, corroborating-only; needs active SIM to calibrate.
+- [ ] T-OR-136: paging anomaly + pre-security measurement/UEInformationRequest-solicitation flags.
+
+Acceptance: each heuristic ships golden vectors and is off-by-default pending T-OR-157; documented in
+`docs/DETECTION-HEURISTICS.md` with its FP risk and the data it consumes; 0 new warnings on the
+inactive-SIM corpus.
+
+## Sprint 9.3: Capture profiles (v2.2.0, part 3)
+
+- [ ] T-OR-137: detector-targeted DIAG capture profiles (forensic/rach/measurement) enabling
+      0xB0C1/0xB0C2/0xB0EA/0xB0EB/0xB061/0xB167/0xB168, plugging into the existing `capture_profile`
+      config + configurable `DiagDevice` log set (T-OR-067, patch 0024). Config-only (low-risk).
+      **Gated on T-OR-148** (diagchar-contention check) landing first in Phase 12.
+
+Acceptance: config-only change; on-device the modem emits the added codes (verify packet versions);
+no contention with any stock DIAG client (per T-OR-148); storage growth measured.
+
+## Verification
+
+- Host gate + `apply-patches` + markdownlint per release.
+- On-device: install, confirm the new codes appear in a short capture, `orx check` clean, re-analysis
+  reproducible. True-positive calibration of T-OR-132..136 is deferred to Phase 13 (active SIM / lab).

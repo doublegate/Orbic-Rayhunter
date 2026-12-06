@@ -1,0 +1,51 @@
+# Phase 14: Fleet + power-user UX (v2.7.0), then upstream convergence, soak, release (v3.0.0)
+
+Goal: multi-unit coverage and the power-user surface (v2.7.0), then converge with upstream, submit
+the generic heuristics, soak with an active SIM, and ship **v3.0.0**. Tickets T-OR-160..169
+([ROADMAP.md](../ROADMAP.md)).
+
+## Sprint 14.1: Fleet + power-user UX (v2.7.0)
+
+- [ ] T-OR-160: fleet aggregation endpoint merging multi-unit observations into one cell-DB/map
+      (approximates the coverage a single receive-only modem lacks) + pluggable alert sinks
+      (MQTT/Matrix/syslog/email) -- realizes T-OR-048/050.
+- [ ] T-OR-161: finder / foxhunt "proximity mode" after an alert (RSRP-trend UI to home in on an
+      emitter; receive-only; upstream #736).
+- [ ] T-OR-162: plain-language per-heuristic explanations enforced at compile time (an analyzer
+      without an explanation fails to build) + fail-visible harness (emit `Paused` when an analyzer
+      dies so it cannot look alive) -- mined from fork `holdTheDoorHoid` -- + per-analyzer UI
+      descriptions; realizes T-OR-077.
+- [ ] T-OR-163: bulk recording retention/rotation/download (upstream #1202/#1205), i18n + old-browser
+      (non-JS) support (#903/#1198), configurable UI detection levels / custom PNGs (#914), full Wi-Fi
+      disable (#880).
+- [ ] T-OR-164: plugin architecture for heuristics (upstream #990) -- only if the refactor is
+      warranted after Phases 8-10; otherwise defer and record why.
+
+Acceptance: fleet aggregation merges two units' observations without duplicating cells; every
+analyzer has a compile-enforced explanation; a deliberately-broken analyzer surfaces as Paused;
+UX items have web tests.
+
+## Sprint 14.2: Upstream convergence + soak + v3.0.0 release
+
+- [ ] T-OR-165: rebase the patch series onto the latest upstream tag; adopt what merged upstream
+      (wifi-heuristics harness, GUI installer, fix-81-2/fix-457 if merged); drop `[UPSTREAM]` patches
+      merged upstream, noting each in CHANGELOG.
+- [ ] T-OR-166: submit the generic heuristics (reject-cause/Marlin family, cell-identity, RACH-TA,
+      SIB-distribution, scoring) as PRs to EFForg/rayhunter -- **the human's step** (AI policy: the
+      maintainer writes the description + comments and discloses AI assistance).
+- [ ] T-OR-167: extended multi-day soak with an active SIM; hourly PERFORMANCE.md samples; confirm no
+      regression in CPU/RSS/battery/storage with the full detector set on.
+- [ ] T-OR-168: final security audit + threat-model refresh (document the 5G/SUCI/overshadow blind
+      spots honestly) + signed release artifacts and `orx` signature verification before install --
+      realizes T-OR-085.
+- [ ] T-OR-169: release **v3.0.0** per [docs/RELEASE-PROCESS.md](../docs/RELEASE-PROCESS.md); gitleaks
+      over full history; full uninstall/restore rehearsal.
+
+Acceptance: `git tag -l v3.0.0 && gh release view v3.0.0`; every `[UPSTREAM]` ticket merged /
+open-as-PR / declined-with-reason; signed artifacts verify; soak report in PERFORMANCE.md; the
+primary device runs v3.0.0, recording, `orx check` clean.
+
+## Verification
+
+- Full release ceremony: clean tree, host gate green, markdownlint/shellcheck/actionlint, docs build,
+  CHANGELOG updated, no advisories, CI green, versions consistent, signed artifacts, multi-day soak.

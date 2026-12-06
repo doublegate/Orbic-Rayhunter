@@ -119,3 +119,21 @@ read path (reachable via the Reset+Power button combo; secure boot not enforced 
 modem baseband compromise. Baseband vulnerabilities found during this work go to Qualcomm PSIRT and
 the OEM, not to this public repository
 ([ref-docs/legal-and-ethics.md](../ref-docs/legal-and-ethics.md) section 6).
+
+## Firmware-modification tier (v2.5.0, planned)
+
+The v2.5.0 firmware tier (Phase 12) writes to the device. Its own threat is **bricking**: there is no
+proven software unbrick path, so the policy in [FIRMWARE-MODIFICATION.md](FIRMWARE-MODIFICATION.md)
+gates every write on a verified full backup + tested reversal, bring-up's all write-class work
+(custom kernel/boot/NV) on a **spare unit behind a proven EDL write-restore path** (T-OR-147), and
+keeps NV/EFS2 writes out of scope until that restore is proven. Receive-only and the no-licensed-TX
+rule are unchanged; the lab validation rig (Phase 13) emits only inside a shielded/cabled enclosure
+with test SIMs ([LAB-VALIDATION.md](LAB-VALIDATION.md)).
+
+## Detection blind spots (honesty)
+
+Detection efficacy is specified and calibrated in [DETECTION-HEURISTICS.md](DETECTION-HEURISTICS.md).
+Two limits are documented rather than hidden: **overshadowing** (downlink/uplink injection) defeats
+all current passive detectors, and the device is **LTE-only** so a 5G-SA SUCI-catcher is invisible
+except via the LTE-side downgrade it induces. The project detects what a single camped LTE modem can
+observe, not the whole RF environment.

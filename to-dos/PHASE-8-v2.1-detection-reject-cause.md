@@ -1,0 +1,40 @@
+# Phase 8: Detection depth I -- reject-cause / bidding-down + structural enablers (v2.1.0)
+
+Goal: the highest-signal, parse-only detection gain (the Marlin reject-cause family) plus the two
+structural refactors the later detection work depends on. All receive-only, parse-only; no device
+writes. Tickets T-OR-126..129 ([ROADMAP.md](../ROADMAP.md)). Research:
+[ref-docs/css-detection-sota-2026-12-06.md](../ref-docs/css-detection-sota-2026-12-06.md),
+[ref-docs/rayhunter-upstream-ecosystem-2026-12-06.md](../ref-docs/rayhunter-upstream-ecosystem-2026-12-06.md).
+
+## Sprint 8.1: Structural enablers (v2.1.0, part 1)
+
+- [ ] T-OR-126: refactor the analysis result type so one message can yield >1 event per analyzer
+      (upstream #1139). Preserves existing single-event analyzers. Prerequisite for T-OR-139 scoring.
+- [ ] T-OR-127: lift the heuristic harness into a single place that accepts non-DIAG inputs
+      (Wi-Fi/GPS/timing), mirroring upstream #1185. Keep DIAG dispatch byte-identical.
+
+Acceptance: existing analyzer tests unchanged and green; a new unit test emits two events from one
+message; the harness accepts a synthetic non-DIAG event.
+
+## Sprint 8.2: Reject-cause / bidding-down analyzer (v2.1.0, part 2)
+
+- [ ] T-OR-128: new analyzer covering the full NAS/MM reject-cause catalog (Attach/TAU/Service/LAU/
+      RAU/CM-Service/Auth reject with the specific causes in the SOTA ref-doc), pre- vs post-security
+      gating, forced frequency/band downgrade (EARFCN change via `redirectedCarrierInfo`), and an
+      NSA-release/5G-downgrade indicator. Extends `nas_reject_identity` + `rat_downgrade`; off by
+      default pending calibration (T-OR-157).
+- [ ] T-OR-129: author `docs/DETECTION-HEURISTICS.md` (per-detector: indicator, DIAG source, FP risk,
+      calibration status, severity) and correct the RC400L-is-not-5G claims (upstream #1129).
+
+Acceptance: golden QMDL/synthetic vectors (test PLMN 001/01) for each reject cause; the analyzer is
+silent on the benign causes already seen on the inactive SIM (#8/#11/#13/#15) and fires on the
+identity-forcing / downgrade causes; `rayhunter-check` over the existing corpus stays 0-warning with
+the detector off and produces only the expected events when forced on.
+
+## Verification
+
+- Host gate (`cargo +1.98.0 fmt --all --check && clippy --all-targets -- -D warnings && test`),
+  `scripts/apply-patches.sh`, markdownlint.
+- Each detector carries committed golden vectors; `rayhunter-check -p <dir> --config <all-on>` over
+  `backups/2026-12-06-captures` shows no regression.
+- On-device smoke after install: `:8080` up post-reboot, recording, `orx check` clean.

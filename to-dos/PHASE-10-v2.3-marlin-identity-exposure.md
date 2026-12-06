@@ -1,0 +1,36 @@
+# Phase 10: Marlin Identity-Exposure engine + scoring + 2G/3G (v2.3.0)
+
+Goal: the state-of-the-art flagship detector (Identity-Exposure Ratio, Marlin NDSS'25), a weighted
+multi-factor score that supersedes per-message booleans, and 2G/3G coverage. Tickets T-OR-138..140
+([ROADMAP.md](../ROADMAP.md)). The ratio's denominator needs an active SIM to calibrate (Phase 13).
+
+## Sprint 10.1: Identity-Exposure ratio + scoring (v2.3.0, part 1)
+
+- [ ] T-OR-138: Identity-Exposing-Message ratio engine -- the full 53-message downlink set (Identity
+      Request + the TMSI-exposing reject/detach messages), computing exposing-connections / total
+      with a learned per-operator baseline; alert on statistically anomalous upticks. The causal SOTA
+      signal (benign <3% of LTE connections vs ~100% for open-source CSSs).
+- [ ] T-OR-139: weighted multi-factor "catcher score" fusing the per-connection features from all
+      detectors (reject-cause, cell-identity, RSRP, SIB, paging, identity-exposure) into one score,
+      replacing per-message booleans. Needs the >1-event-per-message format (T-OR-126).
+
+Acceptance: ratio + score computed over the stored corpus reproducibly; golden vectors for the
+53-message set; score weights documented in `docs/DETECTION-HEURISTICS.md`; the engine degrades
+gracefully without an active-SIM denominator (reports "insufficient connections to baseline").
+
+## Sprint 10.2: 2G/3G coverage (v2.3.0, part 2)
+
+- [ ] T-OR-140: 2G/3G L3 -> GSMTAP/PCAP (upstream #1013; stop silently dropping) + SnoopSnitch-class
+      2G/3G heuristics where observable on this modem: A5/0-A5/1 null/weak cipher, missing
+      authentication, silent/Type-0 SMS, orphaned traffic, IMSI paging. Confirm 2G/3G is reachable in
+      the device's DIAG stream before committing the heuristics.
+
+Acceptance: 2G/3G frames appear in PCAP; each heuristic has golden vectors; off-by-default pending
+calibration; documented. If the device cannot observe 2G/3G, record that and scope to the PCAP
+encapsulation only.
+
+## Verification
+
+- Host gate + `apply-patches` + markdownlint. Re-analysis reproducible. On-device smoke.
+- Flagged for Phase 13: the ratio denominator and the 2G/3G cipher/auth heuristics are
+  true-positive-calibrated only with an active SIM / lab CSS (T-OR-157).
