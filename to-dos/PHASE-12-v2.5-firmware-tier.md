@@ -36,9 +36,10 @@ high-risk tier.
       capture-profile work that needs more than the stock client exposes. Optional; only if a profile
       requires it.
 
-Acceptance: on a spare unit, a RAW `boot`-class partition is written back over the EDL firehose
-`program` (default ECC) from the payload-only logical dump and the unit **cold-boots from a
-powered-off state**; `edl reset`/Sahara is confirmed to recover from an aborted write; the restore
+Acceptance: on a spare unit, after a **deliberately-induced boot failure** (altered partition content,
+non-boot confirmed), a RAW `boot`-class partition is restored over the EDL firehose `program` (default
+ECC) from the payload-only logical dump and the unit **cold-boots from that powered-off/non-booting
+state**; `edl reset`/Sahara is confirmed to recover from an aborted write; the restore
 procedure is documented and rehearsed; no step full-erases NAND or touches `mibib`/`sbl`/EFS/RF-cal.
 
 ## Sprint 12.2: Low/medium-risk firmware (v2.5.0, part 2) -- backup-gated, reversible

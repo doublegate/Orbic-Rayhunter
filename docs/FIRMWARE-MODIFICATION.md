@@ -61,7 +61,10 @@ T-OR-147 (on a spare unit) must:
    forced into EDL, write a RAW `boot`-class partition back over the firehose `program` (default ECC)
    from the payload-only logical dump and **cold-boot from that non-booting state** -- the recovery
   must succeed over pure EDL **without relying on a running on-device OS or tools** (that is the whole
-  point: T-OR-153 can leave the device unable to boot Linux). Rehearse on a
+  point: T-OR-153 can leave the device unable to boot Linux). **The drill must first INDUCE the
+  failure** -- write altered content to the target partition and confirm the device no longer boots --
+  **then restore from backup and confirm it recovers**; restoring identical bytes to an
+  already-healthy spare and seeing it boot proves nothing. Rehearse on a
    non-critical raw region first; verify by read-back + SHA and a successful boot. Also confirm
    `edl reset`/Sahara recovers from an aborted write.
 

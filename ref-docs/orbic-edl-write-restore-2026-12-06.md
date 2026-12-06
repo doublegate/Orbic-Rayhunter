@@ -79,11 +79,13 @@ partitions and permanently brick even a spare. All writes are targeted, per-part
 2. Non-destructive scratch write: write the small `scrub` partition over the firehose `program` verb
    in default ECC mode; verify read-back == written bytes (proves the write loader + geometry + that
    the controller regenerates valid ECC).
-3. **EDL raw-partition write + cold-boot drill (the gating proof):** with the spare powered off /
-   forced into EDL, write a RAW partition back over the firehose `program` (default ECC) from the
-   payload-only logical dump and confirm it cold-boots from that state. Rehearse on a non-critical raw
-   region first; only then a `boot`-class partition, with the restore verified by read-back + SHA and
-   a successful cold boot.
+3. **EDL raw-partition write + cold-boot drill (the gating proof):** the drill must prove recovery of
+   a BROKEN device, so first **induce** the failure -- write altered content to the target partition
+   and confirm the spare no longer boots -- **then**, with it powered off / in EDL, restore the
+   partition over the firehose `program` (default ECC) from the payload-only logical dump and confirm
+   it cold-boots. (Restoring identical bytes to an already-healthy spare and seeing it boot proves
+   nothing.) Rehearse on a non-critical raw region first; only then a `boot`-class partition, with the
+   restore verified by read-back + SHA and a successful cold boot.
 4. Confirm `edl reset` / Sahara recovers after an ABORTED/failed write session (not only after a read).
 5. Only after 1-4 succeed on the spare is any write-class ticket (T-OR-153, NV) allowed -- still on a
    spare first; the primary is never the first target.
