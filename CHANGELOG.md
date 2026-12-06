@@ -1,7 +1,49 @@
 ## [Unreleased]
 
+## [1.8.0] - 2026-12-06
+
+Host data pipeline. New `orx` subcommands turn pulled recordings into a local, re-analyzable,
+shareable archive (T-OR-089..093): an incremental archive index, batch re-analysis with the patched
+`rayhunter-check`, best-effort identifier scrubbing, sanitized share bundles, and a SCAT
+cross-decode regression harness. **Scrub/bundle are BEST-EFFORT by design** -- byte-matching cannot
+guarantee sanitizing cellular OTA (RRC/NAS) payloads (ASN.1 UPER packs identifiers at arbitrary bit
+offsets), so `orx bundle` **refuses by default** on any frame not proven identifier-free and needs
+`--allow-ota` for a reviewed-by-hand bundle; the guaranteed decoder-based sanitizer is **T-OR-145
+(v2.4.0)**. No device or daemon changes; `orx` host tool only.
+
+### Added
+
+- `orx pull-logs` now writes and refreshes `archive-index.json`, cataloguing each recording by QMDL
+  SHA-256 + size, whether an analysis report is present, the report-format version, the analyzer set
+  (name + deployed version), and an alert tally by severity (T-OR-089).
+- `orx reanalyze --dir <archive> [--check-bin <path>]`: re-scores a pulled archive with the patched
+  `rayhunter-check` (one invocation per QMDL to preserve per-recording reports), then refreshes the
+  archive index (T-OR-090).
+- `orx scrub <in.qmdl> -o <out.qmdl> --report <file> [--imsi|--imei|--imeisv|--iccid|--tmsi|--id ...]`:
+  frame-aware removal of declared subscriber identifiers in their known encodings (ASCII, TBCD, NAS
+  mobile-identity, 4-byte TMSI), blanking touched-frame CRCs, re-scanning and failing closed
+  (T-OR-091, best-effort).
+- `orx bundle --dir <archive> --out <dir> [... ] [--allow-ota]`: a sanitized share bundle -- scrubbed
+  QMDLs + scrubbed reports + a generated `SUMMARY.md` + a `BUNDLE-MANIFEST.txt` -- refusing by
+  default on frames not proven identifier-free (T-OR-092).
+- `scripts/scat-crosscheck.sh`: cross-decodes recordings with SCAT and compares message counts to our
+  parser as a regression check; skips cleanly when SCAT/tools are absent (T-OR-093).
+
+### Security
+
+- `orx scrub`/`orx bundle` are documented and implemented as **best-effort, not a sanitization
+  guarantee**. Touched-frame CRCs are blanked (closing a brute-force side-channel on the scrubbed
+  value). The bundle's identifier-free gate is **deny-by-default** (allowlist of ML1 measurement
+  codes; every other/unknown/unclassifiable frame fails closed). A full, guaranteed NAS/RRC
+  decoder-based sanitizer is deferred to T-OR-145 (v2.4.0).
+
 ### Documentation
 
+- Planned the full **v2.1.0 -> v3.0.0** arc (Phases 8-14, tickets T-OR-126..171): advanced passive
+  detection, a host data/interop platform, a shielded lab-validation rig + ML, a firmware/low-level
+  tier, and fleet/power-user features, with four dated `ref-docs/` and four new `docs/`
+  (DETECTION-HEURISTICS, CELL-DATABASE, LAB-VALIDATION, FIRMWARE-MODIFICATION) and ADR 0003
+  (`proposed`) for the lab RF-containment model. Planning only; no code or device behaviour.
 - `ref-docs/orbic-capture-analysis-2026-12-06.md`: offline re-analysis of all 12 on-device
   recordings (181,599 DIAG messages, 2.2x the 2026-11-28 corpus) on the v1.7.0 analyzer -- still
   0 warnings / 0 skipped, and the inactive SIM now draws four distinct EMM reject causes

@@ -10,14 +10,22 @@ verified backup and a documented reversal for every write), a rebase onto curren
 
 ## Sprint 7.1: Host data pipeline (v1.8.0)
 
-- [ ] T-OR-089: incremental `orx pull-logs` with a local archive index (recording, hashes,
-      analyzer versions, alert summary)
-- [ ] T-OR-090: batch re-analysis of the archive with `rayhunter-check` from our patched build
-- [ ] T-OR-091: `orx scrub`: IMSI, IMEI/IMEISV, GUTI/S-TMSI replaced; cell IDs and GPS coarsened
-      on request; message structure preserved; scrub report written
-- [ ] T-OR-092: report generation and sanitized share bundles for EFF submissions
-- [ ] T-OR-093: cross-decode a sample of recordings with SCAT and compare message counts with our
-      parser (regression check)
+- [x] T-OR-089: incremental `orx pull-logs` with a local `archive-index.json` (per recording: QMDL
+      hash + size, report presence, report-format version, analyzer set, alert tally). **Done**
+      (`crates/orx-cli/src/archive.rs`; auto-refreshes after `pull-logs`).
+- [x] T-OR-090: batch re-analysis with `rayhunter-check` from our patched build -- `orx reanalyze`
+      (`src/reanalyze.rs`; one invocation per QMDL to keep per-recording reports, then refresh the
+      index). **Done.**
+- [x] T-OR-091: `orx scrub` removes IMSI/IMEI/IMEISV/ICCID/TMSI in their known encodings (ASCII,
+      TBCD, NAS mobile-identity, 4-byte TMSI), frame-aware, blanks touched-frame CRCs, re-scans and
+      fails closed. **Done as BEST-EFFORT** (`src/scrub.rs`) -- byte-matching cannot guarantee OTA
+      sanitization; **cell/GPS coarsening and the guaranteed decoder-based sanitizer are deferred to
+      T-OR-145 (v2.4.0)**.
+- [x] T-OR-092: `orx bundle` -- sanitized share bundle (scrubbed QMDLs + scrubbed reports +
+      generated `SUMMARY.md` + `BUNDLE-MANIFEST.txt`). **Done** (`src/bundle.rs`); **deny-by-default**
+      refuse on any frame not proven identifier-free, `--allow-ota` for a reviewed-by-hand bundle.
+- [x] T-OR-093: SCAT cross-decode regression check -- `scripts/scat-crosscheck.sh` (compares SCAT's
+      pcap packet count to our parser's analysis-row count; skips cleanly when SCAT absent). **Done.**
 
 Acceptance criteria: scrubber unit tests prove no original identifier survives (search for the
 original byte patterns); re-analysis is reproducible (same input, same output).
