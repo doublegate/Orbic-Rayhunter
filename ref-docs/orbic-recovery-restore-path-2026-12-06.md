@@ -53,35 +53,60 @@ restore must be logical/per-file (`ubireader` + per-file hashes), **not** a raw-
 matching T-OR-170's stated pass criteria. A **factory reset** path wipes `usrdata`/`cachefs` only and
 does **not** rewrite `rootfs`, so it does not satisfy the T-OR-170 recovery proof (also as stated).
 
-## The open question for the deep decompile (gates the actual drill)
+## Package signature enforcement — RESOLVED (read-only, no decompile needed)
 
-Whether this path is usable *without the carrier's signed OTA package* depends on **what
-`/usr/bin/recovery` enforces on the update package**: Android recovery normally verifies the ZIP's
-whole-file signature against a key in `/res/keys` (or equivalent) before running `update-binary`. That
-signature-verification logic is the decisive unknown and requires decompiling `/usr/bin/recovery`
-(stripped ARM ELF) — the Mythos + IDA deep-RE step. Three outcomes to resolve there:
+The decisive question — is the package-apply path usable *without the carrier's signed OTA package* —
+is answered from `/usr/bin/recovery`'s dynamic symbols and `.rodata` (`readelf`), no decompile
+required:
 
-1. **Signature enforced, carrier key only** → a self-made restore package will be rejected; the drill
-   needs either a genuine stock OTA image or the EDL `ubiupdatevol`/`ubinize` fallback (T-OR-147,
-   deferred to v2.5.0), and until a path passes, Medium-tier rootfs/init writes stay spare-only.
-2. **Signature enforced but a test/debug key or the recovery public key is present on-device** → a
-   package signed with it is accepted.
-3. **Signature check absent or bypassable (e.g. a side-load path, or `misc` BCB + a raw
-   `ubiupdatevol` from an adb/telnet recovery shell)** → a restore package can be built and applied.
+- **Recovery enforces a whole-file OTA signature.** It links `libmincrypt.so.0` and imports
+  `RSA_verify`, `p256_ecdsa_verify`, `SHA_init/update/final`, `SHA256_*`, and carries the full AOSP
+  whole-file-verify string set: `failed to verify whole-file signature`, `whole-file signature
+  verified against RSA key %zu` / `EC key %zu`, `Could not find signature DER block`, `signature
+  length doesn't match EOCD marker`, `comment is %zu bytes; signature %zu bytes from end`. This is the
+  standard AOSP `bootable/recovery/verifier.cpp` path: the update ZIP's whole-file RSA/EC signature
+  (DER block appended after the ZIP EOCD) is verified against public keys in `/res/keys` **before**
+  `update-binary` runs.
+- **ADB sideload does not bypass it.** The sideload path (`Apply update from ADB`,
+  `adb sideload <filename>`, `/sideload/package.zip`, `fuse_sideload`) feeds the same
+  `install_package` → whole-file-verify flow; it is a transport, not a verification bypass.
+- The real recovery entry is a carrier variant **`/usr/bin/recovery_gs`** (likely Gosuncn, the ODM),
+  invoked as `recovery_gs --update_package=/cache/update.zip -p /etc/policy_file`; it drives the same
+  package-apply/verify flow.
 
-Also to confirm in the decompile: whether recovery exposes an interactive shell (adb/telnet) from
-which `ubiupdatevol ubi0:rootfs <image>` can be run directly, bypassing the edify/package flow
-entirely — the simplest restore primitive if reachable.
+**Conclusion:** a **self-made restore package cannot be applied** through recovery (sideload or BCB),
+because we do not hold a private key whose public half is in `/res/keys` (those are the carrier's
+verification keys; having them does not enable signing). So the package route is **carrier-key-gated**.
+
+### The viable non-package restore primitive for the drill
+
+The restore for the T-OR-170 drill does **not** have to go through the signed-package flow. The
+recovery environment is a full Linux (sysvinit) that ships the entire UBI userspace
+(`ubiupdatevol`, `ubiformat`, `ubiattach`, …) **and** runs `sulogin` on the serial console
+(recovery cmdline `console=ttyHSL0,115200`; recoveryfs `inittab` has `~~:S:wait:/sbin/sulogin` and a
+respawned `sulogin`). So the realistic restore primitive is: boot recovery (BCB), get a **root shell
+on the serial console**, `ubiattach` ubi0, and `ubiupdatevol ubi0:rootfs <image>` **directly** —
+bypassing the package/signature flow entirely. This is a hardware step (serial header / TTL on the
+spare), not a software bypass, and it is the path the T-OR-170 drill should prove (with the EDL
+`ubinize`/`ubiupdatevol` fallback, T-OR-147 v2.5.0, as backup). Confirming the serial console yields
+an unauthenticated root shell in recovery is the one remaining item, and it is a **spare-unit +
+serial-cable** check, not a decompile.
 
 ## T-OR-170 status after this prerequisite
 
 - **Mechanism exists: proven.** Edify-updater-in-recovery with UBI volume targeting, BCB-triggered;
   factory reset explicitly insufficient.
-- **Mechanism usable by us: open**, pending the `/usr/bin/recovery` signature-enforcement decompile.
-- The induced-failure drill itself (break the spare's rootfs/`init.d`, prove stock recovery restores
-  `ubi0:rootfs` and cold-boots, verify logically) remains **spare-unit only** and is not performed
-  here. If the signature path blocks a self-made package, the EDL UBI-rootfs-write fallback defers to
-  v2.5.0 behind T-OR-147 (`ubinize` image, never a raw write).
+- **Package route: carrier-key-gated (resolved, read-only).** Recovery enforces a whole-file RSA/EC
+  signature against `/res/keys`; sideload does not bypass it; we cannot sign a package. So a self-made
+  restore package is a dead end.
+- **Viable primitive: serial-console `ubiupdatevol ubi0:rootfs` in recovery (resolved).** The recovery
+  env ships the UBI toolset and runs `sulogin` on `ttyHSL0`; a direct volume write from that shell
+  bypasses the signed-package flow. Remaining check = does the serial console give an unauthenticated
+  root shell — a **spare-unit + serial-cable** test, not a decompile.
+- The induced-failure drill itself (break the spare's rootfs/`init.d`, prove recovery restores
+  `ubi0:rootfs` via the serial `ubiupdatevol` primitive and cold-boots, verify logically) remains
+  **spare-unit only** and is not performed here. The EDL UBI-rootfs-write fallback (`ubinize` image,
+  never a raw write) stays as backup, deferred to v2.5.0 behind T-OR-147.
 
 ## Evidence provenance
 
