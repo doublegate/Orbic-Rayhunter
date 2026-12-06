@@ -1,5 +1,17 @@
 ## [Unreleased]
 
+### Changed
+
+- **Seven of the project's detectors are now on by default** in the shipped config template
+  (`device/config/config.orbic.toml`): `nas_reject_identity`, `auth_failure`, `null_integrity`,
+  `rrc_null_integrity`, `imsi_paging`, `rat_downgrade` and `cell_consistency`. Five of them were
+  missing from the template entirely and so fell back to the daemon's off default. Evidence: all 25
+  recordings on the unit (2026-11-28 to 12-06) re-analyzed with every detector on produced 0
+  warnings from these seven, and the new template produces 0 warnings in total. `identity_disclosure`
+  (24 Low hits) and `no_nas_messages` (3 Low) stay off: both fire on every attach cycle of an
+  unactivated SIM. Calibration is false-positive-side only; true-positive calibration remains
+  T-OR-061. The daemon's code defaults are unchanged (the `[UPSTREAM]` patches stay off by default).
+
 ## [1.9.0] - 2026-12-06
 
 Firmware-level tier, first pass (Phase 7, v1.9.0 scope). Read-only reverse engineering of the boot

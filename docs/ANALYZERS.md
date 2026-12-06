@@ -141,7 +141,12 @@ release is part of T-OR-061.
 ## Field calibration (T-OR-061)
 
 New detectors ship off by default (`device/config/config.orbic.toml`) and are enabled only after
-their false-positive rate is measured on real carrier traffic.
+their false-positive rate is measured on real carrier traffic. **v1.10.0:** on that evidence seven
+are now on in our template (`nas_reject_identity`, `auth_failure`, `null_integrity`,
+`rrc_null_integrity`, `imsi_paging`, `rat_downgrade`, `cell_consistency`): 0 warnings across all
+25 recordings on this unit with every detector forced on. `identity_disclosure` and
+`no_nas_messages` stay off (24 and 3 Low hits respectively, all inactive-SIM artifacts); see
+[CONFIGURATION.md](CONFIGURATION.md). The code defaults are unchanged.
 
 > **This unit's SIM is not activated** ([DEVICE-PROFILE.md](DEVICE-PROFILE.md)): the modem hears
 > real cells but every attach is refused (EMM cause #7), so its captures are broadcast-only -- real
