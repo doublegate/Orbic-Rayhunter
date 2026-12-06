@@ -72,12 +72,32 @@ From the decompressed vmlinux (string/structure level):
   evict the stock clients (`mbimd`, `diagrebootapp`) — *if* rayhunter registers as a DCI client or
   the masks are additive. The legacy **memory-device logging mode** (which rayhunter/`DiagDevice`
   uses) is the contended case: it is a single-owner streaming mode, not DCI.
-- **[decompile pending] The exact T-OR-099 answers** — the `DIAG_IOCTL_*` numbers/conventions
-  (`SWITCH_LOGGING`, `COMMAND_REG`, `DCI_*`), whether memory-device mode is exclusive, and how masks
-  merge across clients — are **not** string literals; they need either the matching public Qualcomm
-  **msm-3.18 kernel source** (`drivers/char/diag/`, which this kernel version tracks and which can be
-  diffed against for the Orbic's deltas) or a decompile. The msm-source route is the cheaper and more
-  reliable path and is recommended over decompiling the stripped vmlinux.
+- **Concurrency model — RESOLVED from the matching public source** (Qualcomm `kernel/msm`
+  `drivers/char/diag/`, commit `2f8dc97f87aee4a7680405f18233de9c6f65507c`, the msm-3.18 line this
+  Linux 3.18.48 build tracks; cross-checked against this binary's `diagchar`/DCI strings):
+  - **The legacy logging mode is a single, driver-wide, mutually-exclusive setting.**
+    `diag_switch_logging(int requested_mode)` (diagchar_core.c:871) reads and writes the one global
+    field `driver->logging_mode` (compare at :892, assign at :901), with explicit special-casing of
+    the `MEMORY_DEVICE_MODE` ⇄ `USB_MODE` transition (:947-948). There is **no** per-client logging
+    mode. So when a client switches to `MEMORY_DEVICE_MODE` (on-device file logging — the mode
+    rayhunter's `DiagDevice` uses), it takes the apps-side DIAG stream away from any `USB_MODE`
+    client (e.g. QXDM over USB) **driver-wide**. The mux-layer modes are `DIAG_USB_MODE=0`,
+    `DIAG_MEMORY_DEVICE_MODE=1`, `DIAG_NO_LOGGING_MODE=2` (diag_mux.h:24-26).
+  - **DCI clients coexist independently of the logging mode.** `struct diagchar_dev` carries DCI
+    state (`dci_client_list`, `num_dci_client`, `dci_tag`) separate from `logging_mode`, and
+    `DIAG_PROC_DCI` (1) is a distinct proc slot from `DIAG_PROC_MEMORY_DEVICE` (2). DCI consumers
+    register their own per-client log/event masks (the binary's `dci_clear_log_mask` /
+    `dci_clear_event_mask` / `DCI Client Count` confirm this), so adding DCI-based consumers does not
+    evict the memory-device logger or each other.
+  - **Implication for rayhunter + capture profiles (T-OR-137):** rayhunter can safely *own*
+    `MEMORY_DEVICE_MODE` as long as nothing else needs apps-side USB diag at the same time (the stock
+    `mbimd`/`diagrebootapp` do not stream apps DIAG to USB in normal operation). Enabling extra log
+    codes within memory-device mode is a mask change on the single owned stream, not a second
+    client, so it does **not** reintroduce contention. A would-be concurrent QXDM-over-USB capture
+    **is** mutually exclusive with rayhunter and must be run via DCI or not at all.
+  - **Not pinned:** the raw `DIAG_IOCTL_*` command numbers (they live in a uapi header path not
+    located in this pass); not needed for the contention conclusion, and recoverable from the same
+    source tree if a future ticket needs them.
 
 ## Method (reproducible)
 
@@ -94,5 +114,5 @@ From the decompressed vmlinux (string/structure level):
 | Ticket | Read-only (this doc) | Needs IDA+Mythos decompile | Needs device |
 |---|---|---|---|
 | T-OR-094 boot chain | aboot format, cmdline, verify site located, secure-boot strings | **enforcement vs fuse-gated** verify logic (the gating question) | — |
-| T-OR-099 diagchar | diagchar+DCI multi-client arch, per-client masks | ioctl numbers / memory-device exclusivity (or use msm source) | — |
+| T-OR-099 diagchar | **done** — diagchar+DCI arch + concurrency model resolved from msm-3.18 source (global-exclusive logging mode; DCI coexists) | raw ioctl numbers only (not needed; in uapi header) | — |
 | T-OR-170 (prereq) | done — see `orbic-recovery-restore-path-2026-12-06.md` | recovery OTA-signature enforcement | drill: spare only |
