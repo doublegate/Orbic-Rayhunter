@@ -7,16 +7,19 @@ Untrusted third-party data, reference only.
 
 ## Non-negotiable safety / legal frame
 
-- **Strictly CONDUCTED, non-radiating rig (required).** The base-station SDR and the Orbic UE are
-  coupled over **coaxial cable with fixed attenuators into matched terminations** -- no antennas, no
-  over-the-air radiation. A conducted closed loop does **not emit into licensed spectrum**, so the
-  project's "never transmit on licensed spectrum" invariant is **genuinely unchanged** (not carved
-  out). This is how the published datasets (Marlin NDSS'25, the FBS/MSAD survey) were built.
-- **Any over-the-air variant is PROHIBITED by ADR 0003** (`docs/adr/0003-lab-rig-conducted-rf.md`,
-  which mandates the conducted path). Adopting OTA would require a **future ADR that supersedes 0003**,
-  stating a regulatory basis (an experimental license, or a verified non-radiating shielded enclosure)
-  **plus** a concrete numeric leakage ceiling in dBm or dBuV/m at a stated distance, measured with a
-  calibrated instrument. It is not authorized by this planning doc.
+- **Contained under a measured leakage ceiling (per ADR 0003).** The **RC400L is a sealed hotspot
+  with no external antenna port**, so its internal antenna radiates even in an otherwise-conducted
+  setup -- a purely conducted rig is not realizable as-is. UE coupling is therefore either a
+  **conducted tap** (if a teardown exposes an RF connector + the internal antenna can be
+  disconnected/terminated) or a **shielded RF-isolation enclosure** (`docs/adr/0003-lab-rig-conducted-rf.md`),
+  resolved in T-OR-155 before any active RF. This is how the published datasets (Marlin NDSS'25, the
+  FBS/MSAD survey) were built.
+- **Calibrated absolute leakage ceiling + regulatory basis (required).** Define an **absolute** ceiling
+  (dBm or dBuV/m at a stated distance), measured with a calibrated instrument of known gain -- never
+  "below the instrument noise floor" -- and verify it **before each session**; no active RF until
+  leakage is confirmed below it. State the regulatory basis (experimental/STA license, or an
+  independently verified non-radiating enclosure). Containment + this measurement keep emissions off
+  licensed spectrum, honoring the project's "shielded box / cabled" allowance.
 - **Test PLMN `001/01` only.** The lab eNB/core uses the reserved test PLMN, never a real carrier
   MCC/MNC -- critical for the "Level-2+ cloned" vectors that mimic real carrier parameters.
 - **Test SIMs only.** The base stations accept **only our own programmed test SIMs**; a stray device
@@ -31,10 +34,10 @@ Untrusted third-party data, reference only.
   OpenBTS-UMTS (3G) to exercise the 2G/3G heuristics (T-OR-140).
 - **Core:** Open5GS (the standard controlled-CSS core).
 - **UE:** the Orbic RC400L with a test SIM, capturing DIAG as labeled QMDL.
-- **SDR:** a lab SDR (e.g. USRP/BladeRF/LimeSDR) on the conducted path.
-- **Coupling:** coaxial cable + fixed attenuators into matched terminations -- non-radiating. (An OTA
-  shielded enclosure is prohibited by ADR 0003 and would need a future superseding ADR with a numeric
-  leakage ceiling.)
+- **SDR:** a lab SDR (e.g. USRP/BladeRF/LimeSDR) feeding the base-station side.
+- **UE coupling:** conducted tap (if a teardown exposes an RF port) or a shielded RF-isolation
+  enclosure (ADR 0003), with a calibrated absolute leakage ceiling verified each session -- the
+  RC400L has no external antenna port, so the internal antenna must be addressed either way.
 
 ## Test vectors the rig produces (mapped to detectors)
 

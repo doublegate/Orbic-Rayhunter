@@ -2,30 +2,33 @@
 
 Goal: the shielded lab rig produces the labeled true-positive/false-positive corpus that unlocks
 honest detector claims and the ML fusion layer, and finally calibrates the off-by-default detectors
-(realizes T-OR-061). **The rig must be STRICTLY CONDUCTED and non-radiating** -- base-station SDR and
-UE coupled over coaxial cable + fixed attenuators into matched terminations, no antennas, no OTA
-radiation -- so it emits nothing into licensed spectrum and the "never transmit on licensed spectrum"
-invariant genuinely holds. An over-the-air variant is **prohibited by ADR 0003**
-([../docs/adr/0003-lab-rig-conducted-rf.md](../docs/adr/0003-lab-rig-conducted-rf.md)); adopting one
-would require a **future ADR superseding 0003** (regulatory basis + numeric leakage ceiling). Test
-PLMN `001/01` + test-SIMs only.
+(realizes T-OR-061). **The RC400L is a sealed hotspot with no external antenna port**, so its internal
+antenna radiates even in an otherwise-conducted setup -- a purely conducted rig is not realizable
+as-is. Per [ADR 0003](../docs/adr/0003-lab-rig-conducted-rf.md) the invariant is kept by **physical
+containment under a measured, calibrated absolute leakage ceiling**: UE coupling is either a conducted
+tap (if a teardown exposes an RF port) or a **shielded RF-isolation enclosure**, resolved in T-OR-155
+**before any active RF**, with leakage verified below the ceiling each session and a stated regulatory
+basis. Test PLMN `001/01` + test-SIMs only (identity controls, not containment).
 Tickets T-OR-155..159 ([ROADMAP.md](../ROADMAP.md)).
 See [docs/LAB-VALIDATION.md](../docs/LAB-VALIDATION.md),
 [ref-docs/css-lab-validation-rig-2026-12-06.md](../ref-docs/css-lab-validation-rig-2026-12-06.md).
 
 ## Sprint 13.1: Build the rig + corpus (v2.6.0, part 1)
 
-- [ ] T-OR-155: build the shielded rig -- srsRAN / OpenAirInterface (LTE), optionally YateBTS/OpenBTS
-      (2G/3G), Open5GS core; **conducted coaxial path + attenuators into matched terminations
-      (non-radiating)**; base stations configured so
-      **only our own programmed test SIMs attach**; minimal power, no jamming. Author
-      `docs/LAB-VALIDATION.md` (setup + safety + ethics + reproducibility).
+- [ ] T-OR-155: build the rig -- srsRAN / OpenAirInterface (LTE), optionally YateBTS/OpenBTS (2G/3G),
+      Open5GS core. **First resolve UE coupling (ADR 0003):** a conducted tap (if a teardown exposes an
+      RF port + the internal antenna can be disconnected) or a shielded RF-isolation enclosure;
+      establish and **measure a calibrated absolute leakage ceiling** before any active RF. Base
+      stations configured so **only our own programmed test SIMs attach**; minimal power, no jamming.
+      Populate `docs/LAB-VALIDATION.md` (setup + safety + ethics + reproducibility).
 - [ ] T-OR-156: generate the graded attacker-level (0-4: naive -> fully cloned -> reshaping) +
       multi-step-attack (DoS, downgrade, battery-drain, location-leak) test corpus; map each vector to
       the detector(s) it should trip; capture the Orbic's DIAG as labeled QMDL.
 
-Acceptance: the rig is sealed and verified to emit nothing outside it; a stray device cannot attach
-(test-SIM allowlist); the corpus is labeled and reproducible; an overshadow vector is included to
+Acceptance: UE coupling (conducted tap or shielded enclosure) is established and the **measured
+absolute leakage ceiling is verified** (calibrated instrument, dBm/dBuV-m at a stated distance) before
+any active RF -- not merely "sealed"; a stray device cannot attach (test-SIM allowlist); the corpus is
+labeled and reproducible; an overshadow vector is included to
 measure the detectors' honest blind spot.
 
 ## Sprint 13.2: Calibration + ML (v2.6.0, part 2)
@@ -35,7 +38,10 @@ measure the detectors' honest blind spot.
       Set severities; state a measured TP rate per detector against known attacks (not a guess). The
       **real-carrier false-positive baseline** that T-OR-061 also needs comes from the active-SIM field
       soak (T-OR-167), NOT the lab -- promote a detector to on-by-default only once BOTH the lab TP
-      rate and the field FP baseline justify it.
+      rate and the field FP baseline justify it. **Scope caveat:** a contained rig has no realistic
+      path loss / multipath, so the **propagation/RSRP-dependent detectors (T-OR-133, and the RF side
+      of T-OR-132/135) cannot be true-positive-calibrated in the lab** -- their calibration relies on
+      field observation, not this rig; mark them lab-not-applicable and calibrate from field data.
 - [ ] T-OR-158: ML / graph anomaly fusion (offline/companion host tool; message-transition graph or
       sequence model over the NAS/RRC features) trained on the lab corpus. **Split train vs eval by
       capture/session (never packets/windows from one capture across the split)**; report accuracy +
@@ -50,7 +56,8 @@ promotions are justified by the numbers.
 
 ## Verification
 
-- Rig is conducted/non-radiating (no OTA emission); test-SIM allowlist enforced; any OTA variant only
-  under a future ADR superseding 0003, with its numeric leakage ceiling.
+- Rig is contained per ADR 0003 (conducted tap or shielded RF-isolation enclosure) with a calibrated
+  absolute leakage ceiling verified before any active RF; test-SIM allowlist enforced; regulatory
+  basis stated.
 - Calibration reproducible from the committed (synthetic/public-vector) corpus; captured real test-SIM
   QMDL stays gitignored. ML training data provenance documented.

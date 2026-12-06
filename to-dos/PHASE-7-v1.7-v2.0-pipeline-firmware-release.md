@@ -39,11 +39,12 @@ grep -c -a '<original-imsi-digits>' <out>.qmdl     # must print 0
 
 ## Sprint 7.2: Boot chain and init (v1.9.0, part 1)
 
-> **Write-restore gate.** v1.9.0 is the first release that writes device firmware. Any
-> **raw-partition/boot/kernel** write (in production, on the primary) is gated on the EDL write-restore
-> proof (T-OR-147, see [PHASE-12](PHASE-12-v2.5-firmware-tier.md) and
-> [docs/FIRMWARE-MODIFICATION.md](../docs/FIRMWARE-MODIFICATION.md)). The gate does **not** apply to
-> T-OR-147's own controlled rehearsal on a spare -- that IS the proof (no circular dependency).
+> **Write-restore gate.** v1.9.0 is the first release that writes device firmware. **Any**
+> **raw-partition/boot/kernel** write **anywhere -- primary or spare** -- is gated on the EDL
+> write-restore proof (T-OR-147, see [PHASE-12](PHASE-12-v2.5-firmware-tier.md) and
+> [docs/FIRMWARE-MODIFICATION.md](../docs/FIRMWARE-MODIFICATION.md)). The **only** exception is
+> T-OR-147's own controlled rehearsal (which IS the proof -- no circular dependency); every other such
+> write, including on a spare, waits for the proof.
 > **NV/EFS2 writes are out of scope entirely** (not merely deferred): boot/raw recovery does not
 > establish NV restore. Until the proof lands, v1.9.0 performs only reversible, backup-gated
 > **file/config-level** writes (the `misc-daemon` hook, the `.orx-disabled` OTA block, service toggles)

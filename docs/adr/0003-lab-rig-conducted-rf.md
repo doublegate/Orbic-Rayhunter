@@ -1,4 +1,4 @@
-# ADR 0003: the Phase 13 lab validation rig is strictly conducted (non-radiating)
+# ADR 0003: the Phase 13 lab rig contains RF under a measured leakage ceiling (the RC400L has no antenna port)
 
 **Status:** accepted (2026-12-06)
 
@@ -7,40 +7,45 @@
 Phase 13 (v2.6.0, T-OR-155..158) calibrates the off-by-default detectors against *known* cell-site
 -simulator signals from an SDR base station (srsRAN/OAI/Open5GS) with the Orbic as the UE on a test
 SIM. Generating those signals means the base-station SDR transmits downlink and the UE transmits
-uplink on cellular bands.
+uplink on cellular bands -- which collides with the project's hard invariant: **never transmit on
+licensed spectrum; the project is receive-only in operation.**
 
-This collides with the project's hard invariant: **never transmit on licensed spectrum; the project
-is receive-only.** An over-the-air rig -- even inside a Faraday enclosure -- still radiates on
-licensed bands and relies on the shield as the only thing between the test and licensed-spectrum
-interference; a cable leaving an imperfect enclosure radiates as an antenna, and "below the
-instrument noise floor" is a measurement limit, not a safe emission ceiling. Claiming the invariant is
-"unchanged" while permitting an OTA base station is a contradiction.
+A purely **conducted** rig would avoid radiating. But the **RC400L is a sealed hotspot with no exposed
+external antenna connector**: you cannot simply cable it into the SDR, and its **internal antenna
+radiates uplink** whether or not the base-station side is conducted. So "strictly conducted,
+non-radiating" is not physically realizable for this UE as-is, and a rig that assumes it would still
+emit on licensed spectrum from the UE's internal antenna.
 
 ## Decision
 
-The Phase 13 rig is **strictly conducted and non-radiating**: the base-station SDR and the UE are
-coupled over **coaxial cable with fixed attenuators into matched terminations** -- no antennas, no
-over-the-air radiation. A conducted closed loop emits nothing into licensed spectrum, so the
-receive-only / no-licensed-TX invariant is kept intact rather than carved out.
+The rig maintains the no-licensed-TX invariant by **physical containment with a measured, calibrated
+leakage ceiling**, under a stated regulatory basis -- not by assuming pure conduction. Concretely:
 
-An **over-the-air** rig (shielded enclosure with radiating elements) is **out of scope** and may be
-adopted only under a **future ADR that supersedes this one**, which must state:
-
-- the **regulatory basis** -- an experimental/STA license for the bands used, or an independently
-  verified non-radiating shielded enclosure with RF-filtered bulkhead feedthroughs on every cable; and
-- a concrete **absolute numeric leakage ceiling** (dBm or dBuV/m at a stated distance), measured with
-  a **calibrated** instrument of known antenna/cable gain, verified before each session.
+- **UE coupling (resolve in T-OR-155 before any active RF):** either
+  - (a) a **conducted** tap, *if* a teardown establishes an internal RF connector (e.g. u.FL) that can
+    be cabled to the SDR with the internal antenna disconnected/terminated. Cabling alone does **not**
+    prove containment -- cables and connectors radiate -- so a conducted tap is only accepted once it
+    passes the same measured leakage ceiling below; or
+  - (b) a **shielded RF-isolation enclosure** (anechoic box / TEM cell) housing the UE, with the
+    base-station SDR coupled by cable into the enclosure. This matches the user's standing allowance
+    of a "shielded box / cabled setup".
+- **In both cases:** a **calibrated absolute leakage ceiling** (dBm or dBuV/m at a stated distance,
+  measured with an instrument of known gain -- never "below the instrument noise floor") is defined and
+  **verified before each session**; the lab eNB uses **test PLMN 001/01** and a test-SIM allowlist
+  (identity controls, not containment); and a **regulatory basis** is stated (an experimental/STA
+  license for the bands used, or an independently verified non-radiating enclosure).
+- **No active-SIM lab RF runs until** the chosen coupling is established and its leakage verified below
+  the ceiling. This is a gate on T-OR-155/156/157.
 
 ## Consequences
 
-- **Easier/safer:** no licensed-spectrum emission, no license needed, no reliance on shield integrity;
-  the project's hard invariant stays literally true. Calibration (T-OR-157) and ML training (T-OR-158)
-  proceed on the conducted corpus.
-- **Harder/given up:** a conducted path cannot exercise true multi-cell over-the-air propagation,
-  antenna/beam effects, or realistic path loss; those remain untested until (and unless) a future ADR
-  authorizes an OTA rig. For the detectors in scope (reject-cause, identity-exposure, SIB, paging,
-  RACH-TA on a controlled single serving cell) the conducted path is sufficient.
-- Test PLMN `001/01` and the test-SIM allowlist remain **identity** controls, not containment; the
-  conducted path is the containment.
+- **Honest and realizable:** acknowledges the sealed device's internal antenna instead of assuming it
+  away; the invariant is kept by containment + measurement, which is independently checkable.
+- **Harder:** requires either a teardown + antenna-port work or a shielded enclosure + a calibrated
+  measurement setup and a regulatory basis before any active RF -- a real prerequisite, not a given.
+- **Given up:** the earlier "strictly conducted, no measurement needed" framing (it was not realizable
+  on this device). An unshielded over-the-air rig with no ceiling remains prohibited.
+- Test PLMN `001/01` and the test-SIM allowlist stay **identity** controls; containment + the measured
+  ceiling are what keep emissions off licensed spectrum.
 
 Supersedes nothing; see [0001](0001-overlay-submodule.md), [0002](0002-gpl-licensing.md).

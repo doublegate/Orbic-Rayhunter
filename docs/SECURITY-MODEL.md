@@ -128,12 +128,12 @@ gates every write on a verified full backup + tested reversal, bring-up's all wr
 (custom kernel/boot; NV/EFS2 out of scope regardless) on a **spare unit behind a proven EDL write-restore path** (T-OR-147), and
 keeps NV/EFS2 writes out of scope **regardless** of T-OR-147 (boot/raw recovery is a different
 mechanism from NV restore, which needs its own proof; T-OR-154 is read-only). Receive-only and the no-licensed-TX
-rule are unchanged: the lab validation rig (Phase 13) is **strictly conducted (coaxial + attenuators
-into matched terminations, non-radiating)**, so it emits nothing into licensed spectrum. Any
-over-the-air lab variant is **prohibited by ADR 0003**
-([adr/0003-lab-rig-conducted-rf.md](adr/0003-lab-rig-conducted-rf.md)); adopting one would require a
-**future ADR that supersedes 0003**, carrying a regulatory basis and a numeric leakage ceiling
-([LAB-VALIDATION.md](LAB-VALIDATION.md)).
+rule holds for the lab validation rig (Phase 13) by **containment under a measured leakage ceiling**,
+per [ADR 0003](adr/0003-lab-rig-conducted-rf.md): because the RC400L is a sealed hotspot with no
+external antenna port, its internal antenna radiates, so UE coupling is a conducted tap (if a teardown
+exposes a port) or a **shielded RF-isolation enclosure**, with a **calibrated absolute leakage
+ceiling** verified before each session and a stated regulatory basis. No active-SIM lab RF runs until
+that is established and measured ([LAB-VALIDATION.md](LAB-VALIDATION.md)).
 
 ## New endpoints in the v2.x arc (planned)
 

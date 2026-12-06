@@ -6,27 +6,28 @@ calibrate the detectors and train the ML layer (T-OR-155..158). Research + safet
 
 ## Safety / legal (non-negotiable)
 
-The base-station SDR transmits downlink and the Orbic UE (active test SIM) transmits uplink, so the rig
-**must be strictly conducted and non-radiating** -- the project's "never transmit on licensed spectrum"
-invariant is kept by emitting nothing OTA, not by carving the rule out.
+The base-station SDR transmits downlink and the Orbic UE (active test SIM) transmits uplink. The
+**RC400L is a sealed hotspot with no external antenna port**, so its internal antenna radiates even in
+an otherwise-conducted setup -- a purely conducted rig is not realizable as-is. The invariant is
+therefore kept by **physical containment under a measured, calibrated leakage ceiling**, per
+[ADR 0003](adr/0003-lab-rig-conducted-rf.md), honoring the standing "shielded box / cabled" allowance.
 
-- **Conducted, non-radiating path (required).** Couple the base-station SDR and the UE over **coaxial
-  cable with fixed attenuators into matched terminations** -- no antennas, no over-the-air radiation.
-  A conducted closed loop radiates nothing into licensed spectrum, so the receive-only / no-licensed-TX
-  invariant genuinely holds.
-- **Over-the-air is PROHIBITED by ADR 0003.** [ADR 0003](adr/0003-lab-rig-conducted-rf.md) mandates
-  the conducted path and puts any OTA/shielded-enclosure rig out of scope. Adopting OTA would require a
-  **future ADR that supersedes 0003**, stating the regulatory basis (experimental license, or a
-  verified non-radiating enclosure) **and** a concrete **absolute** numeric leakage ceiling (dBm or
-  dBuV/m at a stated distance, measured with a
-  calibrated instrument -- never "below the instrument noise floor", which hides interfering
-  emissions). This planning doc does not authorize an OTA rig.
-- **Test PLMN `001/01` -- an identity control, not a containment control.** Configure the lab eNB/core
-  to the reserved test PLMN so the signal never advertises a real carrier's identity. This does not
-  change frequencies or prevent interference -- containment (conducted path) does that.
-- **Test SIMs only.** Base stations accept only our own programmed test SIMs. The allowlist governs
-  attach, not emission; containment is the conducted path, not the allowlist.
-- **Minimal power, no jamming.** Lowest level that drives the conducted link.
+- **UE coupling -- resolved in T-OR-155 before any active RF.** Either (a) a **conducted tap** if a
+  teardown exposes an internal RF connector (u.FL) that can be cabled with the internal antenna
+  disconnected/terminated (verified by measurement), or (b) a **shielded RF-isolation enclosure**
+  (anechoic box / TEM cell) housing the UE, with the base-station SDR cabled in. Both are acceptable;
+  neither is assumed to work until established and measured.
+- **Calibrated absolute leakage ceiling (both cases).** An **absolute** limit (dBm or dBuV/m at a
+  stated distance, measured with a calibrated instrument of known gain -- never "below the instrument
+  noise floor"), verified **before each session**. No active-SIM RF runs until leakage is confirmed
+  below it. A **regulatory basis** is stated (experimental/STA license, or an independently verified
+  non-radiating enclosure).
+- **Test PLMN `001/01` -- an identity control, not containment.** Configure the lab eNB/core to the
+  reserved test PLMN so the signal never advertises a real carrier's identity; this does not change
+  frequencies or prevent interference -- containment + the measured ceiling do that.
+- **Test SIMs only.** Base stations accept only our own programmed test SIMs; the allowlist governs
+  attach, not emission.
+- **Minimal power, no jamming.** Lowest level that drives the contained link.
 - Device rules still apply (verified backup before any device change; `adb -s <serial>`).
 
 ## Rig components
@@ -38,7 +39,7 @@ invariant is kept by emitting nothing OTA, not by carving the rule out.
 | Core network | Open5GS |
 | SDR | lab SDR (USRP / BladeRF / LimeSDR) on the conducted path |
 | UE under test | Orbic RC400L + test SIM, capturing DIAG as labeled QMDL |
-| Coupling | coaxial cable + fixed attenuators into matched terminations (non-radiating); OTA prohibited by ADR 0003 (needs a future superseding ADR) |
+| UE coupling | conducted tap (if a teardown exposes an RF port) or a shielded RF-isolation enclosure, per ADR 0003; a calibrated absolute leakage ceiling is verified each session (the RC400L has no external antenna port) |
 
 ## Test corpus (T-OR-156)
 

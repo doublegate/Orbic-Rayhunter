@@ -13,9 +13,9 @@ the generic heuristics, soak with an active SIM, and ship **v3.0.0**. Tickets T-
       **Privacy:** fleet upload + external sinks are new OUTBOUND paths, opt-in. Scrubbing removes
       **subscriber** identifiers (IMSI/IMEI/ICCID). **Exact cell identity (ECGI/PCI/EARFCN) is sent only
       to the opted-in, authenticated fleet collector** (aggregation needs it) -- note exact cell IDs
-      can themselves approximate location, so **external alert sinks (MQTT/Matrix/syslog/email) receive
-      a coarsened summary** (detector + severity, not raw ECGI or fine GPS) unless explicitly
-      configured otherwise. Precise GPS is never egressed raw. See
+      can themselves approximate location, so **external alert sinks (MQTT/Matrix/syslog/email) always
+      receive a coarsened summary** (detector + severity, not raw ECGI or fine GPS) -- there is no
+      config switch to send exact IDs to an external sink. Precise GPS is never egressed raw. See
       [CELL-DATABASE.md](../docs/CELL-DATABASE.md), [SECURITY-MODEL.md](../docs/SECURITY-MODEL.md).
 - [ ] T-OR-161: finder / foxhunt "proximity mode" after an alert (RSRP-trend UI to home in on an
       emitter; receive-only; upstream #736).
