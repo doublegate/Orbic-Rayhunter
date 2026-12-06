@@ -1,5 +1,16 @@
 ## [Unreleased]
 
+## [1.7.0] - 2026-12-06
+
+API authentication. Optional HTTP Basic Auth for the Rayhunter daemon API and web UI via a new
+`[api_auth]` config section (T-OR-081, patch 0033), off by default (behaviour unchanged when
+unset). When a non-empty password is set, an axum middleware requires a login on every API and
+static-UI route, with an `Origin`-based CSRF check on state-changing requests; the section is
+config-file-only (never settable via the unauthenticated config API, so an attacker cannot enable
+auth and lock out the owner) and the password is redacted from `GET /api/config` and from `Debug`.
+`orx` authenticates from `ORX_API_PASSWORD_FILE`/`ORX_API_PASSWORD` (never argv), failing closed.
+Carried forward: T-OR-085 (signed artifacts) and the Bearer-token alternative (T-OR-125).
+
 ### Added
 
 - Optional HTTP Basic Auth for the Rayhunter daemon API and web UI (T-OR-081, patch 0033,

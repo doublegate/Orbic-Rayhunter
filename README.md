@@ -34,9 +34,9 @@ back to EFForg/rayhunter.
 > released asset; v1.7.0 adds optional HTTP Basic Auth for the API/web UI, 33 patches, stripped
 > release; see [PROJECT-STATUS.md](PROJECT-STATUS.md)).
 > The full `orx` tooling (doctor, backup, verify, install, uninstall, pull-logs, check, purge,
-> rescue, alert, status, and `orx harden`) is backup-gated. v1.7.0 (in preparation) adds optional
-> HTTP API authentication (T-OR-081, Basic Auth); carried forward: signed release artifacts
-> (T-OR-085) and a Bearer-token auth alternative (T-OR-125).
+> rescue, alert, status, and `orx harden`) is backup-gated. v1.7.0 adds optional HTTP API
+> authentication (T-OR-081, Basic Auth with an Origin CSRF check); carried forward: signed release
+> artifacts (T-OR-085) and a Bearer-token auth alternative (T-OR-125).
 
 ## Support matrix
 
