@@ -103,7 +103,14 @@ sha256sum /etc/init.d/misc-daemon     # equals the stock backup value
       spare-backup first (`orx backup` + a read-only EDL dump); then **deliberately break the spare's
       rootfs/init** (e.g. corrupt `/etc/init.d` so it will not boot); confirm the device no longer
       boots; then invoke stock recovery and confirm it **restores `ubi0:rootfs`/`system` and the device
-      cold-boots**, with the restored rootfs **SHA-verified against the backup**. A restore that boots
+      cold-boots**. Verify restoration at the **logical content level, not a raw-partition SHA** -- a
+      UBI volume is re-laid-out on write (erase counters, wear-leveling, bad-block remap), so the raw
+      partition is NOT byte-identical to the backup even on a correct restore; compare the **extracted
+      volume contents** (`ubireader`) / per-file hashes of the key rootfs + `/etc/init.d` files against
+      the backup, plus a functional check (`:24`/recording up). **Undo path:** the drill runs **only on
+      an expendable spare** -- if recovery fails, that spare may be lost (acceptable; 3 spares exist),
+      and the read-only recovery-RE prerequisite above is what keeps the loss-probability low. The
+      primary is never exposed to this drill. A restore that boots
       but does not match the backup SHA, or that only partially restores, is a FAIL. **Caveat:** a stock
       *factory reset* typically wipes only `usrdata` and does NOT rewrite `ubi0:rootfs`, so it will NOT
       fix a broken `/etc/init.d` -- a factory-reset-only "recovery" does not pass this gate.
