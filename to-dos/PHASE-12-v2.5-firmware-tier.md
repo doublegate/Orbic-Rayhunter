@@ -46,7 +46,13 @@ state**; `edl reset`/Sahara is confirmed to recover from an aborted write; the r
 procedure is documented and rehearsed; no step full-erases NAND or touches
 `mibib`/`sbl`/`tz`/`rpm`/`aboot`/EFS/RF-cal.
 
-## Sprint 12.2: Low/medium-risk firmware (v2.5.0, part 2) -- backup-gated, reversible
+## Sprint 12.2: Low/medium-risk firmware (v2.5.0, part 2) -- backup-gated, reversible, spare-first
+
+> The rootfs/init writes here (T-OR-149/150/151) are **spare-unit-first** (rehearse on a spare,
+> confirm boot + `:24`/ADB before the primary) and, for the **primary**, gated on first establishing a
+> proven **offline rootfs/init recovery path** -- a boot-breaking init edit has no verified unbrick
+> route today (on-device cannot rewrite a mounted rootfs; EDL UBI-rootfs restore and stock recovery are
+> unproven). See [docs/FIRMWARE-MODIFICATION.md](../docs/FIRMWARE-MODIFICATION.md).
 
 - [ ] T-OR-149: minimal boot hook replacing the whole-file `misc-daemon` overwrite (preserve the
       stock script; append only the Rayhunter start line) -- **consolidates T-OR-095** (first delivered

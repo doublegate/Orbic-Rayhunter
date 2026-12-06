@@ -48,7 +48,12 @@ grep -c -a '<original-imsi-digits>' <out>.qmdl     # must print 0
 > **NV/EFS2 writes are out of scope entirely** (not merely deferred): boot/raw recovery does not
 > establish NV restore. Until the proof lands, v1.9.0 performs only reversible, backup-gated
 > **file/config-level** writes (the `misc-daemon` hook, the `.orx-disabled` OTA block, service toggles)
-> and defers raw-partition/boot/kernel writes to v2.5.0. Every write has a verified backup + tested reversal.
+> and defers raw-partition/boot/kernel writes to v2.5.0. Every write has a verified backup + tested
+> reversal. **These rootfs/init writes are also spare-unit-first** (rehearse on a spare, confirm boot +
+> `:24`/ADB) because a bad init edit can break boot, and **there is no proven offline rootfs/init
+> unbrick path yet** (on-device cannot rewrite a mounted rootfs; EDL UBI-rootfs restore and stock
+> recovery are unproven -- see [docs/FIRMWARE-MODIFICATION.md](../docs/FIRMWARE-MODIFICATION.md)); a
+> rootfs/init write **to the primary** waits on establishing one.
 
 - [ ] T-OR-094: read-only RE of `aboot`, `boot` and kernel command line from the backup images;
       document signing (test key) and boot order

@@ -27,11 +27,19 @@ Qualcomm MDM9207 (unblown secure-boot fuse) running Linux 3.18.48 on UBI-over-NA
   perf sysfs tuning + display/LED (T-OR-152, runtime-reversible), NV/EFS2 **read-only** enumeration
   (T-OR-154), diagchar RE (T-OR-148).
 
-**Medium (rootfs / init / service writes; backup-gated + per-change reversal + measurement)**:
+**Medium (rootfs / init / service writes)** -- backup-gated + per-change reversal + measurement, AND
+**spare-unit-first** (Hard Rule 4): rehearse on a spare and confirm it still boots with `:24`/ADB
+reachable **before** the primary. **Recovery caveat (honest):** an init/rootfs edit that breaks boot
+has **no proven offline unbrick path** today -- on-device restore cannot rewrite the mounted
+`rootfs`/`system`, T-OR-147 proves only raw-`boot` recovery (not the UBI-backed rootfs), and stock
+recovery is **unverified** on the RC400L (below). So a Medium-tier write **to the primary** is gated on
+first establishing a proven offline rootfs/init recovery path; until then these changes are rehearsed
+on spares and the primary waits.
 
 - Minimal boot hook replacing the whole-file `misc-daemon` overwrite (T-OR-149), permanent OTA
   suppression (T-OR-150), disabling stock services one-at-a-time with before/after RAM/CPU/battery
-  (T-OR-151). Each: backup -> change -> measure -> verify revert; keep hotspot + modem + Rayhunter up.
+  (T-OR-151). Each: backup -> change on a spare -> measure -> verify revert + boot + shell; keep
+  hotspot + modem + Rayhunter up; primary only after the offline-recovery prerequisite above.
 
 **High (kernel / `boot` writes)** -- **gated behind T-OR-147 and done on a spare unit** (`aboot` is
 not a routine target -- it is the recovery-entry path; NV/EFS2 writes are out of scope regardless of
@@ -95,5 +103,8 @@ BCH8) and hashes here as they are established.
    the **UBI-backed `system`/rootfs** over EDL is a *different* operation (UBI volume semantics, not a
    raw-partition write) and is **not** established by T-OR-147; it needs its own separate validation
    before being relied on.
-3. **Stock recovery** (`recovery`/`recoveryfs` partitions) where applicable -- the route for rewriting
-   the mounted rootfs from a non-running-rootfs context (not a mounted-in-place EDL write).
+3. **Stock recovery** (`recovery`/`recoveryfs` partitions) -- **UNVERIFIED on the RC400L**: it is the
+   *candidate* route for rewriting the mounted rootfs from a non-running-rootfs context, but whether
+   it can restore the rootfs here has not been tested. Do not rely on it as a recovery path until a
+   test establishes it; proving a rootfs/init offline recovery (via recovery or an EDL UBI-rootfs
+   write) is the prerequisite that gates Medium-tier primary writes.
