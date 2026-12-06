@@ -11,7 +11,7 @@
 <p align="center">
 <a href="https://github.com/doublegate/Orbic-Rayhunter/actions/workflows/ci.yml"><img src="https://github.com/doublegate/Orbic-Rayhunter/actions/workflows/ci.yml/badge.svg" alt="CI"></a> <a href="https://github.com/doublegate/Orbic-Rayhunter/actions/workflows/docs.yml"><img src="https://github.com/doublegate/Orbic-Rayhunter/actions/workflows/docs.yml/badge.svg" alt="Docs"></a> <a href="https://github.com/doublegate/Orbic-Rayhunter/actions/workflows/security.yml"><img src="https://github.com/doublegate/Orbic-Rayhunter/actions/workflows/security.yml/badge.svg" alt="Security"></a> <a href="rust-toolchain.toml"><img src="https://img.shields.io/badge/rust-1.98.0-f97316.svg?logo=rust" alt="Rust 1.98.0"></a> <a href="Cargo.toml"><img src="https://img.shields.io/badge/unsafe__code-forbid-16a34a.svg" alt="unsafe_code: forbid"></a><br/>
 <a href="#support-matrix"><img src="https://img.shields.io/badge/device-Orbic%20RC400L%20(MDM9207)-475569.svg" alt="Device: Orbic RC400L (MDM9207)"></a> <a href="docs/BUILD.md"><img src="https://img.shields.io/badge/target-armv7%20musleabihf-64748b.svg" alt="Target: armv7 musleabihf"></a> <a href="https://github.com/EFForg/rayhunter/releases/tag/v0.13.0"><img src="https://img.shields.io/badge/upstream-Rayhunter%20v0.13.0-0ea5e9.svg" alt="Upstream: Rayhunter v0.13.0"></a><br/>
-<a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg" alt="License: GPL-3.0-or-later"></a> <a href="#scope-and-legal"><img src="https://img.shields.io/badge/detection-passive%20%2F%20receive--only-22c55e.svg" alt="Detection: passive, receive-only"></a> <a href="PROJECT-STATUS.md"><img src="https://img.shields.io/badge/status-v1.6.0%20(security%20hardening)-3fb950.svg" alt="Status: v1.6.0 (security hardening)"></a>
+<a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue.svg" alt="License: GPL-3.0-or-later"></a> <a href="#scope-and-legal"><img src="https://img.shields.io/badge/detection-passive%20%2F%20receive--only-22c55e.svg" alt="Detection: passive, receive-only"></a> <a href="PROJECT-STATUS.md"><img src="https://img.shields.io/badge/status-v1.7.0%20(API%20authentication)-3fb950.svg" alt="Status: v1.7.0 (API authentication)"></a>
 </p>
 
 Install, harden and extend [EFF Rayhunter](https://github.com/EFForg/rayhunter), a passive
@@ -22,20 +22,19 @@ submodule, and this project adds a patch series, host tooling, device configurat
 engineering notes and documentation on top. Generic improvements are written to be submitted
 back to EFForg/rayhunter.
 
-> Status: **v1.6.0 -- security hardening.** This release adds `orx harden` (assess, and `--apply`
-> remediate, the stock-firmware exposure an install can leave behind -- a setuid `/bin/rootshell`,
-> a stale `:8081` listener, and the carrier OTA state -- failing closed and gating `--apply` on a
-> verified backup), an `orx doctor` OTA advisory, a `docs/STOCK-HARDENING.md` guide and a
-> NAND-image-grounded `docs/SECURITY-MODEL.md` pre-release threat-model review, and an analyzer fix
-> so LTE MAC frames stop counting as unsupported skips. It builds on v1.5.0's UI/UX (`orx status`,
-> sysfs framebuffer probe, charge-only-boot display), the IMSI-catcher detector suite, storage
-> retention, and daemon supervision. The reproducible build is **installed and verified on the real
-> ORB400L_V1.2.0_BVZRT** (v1.6.0 installed and verified, on-device daemon SHA-256 matches the
-> released asset; v1.7.0 adds optional HTTP Basic Auth for the API/web UI, 33 patches, stripped
+> Status: **v1.7.0 -- API authentication.** This release adds optional HTTP Basic Auth for the
+> Rayhunter daemon API and web UI (`[api_auth]`, T-OR-081), off by default: when a password is set
+> it is required on every API and static-UI route, with an `Origin`-based CSRF check on
+> state-changing requests. The section is config-file-only (never settable via the unauthenticated
+> config API, so an attacker cannot enable auth and lock out the owner); `orx` authenticates from
+> `ORX_API_PASSWORD_FILE`/`ORX_API_PASSWORD` (never argv). It builds on v1.6.0's security hardening
+> (`orx harden`, `docs/STOCK-HARDENING.md`, the NAND-grounded `docs/SECURITY-MODEL.md`), v1.5.0's
+> UI/UX, the IMSI-catcher detector suite, storage retention, and daemon supervision. The reproducible
+> build is **installed and verified on the real ORB400L_V1.2.0_BVZRT** (v1.7.0 installed 2026-12-06,
+> on-device daemon SHA-256 matches the released asset, config preserved; 33 patches, stripped
 > release; see [PROJECT-STATUS.md](PROJECT-STATUS.md)).
 > The full `orx` tooling (doctor, backup, verify, install, uninstall, pull-logs, check, purge,
-> rescue, alert, status, and `orx harden`) is backup-gated. v1.7.0 adds optional HTTP API
-> authentication (T-OR-081, Basic Auth with an Origin CSRF check); carried forward: signed release
+> rescue, alert, status, and `orx harden`) is backup-gated. Carried forward: signed release
 > artifacts (T-OR-085) and a Bearer-token auth alternative (T-OR-125).
 
 ## Support matrix

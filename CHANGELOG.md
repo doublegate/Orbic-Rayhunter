@@ -1,5 +1,14 @@
 ## [Unreleased]
 
+### Documentation
+
+- `ref-docs/orbic-capture-analysis-2026-12-06.md`: offline re-analysis of all 12 on-device
+  recordings (181,599 DIAG messages, 2.2x the 2026-11-28 corpus) on the v1.7.0 analyzer -- still
+  0 warnings / 0 skipped, and the inactive SIM now draws four distinct EMM reject causes
+  (#8/#15/#13/#11), none of them the identity-forcing #9/#10, which is a broader false-positive
+  negative test for `nas_reject_identity`. The LTE-MAC RACH pool grew to 17 complete attempts
+  (T-OR-117 test data). Aggregate counts only; captures stay gitignored.
+
 ## [1.7.0] - 2026-12-06
 
 API authentication. Optional HTTP Basic Auth for the Rayhunter daemon API and web UI via a new
