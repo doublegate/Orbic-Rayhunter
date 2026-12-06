@@ -91,10 +91,10 @@ separate question, **not analysed here**.
 - **T-OR-153 (custom kernel module / boot-image tweak)** cannot be done by re-flashing a rebuilt
   boot image. A loadable kernel module from the (unsigned, writable) root filesystem is a different
   matter and is not blocked by this finding; module-loading policy was not examined.
-- **T-OR-170 is unaffected.** The stock recovery image is validly signed and boots; the restore
-  primitive identified in `orbic-recovery-restore-path-2026-12-06.md` (serial-console
-  `ubiupdatevol` on the `rootfs` volume) writes the UBI root filesystem, which this signature does
-  not cover.
+- **T-OR-170 is unaffected by this signature check.** The stock recovery image is validly signed
+  and boots. (The serial-console restore primitive this note originally cited was later withdrawn;
+  T-OR-170 closed with no stock restore path for other reasons. See
+  `orbic-t-or-170-recovery-drill-assessment-2026-12-06.md`.)
 - **The root filesystem is outside this check.** Only the boot image is signed, which is consistent
   with the project's existing file-level changes under `/etc/init.d` and `/data` booting normally.
 

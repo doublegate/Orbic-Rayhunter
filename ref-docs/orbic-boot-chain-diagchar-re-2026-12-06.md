@@ -120,4 +120,4 @@ From the decompressed vmlinux (string/structure level):
 |---|---|---|---|
 | T-OR-094 boot chain | aboot format, cmdline, verify site located, secure-boot strings | **enforcement vs fuse-gated** verify logic (the gating question) | — |
 | T-OR-099 diagchar | **done** — diagchar+DCI arch + concurrency model resolved from msm-3.18 source (global-exclusive logging mode; DCI coexists) | raw ioctl numbers only (not needed; in uapi header) | — |
-| T-OR-170 (prereq) | done — see `orbic-recovery-restore-path-2026-12-06.md` | recovery OTA-signature enforcement | drill: spare only |
+| T-OR-170 (prereq) | done, negative: no stock restore path — see `orbic-t-or-170-recovery-drill-assessment-2026-12-06.md` (the restore-path note's primitive was withdrawn) | recovery OTA-signature enforcement | drill not run |

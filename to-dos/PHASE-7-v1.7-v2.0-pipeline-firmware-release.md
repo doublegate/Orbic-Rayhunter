@@ -82,8 +82,10 @@ Verification:
 
 ```sh
 sha256sum backups/<date>-V1.2.0/mtd*-aboot.img backups/<date>-V1.2.0/mtd*-boot.img
-# device shell after install with the new hook
-sha256sum /etc/init.d/misc-daemon     # equals the stock backup value
+# device shell after install with the new hook: the boot-verified HOOKED value
+sha256sum /etc/init.d/misc-daemon     # dc8a6e99... (= insert_hook(stock) on ORB400L_V1.2.0_BVZRT)
+# after orx uninstall: back to the stock value
+sha256sum /etc/init.d/misc-daemon     # 8f9bb4ce... (the stock backup value)
 ```
 
 ### Research (REA/Ghidra/web)
@@ -103,7 +105,7 @@ sha256sum /etc/init.d/misc-daemon     # equals the stock backup value
 - [~] T-OR-097 (**inventory done v1.9.0, disables deferred to T-OR-151**; see docs/PERFORMANCE.md):
       disable stock services not needed for the hotspot or Rayhunter, one at a time,
       each with a before/after RAM, CPU and battery measurement and a reversal
-- [ ] T-OR-098: EDL/firehose research: identify a loader candidate for HWID `000480e1`, prove it
+- [x] T-OR-098 (**done 2026-11-28**, read-only full NAND dump; see docs/NAND-BACKUP.md): EDL/firehose research: identify a loader candidate for HWID `000480e1`, prove it
       read-only (enumerate, read a partition, compare with the backup) before any write is
       considered; hardware test point documented with photos of our unit
 - [x] T-OR-170 (**closed v1.9.0, negative: no stock path exists**; drill not run per the

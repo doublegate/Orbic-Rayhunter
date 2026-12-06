@@ -66,11 +66,10 @@ Preflight checks that `orx install` enforces (T-OR-021, T-OR-036):
 - [ ] Verified backup present: `orx verify --dir <backup-dir>` (T-OR-035) re-hashes every
       archive against `MANIFEST.txt` and requires rootfs `/` to be `ok`/`ok-live` with a matching
       SHA-256 (manual: `sha256sum -c` against the manifest hashes in the backup directory).
-- [ ] Stock `/etc/init.d/misc-daemon` backed up byte for byte, and diffed against
-      `upstream/dist/scripts/misc-daemon`. Upstream's replacement is a fixed copy of a stock script;
-      any step present only in our stock file would be lost
-      ([ref-docs/rayhunter-upstream-overview.md](../ref-docs/rayhunter-upstream-overview.md)
-      section 3.2). Review the diff before continuing.
+- [ ] Stock `/etc/init.d/misc-daemon` backed up byte for byte. Since v1.9.0 (T-OR-095) install
+      no longer copies `upstream/dist/scripts/misc-daemon` over it: it inserts the hook into the
+      backed-up stock script, so no stock step can be lost, and it refuses any stock script whose
+      hash is not the boot-verified one (see below).
 - [ ] Free space on `/data` recorded (`df -h /data` in the shell). Full `/data` has wedged the
       daemon and the hotspot (#1192).
 - [ ] OTA block verified.
@@ -208,8 +207,13 @@ With `--apply` it, in order:
 The daemon binary and both init scripts are validated before any write: the daemon must be a
 32-bit little-endian ARM ELF, the init scripts must have a `#!/bin/sh` shebang with no CRLF/NUL and
 valid UTF-8, the `rayhunter_daemon` init must reference `/data/rayhunter/rayhunter-daemon`, and the
-stock `misc-daemon` must contain each hook anchor exactly once; install refuses an unrecognised
-stock script rather than overwrite it with one built for other firmware. The daemon is also verified against a
+stock `misc-daemon` must contain each hook anchor exactly once, at the start of a line and in
+order. Those checks are textual: they do not prove the anchors sit in the shell branches that run at
+boot. The guarantee comes from a hash gate instead: install writes the hooked script only when the
+backup's stock script has the boot-verified `ORB400L_V1.2.0_BVZRT` SHA-256 (`8f9bb4ce...`) and the
+derived script has the boot-verified hooked SHA-256 (`dc8a6e99...`). Any other firmware is refused
+unless `--allow-unverified-hook` is passed, which is for rehearsal on a spare unit only (see
+[FIRMWARE-MODIFICATION.md](FIRMWARE-MODIFICATION.md)). The daemon is also verified against a
 `SHA256SUMS` beside it; a corrupted, swapped, or **missing** `SHA256SUMS` is refused (pass
 `--allow-unverified` to install without it), and an unstripped (devel) daemon is refused unless
 `--allow-unstripped` -- so a stale ~16 MB debug build cannot be pushed where the ~6 MB firmware
@@ -292,9 +296,12 @@ manual procedure:
 2. Open a shell: `./installer util orbic-shell --admin-password "$ORX_ADMIN_PW"`.
 3. Stop the daemon: `/etc/init.d/rayhunter_daemon stop`.
 4. Remount the root filesystem read-write: `mount -o remount,rw /dev/ubi0_0 /`.
-5. Restore the stock `misc-daemon` from the backup: transfer the backed-up file to
-   `/etc/init.d/misc-daemon.tmp` with a checksum check, confirm
-   `sha256sum /etc/init.d/misc-daemon.tmp` equals the value in the backup manifest, then
+5. Restore the stock `misc-daemon` from a backup taken **before** any install (a later backup holds
+   the hooked script; for that case use `orx uninstall`, which removes exactly the hook). Transfer
+   the backed-up file to `/etc/init.d/misc-daemon.tmp` with a checksum check, confirm
+   `sha256sum /etc/init.d/misc-daemon.tmp` is the stock value (on `ORB400L_V1.2.0_BVZRT`:
+   `8f9bb4ce79eb878af49b366af2f784a44127736a62cce7992e4ab1c8fe3f1cf9`) and that
+   `grep -c rayhunter_daemon /etc/init.d/misc-daemon.tmp` prints `0`, then
    `mv /etc/init.d/misc-daemon.tmp /etc/init.d/misc-daemon && chmod 755 /etc/init.d/misc-daemon`.
 6. Remove Rayhunter: `rm -rf /data/rayhunter /data/rayhunter-data /etc/init.d/rayhunter_daemon`.
 7. USB-installer path only: `rm -f /bin/rootshell` and restore `/usrdata/mode.cfg` from the
@@ -306,7 +313,8 @@ manual procedure:
 
 Verify the restore:
 
-- [ ] `sha256sum /etc/init.d/misc-daemon` equals the backup value.
+- [ ] `sha256sum /etc/init.d/misc-daemon` equals the stock value (not a hooked one), and the
+      script no longer mentions `rayhunter_daemon`.
 - [ ] `ls /data/rayhunter /data/rayhunter-data /etc/init.d/rayhunter_daemon` reports all absent.
 - [ ] `orx doctor` shows the stock UI reachable and Rayhunter not running.
 - [ ] Hotspot, USB tethering and the device menu behave as before the install.

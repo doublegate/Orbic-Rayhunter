@@ -120,6 +120,25 @@ modem baseband compromise. Baseband vulnerabilities found during this work go to
 the OEM, not to this public repository
 ([ref-docs/legal-and-ethics.md](../ref-docs/legal-and-ethics.md) section 6).
 
+## Firmware-level findings (v1.9.0, read-only RE)
+
+These change the threat picture for anyone holding root on the unit, including through the
+unauthenticated `:24` shell or `atfwd_daemon`'s `AT+SYSCMD` over USB:
+
+- **Boot images are signature-enforced** (T-OR-094): aboot checks the boot image's RSA-2048
+  signature unconditionally and the device record has no software unlock, so an attacker cannot
+  persist through a modified `boot`/`recovery` image either.
+- **The kernel is not a boundary for root.** It loads **unsigned modules** (`CONFIG_MODULES=y`, no
+  `CONFIG_MODULE_SIG`) and exposes unrestricted `/dev/mem` and `/dev/kmem`. Root userspace is
+  therefore equivalent to kernel code execution, and it persists across reboot through the
+  writable root filesystem (init scripts, as Rayhunter's own boot hook does). This is why closing
+  `:24` after every use matters.
+- **A second firmware-install path** (T-OR-096): the stock web UI's `/action/FirmwareUpgrade`
+  writes an uploaded package to `/cache/update.zip`, which recovery installs. It needs the stock
+  admin login and a carrier-signed package; the OTA rename block does not cover it (T-OR-175).
+- **No stock offline recovery** (T-OR-170): a root-level change that breaks init cannot be repaired
+  without EDL, which is itself unproven (T-OR-147).
+
 ## Firmware-modification tier (v2.5.0, planned)
 
 The v2.5.0 firmware tier (Phase 12) writes to the device. Its own threat is **bricking**: there is no

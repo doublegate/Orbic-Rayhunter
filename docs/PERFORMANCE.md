@@ -54,14 +54,18 @@ All **active-LTE** rows below likewise need an active SIM (the built-in Verizon 
 ## Stock service inventory (T-OR-097, v1.9.0)
 
 Measured on the unit 2026-12-06, read-only, about a minute after boot (SIM inactive, Wi-Fi hotspot
-up, no clients, Rayhunter recording). System memory: `MemTotal` 163,612 kB, `MemAvailable`
-100,776 kB, `MemFree` 32,488 kB; most of what `orx check` reports as "used" is reclaimable page
-cache. Resident memory (`VmRSS`, shared libraries counted per process) of the userspace services:
+up, no clients, Rayhunter recording; firmware `ORB400L_V1.2.0_BVZRT`, Rayhunter v1.8.0 build, patch
+series `0001-0033`). Method: through the `:24` root shell (`scripts/orbic-shell.py`, read-only
+allowlist), `cat /proc/meminfo` and `ps` for PIDs, then `cat /proc/<pid>/status` per service and
+the `VmRSS` line read on the host. System memory: `MemTotal` 163,612 KiB, `MemAvailable`
+100,776 KiB (about 98 MiB), `MemFree` 32,488 KiB; most of what `orx check` reports as "used" is
+reclaimable page cache. Resident memory (`VmRSS`, KiB; shared libraries counted in every process
+that maps them) of the userspace services:
 
 The RSS figures are measured. The last column is an **assessment** from names, strings and init
 scripts; none of these services was disabled to test it.
 
-| Service | RSS (kB) | Started by | Needed for hotspot / Rayhunter (assessed) |
+| Service | RSS (KiB) | Started by | Needed for hotspot / Rayhunter (assessed) |
 |---|---:|---|---|
 | `qt_daemon` | 9,828 | `start_qt_daemon` | no: stock on-screen UI only |
 | `dialup` | 3,796 | `cpe_daemon` worker | yes: cellular data |
@@ -82,8 +86,10 @@ scripts; none of these services was disabled to test it.
 
 Outcome: **no service was disabled in v1.9.0.** Reasons, in order:
 
-1. **There is nothing to relieve.** About 98 MB is available and the system is idle; the most a
-   file-level toggle can reclaim is about 14 MB (`qt_daemon`, `atfwd_daemon`, `mbimd`).
+1. **There is nothing to relieve.** About 98 MiB is available and the system is idle. The services
+   a file-level toggle could stop (`qt_daemon`, `atfwd_daemon`, `mbimd`) have about 14 MiB of RSS
+   together; the memory actually freed would be less, because shared pages stay resident for other
+   processes. That saving was not measured.
 2. **The largest non-essential consumers cannot be toggled on their own.** `upgrade`, `sms` and
    `qt_process` are workers forked by `cpe_daemon`, not separate init services.
 3. **The ticket's battery measurement cannot be taken here.** The unit does not discharge while
@@ -93,7 +99,8 @@ Outcome: **no service was disabled in v1.9.0.** Reasons, in order:
    (`ref-docs/orbic-t-or-170-recovery-drill-assessment-2026-12-06.md`).
 
 Candidates for a later standalone-battery session, once a recovery path exists (T-OR-147):
-`qt_daemon` (frees about 10 MB and the display to Rayhunter, but removes the stock screen),
+`qt_daemon` (9.6 MiB RSS, so somewhat less freed; also leaves the display to Rayhunter, but removes
+the stock screen),
 `atfwd_daemon` (worth doing as hardening regardless of savings) and `mbimd`.
 
 ## Metrics and method

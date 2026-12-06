@@ -27,7 +27,7 @@ applies).
 | `api_auth.password` | none | absent | none | v1.7.0 (patch 0033, T-OR-081): HTTP Basic Auth password. When set (non-empty), every API + web-UI request requires a login; when unset, the API is unauthenticated (upstream default) and the daemon logs a startup warning. Secret: redacted from `GET /api/config`. **Config-file-only** -- never settable via `POST /api/config` (see the `[api_auth]` section). Plaintext over LAN HTTP, so it guards against casual same-network clients, not a wire attacker |
 | `debug_mode` | `false` | `false` | `false` | `true` skips DIAG, display, keys, battery and Wi-Fi workers (PC runs only) |
 | `device` | `orbic` | `orbic` (installer rewrites the commented line) | `orbic` | explicit, so the file does not depend on installer rewriting |
-| `ui_level` | `1` | `1` | `1` | subtle status line: visible confirmation without drawing attention. Values: 0 invisible, 1 subtle line, 2 orca GIF, 3 EFF logo, 4 full-screen status. After any button press the display leaves the screen to the device's own menu for 20 s (counted from the last press), so the stock menu is usable in the full-screen levels too; the proximity sensor is not treated as a button (v1.9.0, patch 0034, T-OR-172) |
+| `ui_level` | `1` | `1` | `1` | subtle status line: visible confirmation without drawing attention. Values: 0 invisible, 1 subtle line, 2 orca GIF, 3 EFF logo, 4 full-screen status. After any button press the display leaves the screen to the device's own menu for 20 s (counted from the last press), so the stock menu is usable in the full-screen levels (2-4) too. An active detection warning is never hidden: while one is showing, the display keeps repainting. The proximity sensor is not treated as a button (v1.9.0, patch 0034, T-OR-172) |
 | `colorblind_mode` | `false` | `false` | `false` | upstream default (green becomes blue when `true`) |
 | `key_input_mode` | `0` | `0` | **`1`** | double-tapping the power button starts a new recording; useful in the field without a browser |
 | `ntfy_url` | none | commented | commented | must be a private, unguessable topic; the URL is the only secret and the device needs internet (active SIM data or Wi-Fi client mode) |
@@ -85,9 +85,18 @@ password = "a-strong-unique-passphrase"
 ```
 
 **Turning it on, on the Orbic.** There is no button for this in the web UI, by design. The config
-file lives on the device at `/data/rayhunter/config.toml`, so enabling auth needs the root shell:
-re-open it with `scripts/orbic-open-shell.py` (it does not survive a reboot), add the section above
-to that file, then restart the daemon (`/etc/init.d/rayhunter_daemon restart`) or reboot.
+file lives on the device at `/data/rayhunter/config.toml`, so enabling auth is a device write made
+through the root shell:
+
+1. Open the `:24` root shell with `scripts/orbic-open-shell.py` (it does not survive a reboot).
+2. Take and verify a full backup (`orx backup` + `orx verify`;
+   [BACKUP-AND-RECOVERY.md](BACKUP-AND-RECOVERY.md)) before editing anything.
+3. On the device, copy the config aside
+   (`cp /data/rayhunter/config.toml /data/rayhunter/config.toml.bak`), add the section above, then
+   restart the daemon (`/etc/init.d/rayhunter_daemon restart`) and confirm the API asks for the
+   login. If it does not come back, restore the `.bak` and restart again.
+4. **Close the `:24` listener**: it is an unauthenticated root shell. Reboot, or kill its
+   `nc -ll -p 24` process, then confirm with `orx check` that `:24` is closed.
 
 **Caution:** `orx install` currently writes the repo's config template over the device's
 `config.toml`, which removes a hand-added `[api_auth]` and silently turns authentication off.

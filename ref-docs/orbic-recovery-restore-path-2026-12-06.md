@@ -1,5 +1,15 @@
 # Orbic RC400L — recovery / `ubi0:rootfs` restore-path RE (2026-12-06)
 
+> **Correction (2026-12-06, same day): this note's conclusions are superseded.** The final answer
+> is [orbic-t-or-170-recovery-drill-assessment-2026-12-06.md](orbic-t-or-170-recovery-drill-assessment-2026-12-06.md):
+> there is **no** stock offline restore path. Specifically: (1) the "serial-console `ubiupdatevol`"
+> primitive below is withdrawn (recovery runs no login on serial at its default runlevel, see
+> [the addendum](orbic-firmware-re-addendum-2026-12-06.md)), and its ADB replacement is withdrawn
+> too; (2) the sideload and verify statements below rest on AOSP strings in `/usr/bin/recovery`, but
+> on this build that controller hands the package to `recovery_gs` and Adups' `libapplypatch.so`
+> rather than the AOSP install path, and whether that engine always calls its verifier was not
+> traced. Read the body as the evidence trail, not as findings.
+
 Read-only reverse engineering of the `recovery` and `recoveryfs` partitions from the T-OR-098 NAND
 dump (`backups/2026-11-28-V1.5.0-nand-edl/`, logical/no-OOB firehose images). **This is the read-only
 prerequisite for T-OR-170** (establish & test an offline rootfs/init recovery path on a spare): it

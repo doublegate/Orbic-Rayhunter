@@ -14,8 +14,10 @@ and `orbic-firmware-re-addendum-2026-12-06.md`.
 
 **On this unit there is no stock, offline rootfs/init recovery path.** Per T-OR-170's own
 prerequisite clause, the destructive induced-failure drill was **not performed**: it would leave the
-unit unable to boot userspace with no reachable software means of repair, and the only remaining
-repair route (EDL write, T-OR-147) is unproven.
+unit unable to boot userspace with no reachable software means of repair. The only repair route
+established so far is an EDL write (T-OR-147), which is unproven; whether locked fastboot permits
+`flash`/`erase` is still open (Open item 2), and fastboot is reachable only when the boot image
+fails to load, not when init fails.
 
 ## Why
 
@@ -35,8 +37,8 @@ aboot (`0x8291b7cc`, decompiled) chooses the boot mode from, in order:
 There is **no recovery key combination**, and the fastboot fallback fires only when the boot image
 cannot be loaded, not when userspace init fails. A broken `/etc/init.d` still boots a valid,
 signed kernel, so aboot boots normally into broken userspace. From there, reaching recovery requires
-either a running OS (gone, by construction of the drill) or a raw write to `misc` (EDL only, which is
-unproven).
+either a running OS (gone, by construction of the drill) or a raw write to `misc` (by EDL, which is
+unproven; locked-fastboot writes are untraced, and fastboot is not entered when only init fails).
 
 Live state, read-only: `misc` (`mtd11`) is fully erased (`0xFF`), both now and in the November EDL
 dump; no BCB is set. The live kernel confirms the stage-2 check passed
@@ -80,8 +82,8 @@ accepts a firmware upload at `/action/FirmwareUpgrade` (admin login required) an
 root filesystem, but it depends on the web UI being up, so it is not a repair path for broken init
 either. See `docs/STOCK-HARDENING.md` (T-OR-096).
 
-The restore-path note called an ADB root shell in recovery "the candidate restore primitive". That
-is withdrawn: even a root shell there would be unreachable after an init break (section 1) and
+The firmware RE addendum called an ADB root shell in recovery "the candidate restore primitive"
+(revising the restore-path note's serial `sulogin` proposal). That is withdrawn: even a root shell there would be unreachable after an init break (section 1) and
 gone within seconds (section 2).
 
 ## What this means for v1.9.0

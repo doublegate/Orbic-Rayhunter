@@ -5,7 +5,9 @@ chain, stock recovery and the DIAG driver settles what firmware-level changes ar
 unit and how they can be undone, and the installer's boot hook stops overwriting a stock file. One
 daemon fix ships: the on-device display no longer covers the stock button menu (patch 0034). The
 series is now `0001-0034`, so **reinstall** (`orx install --apply`) to get the display fix; the
-`misc-daemon` it deploys is byte-identical on this firmware.
+`misc-daemon` it deploys is byte-identical on this firmware. **Before reinstalling, note any
+settings you changed** (web UI config, or a hand-added `[api_auth]`): install still writes the
+config template over the device's `config.toml` (T-OR-173), so re-apply them afterwards.
 
 ### Fixed
 
@@ -13,10 +15,14 @@ series is now `0001-0034`, so **reinstall** (`orx install --apply`) to get the d
   `[UPSTREAM]`).** The framebuffer UI repaints every second. In the full-screen `ui_level` modes
   (2 orca GIF, 3 EFF logo, 4 high visibility, 128 flag) each repaint covered the whole screen, so the
   stock menu disappeared within a second of every button press and could not be navigated; the
-  subtle mode (1) only draws a 2-pixel line and was unaffected. The daemon now watches the
-  `/dev/input/event*` devices for `EV_KEY` events and skips its repaint for 20 s after the most
-  recent press; the next repaint restores the selected image with the latest status. The devices
-  are opened without an exclusive grab, so the stock UI still receives every press.
+  subtle mode (1) only draws a 2-pixel line and was unaffected. In the full-screen modes the daemon
+  now watches the `/dev/input/event*` devices that can report keys (sysfs `capabilities/ev`) and
+  skips its repaint for 20 s after the most recent press; the next repaint restores the selected
+  image with the latest status. **An active detection warning is never hidden:** while one is
+  showing, the display keeps repainting even during menu use. The devices are opened without an
+  exclusive grab, so the stock UI still receives every press, and non-blocking through tokio's
+  `AsyncFd`, so a daemon stop or restart cancels the watchers at once (blocking `tokio::fs` reads
+  would leave threads stuck in `read(2)` and make shutdown hang).
   `struct input_event` is read with the kernel's own layout (16 bytes on this 32-bit daemon, 24 on
   64-bit targets). SAR/proximity sensors that report key codes are excluded by name: the RC400L's
   "SX9310 Cap Touch" sends key events when a hand moves near the unit, which would otherwise keep
@@ -30,7 +36,10 @@ series is now `0001-0034`, so **reinstall** (`orx install --apply`) to get the d
   `start_atfwd_daemon start`, stop after `start_loc_launcher stop`), keeping every stock byte.
   `insert_hook` refuses a script that is already hooked or whose anchors are missing, duplicated or
   out of order; `remove_hook` removes exactly the canonical blocks and refuses anything else, and
-  round-trips (`insert_hook(remove_hook(x)) == x`). A backup taken **after** an install is therefore
+  round-trips (`insert_hook(remove_hook(x)) == x`). Anchors match whole lines only. **Hash gate:**
+  install writes the hooked script only when the backup's stock script has the boot-verified
+  `ORB400L_V1.2.0_BVZRT` SHA-256 and the derived script has the boot-verified hooked SHA-256; any
+  other firmware is refused unless `--allow-unverified-hook` is passed (spare units only). A backup taken **after** an install is therefore
   now a valid rollback source for `orx uninstall` (`stock_of`), where previously it was refused.
   On `ORB400L_V1.2.0_BVZRT` the derived script is byte-identical to upstream's hooked copy, pinned
   by an env-gated golden test against the real files and boot-verified on hardware (2026-12-06; all
@@ -46,7 +55,8 @@ series is now `0001-0034`, so **reinstall** (`orx install --apply`) to get the d
 - **No stock offline recovery path (T-OR-170, closed negative).** Once init is broken, recovery
   cannot be entered (no key combo; entry needs a running kernel or a raw `misc` write), and even
   when entered it only installs a carrier-signed `/cache/update.zip` and reboots itself. The
-  destructive drill was therefore not run; EDL (T-OR-147, v2.5.0) is the only offline repair path.
+  destructive drill was therefore not run; EDL (T-OR-147, v2.5.0) is the only offline repair path
+  established so far (whether locked fastboot permits `flash`/`erase` is still open).
 - **DIAG concurrency (T-OR-099).** `diagchar` keeps one global logging mode, so memory-device
   logging (Rayhunter) and USB DIAG are mutually exclusive; DCI clients coexist.
 

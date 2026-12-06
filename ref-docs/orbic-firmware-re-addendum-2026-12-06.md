@@ -7,6 +7,11 @@ NAND dump; no device touched, no firmware committed. Dated research corpus, immu
 shell; section 2) and closes one open item of `orbic-aboot-secure-boot-enforcement-2026-12-06.md`
 (section 1).
 
+> **Correction (2026-12-06, same day):** the "ADB root shell in recovery" restore primitive in
+> section 2 is **withdrawn**. Recovery cannot be entered once init is broken, and when entered it
+> reboots within seconds, so even a root `adb shell id` would not establish a restore path. See
+> [orbic-t-or-170-recovery-drill-assessment-2026-12-06.md](orbic-t-or-170-recovery-drill-assessment-2026-12-06.md).
+
 ## 1. Where aboot's `oem unlock` permission comes from
 
 The permission flag at `0x829711c0` has exactly one writer: aboot's init routine (`0x8291b7cc`),

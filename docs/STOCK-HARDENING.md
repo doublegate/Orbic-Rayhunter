@@ -125,21 +125,29 @@ root filesystem (`ubi0:rootfs`), restoring the stock boot scripts (Rayhunter sto
 boot) and the original updater binaries (undoing this block). `/data`, which holds the daemon,
 config and recordings, is a separate volume (`ubi0:usrfs`) and is not part of the system image.
 Incremental packages were not analysed. Protect the stock admin password accordingly; blocking the
-upload path itself is not yet done.
+upload path itself is not yet done (T-OR-175).
 
-**Reversal** (exact; restores the three original names recorded at apply time):
+**Reversal.** `--undo` restores exactly the names that one `--apply` renamed, as recorded in its
+undo manifest. `--apply` skips a name that is already absent or disabled and does not record it, so
+an undo never re-enables an updater that was blocked before that `--apply` ran:
 
 ```sh
 scripts/orbic-open-shell.py                         # :24 is not reboot-persistent
-scripts/orbic-ota-block.py --status                 # read-only: confirm the current state
+scripts/orbic-ota-block.py                          # read-only status, one line per updater
 scripts/orbic-ota-block.py --undo backups/<date>/ota-block-<ts>.json
-orx harden                                          # now reports the updater as present
+scripts/orbic-ota-block.py                          # compare each line with the pre-apply status
 ```
 
-The undo manifest is written by `--apply`, which also refuses to run without a verified backup
-(`--backup-manifest`). Losing the manifest loses nothing: a rename deletes no data, so the binaries
-are still on the device under their `.orx-disabled` names, and the root filesystem backup holds the
-originals.
+Check the result per name, against the status printed before that `--apply` (it is in the apply's
+output and implied by its manifest), not with `orx harden`: `orx harden` reports the updater as
+present when **any** of the three names exists, so it cannot tell a full restore from a partial one.
+
+**No undo manifest** (lost, or `--apply` wrote none because every name was already disabled). A
+rename deletes no data, so each binary is still on the device as `<name>.orx-disabled`, and the
+root filesystem backup holds the originals. To re-enable one name by hand, after a verified backup:
+run the status, and only for a line that reads `disabled` (the `.orx-disabled` file exists and the
+original does not), `mv <name>.orx-disabled <name>` in the root shell. Never move a name that reads
+`active`: that would overwrite the live binary. Then re-run the status, and close `:24`.
 
 **Not yet verified:** behaviour under an active SIM, where the carrier can push an OMA-DM session.
 The built-in SIM is inactive, so that check is deferred to T-OR-150 (v2.5.0).
