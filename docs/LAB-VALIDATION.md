@@ -25,10 +25,12 @@ therefore kept by **physical containment under a measured, calibrated leakage ce
   shielding / cable-tap isolation holds the worst-case emission below it **at the session's operating
   band/power/duty cycle** -- but **do not key the cellular rig, and do not drive a signal generator
   into an unverified enclosure at cellular frequencies** (that is itself a licensed-spectrum emission
-  if containment fails). Use one of: (i) a **certified chamber / passive-chain S21** spec + link budget
-  vs max TX power; (ii) an **unlicensed-band (ISM) proxy** measurement extrapolated to the cellular
-  bands; or (iii) the measurement performed **only after the FCC Part 5 license/STA is in hand**. Only
-  then is the active cellular rig keyed. A leakage pass is a containment check, not TX authorization.
+  if containment fails). Use one of exactly two: (i) a **certified chamber / passive-chain S21** spec
+  **covering the target cellular bands** + link budget vs max TX power; or (ii) the measurement
+  performed **only after the FCC Part 5 license/STA is in hand**. An ISM-band proxy is **not** an
+  acceptable standalone gate (shielding is frequency-dependent/non-monotonic -- an ISM figure does not
+  bound LTE-band leakage). Only then is the active cellular rig keyed. A leakage pass is a containment
+  check, not TX authorization.
 - **Test PLMN `001/01` -- an identity control, not containment.** Configure the lab eNB/core to the
   reserved test PLMN so the signal never advertises a real carrier's identity; this does not change
   frequencies or prevent interference -- containment + the measured ceiling do that.

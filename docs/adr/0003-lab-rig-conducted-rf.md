@@ -42,13 +42,15 @@ leakage ceiling**, under a stated regulatory basis -- not by assuming pure condu
 - **Characterize containment FIRST, without emitting on licensed spectrum.** Do NOT key the cellular
   rig to find out whether it leaks -- and note that driving a **signal generator into an unverified
   enclosure/tap at the cellular bands is itself a licensed-spectrum emission if containment fails**. So
-  the pre-check must be one of: (i) a **manufacturer-certified chamber / passive-chain S21** spec for
-  the enclosure+cabling (a hardware attenuation figure, no environmental emission), with a link-budget
-  bound against max SDR/UE TX power; or (ii) an **unlicensed-band (ISM) proxy measurement** of the
-  shielding/tap isolation, where a stray emission is lawful, extrapolated to the cellular bands; or
-  (iii) performed only **after the FCC Part 5 license/STA is in hand**, which authorizes the cellular-
-  band source (including test gear). Only once that bound shows the worst-case emission below the
-  ceiling at the session's band/power/duty-cycle is the active cellular base station / UE keyed.
+  the pre-check must be one of exactly two: (i) a **manufacturer-certified chamber / passive-chain S21**
+  spec for the enclosure+cabling **covering the target cellular bands** (a hardware attenuation figure,
+  no environmental emission), with a link-budget bound against max SDR/UE TX power; or (ii) performed
+  only **after the FCC Part 5 license/STA is in hand**, which authorizes the cellular-band source
+  (including test gear). An unlicensed-band (ISM) proxy is **not** an acceptable standalone gate --
+  shielding effectiveness is strongly frequency-dependent and non-monotonic (aperture/slot/cavity
+  resonances), so an ISM figure does not bound leakage at the LTE bands. Only once an in-band bound
+  shows the worst-case emission below the ceiling at the session's band/power/duty-cycle is the active
+  cellular base station / UE keyed.
 - **No active-SIM lab RF runs until** the chosen coupling is established and its leakage verified below
   the ceiling at operating conditions. This is a gate on T-OR-155/156/157.
 

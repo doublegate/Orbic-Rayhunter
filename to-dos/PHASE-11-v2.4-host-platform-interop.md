@@ -15,7 +15,9 @@ Tickets T-OR-141..146 ([ROADMAP.md](../ROADMAP.md)). See
       by a **dedicated loopback-only TCP listener on its own port -- NOT a route on the main web-UI
       server** (whose `bind_address` is configurable, commonly 192.168.1.1, shared USB+Wi-Fi). The
       dedicated listener binds **`127.0.0.1` only** regardless of the web UI's `bind_address` and is
-      reached over USB via `adb forward`; never the shared LAN IP or 0.0.0.0. Documented in
+      reached over USB via `adb forward`; never the shared LAN IP or 0.0.0.0. **Fails closed** (refuses
+      to start unless its HTTP-auth credentials are set) and uses a **bounded, lossy fan-out buffer** so
+      a stalled SCAT/QCSuper reader cannot block the daemon's DIAG capture loop. Documented in
       [docs/SECURITY-MODEL.md](../docs/SECURITY-MODEL.md). This is the only device-writing/daemon item
       in the phase.
 - [ ] T-OR-146: finalize SCAT/QCSuper cross-decode interop (extends T-OR-093) -- import their

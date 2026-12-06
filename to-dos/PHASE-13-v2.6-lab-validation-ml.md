@@ -27,11 +27,12 @@ See [docs/LAB-VALIDATION.md](../docs/LAB-VALIDATION.md),
 
 Acceptance: UE coupling (conducted tap with inline attenuation + DC block, or shielded enclosure) is
 established and the **absolute leakage ceiling is characterized FIRST without emitting on licensed
-spectrum** -- by exactly one of ADR 0003's three permitted methods: **(i)** a certified chamber /
-passive-chain S21 spec + link budget vs max TX power, **(ii)** an unlicensed ISM-band proxy
-extrapolated to the cellular bands, or **(iii)** a cellular-band measurement only **after** an FCC
-Part 5 license/STA is in hand -- **never by driving a signal generator (or the rig) into an unverified
-enclosure/tap at cellular frequencies**, not an idle check, not merely "sealed"; Part 15-bounded limit
+spectrum** -- by exactly one of ADR 0003's two permitted methods: **(i)** a certified chamber /
+passive-chain S21 spec **covering the target cellular bands** + link budget vs max TX power, or
+**(ii)** a cellular-band measurement only **after** an FCC Part 5 license/STA is in hand (an ISM-band
+proxy is NOT acceptable -- shielding is frequency-dependent, so it does not bound LTE-band leakage) --
+**never by driving a signal generator (or the rig) into an unverified enclosure/tap at cellular
+frequencies**, not an idle check, not merely "sealed"; Part 15-bounded limit
 (ADR 0003) -- before the cellular rig is keyed; a stray device cannot attach (test-SIM allowlist); the corpus is
 labeled and reproducible; an overshadow vector is included to
 measure the detectors' honest blind spot.

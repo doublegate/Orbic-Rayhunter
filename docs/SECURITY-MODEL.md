@@ -150,10 +150,15 @@ identifiers or widen the attack surface:
   commonly `192.168.1.1`, shared across USB and Wi-Fi) -- mounting it there would either expose
   unredacted subscriber identifiers to Wi-Fi clients or break LAN UI access. The dedicated listener
   **refuses to bind any address other than `127.0.0.1` regardless of the web UI's `bind_address`**. It
-  is the highest-exposure endpoint in the project and is treated as such.
+  **fails closed**: the tap listener refuses to start unless HTTP-auth credentials are set (they are
+  optional on the main web UI, so the tap enforces its own), and it uses a **bounded, lossy fan-out
+  buffer** so a stalled SCAT/QCSuper reader cannot block the daemon's DIAG capture loop. It is the
+  highest-exposure endpoint in the project and is treated as such.
 - **GPS intake API (T-OR-144) and fleet aggregation endpoint (T-OR-160), host-side.** Authenticated,
   bound to loopback by default, with input validation at the boundary; they never accept or emit raw
-  subscriber identifiers (scrubbed per [CELL-DATABASE.md](CELL-DATABASE.md)).
+  subscriber identifiers (scrubbed per [CELL-DATABASE.md](CELL-DATABASE.md)). **When either binds
+  off-loopback** (a companion phone's GPS must cross a network), **TLS is required** -- or an
+  SSH/WireGuard tunnel -- so coordinates and auth credentials are never sent in cleartext.
 - **Evidence-bundle signing (T-OR-145).** Keys live outside the repo (env/secret store); the signing
   posture and key management are documented with the ticket.
 - The mutable cell-observation DB lives in a dedicated gitignored `data/`/`archive/` tree, **not** in

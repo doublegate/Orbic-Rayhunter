@@ -48,7 +48,7 @@ v0.13.0 (`upstream/`, commit cd462a1).
 | v1.10.0 | Upstream sync and 72 h soak | 7 | T-OR-100 .. T-OR-103 |
 | v2.0.0 | Stable release | 7 | T-OR-104 .. T-OR-105 |
 | v2.1.0 | Detection depth I: reject-cause / bidding-down + structural enablers | 8 | T-OR-126 .. T-OR-129 |
-| v2.2.0 | Detection depth II: signal / cell-identity / measurement | 9 | T-OR-130 .. T-OR-137 |
+| v2.2.0 | Detection depth II: signal / cell-identity / measurement | 9 | T-OR-130 .. T-OR-137, T-OR-171 |
 | v2.3.0 | Marlin Identity-Exposure engine + scoring + 2G/3G | 10 | T-OR-138 .. T-OR-140 |
 | v2.4.0 | Host data platform & interop | 11 | T-OR-141 .. T-OR-146 |
 | v2.5.0 | Firmware / low-level tier | 12 | T-OR-147 .. T-OR-154 |
@@ -366,7 +366,7 @@ structural refactors the later detection work needs. See
 |---|---|---|---|
 | T-OR-126 | Analysis format: allow >1 event per (analyzer, message) -- prerequisite for scoring and multi-flag alerts (upstream #1139) | [UPSTREAM] | open |
 | T-OR-127 | Single heuristic harness in `main` that can be fed non-DIAG inputs (Wi-Fi/GPS/timing), mirroring the upstream #1185 harness refactor | [UPSTREAM] | open |
-| T-OR-128 | NAS reject-cause + bidding-down analyzer (Marlin family). **v2.1.0 scope = LTE EMM/ESM reject causes** (Attach/TAU/Service Reject/Auth), pre- vs post-security gating, forced freq/band downgrade; extends `nas_reject_identity` + `rat_downgrade`. The GMM/MM 2G/3G causes (LAU/RAU/CM-Service) are gated on legacy decoding (T-OR-140, v2.3.0). No active 5G-NSA-release signal on the LTE-only MDM9207 (no EN-DC); SIB2 `upperLayerIndication` only indicates 5G *availability*, not a downgrade event | [UPSTREAM] | open |
+| T-OR-128 | NAS reject-cause + bidding-down analyzer (Marlin family). **v2.1.0 scope = LTE EMM/ESM reject causes** (Attach/TAU/Service Reject/Auth) + forced freq/band downgrade; **alerts on CAUSE** and extends `nas_reject_identity` + `rat_downgrade`. The **pre- vs post-security split is deferred to v2.2.0 (T-OR-171)** -- SHT alone misclassifies on this modem (0xB0EC SHT=0 appears for protected inner PDUs too). GMM/MM 2G/3G causes (LAU/RAU/CM-Service) are gated on legacy decoding (T-OR-140, v2.3.0). No active 5G-NSA-release signal on the LTE-only MDM9207 | [UPSTREAM] | open |
 | T-OR-129 | Correct the RC400L-is-not-5G claims (upstream #1129) and populate `docs/DETECTION-HEURISTICS.md` (scaffolded in this PR) | doc | open |
 
 ## v2.2.0 Detection depth II -- signal / cell-identity / measurement
@@ -384,6 +384,7 @@ the long-pending T-OR-058 / T-OR-117 / T-OR-118.
 | T-OR-135 | RACH timing-advance outlier (0xB167/0xB168/0xB062 -> `report_measurement`) -- realizes T-OR-117 (upstream #756) | [UPSTREAM] | open |
 | T-OR-136 | Paging anomaly + pre-security measurement/UEInformationRequest-solicitation flags | [UPSTREAM] | open |
 | T-OR-137 | Detector-targeted DIAG capture profiles (forensic/rach/measurement) enabling 0xB0C1/0xB0C2/0xB0EA/0xB0EB/0xB061/0xB167/0xB168; config-only (low-risk), gated on the read-only diagchar-contention check T-OR-099 (v1.9.0, precedes this release) | [UPSTREAM] device | open |
+| T-OR-171 | **Pre- vs post-security reject-cause gating** (the v2.2.0 completion of T-OR-128, deferred from v2.1.0): use the security-protected log codes `0xB0EA`/`0xB0EB` enabled by T-OR-137 to reliably classify a reject as protected vs plain (no longer guessing from SHT, which misclassifies on 0xB0EC). Gate/weight the reject-cause alerts on that classification | [UPSTREAM] | open |
 
 ## v2.3.0 Marlin Identity-Exposure engine + scoring + 2G/3G
 

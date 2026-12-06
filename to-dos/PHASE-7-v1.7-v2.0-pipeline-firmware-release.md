@@ -111,7 +111,9 @@ sha256sum /etc/init.d/misc-daemon     # equals the stock backup value
       an expendable spare** -- if recovery fails, that spare may be lost (acceptable; 3 spares exist),
       and the read-only recovery-RE prerequisite above is what keeps the loss-probability low. The
       primary is never exposed to this drill. A restore that boots
-      but does not match the backup SHA, or that only partially restores, is a FAIL. **Caveat:** a stock
+      but whose **extracted volume contents / per-file hashes** do not match the backup, or that only
+      partially restores, is a FAIL (the check is logical-content, never a raw-partition SHA -- see
+      above). **Caveat:** a stock
       *factory reset* typically wipes only `usrdata` and does NOT rewrite `ubi0:rootfs`, so it will NOT
       fix a broken `/etc/init.d` -- a factory-reset-only "recovery" does not pass this gate.
       **This satisfies the Medium-tier recovery gate**: only on a genuine pass do the `misc-daemon`

@@ -18,9 +18,10 @@ message; the harness accepts a synthetic non-DIAG event.
 
 ## Sprint 8.2: Reject-cause / bidding-down analyzer (v2.1.0, part 2)
 
-- [ ] T-OR-128: new analyzer that **parses and classifies** the full NAS/MM reject-cause catalog
-      (Attach/TAU/Service/LAU/RAU/CM-Service/Auth reject, incl. the benign/operational causes
-      #8/#11/#13/#15 **and** the attack-indicative ones). v2.1.0 alerts on the attack-indicative
+- [ ] T-OR-128: new analyzer that **parses and classifies** the **LTE EMM/ESM** reject-cause catalog
+      (Attach/TAU/Service Reject + Auth reject, incl. the benign/operational causes #8/#11/#13/#15
+      **and** the attack-indicative ones). The 2G/3G GMM/MM messages (LAU/RAU/CM-Service) need legacy
+      decoding and are deferred to T-OR-140 (v2.3.0), NOT part of this ticket. v2.1.0 alerts on the attack-indicative
       **causes** (the pre- vs post-security split is deferred to v2.2.0 -- see the passive-observer
       limits below) and detects forced frequency/band downgrade (EARFCN change via `redirectedCarrierInfo`). Per-cause **alert severity**
       is configurable: benign/operational causes default to **non-alerting (info/score-only)**, the

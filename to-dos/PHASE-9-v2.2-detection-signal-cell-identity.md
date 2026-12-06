@@ -40,6 +40,12 @@ inactive-SIM corpus.
       config + configurable `DiagDevice` log set (T-OR-067, patch 0024). Config-only (low-risk).
       **Gated on the read-only diagchar-contention check T-OR-099 (v1.9.0, Phase 7)**, which precedes
       this release -- confirming no stock DIAG client contends before enabling the added log codes.
+- [ ] T-OR-171: **pre- vs post-security reject-cause gating** -- the v2.2.0 completion of T-OR-128
+      (deferred from v2.1.0). Using the security-protected log codes `0xB0EA`/`0xB0EB` that T-OR-137
+      enables, reliably classify a reject as protected vs plain (no longer guessing from the NAS
+      security-header type, which misclassifies on `0xB0EC` -- plain EMM is also emitted with `SHT=0`
+      for the decrypted inner PDU of a protected message). Gate/weight the reject-cause alerts on that
+      classification. Golden vectors from the T-OR-137 capture profile.
 
 Acceptance: config-only change; on-device the modem emits the added codes (verify packet versions);
 no contention with any stock DIAG client (per the read-only contention check T-OR-099, v1.9.0);
