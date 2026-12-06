@@ -14,18 +14,21 @@ therefore kept by **physical containment under a measured, calibrated leakage ce
 
 - **UE coupling -- resolved in T-OR-155 before any active RF.** Either (a) a **conducted tap** if a
   teardown exposes an internal RF connector (u.FL) that can be cabled with the internal antenna
-  disconnected/terminated (verified by measurement), or (b) a **shielded RF-isolation enclosure**
-  (anechoic box / TEM cell) housing the UE, with the base-station SDR cabled in. Both are acceptable;
-  neither is assumed to work until established and measured.
-- **Calibrated absolute leakage ceiling, characterized FIRST without keying the cellular rig.** Set an
-  **absolute** limit (dBuV/m or dBm at a stated distance -- e.g. bounded by the **FCC Part 15**
-  spurious-emission limits outside the enclosure, never "below the instrument noise floor"). Establish
-  that the shielding / cable-tap isolation holds the worst-case emission below it **at the session's
-  operating band, power, and duty cycle**, measured with a **calibrated signal generator + spectrum
-  analyzer / VNA** (or a certified chamber spec + link budget vs max TX power) -- **do not transmit on
-  cellular bands to test for leakage**. Only then is the active cellular rig keyed. A **regulatory
-  basis** is stated and required (**FCC Part 5 experimental/STA license**, or an independently
-  certified non-radiating enclosure); a leakage pass is a containment check, not TX authorization.
+  disconnected/terminated -- **with mandatory inline RF attenuation (typically 30-60 dB, sized to the
+  SDR TX power and the MDM9207 front-end max input) and a DC block** (direct SDR-TX-to-UE-antenna
+  coupling can destroy the MDM9207 front-end or the SDR LNA) -- or (b) a **shielded RF-isolation
+  enclosure** (anechoic box / TEM cell) housing the UE, with the base-station SDR cabled in. Neither
+  is assumed to work until established and measured.
+- **Calibrated absolute leakage ceiling, characterized FIRST without emitting on licensed spectrum.**
+  Set an **absolute** limit (dBuV/m or dBm at a stated distance -- e.g. bounded by the **FCC Part 15**
+  spurious limits outside the enclosure, never "below the instrument noise floor"). Establish that the
+  shielding / cable-tap isolation holds the worst-case emission below it **at the session's operating
+  band/power/duty cycle** -- but **do not key the cellular rig, and do not drive a signal generator
+  into an unverified enclosure at cellular frequencies** (that is itself a licensed-spectrum emission
+  if containment fails). Use one of: (i) a **certified chamber / passive-chain S21** spec + link budget
+  vs max TX power; (ii) an **unlicensed-band (ISM) proxy** measurement extrapolated to the cellular
+  bands; or (iii) the measurement performed **only after the FCC Part 5 license/STA is in hand**. Only
+  then is the active cellular rig keyed. A leakage pass is a containment check, not TX authorization.
 - **Test PLMN `001/01` -- an identity control, not containment.** Configure the lab eNB/core to the
   reserved test PLMN so the signal never advertises a real carrier's identity; this does not change
   frequencies or prevent interference -- containment + the measured ceiling do that.

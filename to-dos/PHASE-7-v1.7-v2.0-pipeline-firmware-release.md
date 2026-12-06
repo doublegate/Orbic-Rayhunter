@@ -95,13 +95,19 @@ sha256sum /etc/init.d/misc-daemon     # equals the stock backup value
       considered; hardware test point documented with photos of our unit
 - [ ] T-OR-170: **establish & test an offline rootfs/init recovery path on a spare, via stock
       `recovery`/`recoveryfs` only** -- **no EDL/NAND write in v1.9.0** (consistent with this sprint's
-      "no NAND write over EDL" rule). Verified spare-backup first (`orx backup` + a read-only EDL dump),
-      then test whether stock recovery restores the UBI-backed rootfs. **This satisfies the Medium-tier
-      recovery gate**: until it succeeds, the `misc-daemon` hook / OTA suppression / service-disable
-      writes (T-OR-095/096/097) stay spare-only; after it, they may go to the primary. If stock recovery
-      cannot restore rootfs, the **EDL UBI-rootfs-write fallback is deferred to v2.5.0 behind T-OR-147**
-      (spare-backup + a UBI-aware `ubinize` image, never a raw write). Receive-only; no primary write
-      during this research.
+      "no NAND write over EDL" rule). **Pass criteria (induced-failure drill, like T-OR-147):** verified
+      spare-backup first (`orx backup` + a read-only EDL dump); then **deliberately break the spare's
+      rootfs/init** (e.g. corrupt `/etc/init.d` so it will not boot); confirm the device no longer
+      boots; then invoke stock recovery and confirm it **restores `ubi0:rootfs`/`system` and the device
+      cold-boots**, with the restored rootfs **SHA-verified against the backup**. A restore that boots
+      but does not match the backup SHA, or that only partially restores, is a FAIL. **Caveat:** a stock
+      *factory reset* typically wipes only `usrdata` and does NOT rewrite `ubi0:rootfs`, so it will NOT
+      fix a broken `/etc/init.d` -- a factory-reset-only "recovery" does not pass this gate.
+      **This satisfies the Medium-tier recovery gate**: only on a genuine pass do the `misc-daemon`
+      hook / OTA suppression / service-disable writes (T-OR-095/096/097) become eligible for the
+      primary; until then they stay spare-only. If stock recovery does NOT pass, the **EDL
+      UBI-rootfs-write fallback is deferred to v2.5.0 behind T-OR-147** (spare-backup + a UBI-aware
+      `ubinize` image, never a raw write). Receive-only; no primary write during this research.
 
 Acceptance criteria: OTA client absent after reboot with the active SIM for an extended period;
 each disabled service has a measured benefit or is reverted; no NAND write over EDL in this

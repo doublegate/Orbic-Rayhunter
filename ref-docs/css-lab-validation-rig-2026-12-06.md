@@ -19,12 +19,14 @@ NOT an operational CSS. Untrusted third-party data, reference only.
 - **Calibrated absolute leakage ceiling + regulatory basis (required), characterized FIRST without
   keying the cellular rig.** Define an **absolute** ceiling (dBm or dBuV/m at a stated distance -- e.g.
   FCC Part 15 spurious limits; never "below the instrument noise floor"). Establish that containment
-  holds the worst-case emission below it **with a calibrated signal generator + spectrum analyzer / VNA**
-  (or a certified chamber spec + link budget vs max TX power), at the session's operating band/power/
-  duty cycle -- **do not transmit on cellular bands to test for leakage**. Only then is the active rig
-  keyed. State the regulatory basis (FCC Part 5 experimental/STA license, or an independently certified
-  non-radiating enclosure). Containment + this measurement keep emissions off licensed spectrum,
-  honoring the project's "shielded box / cabled" allowance; see `docs/adr/0003-lab-rig-conducted-rf.md`.
+  holds the worst-case emission below it at the session's operating band/power/duty cycle **without
+  emitting on licensed spectrum**: do not key the cellular rig, and do not drive a signal generator
+  into an unverified enclosure at cellular frequencies (that is itself a licensed-band emission if
+  containment fails). Use (i) a certified chamber / passive-chain S21 spec + link budget vs max TX
+  power, (ii) an unlicensed-band (ISM) proxy extrapolated to the cellular bands, or (iii) the
+  measurement only once the FCC Part 5 license/STA is in hand. Only then is the active rig keyed. A
+  conducted tap additionally needs **inline RF attenuation (30-60 dB) + a DC block** to protect the
+  MDM9207 front-end / SDR LNA. See `docs/adr/0003-lab-rig-conducted-rf.md`.
 - **Test PLMN `001/01` only.** The lab eNB/core uses the reserved test PLMN, never a real carrier
   MCC/MNC -- critical for the "Level-2+ cloned" vectors that mimic real carrier parameters.
 - **Test SIMs only.** The base stations accept **only our own programmed test SIMs**; a stray device
