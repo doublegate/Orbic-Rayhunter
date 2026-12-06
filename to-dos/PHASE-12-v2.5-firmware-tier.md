@@ -9,16 +9,22 @@ write-restore path -- never the primary. Tickets T-OR-147..154 ([ROADMAP.md](../
 
 ## Sprint 12.1: Safety prerequisites (v2.5.0, part 1) -- do first
 
-- [ ] T-OR-147: **prove an EDL write-restore path on a spare unit.** Identify/validate a write-capable
-      firehose loader for HWID 000480e1; a non-destructive write to a scratch region; then a full
-      restore-from-backup rehearsal (`ubiupdatevol` for UBI volumes, `flash_erase`+`nandwrite` for raw).
+- [ ] T-OR-147: **prove an EDL write-restore path on a spare unit.** First capture a restore-capable
+      backup (per-UBI-volume images + a raw+OOB dump of the raw partitions T-OR-153 touches -- the
+      logical `edl rl` dump lacks OOB and is not restorable alone). Validate a write-capable firehose
+      loader for HWID 000480e1 with a non-destructive scratch write; then the **gating proof**: write a
+      RAW partition back over the firehose and **cold-boot from a powered-off state** (the real
+      T-OR-153 recovery), rehearsed on a non-critical raw region before any `boot`-class partition.
+      **No full/blanket NAND erase** -- targeted per-partition only, never `mibib`/`sbl`/EFS/RF-cal.
       Author `docs/FIRMWARE-MODIFICATION.md`. **This GATES every high-risk write below.**
 - [ ] T-OR-148: diagchar driver RE + DIAG-client contention check -- realizes T-OR-099; de-risks the
       capture-profile mask changes (T-OR-137) by confirming no stock DIAG consumer contends.
 
-Acceptance: a spare unit survives a full erase + restore-from-backup and boots normally; the
-restore procedure is documented and rehearsed; the diagchar contention question is answered with
-on-device evidence.
+Acceptance: on a spare unit, a RAW `boot`-class partition is written back over EDL firehose from a
+raw+OOB backup and the unit **cold-boots from a powered-off state**; `edl reset`/Sahara is confirmed
+to recover from an aborted write; the restore procedure (per representation) is documented and
+rehearsed; no step full-erases NAND or touches `mibib`/`sbl`/EFS/RF-cal; the diagchar contention
+question is answered with on-device evidence.
 
 ## Sprint 12.2: Low/medium-risk firmware (v2.5.0, part 2) -- backup-gated, reversible
 

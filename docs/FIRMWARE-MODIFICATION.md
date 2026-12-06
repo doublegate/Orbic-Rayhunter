@@ -40,14 +40,25 @@ Qualcomm MDM9207 (unblown secure-boot fuse) running Linux 3.18.48 on UBI-over-NA
 ## The gating milestone: T-OR-147 (EDL write-restore proof)
 
 No NAND write over EDL has ever been proven on this device, and there is **no confirmed software
-unbrick path**. T-OR-147 (on a spare unit) must:
+unbrick path**. The existing T-OR-098 dump is ECC-corrected logical partition data **with no OOB** --
+not a UBI volume-content image and not a raw+OOB image, so it is not restorable by itself (see
+[../ref-docs/orbic-edl-write-restore-2026-12-06.md](../ref-docs/orbic-edl-write-restore-2026-12-06.md)).
+T-OR-147 (on a spare unit) must:
 
-1. Take a full verified backup of the spare.
-2. Validate a write-capable firehose loader for HWID 000480e1 with a non-destructive scratch write
-   (read-back verified).
-3. Rehearse a real restore: corrupt a non-critical UBI volume, restore via `ubiupdatevol`
-   (UBI volumes) / `flash_erase`+`nandwrite` (raw partitions) from backup, confirm normal boot +
-   hotspot + Rayhunter.
+1. Capture a **restore-capable** backup of the spare: per-UBI-volume images (`ubireader`) for the UBI
+   partitions, and a **raw+OOB** dump of the raw partitions T-OR-153 will touch.
+2. Validate a write-capable firehose loader for HWID 000480e1 with a non-destructive scratch write to
+   the `scrub` partition (read-back verified).
+3. **Gating proof** -- the specific recovery the High tier depends on: with the spare powered off /
+   forced into EDL, write a RAW `boot`-class partition back over the firehose from the raw+OOB backup
+   and **cold-boot from that non-booting state**. Rehearse on a non-critical raw region first; verify
+   the restored partition by read-back + SHA and a successful boot. Also confirm `edl reset`/Sahara
+   recovers from an aborted write.
+
+**No full or blanket NAND erase at any point** -- a full erase would wipe `mibib`/`sbl`/`tz`/`rpm` and
+the EFS/RF-calibration partitions and permanently brick even a spare. All writes are targeted and
+per-partition, never touching `mibib`/`sbl`/EFS/RF-cal. An on-device `ubiupdatevol` of a UBI volume is
+useful but does **not** by itself satisfy the gate -- the gate is the raw-partition EDL write + cold boot.
 
 **No High-tier write-class ticket proceeds until T-OR-147 succeeds on a spare**, and High-tier work
 stays on spares until proven. Document the exact loader, verbs, geometry (4096 B page, 256 B OOB,
