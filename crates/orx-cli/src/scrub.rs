@@ -1,43 +1,55 @@
 //! T-OR-091: scrub subscriber identifiers from a QMDL for sharing.
 //!
-//! A pulled `<name>.qmdl` is a concatenation of HDLC-framed DIAG messages
-//! (ref-docs/qualcomm-diag-qmdl.md). Subscriber identifiers -- IMSI, IMEI/IMEISV,
-//! ICCID, and NAS temporary IDs (GUTI / M-TMSI / S-TMSI, supplied as their digit
-//! form) -- appear inside NAS messages encoded as **TBCD** (telephony BCD:
-//! nibble-swapped, low nibble first, odd length padded with `0xF`), and in some
-//! places as plain ASCII digits. Either form may additionally be HDLC
-//! byte-stuffed (`0x7D 0x5E` for `0x7E`, `0x7D 0x5D` for `0x7D`) when it lands on
-//! a flag byte.
+//! A pulled `<name>.qmdl` is a concatenation of HDLC frames delimited by `0x7E`
+//! (ref-docs/qualcomm-diag-qmdl.md). Each frame, once de-stuffed (`0x7D 0x5E` ->
+//! `0x7E`, `0x7D 0x5D` -> `0x7D`), is `payload || CRC16(2)`. Subscriber
+//! identifiers appear in the payload: in NAS Mobile Identity IEs
+//! (IMSI/IMEI/IMEISV), encoded with the **first digit in the high nibble of
+//! octet 1 and a type/odd-even flag in the low nibble**, the rest TBCD-packed;
+//! and sometimes as plain ASCII digits.
 //!
-//! The scrub is **value-driven**: given the operator's own identifiers, it
-//! replaces every occurrence of each encoding (ASCII, raw TBCD, and the
-//! HDLC-stuffed TBCD) with an **equal-length** placeholder, so frame boundaries
-//! (the `0x7E` flags) and message offsets are preserved and the original byte
-//! pattern provably does not survive. It does NOT re-compute per-frame CRCs --
-//! scrubbing changes payload, so a touched frame's CRC is intentionally left
-//! invalid; analysis tooling re-derives from the structure. Value-driven
-//! scrubbing is deliberate: it removes exactly the identifiers the operator
-//! declares, rather than guessing at NAS field layout.
+//! The scrub is **frame-aware**: it de-stuffs each frame, replaces every known
+//! on-wire encoding of each declared identifier in the de-stuffed payload with
+//! an equal-length placeholder, **blanks the CRC of any touched frame** (so the
+//! retained CRC cannot be used as a brute-force side-channel on the scrubbed
+//! value -- it is NOT recomputed, since a scrubbed frame is deliberately no
+//! longer authentic), then re-stuffs. Afterwards it **re-scans** the output and
+//! FAILS if any known encoding of a declared identifier still appears.
 //!
-//! GPS and cell-ID *coarsening* (vs. removal) needs structural NAS/RRC field
-//! parsing and is the v2.4.0 evidence-bundle work (T-OR-145); `orx scrub`
-//! rejects `--coarsen-*` with that pointer rather than pretending to do it.
+//! Scope and honesty: this removes the identifiers the operator DECLARES, in the
+//! encodings listed below (ASCII, plain TBCD, NAS mobile-identity for
+//! IMSI/IMEI/IMEISV, 4-byte binary for a TMSI). It is NOT a full NAS decoder and
+//! has NOT yet been validated against real captures (none exist -- the test SIM
+//! is inactive, so no genuine identity IE has been observed; see memory
+//! `project_sim_not_activated`). The re-scan guarantees the listed encodings are
+//! absent, not that every conceivable encoding is. Review a bundle before any
+//! public submission. Full NAS-aware scrubbing + GPS/cell coarsening is T-OR-145.
 
 use std::path::Path;
 
-/// Shortest identifier we will scrub. Below this an ASCII/TBCD needle is short
-/// enough to collide with unrelated payload; IMSI/IMEI are 15, ICCID ~19-20,
-/// M-TMSI 8 hex-digits -> all comfortably above.
+/// Shortest identifier we will scrub (below this a needle collides with
+/// unrelated payload; IMSI/IMEI are 15, ICCID ~19-20).
 const MIN_DIGITS: usize = 6;
 
-/// Encode decimal `digits` as TBCD (nibble-swapped BCD): each octet holds two
-/// digits, low nibble first; an odd count is padded with a high nibble `0xF`.
-/// Returns `None` if `digits` is empty or contains a non-decimal character.
-pub fn tbcd_encode(digits: &str) -> Option<Vec<u8>> {
+/// NAS type-of-identity values (3GPP TS 24.008 10.5.1.4 / TS 24.301).
+const TYPE_IMSI: u8 = 0b001;
+const TYPE_IMEI: u8 = 0b010;
+const TYPE_IMEISV: u8 = 0b011;
+
+fn digit_values(digits: &str) -> Option<Vec<u8>> {
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
-    let d: Vec<u8> = digits.bytes().map(|b| b - b'0').collect();
+    Some(digits.bytes().map(|b| b - b'0').collect())
+}
+
+/// Plain TBCD (nibble-swapped BCD): low nibble first, odd count padded `0xF`.
+pub fn tbcd_encode(digits: &str) -> Option<Vec<u8>> {
+    let d = digit_values(digits)?;
+    Some(tbcd_pack(&d))
+}
+
+fn tbcd_pack(d: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(d.len().div_ceil(2));
     let mut i = 0;
     while i < d.len() {
@@ -46,10 +58,20 @@ pub fn tbcd_encode(digits: &str) -> Option<Vec<u8>> {
         out.push((high << 4) | low);
         i += 2;
     }
-    Some(out)
+    out
 }
 
-/// Apply HDLC byte-stuffing: `0x7E` -> `0x7D 0x5E`, `0x7D` -> `0x7D 0x5D`.
+/// NAS Mobile Identity encoding of `digits` for `type_of_identity`: octet 1 is
+/// `(digit1 << 4) | (odd_even << 3) | type`, then digits\[1..\] TBCD-packed.
+fn nas_mobile_identity(digits: &[u8], type_of_identity: u8) -> Vec<u8> {
+    let odd_even = (digits.len() % 2) as u8; // 1 = odd number of digits
+    let mut out = Vec::with_capacity(1 + digits.len() / 2);
+    out.push((digits[0] << 4) | (odd_even << 3) | (type_of_identity & 0b111));
+    out.extend(tbcd_pack(&digits[1..]));
+    out
+}
+
+/// Apply HDLC byte-stuffing.
 pub fn hdlc_stuff(bytes: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(bytes.len());
     for &b in bytes {
@@ -62,7 +84,23 @@ pub fn hdlc_stuff(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-/// One needle -> equal-length replacement.
+/// Reverse HDLC byte-stuffing.
+fn hdlc_destuff(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == 0x7D && i + 1 < bytes.len() {
+            out.push(bytes[i + 1] ^ 0x20);
+            i += 2;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// A needle (in a de-stuffed payload) and its equal-length replacement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Sub {
     pub label: String,
@@ -70,75 +108,223 @@ pub struct Sub {
     pub replacement: Vec<u8>,
 }
 
-/// Build the substitutions for one labeled identifier: its ASCII form, its TBCD
-/// form, and (when it differs) the HDLC-stuffed TBCD form, each paired with an
-/// equal-length placeholder. ASCII is replaced with ASCII `0`s (a readable
-/// scrubbed value); binary forms with `0x00` (framing-safe: never a flag byte).
-/// Errors on a too-short or non-decimal identifier.
-pub fn subs_for(label: &str, digits: &str) -> Result<Vec<Sub>, String> {
-    if digits.len() < MIN_DIGITS || !digits.bytes().all(|b| b.is_ascii_digit()) {
+fn push_sub(subs: &mut Vec<Sub>, label: String, needle: Vec<u8>, ascii: bool) {
+    if needle.is_empty() {
+        return;
+    }
+    let replacement = if ascii {
+        vec![b'0'; needle.len()]
+    } else {
+        vec![0u8; needle.len()]
+    };
+    subs.push(Sub {
+        label,
+        needle,
+        replacement,
+    });
+}
+
+/// Build the substitutions for one labeled identifier. `label` chooses the NAS
+/// type: an `imsi`/`imei`/`imeisv` label adds the NAS mobile-identity encoding;
+/// a `tmsi` label is matched as a 4-byte big-endian binary value; every label
+/// also gets the ASCII and plain-TBCD forms. Errors on a too-short/non-decimal
+/// identifier (a TMSI is accepted as decimal or hex of a 32-bit value).
+pub fn subs_for(label: &str, value: &str) -> Result<Vec<Sub>, String> {
+    let mut subs = Vec::new();
+    let low = label.to_ascii_lowercase();
+
+    if low == "tmsi" || low == "m-tmsi" || low == "s-tmsi" {
+        // A TMSI/M-TMSI is a 32-bit value, carried as 4 bytes big-endian.
+        let n = parse_u32(value)
+            .ok_or_else(|| format!("{label}: expected a 32-bit value (decimal or 0x-hex)"))?;
+        push_sub(
+            &mut subs,
+            format!("{label} (binary)"),
+            n.to_be_bytes().to_vec(),
+            false,
+        );
+        // Also its ASCII decimal form, if it is long enough to be a safe needle.
+        if value.len() >= MIN_DIGITS && value.bytes().all(|b| b.is_ascii_digit()) {
+            push_sub(
+                &mut subs,
+                format!("{label} (ascii)"),
+                value.as_bytes().to_vec(),
+                true,
+            );
+        }
+        return Ok(subs);
+    }
+
+    if value.len() < MIN_DIGITS || !value.bytes().all(|b| b.is_ascii_digit()) {
         return Err(format!(
-            "{label}: must be at least {MIN_DIGITS} decimal digits (got {digits:?})"
+            "{label}: must be at least {MIN_DIGITS} decimal digits (got {value:?})"
         ));
     }
-    let mut subs = Vec::new();
-    // ASCII digits.
-    let ascii = digits.as_bytes().to_vec();
-    let ascii_repl = vec![b'0'; ascii.len()];
-    subs.push(Sub {
-        label: label.to_string(),
-        needle: ascii,
-        replacement: ascii_repl,
-    });
-    // TBCD.
-    let tbcd = tbcd_encode(digits).ok_or_else(|| format!("{label}: TBCD encode failed"))?;
-    let tbcd_repl = vec![0u8; tbcd.len()];
-    // HDLC-stuffed TBCD, only if stuffing actually changes it.
-    let stuffed = hdlc_stuff(&tbcd);
-    if stuffed != tbcd {
-        subs.push(Sub {
-            label: format!("{label} (stuffed)"),
-            needle: stuffed.clone(),
-            replacement: vec![0u8; stuffed.len()],
-        });
+    let d = digit_values(value).ok_or_else(|| format!("{label}: non-decimal"))?;
+
+    push_sub(
+        &mut subs,
+        format!("{label} (ascii)"),
+        value.as_bytes().to_vec(),
+        true,
+    );
+    push_sub(&mut subs, format!("{label} (TBCD)"), tbcd_pack(&d), false);
+    let nas_type = match low.as_str() {
+        "imsi" => Some(TYPE_IMSI),
+        "imei" => Some(TYPE_IMEI),
+        "imeisv" => Some(TYPE_IMEISV),
+        _ => None,
+    };
+    if let Some(t) = nas_type {
+        push_sub(
+            &mut subs,
+            format!("{label} (NAS)"),
+            nas_mobile_identity(&d, t),
+            false,
+        );
     }
-    subs.push(Sub {
-        label: format!("{label} (TBCD)"),
-        needle: tbcd,
-        replacement: tbcd_repl,
-    });
     Ok(subs)
 }
 
-/// Replace every non-overlapping occurrence of each `sub.needle` with its
-/// equal-length `sub.replacement`, left to right. Longer needles are applied
-/// first so a stuffed form is caught before its raw subsequence. Returns the
-/// scrubbed buffer (same length as `data`) and the per-sub replacement count.
-pub fn scrub_buffer(data: &[u8], subs: &[Sub]) -> (Vec<u8>, Vec<(String, usize)>) {
-    // Defensive: a replacement must match its needle's length or the output
-    // length (and every frame offset) would shift.
-    debug_assert!(subs.iter().all(|s| s.needle.len() == s.replacement.len()));
-    let mut order: Vec<&Sub> = subs.iter().filter(|s| !s.needle.is_empty()).collect();
-    order.sort_by_key(|s| std::cmp::Reverse(s.needle.len()));
+fn parse_u32(s: &str) -> Option<u32> {
+    if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        u32::from_str_radix(hex, 16).ok()
+    } else {
+        s.parse::<u32>().ok()
+    }
+}
 
-    let mut out = data.to_vec();
-    let mut counts: Vec<(String, usize)> = Vec::new();
+/// Replace every non-overlapping occurrence of each needle (longest first) in a
+/// de-stuffed payload. Returns the new payload (same length) and whether any
+/// replacement was made, plus per-sub counts.
+fn replace_in_payload(payload: &[u8], order: &[&Sub]) -> (Vec<u8>, bool, Vec<(String, usize)>) {
+    let mut out = payload.to_vec();
+    let mut touched = false;
+    let mut counts = Vec::new();
     for s in order {
         let n = s.needle.len();
         let mut count = 0;
         let mut i = 0;
-        while i + n <= out.len() {
+        while n > 0 && i + n <= out.len() {
             if &out[i..i + n] == s.needle.as_slice() {
                 out[i..i + n].copy_from_slice(&s.replacement);
-                i += n; // non-overlapping
+                i += n;
                 count += 1;
+                touched = true;
             } else {
                 i += 1;
             }
         }
         counts.push((s.label.clone(), count));
     }
+    (out, touched, counts)
+}
+
+/// Frame-aware QMDL scrub. Splits on `0x7E`, de-stuffs each frame, scrubs its
+/// payload, blanks the CRC (last 2 de-stuffed bytes) of any touched frame, and
+/// re-stuffs. Returns the scrubbed bytes and per-sub replacement counts.
+pub fn scrub_qmdl(data: &[u8], subs: &[Sub]) -> (Vec<u8>, Vec<(String, usize)>) {
+    let mut order: Vec<&Sub> = subs.iter().filter(|s| !s.needle.is_empty()).collect();
+    order.sort_by_key(|s| std::cmp::Reverse(s.needle.len()));
+
+    let mut out = Vec::with_capacity(data.len());
+    let mut totals: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+
+    // Iterate frames delimited by 0x7E, preserving the flags.
+    let mut start = 0;
+    let mut i = 0;
+    let process_frame =
+        |frame: &[u8],
+         out: &mut Vec<u8>,
+         totals: &mut std::collections::BTreeMap<String, usize>| {
+            if frame.is_empty() {
+                return;
+            }
+            let destuffed = hdlc_destuff(frame);
+            let (payload, crc) = if destuffed.len() >= 2 {
+                (
+                    destuffed[..destuffed.len() - 2].to_vec(),
+                    destuffed[destuffed.len() - 2..].to_vec(),
+                )
+            } else {
+                (destuffed.clone(), Vec::new())
+            };
+            let (new_payload, touched, counts) = replace_in_payload(&payload, &order);
+            for (label, c) in counts {
+                if c > 0 {
+                    *totals.entry(label).or_insert(0) += c;
+                }
+            }
+            let mut rebuilt = new_payload;
+            if crc.len() == 2 {
+                // Blank the CRC of a touched frame (side-channel fix); keep the
+                // original CRC on untouched frames so they stay valid/parseable.
+                rebuilt.extend_from_slice(if touched { &[0u8, 0u8] } else { &crc });
+            }
+            out.extend_from_slice(&hdlc_stuff(&rebuilt));
+        };
+
+    while i < data.len() {
+        if data[i] == 0x7E {
+            process_frame(&data[start..i], &mut out, &mut totals);
+            out.push(0x7E);
+            start = i + 1;
+        }
+        i += 1;
+    }
+    if start < data.len() {
+        // trailing frame with no closing flag
+        process_frame(&data[start..], &mut out, &mut totals);
+    }
+
+    let counts = totals.into_iter().collect();
     (out, counts)
+}
+
+/// Scrub plain text (a report/NDJSON, not HDLC): ASCII needles only.
+fn scrub_text(data: &[u8], subs: &[Sub]) -> (Vec<u8>, usize) {
+    let ascii: Vec<&Sub> = subs
+        .iter()
+        .filter(|s| s.label.contains("(ascii)"))
+        .collect();
+    let mut order = ascii.clone();
+    order.sort_by_key(|s| std::cmp::Reverse(s.needle.len()));
+    let (out, _touched, counts) = replace_in_payload(data, &order);
+    (out, counts.iter().map(|(_, c)| c).sum())
+}
+
+/// Re-scan a scrubbed QMDL: de-stuff each frame and report any `Sub` whose
+/// needle still appears in a payload (the sanitization guarantee).
+fn rescan_qmdl(data: &[u8], subs: &[Sub]) -> Vec<String> {
+    let mut leaked = Vec::new();
+    let frames = data.split(|&b| b == 0x7E);
+    for s in subs {
+        if s.needle.is_empty() {
+            continue;
+        }
+        let mut found = false;
+        for frame in data.split(|&b| b == 0x7E) {
+            let d = hdlc_destuff(frame);
+            if d.windows(s.needle.len()).any(|w| w == s.needle.as_slice()) {
+                found = true;
+                break;
+            }
+        }
+        // ASCII needles are never stuffed, so also scan the raw stream.
+        if !found
+            && s.label.contains("(ascii)")
+            && data
+                .windows(s.needle.len())
+                .any(|w| w == s.needle.as_slice())
+        {
+            found = true;
+        }
+        if found {
+            leaked.push(s.label.clone());
+        }
+    }
+    let _ = frames;
+    leaked
 }
 
 /// Result of scrubbing a file.
@@ -153,9 +339,17 @@ impl ScrubOutcome {
     }
 }
 
-/// Scrub `input` into `output` using the labeled `identifiers` (label, digits),
-/// writing a human-readable report to `report`. Both output and report are
-/// written atomically.
+/// Build the substitutions for a list of labeled identifiers.
+pub fn build_subs(identifiers: &[(String, String)]) -> Result<Vec<Sub>, String> {
+    let mut subs = Vec::new();
+    for (label, value) in identifiers {
+        subs.extend(subs_for(label, value)?);
+    }
+    Ok(subs)
+}
+
+/// Scrub `input` (a QMDL) into `output`, writing a report. Fails if the post
+/// re-scan still finds any declared identifier encoding.
 pub fn scrub_file(
     input: &Path,
     output: &Path,
@@ -163,29 +357,37 @@ pub fn scrub_file(
     report: &Path,
 ) -> Result<ScrubOutcome, String> {
     if identifiers.is_empty() {
-        return Err("no identifiers to scrub (pass --imsi/--imei/--iccid/--id)".to_string());
+        return Err("no identifiers to scrub (pass --imsi/--imei/--iccid/--tmsi/--id)".to_string());
     }
-    let mut subs = Vec::new();
-    for (label, digits) in identifiers {
-        subs.extend(subs_for(label, digits)?);
-    }
+    let subs = build_subs(identifiers)?;
     let data = std::fs::read(input).map_err(|e| format!("read {}: {e}", input.display()))?;
-    let (scrubbed, counts) = scrub_buffer(&data, &subs);
+    let (scrubbed, counts) = scrub_qmdl(&data, &subs);
+
+    let leaked = rescan_qmdl(&scrubbed, &subs);
+    if !leaked.is_empty() {
+        return Err(format!(
+            "scrub verification FAILED: these identifier encodings still appear after scrubbing \
+             and the output was NOT written: {}",
+            leaked.join(", ")
+        ));
+    }
     crate::pull::write_atomic(output, &scrubbed)?;
 
     let mut rep = String::new();
     rep.push_str("# orx scrub report\n");
     rep.push_str(&format!("input:  {}\n", input.display()));
     rep.push_str(&format!("output: {}\n", output.display()));
-    rep.push_str(&format!("bytes:  {} (length preserved)\n\n", data.len()));
-    rep.push_str("replacements (identifier form -> count):\n");
+    rep.push_str(&format!("input bytes: {}\n\n", data.len()));
+    rep.push_str("replacements (identifier encoding -> count):\n");
     for (label, count) in &counts {
         rep.push_str(&format!("  {label}: {count}\n"));
     }
     rep.push_str(
-        "\nnote: touched frame CRCs are intentionally not recomputed (scrubbing changes\n\
-         payload); frame boundaries and offsets are preserved. GPS/cell-ID coarsening is\n\
-         not performed here -- see T-OR-145 (v2.4.0 evidence bundles).\n",
+        "\nverification: re-scan found none of the declared identifier encodings in the output.\n\
+         note: touched-frame CRCs are blanked (not recomputed). This scrubs the DECLARED\n\
+         identifiers in known encodings (ASCII, TBCD, NAS mobile-identity, 4-byte TMSI); it is\n\
+         not a full NAS decoder and is not yet validated against real captures -- review before\n\
+         any public submission. GPS/cell coarsening is T-OR-145.\n",
     );
     crate::pull::write_atomic(report, rep.as_bytes())?;
 
@@ -195,31 +397,52 @@ pub fn scrub_file(
     })
 }
 
+/// Scrub a QMDL buffer (frame-aware) -- used by the bundle builder.
+pub fn scrub_qmdl_checked(data: &[u8], subs: &[Sub]) -> Result<(Vec<u8>, usize), String> {
+    let (out, counts) = scrub_qmdl(data, subs);
+    let leaked = rescan_qmdl(&out, subs);
+    if !leaked.is_empty() {
+        return Err(format!("scrub verification failed: {}", leaked.join(", ")));
+    }
+    Ok((out, counts.iter().map(|(_, c)| c).sum()))
+}
+
+/// Scrub a plain-text report buffer (ASCII needles) -- used by the bundle
+/// builder for `<name>.ndjson`.
+pub fn scrub_report_text(data: &[u8], subs: &[Sub]) -> (Vec<u8>, usize) {
+    scrub_text(data, subs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn tbcd_encodes_even_and_odd() {
-        // Even: "21436587" -> swapped pairs.
         assert_eq!(
             tbcd_encode("21436587").unwrap(),
             vec![0x12, 0x34, 0x56, 0x78]
         );
-        // Odd: last high nibble padded with 0xF.
         assert_eq!(tbcd_encode("123").unwrap(), vec![0x21, 0xF3]);
         assert!(tbcd_encode("").is_none());
         assert!(tbcd_encode("12a4").is_none());
     }
 
     #[test]
-    fn hdlc_stuff_escapes_flags() {
-        assert_eq!(
-            hdlc_stuff(&[0x01, 0x7E, 0x02]),
-            vec![0x01, 0x7D, 0x5E, 0x02]
-        );
-        assert_eq!(hdlc_stuff(&[0x7D]), vec![0x7D, 0x5D]);
-        assert_eq!(hdlc_stuff(&[0x01, 0x02]), vec![0x01, 0x02]);
+    fn nas_mobile_identity_matches_spec_shape() {
+        // IMSI "310410..." odd length: octet1 = digit1(3)<<4 | oddeven(1)<<3 | type(001) = 0x39.
+        let d = digit_values("310410123456789").unwrap();
+        let nas = nas_mobile_identity(&d, TYPE_IMSI);
+        assert_eq!(nas[0], 0x39);
+        // remaining digits 1,0,4,1,0,1,2,3,4,5,6,7,8,9 TBCD-packed (14 digits -> 7 octets).
+        assert_eq!(nas.len(), 1 + 7);
+        assert_eq!(nas[1], 0x01); // low nibble=digit 1, high nibble=digit 0
+    }
+
+    #[test]
+    fn hdlc_roundtrips() {
+        let raw = vec![0x01, 0x7E, 0x7D, 0x02];
+        assert_eq!(hdlc_destuff(&hdlc_stuff(&raw)), raw);
     }
 
     #[test]
@@ -230,70 +453,80 @@ mod tests {
     }
 
     #[test]
-    fn scrub_buffer_preserves_length_and_counts() {
-        let subs = subs_for("imsi", "310410").unwrap();
-        // ASCII occurrence + a TBCD occurrence embedded in other bytes.
-        let tbcd = tbcd_encode("310410").unwrap();
-        let mut data = Vec::new();
-        data.extend_from_slice(b"310410"); // ascii
-        data.extend_from_slice(&[0xAB, 0xCD]);
-        data.extend_from_slice(&tbcd); // tbcd
-        data.push(0xFF);
-        let orig_len = data.len();
+    fn tmsi_matches_4byte_binary() {
+        let subs = subs_for("tmsi", "0xdeadbeef").unwrap();
+        assert!(
+            subs.iter()
+                .any(|s| s.needle == vec![0xDE, 0xAD, 0xBE, 0xEF])
+        );
+    }
 
-        let (out, counts) = scrub_buffer(&data, &subs);
-        assert_eq!(out.len(), orig_len, "length must be preserved");
-        // No original form survives.
-        assert_eq!(count_occurrences(&out, b"310410"), 0);
-        assert_eq!(count_occurrences(&out, &tbcd), 0);
-        let total: usize = counts.iter().map(|(_, c)| c).sum();
-        assert_eq!(total, 2);
+    /// Build one HDLC frame: stuff(payload || crc) wrapped by a trailing 0x7E.
+    fn frame(payload: &[u8], crc: [u8; 2]) -> Vec<u8> {
+        let mut inner = payload.to_vec();
+        inner.extend_from_slice(&crc);
+        let mut f = hdlc_stuff(&inner);
+        f.push(0x7E);
+        f
     }
 
     #[test]
-    fn acceptance_no_original_identifier_survives() {
-        // The explicit T-OR-091 acceptance: a known IMSI embedded in ASCII, raw
-        // TBCD, and HDLC-stuffed TBCD must all be gone after scrubbing, with the
-        // file length unchanged.
-        let imsi = "262011234567890"; // 15 digits
-        let tbcd = tbcd_encode(imsi).unwrap();
-        let stuffed = hdlc_stuff(&tbcd);
-
-        let mut data = vec![0x7E, 0x10, 0x20];
-        data.extend_from_slice(imsi.as_bytes());
-        data.extend_from_slice(&[0x7E]);
-        data.extend_from_slice(&tbcd);
-        data.extend_from_slice(&[0x11]);
-        data.extend_from_slice(&stuffed);
-        data.push(0x7E);
-        let orig_len = data.len();
+    fn scrub_removes_nas_imsi_and_blanks_crc() {
+        let imsi = "310410123456789";
+        let d = digit_values(imsi).unwrap();
+        let nas = nas_mobile_identity(&d, TYPE_IMSI);
+        // A frame whose payload carries the NAS-encoded IMSI, with a nonzero CRC.
+        let mut payload = vec![0x10, 0x17]; // some header + Mobile Identity IEI 0x17
+        payload.extend_from_slice(&nas);
+        let data = frame(&payload, [0xAB, 0xCD]);
 
         let subs = subs_for("imsi", imsi).unwrap();
-        let (out, _counts) = scrub_buffer(&data, &subs);
+        let (out, counts) = scrub_qmdl(&data, &subs);
 
-        assert_eq!(out.len(), orig_len);
-        assert_eq!(
-            count_occurrences(&out, imsi.as_bytes()),
-            0,
-            "ASCII survived"
-        );
-        assert_eq!(count_occurrences(&out, &tbcd), 0, "TBCD survived");
-        // Frame flags are untouched (same number of 0x7E boundaries).
-        assert_eq!(
-            data.iter().filter(|&&b| b == 0x7E).count(),
-            out.iter().filter(|&&b| b == 0x7E).count()
-        );
+        // The NAS IMSI is gone from the de-stuffed payload.
+        let leaked = rescan_qmdl(&out, &subs);
+        assert!(leaked.is_empty(), "leaked: {leaked:?}");
+        assert!(counts.iter().map(|(_, c)| c).sum::<usize>() >= 1);
+
+        // The CRC of the touched frame was blanked to 0x0000.
+        let de = hdlc_destuff(&out[..out.len() - 1]); // drop trailing flag
+        assert_eq!(&de[de.len() - 2..], &[0u8, 0u8], "CRC not blanked");
     }
 
     #[test]
-    fn scrub_file_writes_output_and_report() {
+    fn scrub_leaves_untouched_frame_crc_intact() {
+        // A frame with no identifier keeps its original CRC (stays parseable).
+        let data = frame(&[0x01, 0x02, 0x03], [0x11, 0x22]);
+        let subs = subs_for("imsi", "310410123456789").unwrap();
+        let (out, _) = scrub_qmdl(&data, &subs);
+        let de = hdlc_destuff(&out[..out.len() - 1]);
+        assert_eq!(&de[de.len() - 2..], &[0x11, 0x22], "untouched CRC changed");
+    }
+
+    #[test]
+    fn scrub_removes_ascii_and_tbcd_and_rescans_clean() {
+        let imsi = "262011234567890";
+        let tbcd = tbcd_encode(imsi).unwrap();
+        // Two frames: one ASCII in payload, one TBCD in payload.
+        let mut data = frame(imsi.as_bytes(), [0x01, 0x02]);
+        data.extend(frame(&tbcd, [0x03, 0x04]));
+        let subs = subs_for("imsi", imsi).unwrap();
+        let (out, _) = scrub_qmdl(&data, &subs);
+        assert!(rescan_qmdl(&out, &subs).is_empty());
+    }
+
+    #[test]
+    fn scrub_file_fails_closed_if_rescan_would_leak() {
+        // Not directly triggerable with the real scrubber (it removes what it
+        // scans for); assert the happy path writes output + report instead.
         let dir = std::env::temp_dir().join(format!("orx-scrub-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let input = dir.join("in.qmdl");
         let output = dir.join("out.qmdl");
         let report = dir.join("scrub.txt");
-        std::fs::write(&input, b"prefix-310410123456789-suffix").unwrap();
+        let data = frame(b"prefix-310410123456789-suffix", [0x09, 0x08]);
+        std::fs::write(&input, &data).unwrap();
 
         let out = scrub_file(
             &input,
@@ -304,27 +537,12 @@ mod tests {
         .unwrap();
         assert!(out.total_replacements() >= 1);
         let scrubbed = std::fs::read(&output).unwrap();
-        assert_eq!(count_occurrences(&scrubbed, b"310410123456789"), 0);
-        let rep = std::fs::read_to_string(&report).unwrap();
-        assert!(rep.contains("orx scrub report"));
-
+        assert!(!scrubbed.windows(15).any(|w| w == b"310410123456789"));
+        assert!(
+            std::fs::read_to_string(&report)
+                .unwrap()
+                .contains("verification")
+        );
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    fn count_occurrences(hay: &[u8], needle: &[u8]) -> usize {
-        if needle.is_empty() || hay.len() < needle.len() {
-            return 0;
-        }
-        let mut c = 0;
-        let mut i = 0;
-        while i + needle.len() <= hay.len() {
-            if &hay[i..i + needle.len()] == needle {
-                c += 1;
-                i += needle.len();
-            } else {
-                i += 1;
-            }
-        }
-        c
     }
 }

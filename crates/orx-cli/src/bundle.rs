@@ -1,0 +1,229 @@
+//! T-OR-092: report generation and sanitized share bundles for EFF submissions.
+//!
+//! `orx bundle` turns a pulled archive into a **sanitized** directory safe to
+//! share: every recording's QMDL and its analysis report are run through the
+//! T-OR-091 scrub (so no declared subscriber identifier survives), a
+//! human-readable `SUMMARY.md` is generated from the archive index (T-OR-089),
+//! and a `BUNDLE-MANIFEST.txt` hashes every file in the bundle so a recipient
+//! can verify integrity.
+//!
+//! Scrubbing is **mandatory**: the whole purpose is sanitization, so
+//! [`build_bundle`] refuses to run without at least one identifier to scrub
+//! rather than silently emit an un-sanitized bundle. The analyzers never log
+//! raw identifier values (a project invariant), but the reports are scrubbed
+//! too as defence in depth.
+//!
+//! The bundle is a plain directory (dependency-free, and the deliverable EFF
+//! asks for); the operator can archive it with their tool of choice.
+
+use crate::archive::ArchiveEntry;
+use std::path::Path;
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct BundleOutcome {
+    /// Recordings (QMDLs) sanitized into the bundle.
+    pub recordings: usize,
+    /// Total files written to the bundle (QMDLs + reports + summary + manifest).
+    pub files: usize,
+    /// Total identifier replacements made while sanitizing.
+    pub replacements: usize,
+    /// Total alerts across the bundled recordings (from the index).
+    pub total_alerts: u32,
+}
+
+/// Render a human-readable Markdown summary of the archive: one row per
+/// recording with its size, alert tally, and report/analyzer status.
+pub fn summary_markdown(entries: &[ArchiveEntry]) -> String {
+    let mut s = String::new();
+    s.push_str("# Rayhunter capture summary\n\n");
+    let total_alerts: u32 = entries.iter().map(|e| e.alerts.total()).sum();
+    s.push_str(&format!(
+        "{} recording(s), {} alert(s) total.\n\n",
+        entries.len(),
+        total_alerts
+    ));
+    s.push_str("| Recording | Size (bytes) | Report | High | Medium | Low |\n");
+    s.push_str("|---|---:|---|---:|---:|---:|\n");
+    for e in entries {
+        let report = if e.report_present {
+            match e.report_version {
+                Some(v) => format!("v{v}"),
+                None => "yes".to_string(),
+            }
+        } else {
+            "none".to_string()
+        };
+        s.push_str(&format!(
+            "| {} | {} | {} | {} | {} | {} |\n",
+            e.name, e.qmdl_size, report, e.alerts.high, e.alerts.medium, e.alerts.low
+        ));
+    }
+    s.push_str(
+        "\n> Sanitized with `orx scrub` (T-OR-091): declared subscriber identifiers removed. \
+         Touched-frame CRCs are not recomputed.\n",
+    );
+    s
+}
+
+/// Build a sanitized share bundle in `out_dir` from the archive at
+/// `archive_dir`, scrubbing with `identifiers` (label, digits). Returns a tally.
+pub fn build_bundle(
+    archive_dir: &Path,
+    out_dir: &Path,
+    identifiers: &[(String, String)],
+) -> Result<BundleOutcome, String> {
+    if identifiers.is_empty() {
+        return Err(
+            "refusing to build an un-sanitized bundle: pass at least one identifier to scrub \
+             (--imsi/--imei/--iccid/--id)"
+                .to_string(),
+        );
+    }
+    let subs = crate::scrub::build_subs(identifiers)?;
+    std::fs::create_dir_all(out_dir).map_err(|e| format!("create {}: {e}", out_dir.display()))?;
+
+    // Index the SOURCE archive for the summary (names, sizes, alerts).
+    let entries = crate::archive::build_index(archive_dir)?;
+    let total_alerts: u32 = entries.iter().map(|e| e.alerts.total()).sum();
+
+    let mut outcome = BundleOutcome {
+        total_alerts,
+        ..Default::default()
+    };
+
+    // Sanitize each recording's QMDL and (if present) its report into the bundle.
+    for e in &entries {
+        let src_qmdl = archive_dir.join(format!("{}.qmdl", e.name));
+        let data =
+            std::fs::read(&src_qmdl).map_err(|e| format!("read {}: {e}", src_qmdl.display()))?;
+        // Frame-aware, re-scan-verified scrub; fails closed if anything leaks.
+        let (scrubbed, reps) = crate::scrub::scrub_qmdl_checked(&data, &subs)
+            .map_err(|e| format!("{}: {e}", src_qmdl.display()))?;
+        outcome.replacements += reps;
+        crate::pull::write_atomic(&out_dir.join(format!("{}.qmdl", e.name)), &scrubbed)?;
+        outcome.recordings += 1;
+        outcome.files += 1;
+
+        let src_nd = archive_dir.join(format!("{}.ndjson", e.name));
+        if src_nd.is_file() {
+            let nd =
+                std::fs::read(&src_nd).map_err(|e| format!("read {}: {e}", src_nd.display()))?;
+            let (scrubbed_nd, nd_reps) = crate::scrub::scrub_report_text(&nd, &subs);
+            outcome.replacements += nd_reps;
+            crate::pull::write_atomic(&out_dir.join(format!("{}.ndjson", e.name)), &scrubbed_nd)?;
+            outcome.files += 1;
+        }
+    }
+
+    // SUMMARY.md from the index.
+    crate::pull::write_atomic(
+        &out_dir.join("SUMMARY.md"),
+        summary_markdown(&entries).as_bytes(),
+    )?;
+    outcome.files += 1;
+
+    // BUNDLE-MANIFEST.txt: sha256 of every file now in the bundle (except the
+    // manifest itself), sorted.
+    let mut lines = Vec::new();
+    for ent in std::fs::read_dir(out_dir).map_err(|e| format!("read {}: {e}", out_dir.display()))? {
+        let path = ent.map_err(|e| format!("read dir entry: {e}"))?.path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if path.is_file() && name != "BUNDLE-MANIFEST.txt" {
+            lines.push(format!("{}  {name}", crate::pull::file_sha256(&path)?));
+        }
+    }
+    lines.sort();
+    let manifest = format!(
+        "# orx bundle manifest\n# {} file(s)\n{}\n",
+        lines.len(),
+        lines.join("\n")
+    );
+    crate::pull::write_atomic(&out_dir.join("BUNDLE-MANIFEST.txt"), manifest.as_bytes())?;
+    outcome.files += 1;
+
+    Ok(outcome)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::archive::AlertSummary;
+
+    fn entry(name: &str, high: u32) -> ArchiveEntry {
+        ArchiveEntry {
+            name: name.to_string(),
+            qmdl_sha256: "0".repeat(64),
+            qmdl_size: 100,
+            report_present: true,
+            report_version: Some(3),
+            analyzers: vec![("A".to_string(), 1)],
+            alerts: AlertSummary {
+                high,
+                medium: 0,
+                low: 0,
+            },
+        }
+    }
+
+    #[test]
+    fn summary_lists_recordings_and_totals() {
+        let md = summary_markdown(&[entry("a", 2), entry("b", 0)]);
+        assert!(md.contains("2 recording(s), 2 alert(s) total"));
+        assert!(md.contains("| a | 100 | v3 | 2 | 0 | 0 |"));
+        assert!(md.contains("| b | 100 | v3 | 0 | 0 | 0 |"));
+    }
+
+    #[test]
+    fn build_bundle_sanitizes_and_manifests() {
+        let root = std::env::temp_dir().join(format!("orx-bundle-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let archive = root.join("archive");
+        let out = root.join("bundle");
+        std::fs::create_dir_all(&archive).unwrap();
+
+        let imsi = "310410999888777";
+        std::fs::write(
+            archive.join("rec1.qmdl"),
+            format!("payload-{imsi}-tail").as_bytes(),
+        )
+        .unwrap();
+        std::fs::write(
+            archive.join("rec1.ndjson"),
+            format!("{{\"note\":\"leak {imsi}\"}}\n"),
+        )
+        .unwrap();
+
+        let outcome =
+            build_bundle(&archive, &out, &[("imsi".to_string(), imsi.to_string())]).unwrap();
+        assert_eq!(outcome.recordings, 1);
+        // qmdl + ndjson + SUMMARY.md + BUNDLE-MANIFEST.txt
+        assert_eq!(outcome.files, 4);
+        assert!(outcome.replacements >= 2); // scrubbed in both qmdl and report
+
+        // No original identifier survives in the bundled files.
+        let q = std::fs::read(out.join("rec1.qmdl")).unwrap();
+        assert!(!contains(&q, imsi.as_bytes()));
+        let nd = std::fs::read(out.join("rec1.ndjson")).unwrap();
+        assert!(!contains(&nd, imsi.as_bytes()));
+        assert!(out.join("SUMMARY.md").is_file());
+        let manifest = std::fs::read_to_string(out.join("BUNDLE-MANIFEST.txt")).unwrap();
+        assert!(manifest.contains("rec1.qmdl"));
+        assert!(manifest.contains("SUMMARY.md"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn build_bundle_refuses_without_identifiers() {
+        let d = std::env::temp_dir().join(format!("orx-bundle-noid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("a")).unwrap();
+        let err = build_bundle(&d.join("a"), &d.join("b"), &[]).unwrap_err();
+        assert!(err.contains("un-sanitized"), "got: {err}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn contains(hay: &[u8], needle: &[u8]) -> bool {
+        hay.windows(needle.len()).any(|w| w == needle)
+    }
+}

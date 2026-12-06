@@ -6,8 +6,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use orx_cli::{
-    alert, archive, backup, check, harden, install, probe, pull, purge, reanalyze, rescue, scrub,
-    status, transport, usb, verify,
+    alert, archive, backup, bundle, check, harden, install, probe, pull, purge, reanalyze, rescue,
+    scrub, status, transport, usb, verify,
 };
 use transport::Shell;
 
@@ -25,6 +25,8 @@ USAGE:
                                          Re-score a pulled archive with the patched rayhunter-check
     orx scrub <in.qmdl> -o <out.qmdl> --report <file> [--imsi D] [--imei D] [--iccid D] [--id D]
                                          Remove subscriber identifiers from a QMDL for sharing
+    orx bundle --dir <dir> --out <dir> [--imsi D] [--imei D] [--iccid D] [--tmsi H] [--id D]
+                                         Build a sanitized share bundle (scrubbed + SUMMARY + manifest)
     orx check [--ip <addr>]              Read-only device health report (daemon, stats, ports)
     orx status [--ip <addr>]             Live at-a-glance snapshot (recording, detectors, storage)
     orx purge [--apply --pulled <dir>|--force] [--ip <addr>]
@@ -609,6 +611,28 @@ fn cmd_reanalyze(dir: &Path, check_bin: Option<&Path>) -> ExitCode {
                 bin.display(),
                 o.index_entries,
                 o.total_alerts
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// `orx bundle`: build a sanitized share bundle from a pulled archive
+/// (T-OR-092). Local-only.
+fn cmd_bundle(archive_dir: &Path, out_dir: &Path, ids: &[(String, String)]) -> ExitCode {
+    match bundle::build_bundle(archive_dir, out_dir, ids) {
+        Ok(o) => {
+            println!(
+                "bundle: {} recording(s) sanitized ({} replacement(s)), {} file(s), {} alert(s) -> {}",
+                o.recordings,
+                o.replacements,
+                o.files,
+                o.total_alerts,
+                out_dir.display()
             );
             ExitCode::SUCCESS
         }
@@ -1541,6 +1565,46 @@ fn main() -> ExitCode {
                     cmd_scrub(Path::new(&i), Path::new(&o), &ids, Path::new(&r))
                 }
                 _ => usage_err("scrub needs <input.qmdl> -o <output.qmdl> --report <file>"),
+            }
+        }
+        Some("bundle") => {
+            let mut dir: Option<String> = None;
+            let mut out: Option<String> = None;
+            let mut ids: Vec<(String, String)> = Vec::new();
+            let mut rest = args[1..].iter();
+            while let Some(arg) = rest.next() {
+                let arg = arg.as_str();
+                let id_label = match arg {
+                    "--imsi" => Some("imsi"),
+                    "--imei" => Some("imei"),
+                    "--imeisv" => Some("imeisv"),
+                    "--iccid" => Some("iccid"),
+                    "--tmsi" => Some("tmsi"),
+                    "--id" => Some("id"),
+                    _ => None,
+                };
+                if let Some(label) = id_label {
+                    match rest.next() {
+                        Some(v) if !v.is_empty() => ids.push((label.to_string(), v.clone())),
+                        _ => return usage_err(&format!("{arg} needs a value")),
+                    }
+                    continue;
+                }
+                match arg {
+                    "--dir" => match rest.next() {
+                        Some(v) if !v.is_empty() => dir = Some(v.clone()),
+                        _ => return usage_err("--dir needs a value"),
+                    },
+                    "--out" => match rest.next() {
+                        Some(v) if !v.is_empty() => out = Some(v.clone()),
+                        _ => return usage_err("--out needs a value"),
+                    },
+                    other => return usage_err(&format!("unexpected argument {other:?}")),
+                }
+            }
+            match (dir, out) {
+                (Some(d), Some(o)) => cmd_bundle(Path::new(&d), Path::new(&o), &ids),
+                _ => usage_err("bundle needs --dir <archive> --out <bundle-dir>"),
             }
         }
         Some(cmd @ ("install" | "uninstall")) => {

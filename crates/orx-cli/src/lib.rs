@@ -7,6 +7,7 @@
 pub mod alert;
 pub mod archive;
 pub mod backup;
+pub mod bundle;
 pub mod check;
 pub mod harden;
 pub mod install;
