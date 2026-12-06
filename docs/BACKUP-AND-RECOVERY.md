@@ -226,7 +226,7 @@ Rayhunter's own `auto_check_updates` only queries GitHub releases and is unrelat
 | Failure | Recoverable? | Path |
 |---|---|---|
 | Rayhunter files in `/data/rayhunter*`, `/etc/init.d/rayhunter_daemon` | yes | `orx uninstall --dir <backup> --apply` (v0.8.0), or network shell + `rm` + reboot ([INSTALL.md](INSTALL.md) uninstall) |
-| Replaced `/etc/init.d/misc-daemon` | yes, while a shell works | `orx uninstall` restores the TRUE stock file from this backup's `root.tar` (piped to `tar -xO -f - -- ./etc/init.d/misc-daemon`), atomically; or push the backed-up stock file, compare SHA-256, reboot |
+| Replaced `/etc/init.d/misc-daemon` | yes, while a shell works | `orx uninstall` restores the TRUE stock file from this backup's `root.tar` (piped to `tar -xO -f - -- ./etc/init.d/misc-daemon`), atomically; a backup taken after an install is reduced to stock by removing exactly the canonical hook (T-OR-095). By hand, only from a backup taken before any install (a later one holds the hooked script): push its file, confirm the stock SHA-256 and no `rayhunter_daemon` reference, reboot ([INSTALL.md](INSTALL.md) manual uninstall) |
 | `/data` full, daemon and AP down (#1192) | yes if any shell is reachable; the reported recovery used `/bin/rootshell` over ADB | `orx rescue` (T-OR-041); prevent with free-space thresholds and retention ([CONFIGURATION.md](CONFIGURATION.md)) |
 | USB composition changed (`mode.cfg`) | yes, while a shell works | restore the backed-up `mode.cfg`, reboot |
 | AP lost after enabling Wi-Fi client mode (#1033, reported on V1.2.0) | yes if ADB or the RNDIS link still reaches the device | `adb -s <serial> forward tcp:8080 tcp:8080`, disable client mode; keep `wifi_enabled = false` |
@@ -240,6 +240,28 @@ Raw restores (`ubiupdatevol`, `flash_erase`, `nandwrite`) are not part of any pr
 project until they are rehearsed and documented under T-OR-098. The `dd` write onto
 `/dev/mtdblock7` (`aboot`) seen in community posts is a known-dangerous operation and out of
 scope ([ref-docs/orbic-firmware-v1.2.0.md](../ref-docs/orbic-firmware-v1.2.0.md) section 4.1).
+
+## Stuck in crash-dump mode (`QHSUSB__BULK`)
+
+If the unit drops off the network and `lsusb` shows `11f6:900e QHSUSB__BULK` (not the normal
+`05c6:f626`), the chip has reset after a fatal error and is waiting in Qualcomm crash-dump mode. It
+stays there until power-cycled; nothing has been written to flash.
+
+1. **Optional, to learn why:** read the RAM dump. It is read-only, but needs root for this USB ID,
+   and it contains device secrets (IMSI/IMEI/ICCID, Wi-Fi key, admin password), so write it only
+   under `backups/` (gitignored). Create an empty directory under `backups/` with mode 700
+   (`mkdir -m 700 <dir>`), and from inside it run the venv's
+   `edl memorydump --vid=11f6 --pid=900e` with root's umask restricted (`sudo sh -c 'umask 077;
+   exec <venv>/bin/edl memorydump --vid=11f6 --pid=900e'`), then `chown -R` the result back to
+   yourself. The kernel's panic message is in `DDRCS0.BIN` (`grep -a 'Kernel panic'`). Extract only
+   the crash lines; never commit the dump.
+2. **Recover:** hold Power about 15 s until the unit turns off, then power it on.
+
+Observed once (2026-12-06), on the first boot after an install: the stock **modem firmware** raised
+an exception seconds after loading ("Fatal error on the modem ... Exception detected"), during
+early boot and before `misc-daemon` starts Rayhunter, so it was not caused by Rayhunter. Kernel
+policy is a whole-chip restart (`restart_level = SYSTEM`), which this unit turns into crash-dump
+mode. The next boot was normal. Whether it recurs is not yet known.
 
 ## EDL test-point note
 

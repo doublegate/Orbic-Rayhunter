@@ -37,7 +37,13 @@ back to EFForg/rayhunter.
 > rescue, alert, status, and `orx harden`) is backup-gated. **v1.8.0** adds the host data pipeline
 > -- `orx pull-logs` archive index, `orx reanalyze`, and a SCAT cross-decode check; see
 > [docs/HOST-PIPELINE.md](docs/HOST-PIPELINE.md). (Identifier scrubbing / share bundles are deferred
-> to a follow-up aligned with the T-OR-145 decoder.) Carried forward: signed release artifacts
+> to a follow-up aligned with the T-OR-145 decoder.) **v1.9.0** makes `orx install` keep the stock
+> `misc-daemon` and insert a minimal boot hook instead of overwriting it (written only when it
+> matches the hash of the hook already boot-verified on this firmware), and documents the
+> firmware-level findings: boot-image signatures are enforced and stock recovery cannot repair the
+> root filesystem, so firmware writes stay spare-only until the EDL restore path is proven (see
+> [docs/FIRMWARE-MODIFICATION.md](docs/FIRMWARE-MODIFICATION.md)). It also fixes the on-device
+> display covering the stock button menu in the full-screen `ui_level` modes. Carried forward: signed release artifacts
 > (T-OR-085) and a Bearer-token auth alternative (T-OR-125).
 
 ## Support matrix

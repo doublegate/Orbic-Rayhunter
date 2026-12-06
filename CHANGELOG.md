@@ -1,5 +1,90 @@
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-06
+
+Firmware-level tier, first pass (Phase 7, v1.9.0 scope). Read-only reverse engineering of the boot
+chain, stock recovery and the DIAG driver settles what firmware-level changes are possible on this
+unit and how they can be undone, and the installer's boot hook stops overwriting a stock file. One
+daemon fix ships: the on-device display no longer covers the stock button menu (patch 0034). The
+series is now `0001-0034`, so **reinstall** (`orx install --apply`) to get the display fix; the
+`misc-daemon` it deploys is byte-identical on this firmware. **Before reinstalling, note any
+settings you changed** (web UI config, or a hand-added `[api_auth]`): install still writes the
+config template over the device's `config.toml` (T-OR-173), so re-apply them afterwards.
+
+### Fixed
+
+- **Full-screen display modes no longer cover the device's own menu (T-OR-172, patch 0034,
+  `[UPSTREAM]`).** The framebuffer UI repaints every second. In the full-screen `ui_level` modes
+  (2 orca GIF, 3 EFF logo, 4 high visibility, 128 flag) each repaint covered the whole screen, so the
+  stock menu disappeared within a second of every button press and could not be navigated; the
+  subtle mode (1) only draws a 2-pixel line and was unaffected. In the full-screen modes the daemon
+  now watches the `/dev/input/event*` devices that can report keys (sysfs `capabilities/ev`) and
+  skips its repaint for 20 s after the most recent press; the next repaint restores the selected
+  image with the latest status. **An active detection warning is never hidden:** while one is
+  showing, the display keeps repainting even during menu use. The devices are opened without an
+  exclusive grab, so the stock UI still receives every press, and non-blocking through tokio's
+  `AsyncFd`, so a daemon stop or restart cancels the watchers at once (blocking `tokio::fs` reads
+  would leave threads stuck in `read(2)` and make shutdown hang).
+  `struct input_event` is read with the kernel's own layout (16 bytes on this 32-bit daemon, 24 on
+  64-bit targets). SAR/proximity sensors that report key codes are excluded by name: the RC400L's
+  "SX9310 Cap Touch" sends key events when a hand moves near the unit, which would otherwise keep
+  the normal status display off the screen. Verified on hardware 2026-12-06 with the EFF logo
+  selected.
+
+### Changed
+
+- **Minimal boot hook instead of a whole-file overwrite (T-OR-095).** `orx install` used to copy
+  upstream's complete `misc-daemon` over the stock `/etc/init.d/misc-daemon`. It now takes the stock
+  script from the verified backup and inserts two self-guarding blocks (start after
+  `start_atfwd_daemon start`, stop after `start_loc_launcher stop`), keeping every stock byte.
+  `insert_hook` refuses a script that is already hooked or whose anchors are missing, duplicated or
+  out of order; `remove_hook` removes exactly the canonical blocks and refuses anything else, and
+  round-trips (`insert_hook(remove_hook(x)) == x`). Anchors match whole lines only. **Hash gate:**
+  install writes the hooked script only when the backup's stock script has the boot-verified
+  `ORB400L_V1.2.0_BVZRT` SHA-256 and the derived script has the boot-verified hooked SHA-256; any
+  other firmware is refused unless `--allow-unverified-hook` is passed (spare units only). A backup taken **after** an install is therefore
+  now a valid rollback source for `orx uninstall` (`stock_of`), where previously it was refused.
+  On `ORB400L_V1.2.0_BVZRT` the derived script is byte-identical to upstream's hooked copy, pinned
+  by an env-gated golden test against the real files and boot-verified on hardware (2026-12-06; all
+  four deployed files hash-identical before and after reboot, Rayhunter autostarted by the hook).
+
+### Findings (read-only RE, documented in `ref-docs/`)
+
+- **Secure boot is enforced, fuse or not (T-OR-094).** aboot's `target_use_signed_kernel()` is a
+  constant `true`; a boot or recovery image that fails its RSA-2048 signature check halts with
+  "Device is tampered". The device record is locked and has no software unlock. A modified
+  `boot`/`recovery` image will not boot; **never write one.** The kernel (3.18.48) does load
+  unsigned modules (`CONFIG_MODULE_SIG` unset), which is the open low-level route for T-OR-153.
+- **No stock offline recovery path (T-OR-170, closed negative).** Once init is broken, recovery
+  cannot be entered (no key combo; entry needs a running kernel or a raw `misc` write), and even
+  when entered it only installs a carrier-signed `/cache/update.zip` and reboots itself. The
+  destructive drill was therefore not run; EDL (T-OR-147, v2.5.0) is the only offline repair path
+  established so far (whether locked fastboot permits `flash`/`erase` is still open).
+- **DIAG concurrency (T-OR-099).** `diagchar` keeps one global logging mode, so memory-device
+  logging (Rayhunter) and USB DIAG are mutually exclusive; DCI clients coexist.
+
+### Documented
+
+- **OTA block persistence and reversal (T-OR-096).** The T-OR-018 updater block survives reboot
+  (verified 2026-12-06) and factory reset does not undo it; reversal is `orbic-ota-block.py --undo`
+  with its manifest. New gap: the stock web UI's local firmware upload (`goahead`
+  `/action/FirmwareUpgrade` -> `/cache/update.zip`) is not covered (T-OR-175); it needs the admin
+  login and a carrier-signed package.
+- **Stock service inventory (T-OR-097).** Per-service RSS measured on the unit
+  (`docs/PERFORMANCE.md`); disables deferred to T-OR-151 (about 98 MB available, battery not
+  measurable while cabled, no offline recovery path if a disable breaks boot).
+
+### Known issues
+
+- **Stock modem-firmware crash at boot (observed once).** On the first boot after the v1.9.0
+  install the modem firmware raised an exception during early boot, before Rayhunter starts, and the
+  kernel reset the chip into Qualcomm crash-dump mode (`11f6:900e`), where it stays until
+  power-cycled. A RAM dump confirmed the cause; the next boot was normal. Recovery steps are in
+  `docs/BACKUP-AND-RECOVERY.md`.
+- `orx install` overwrites an existing device `config.toml`, dropping hand-added settings such as
+  `[api_auth]` (T-OR-173). `orx uninstall` deletes upstream's Wi-Fi client helpers in
+  `/data/rayhunter/bin` (T-OR-174).
+
 ## [1.8.0] - 2026-12-06
 
 Host data pipeline, read/catalog/verify side (Phase 7). Three new host-side capabilities turn the

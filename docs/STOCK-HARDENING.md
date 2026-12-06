@@ -103,3 +103,53 @@ Reporting:
 orx doctor    # prints the OTA posture (web-UI-driven, no daemon; don't open the stock UI)
 orx harden    # verifies the live block: oma_dm/dmclient/mdm-daemon are .orx-disabled
 ```
+
+### OTA block: persistence and reversal (T-OR-096)
+
+The block is a rename on the root filesystem (`ubi0:rootfs`), so it is **permanent across
+reboots**; verified on hardware 2026-12-06, when the block was still in place after a reboot. A
+factory reset does not undo it either: that wipes `usrdata`, not the root filesystem.
+
+**What the block does not cover: local firmware upload.** Stock recovery installs whatever
+carrier-signed package is at `/cache/update.zip`, then reboots (see
+`ref-docs/orbic-t-or-170-recovery-drill-assessment-2026-12-06.md`). The block stops the carrier
+updater from *downloading* one, but the stock web server `goahead` has a second, independent way
+to put one there: `/action/FirmwareUpgrade` accepts a multipart upload, stages it in
+`/cache/goahead_upload.tmp` and writes `/cache/update.zip`. Two things still constrain that path:
+it requires the stock web UI's admin login, and the package engine recovery hands the file to
+(Adups' `libapplypatch.so`, via `recovery_gs`) carries AOSP's whole-file RSA/EC signature
+verifier, with no setting in its policy file to disable it, so only genuine carrier firmware should
+install. (That the engine always calls the verifier was not traced at the instruction level.) But
+a genuine *full* package rewrites the
+root filesystem (`ubi0:rootfs`), restoring the stock boot scripts (Rayhunter stops starting at
+boot) and the original updater binaries (undoing this block). `/data`, which holds the daemon,
+config and recordings, is a separate volume (`ubi0:usrfs`) and is not part of the system image.
+Incremental packages were not analysed. Protect the stock admin password accordingly; blocking the
+upload path itself is not yet done (T-OR-175).
+
+**Reversal.** `--undo` restores exactly the names that one `--apply` renamed, as recorded in its
+undo manifest. `--apply` skips a name that is already absent or disabled and does not record it, so
+an undo never re-enables an updater that was blocked before that `--apply` ran:
+
+```sh
+scripts/orbic-open-shell.py                         # :24 is not reboot-persistent
+scripts/orbic-ota-block.py                          # read-only status, one line per updater
+scripts/orbic-ota-block.py --undo backups/<date>/ota-block-<ts>.json
+scripts/orbic-ota-block.py                          # compare each line with the pre-apply status
+```
+
+Check the result per name, against the status printed before that `--apply` (it is in the apply's
+output and implied by its manifest), not with `orx harden`: `orx harden` reports the updater as
+present when **any** of the three names exists, so it cannot tell a full restore from a partial one.
+
+**No undo manifest** (lost, or `--apply` wrote none because every name was already disabled). A
+rename deletes no data, so each binary is still on the device as `<name>.orx-disabled`, and the
+root filesystem backup holds the originals. To re-enable one name by hand, after a verified backup:
+run the status, and only for a line that reads `disabled` (the `.orx-disabled` file exists and the
+original does not), `mv <name>.orx-disabled <name>` in the root shell. The updaters live on the
+root filesystem, so if `grep ' / ' /proc/mounts` shows it `ro`, first
+`mount -o remount,rw /dev/ubi0_0 /`, and run `sync` after the moves. Never move a name that reads
+`active`: that would overwrite the live binary. Then re-run the status, and close `:24`.
+
+**Not yet verified:** behaviour under an active SIM, where the carrier can push an OMA-DM session.
+The built-in SIM is inactive, so that check is deferred to T-OR-150 (v2.5.0).

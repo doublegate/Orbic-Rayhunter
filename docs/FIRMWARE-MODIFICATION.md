@@ -14,7 +14,8 @@ Qualcomm MDM9207 (unblown secure-boot fuse) running Linux 3.18.48 on UBI-over-NA
    [BACKUP-AND-RECOVERY.md](BACKUP-AND-RECOVERY.md), [NAND-BACKUP.md](NAND-BACKUP.md).
 2. **Every change is reversible** with a documented, tested reversal. Uninstall restores stock files
    byte-for-byte (verify `sha256sum` == stock backup). **Exception -- the proving drills on expendable
-   spares:** T-OR-147 Step 3 intentionally breaks `boot` (and T-OR-170 breaks the rootfs) on a spare
+   spares:** T-OR-147 Step 3 intentionally breaks `boot` on a spare (the T-OR-170 rootfs drill was
+   not run: it had no restore path)
    *before* the restore path is proven, and Step 2 notes a `scrub` read-back can mask bad ECC/OOB --
    so a drill that fails **can permanently brick that spare**. This is accepted *only* because it runs
    on an expendable spare (3 exist), never the primary.
@@ -36,23 +37,44 @@ Qualcomm MDM9207 (unblown secure-boot fuse) running Linux 3.18.48 on UBI-over-NA
 reachable **before** the primary. **Recovery caveat (honest):** an init/rootfs edit that breaks boot
 has **no proven offline unbrick path** today -- on-device restore cannot rewrite the mounted
 `rootfs`/`system`, T-OR-147 proves only raw-`boot` recovery (not the UBI-backed rootfs), and stock
-recovery is **unverified** on the RC400L (below). So a **novel, boot-affecting** Medium-tier change
-**to the primary** is gated on **T-OR-170** -- the v1.9.0 ticket that establishes & tests an offline
-rootfs/init recovery path **via stock `recovery`/`recoveryfs` only (no EDL/NAND write in v1.9.0)**,
-with a verified spare-backup first. Until T-OR-170 succeeds, such changes are rehearsed on spares and
-the primary waits -- a deferral with a concrete unblocking ticket, not a deadlock. If stock recovery
-cannot restore rootfs, the **EDL UBI-rootfs-write fallback is deferred to v2.5.0 behind T-OR-147**
-(spare-backup + a UBI-aware `ubinize` image, never a raw write -- see the target allowlist below).
+recovery **cannot** restore the rootfs (T-OR-170, below). So a **novel, boot-affecting**
+Medium-tier change is done **on a spare only**, never the primary, until an offline repair path is
+proven: the **EDL UBI-rootfs-write route, v2.5.0 behind T-OR-147** (spare-backup + a UBI-aware
+`ubinize` image, never a raw write -- see the target allowlist below).
+
+**T-OR-170 outcome (v1.9.0): stock recovery cannot restore rootfs.** Its prerequisite inspection
+found no usable mechanism, so the destructive drill was not run
+([../ref-docs/orbic-t-or-170-recovery-drill-assessment-2026-12-06.md](../ref-docs/orbic-t-or-170-recovery-drill-assessment-2026-12-06.md)).
+Once init is broken, recovery cannot be entered: aboot has no recovery key, and entry needs either a
+running kernel or a raw `misc` write. Even when entered, recovery only installs a carrier-signed
+`/cache/update.zip` and reboots itself within seconds, with no shell. **So the EDL fallback
+(T-OR-147, v2.5.0) is the only offline repair path established so far, and novel Medium-tier
+writes stay spare-only until it is proven.** One question remains open: whether aboot's fastboot
+mode permits `flash`/`erase` on this locked unit (only the `oem unlock` permission was traced). It
+is not a planned route; it would also be reachable only when the boot image fails to load.
 
 **Carve-out (narrow):** the gate does **not** block the **existing shipped install/upgrade flow** --
 `orx install --apply` / `orx uninstall` as it ships today, i.e. the current **whole-file `misc-daemon`
 overwrite** -- which is spare-tested, boot-verified, and **byte-for-byte reversible on a booting
 device** (uninstall restores the stock files, SHA-checked). This carve-out is **only** that existing
-overwrite. It does **NOT** exempt the *novel* **T-OR-095 / T-OR-149 minimal boot hook** that
-*replaces* the whole-file overwrite, nor any other novel init/rootfs edit whose boot effect is not yet
-validated -- those remain gated on T-OR-170.
+overwrite. It does **NOT** exempt any novel init/rootfs edit whose boot effect is not yet validated
+-- those remain gated as below.
 
-- Minimal boot hook replacing the whole-file `misc-daemon` overwrite (T-OR-149), permanent OTA
+What the carve-out turns on is the **bytes the device receives**, not how the host computes them.
+The **T-OR-095 minimal boot hook** (v1.9.0) changes only the host side: `orx install` now builds
+`misc-daemon` as the backup's stock script plus two inserted blocks (`insert_hook`) instead of
+copying upstream's whole file. On `ORB400L_V1.2.0_BVZRT` the result is **byte-identical** to the
+whole-file overwrite, so its boot effect is the carve-out's. That is enforced, not assumed: before
+writing, `orx install` checks that the backup's stock script has the boot-verified SHA-256
+(`8f9bb4ce...`) and that the derived script has the boot-verified hooked SHA-256 (`dc8a6e99...`,
+identical to upstream's copy), and refuses otherwise (`check_boot_verified_hook`). The env-gated
+golden test checks the same against the real scripts. It was applied and boot-verified on
+2026-12-06, with every deployed file hash-identical before and after reboot. Any other firmware
+yields bytes never booted on hardware: install refuses them unless `--allow-unverified-hook` is
+passed, which is for the spare-first rehearsal only.
+
+- Extending the boot hook to other firmware builds and consolidating it under the proven restore
+  (T-OR-149; the ORB400L case shipped as T-OR-095), permanent OTA
   suppression (T-OR-150), disabling stock services one-at-a-time with before/after RAM/CPU/battery
   (T-OR-151). Each: backup -> change on a spare -> measure -> verify revert + boot + shell; keep
   hotspot + modem + Rayhunter up; primary only after the offline-recovery prerequisite above.
@@ -61,8 +83,21 @@ validated -- those remain gated on T-OR-170.
 not a routine target -- it is the recovery-entry path; NV/EFS2 writes are out of scope regardless of
 T-OR-147, see below):
 
-- Custom kernel module / boot-image tweak (T-OR-153). Requires a rebuilt 3.18.48 + bootimg repack;
-  the unblown fuse *may* boot a test-key/unsigned image (untested). Any NV/EFS2 **write** is
+- Custom kernel module / boot-image tweak (T-OR-153). **The boot-image route is closed:** aboot
+  checks the boot image's signature unconditionally (`target_use_signed_kernel()` returns a constant
+  true, with no fuse query), halts with "Device is tampered" on a mismatch, and the device record is
+  locked with no software unlock. The unblown fuse does not change that stage. A rebuilt or repacked
+  `boot`/`recovery` image will not boot unless signed with the CodeAurora "Android LK" key, whose
+  private half is not known to be available
+  ([../ref-docs/orbic-aboot-secure-boot-enforcement-2026-12-06.md](../ref-docs/orbic-aboot-secure-boot-enforcement-2026-12-06.md)).
+  **Never write a modified `boot` or `recovery` partition** as a change to the device. The one
+  exception is the T-OR-147 failure drill on a spare, which deliberately writes altered `boot`
+  content to prove the restore and then restores the backed-up image. **The kernel-module route is
+  open:** the
+  kernel is built with `CONFIG_MODULES=y` and no `CONFIG_MODULE_SIG`, so a module built against this
+  exact 3.18.48 configuration (embedded `IKCFG`) can be loaded from the root filesystem without
+  touching the signed image
+  ([../ref-docs/orbic-firmware-re-addendum-2026-12-06.md](../ref-docs/orbic-firmware-re-addendum-2026-12-06.md)). Any NV/EFS2 **write** is
   **out of scope regardless of T-OR-147**: T-OR-147 proves raw-partition/boot recovery over the
   firehose, a *different* mechanism from NV/EFS2 restore (log-structured, wear-levelled, holds RF
   calibration). Boot recovery does not establish NV recovery, so NV writes stay prohibited until a
@@ -105,8 +140,8 @@ are never written** by the routine flow (`tz`/`rpm`/`sbl` are secure-boot-chain 
 implements the EDL/recovery-entry path** -- corrupting it removes the very recovery route the restore
 depends on). An `aboot` write, if ever needed, is a separate explicitly-gated exercise, not part of
 this tier. The UBI `system`/rootfs partition is **not** a modification target either; the only write
-to it contemplated anywhere is a **recovery** restore -- stock recovery (T-OR-170, v1.9.0, no EDL) or,
-as a v2.5.0 T-OR-147-gated fallback, an EDL write of a **UBI-aware `ubinize` image** (never a raw
+to it contemplated anywhere is a **recovery** restore -- stock recovery was ruled out (T-OR-170,
+v1.9.0), which leaves the v2.5.0 T-OR-147-gated EDL write of a **UBI-aware `ubinize` image** (never a raw
 partition image, which would corrupt the UBI erase counters / BBT). An on-device `ubiupdatevol` of a
 UBI volume is useful but does **not** by itself satisfy the T-OR-147 gate -- that gate is the
 raw-`boot`-partition EDL write + cold boot.
@@ -125,10 +160,10 @@ BCH8) and hashes here as they are established.
    the **UBI-backed `system`/rootfs** over EDL is a *different* operation (UBI volume semantics, not a
    raw-partition write) and is **not** established by T-OR-147; it needs its own separate validation
    before being relied on.
-3. **Stock recovery** (`recovery`/`recoveryfs` partitions) -- **UNVERIFIED on the RC400L**: it is the
-   *candidate* route for rewriting the mounted rootfs from a non-running-rootfs context, but whether
-   it can restore the rootfs here has not been tested. Do not rely on it as a recovery path until a
-   test establishes it; **T-OR-170** (v1.9.0) tests exactly this stock-recovery route (no EDL/NAND
-   write) and is the prerequisite gating Medium-tier primary writes. The EDL UBI-rootfs-write fallback
-   (if stock recovery fails) is a separate **v2.5.0, T-OR-147-gated** item (spare-backup + a UBI-aware
-   `ubinize` image, never a raw write).
+3. **Stock recovery** (`recovery`/`recoveryfs` partitions) -- **not a repair path on the RC400L**
+   (T-OR-170, closed negative, v1.9.0): it cannot be entered once init is broken, and when entered
+   it only installs a carrier-signed `/cache/update.zip` and reboots, with no shell
+   ([../ref-docs/orbic-t-or-170-recovery-drill-assessment-2026-12-06.md](../ref-docs/orbic-t-or-170-recovery-drill-assessment-2026-12-06.md)).
+   The EDL UBI-rootfs-write route is the separate **v2.5.0, T-OR-147-gated** item (spare-backup + a
+   UBI-aware `ubinize` image, never a raw write); until it is proven, boot-affecting rootfs/init
+   changes are spare-only.
