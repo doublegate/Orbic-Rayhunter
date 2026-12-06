@@ -4,7 +4,7 @@ Guidance for coding agents working in this repository.
 
 ## What this is
 
-Overlay project on EFF Rayhunter for the Orbic RC400L (`ORB400L_V1.2.0_BVZRT`, Qualcomm MDM9207,
+Overlay project on EFF Rayhunter for the Orbic RC400L (`ORB400L_V1.2.0_BVZRT`, Qualcomm MDM9607,
 armv7). Upstream is a submodule at `upstream/` pinned to a tag; changes to Rayhunter are patch
 files in `patches/` listed in `patches/series`. Never edit `upstream/` directly.
 

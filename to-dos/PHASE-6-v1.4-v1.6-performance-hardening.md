@@ -82,13 +82,20 @@ cargo run -p orx-cli -- status
 
 ## Sprint 6.4: API authentication and exposure (v1.6.0, part 1)
 
-- [ ] T-OR-081: authentication for the HTTP API and web UI (design agreed upstream first:
-      token or password, session handling, how `rayhunter-check` and `orx` authenticate)
-- [ ] T-OR-082: configurable bind address and interface restriction
-- [ ] T-OR-083: `orx install` and `orx verify` assert no port 24/8081 listener and no setuid
-      `/bin/rootshell` on network installs; removal path for USB installs
-- [ ] T-OR-087: file permissions for `config.toml` and `wpa_sta.conf`; secrets omitted from
-      `GET /api/config`
+- [x] T-OR-081: authentication for the HTTP API and web UI -- **done (v1.7.0, patch 0033):** optional
+      HTTP Basic Auth via an `[api_auth]` config section, off by default; axum middleware on all API +
+      UI routes with an `Origin`-based CSRF check; config-file-only (never settable via the
+      unauthenticated config API); password redacted from `GET /api/config` and from `Debug`; `orx`
+      authenticates from `ORX_API_PASSWORD_FILE`/`ORX_API_PASSWORD` (never argv). Bearer-token
+      alternative deferred to T-OR-125. Released + installed on the device 2026-12-06.
+- [x] T-OR-082: configurable bind address and interface restriction -- **done (patch 0028):**
+      `bind_address` config, default `0.0.0.0`, unparsable falls back with a warning.
+- [x] T-OR-083: no port 24/8081 listener and no setuid `/bin/rootshell` -- **done (v1.6.0):**
+      `orx check` asserts `:24`/`:8081` closed over TCP; `orx harden` adds the shell-side view and
+      `--apply` clears the setuid bit (symlink-safe, backup-gated).
+- [x] T-OR-087: file permissions for `config.toml` and `wpa_sta.conf`; secrets omitted from
+      `GET /api/config` -- **done (patch 0029 + install):** `config.toml` written 0600 and re-tightened
+      on load; GET redaction in place; `wpa_sta.conf` is managed by the stock UI, not orx.
 
 Acceptance criteria: unauthenticated requests to every API route are rejected (test enumerates the
 router); `nmap` shows only intended listeners; existing installs keep working after the upgrade

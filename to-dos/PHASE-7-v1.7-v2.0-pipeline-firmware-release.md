@@ -1,10 +1,14 @@
-# Phase 7: Host pipeline, firmware level, soak, release (v1.7.0..v2.0.0)
+# Phase 7: Host pipeline, firmware level, soak, release (v1.8.0..v2.0.0)
 
 Goal: a host-side data pipeline for captures, the aggressive firmware-level tier (only with a
 verified backup and a documented reversal for every write), a rebase onto current upstream with a
 72 h soak, and v2.0.0. Tickets T-OR-089..T-OR-105 ([ROADMAP.md](../ROADMAP.md)).
 
-## Sprint 7.1: Host data pipeline (v1.7.0)
+> Note: **v1.7.0 shipped API authentication (T-OR-081)** -- one of the two carried-forward v1.6
+> security items -- in Phase 6 (Sprint 6.4), so the version line in this phase shifts up by one:
+> host pipeline is **v1.8.0**, firmware **v1.9.0**, upstream-sync **v1.10.0**, release **v2.0.0**.
+
+## Sprint 7.1: Host data pipeline (v1.8.0)
 
 - [ ] T-OR-089: incremental `orx pull-logs` with a local archive index (recording, hashes,
       analyzer versions, alert summary)

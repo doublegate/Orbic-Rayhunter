@@ -6,7 +6,7 @@ Subject: [PATCH 21/23] [UPSTREAM] diag: accept ServingCellTiming with zero
 
 The ServingCellTiming log (0xB114) parser asserted num_records in 1..=20,
 hard-failing on every log with no timing-adjustment records. The Orbic
-RC400L (Qualcomm MDM9207) emits num_records == 0 with an empty adjustment
+RC400L (Qualcomm MDM9607) emits num_records == 0 with an empty adjustment
 list in idle/camped states -- the overwhelming majority of 0xB114 messages
 on that modem, dropped with MessageParsingError(Assertion). Accept 0..=20.
 
@@ -29,7 +29,7 @@ index b2931a7..d9eca80 100644
      pub version: u8,
 -    #[deku(bits = 5, assert = "(1..=20).contains(num_records)")]
 +    // Zero timing-adjustment records is valid and common: the Orbic RC400L
-+    // (Qualcomm MDM9207) emits ServingCellTiming (log 0xB114) with
++    // (Qualcomm MDM9607) emits ServingCellTiming (log 0xB114) with
 +    // num_records == 0 and an empty adjustment list in idle/camped states.
 +    // Asserting 1..=20 made the parser hard-fail on every such log, which on
 +    // that modem is the overwhelming majority of 0xB114 messages.
@@ -47,7 +47,7 @@ index 6f01c32..8e90611 100644
  
 +    #[test]
 +    fn test_serving_cell_timing_zero_records() {
-+        // Real capture from an Orbic RC400L (Qualcomm MDM9207), captured
++        // Real capture from an Orbic RC400L (Qualcomm MDM9607), captured
 +        // 2026-11-28, SIM inactive. A ServingCellTiming log (0xB114) with
 +        // version 1 and num_records == 0 (no timing-adjustment records).
 +        // Upstream's parser asserted num_records in 1..=20 and hard-failed

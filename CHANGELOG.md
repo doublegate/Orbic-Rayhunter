@@ -9,6 +9,16 @@
   negative test for `nas_reject_identity`. The LTE-MAC RACH pool grew to 17 complete attempts
   (T-OR-117 test data). Aggregate counts only; captures stay gitignored.
 
+### Fixed
+
+- Corrected the modem SoC label from **MDM9207** to **MDM9607** across the docs, README (badge +
+  support matrix), architecture diagrams, `ROADMAP`, and patch comments. The SoC is MDM9607 per the
+  on-device `uname` (`Linux mdm9607`) and device tree (`qcom,mdm9607-mtp`); "MDM9207" came from the
+  USB product descriptor string `MDM9207-MTP`, which is a Qualcomm MTP reference label, not the part
+  number. The literal `MDM9207-MTP` USB string is unchanged where it documents the descriptor. The
+  immutable `ref-docs/` corpus is corrected via a dated erratum,
+  `ref-docs/orbic-soc-mdm9607-errata-2026-12-06.md`. No functional impact.
+
 ## [1.7.0] - 2026-12-06
 
 API authentication. Optional HTTP Basic Auth for the Rayhunter daemon API and web UI via a new
@@ -218,7 +228,7 @@ on-device traffic.
 
 - Diag parser: `ServingCellTiming` (LTE ML1 log `0xB114`) now accepts
   `num_records == 0` (empty timing-adjustment list) instead of hard-failing the
-  `1..=20` assertion. The Orbic RC400L (MDM9207) emits this log with zero records
+  `1..=20` assertion. The Orbic RC400L (MDM9607) emits this log with zero records
   while camped, so the stock parser skipped every one -- 224 of 238 skipped
   messages across the 2026-11-28 real-capture set. Behavior-preserving for
   analyzers; it only stops dropping the log. (T-OR-120, patch 0021; draft upstream

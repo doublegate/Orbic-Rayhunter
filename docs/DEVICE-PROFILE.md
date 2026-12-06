@@ -38,7 +38,7 @@ section 3); that is T-OR-032.
 
 | Item | Reported value | Source |
 |---|---|---|
-| SoC / CPU | Qualcomm MDM9207 (device tree `qcom,mdm9607-mtp`), 1 x Cortex-A7 ARMv7 | [orbic-rc400l-hardware.md](../ref-docs/orbic-rc400l-hardware.md) section 1 (discussion #741) |
+| SoC / CPU | Qualcomm MDM9607 (device tree `qcom,mdm9607-mtp`), 1 x Cortex-A7 ARMv7 | [orbic-rc400l-hardware.md](../ref-docs/orbic-rc400l-hardware.md) section 1 (discussion #741) |
 | Kernel | Linux 3.18.48 PREEMPT, built 2020-10-08, hostname `mdm9607` (firmware of that unit unknown) | [orbic-firmware-v1.2.0.md](../ref-docs/orbic-firmware-v1.2.0.md) section 3 |
 | RAM | size unknown; 2-4 MB free reported with Rayhunter plus Tailscale | [orbic-rc400l-hardware.md](../ref-docs/orbic-rc400l-hardware.md) section 1 |
 | Flash | raw NAND with UBI, no GPT; partitions `sbl, mibib, efs2, dynamic_nv, efs2_bak, tz, rpm, aboot, boot, scrub, modem, misc, recovery, usrdata, recoveryfs, sec, system`; `/proc/mtd` index 7 = `aboot` | [orbic-firmware-v1.2.0.md](../ref-docs/orbic-firmware-v1.2.0.md) section 4 |

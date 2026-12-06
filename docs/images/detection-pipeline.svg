@@ -27,7 +27,7 @@
 
   <!-- Header -->
   <text x="36" y="46" fill="#ffffff" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="22" font-weight="700" letter-spacing="0.3">Passive Heuristic Detection Pipeline</text>
-  <text x="36" y="70" fill="#94a3b8" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13">Baseband diagnostic telemetry flow from Qualcomm MDM9207 DIAG stream to operator alerts</text>
+  <text x="36" y="70" fill="#94a3b8" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="13">Baseband diagnostic telemetry flow from Qualcomm MDM9607 DIAG stream to operator alerts</text>
 
   <!-- Stage 1: Modem DIAG log stream -->
   <rect x="32" y="196" width="172" height="96" rx="10" fill="#131d36" stroke="#22d3ee" stroke-width="1.75"/>
