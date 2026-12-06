@@ -34,7 +34,7 @@ USAGE:
                                          Write/clear the daemon's ntfy_url (dry-run unless --apply; restarts the
                                          daemon; snapshots the prior config to --backup-dir, default '.', first)
     orx install --dir <backup> [--dist <d>] [--daemon <f>] [--ip <addr>]
-                [--allow-unstripped] [--allow-unverified] [--apply]
+                [--allow-unstripped] [--allow-unverified] [--allow-unverified-hook] [--apply]
                                          Deploy our firmware build (dry-run unless --apply)
     orx uninstall --dir <backup> [--ip <addr>] [--apply]
                                          Reverse the install (dry-run unless --apply)
@@ -57,7 +57,9 @@ Notes:
     and always refuse unless `orx verify --dir <backup>` would pass. --dist defaults to
     build/rayhunter/dist, --daemon to dist/rayhunter-daemon. install verifies the daemon
     against a SHA256SUMS beside it (refusing if it is missing unless --allow-unverified)
-    and refuses an unstripped (devel) daemon unless --allow-unstripped.
+    and refuses an unstripped (devel) daemon unless --allow-unstripped. It writes the
+    boot-hooked misc-daemon only when the backup's stock script is the boot-verified
+    ORB400L_V1.2.0_BVZRT one; other firmware needs --allow-unverified-hook (spare units only).
     backup needs the device root shell open on TCP 24 (see docs/BACKUP-AND-RECOVERY.md).
     It writes <dir>/<fs>.tar (0600) and <dir>/MANIFEST.txt; a live rw filesystem whose
     tar exits non-zero is only accepted with --allow-live (recorded as ok-live).
@@ -652,6 +654,7 @@ struct InstallOpts<'a> {
     apply: bool,
     allow_unstripped: bool,
     allow_unverified: bool,
+    allow_unverified_hook: bool,
 }
 
 /// `orx install`: deploy our firmware build to the device (dry-run unless --apply).
@@ -665,6 +668,7 @@ fn cmd_install(o: &InstallOpts) -> ExitCode {
         apply,
         allow_unstripped,
         allow_unverified,
+        allow_unverified_hook,
     } = *o;
     // Gate FIRST, before touching root.tar (a tampered archive must be refused by
     // the gate, not handed to `tar`), then take the stock misc-daemon from it:
@@ -685,13 +689,14 @@ fn cmd_install(o: &InstallOpts) -> ExitCode {
         }
     };
     let init = dist.join("scripts/rayhunter_daemon");
-    let steps = match install::install_plan(daemon, &init, &stock_misc, config) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("error: {e}");
-            return ExitCode::from(2);
-        }
-    };
+    let steps =
+        match install::install_plan(daemon, &init, &stock_misc, config, allow_unverified_hook) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::from(2);
+            }
+        };
     // Guard against pushing the wrong local artifact, checking the EXACT bytes
     // the plan will push (read once by install_plan -- no re-read, no TOCTOU).
     // SHA256SUMS beside the daemon catches a corrupted/swapped file; the
@@ -1510,6 +1515,7 @@ fn main() -> ExitCode {
             let mut apply = false;
             let mut allow_unstripped = false;
             let mut allow_unverified = false;
+            let mut allow_unverified_hook = false;
             let mut rest = args[1..].iter();
             while let Some(arg) = rest.next() {
                 let need = |o: Option<&String>| -> Result<String, ()> { o.cloned().ok_or(()) };
@@ -1517,6 +1523,7 @@ fn main() -> ExitCode {
                     "--apply" => apply = true,
                     "--allow-unstripped" if cmd == "install" => allow_unstripped = true,
                     "--allow-unverified" if cmd == "install" => allow_unverified = true,
+                    "--allow-unverified-hook" if cmd == "install" => allow_unverified_hook = true,
                     "--ip" => match need(rest.next()) {
                         Ok(v) => ip = v,
                         Err(()) => return usage_err("--ip needs a value"),
@@ -1555,6 +1562,7 @@ fn main() -> ExitCode {
                     apply,
                     allow_unstripped,
                     allow_unverified,
+                    allow_unverified_hook,
                 })
             } else {
                 cmd_uninstall(Path::new(&backup), &ip, apply)

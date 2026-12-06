@@ -346,6 +346,7 @@ pub fn install_plan(
     rayhunter_init: &Path,
     stock_misc: &[u8],
     config_template: &Path,
+    allow_unverified_hook: bool,
 ) -> Result<Vec<Step>, String> {
     let daemon_bytes = read(daemon)?;
     if !is_arm32_elf(&daemon_bytes) {
@@ -366,6 +367,7 @@ pub fn install_plan(
     // Stock script + minimal hook; refuses an unrecognised stock script rather
     // than overwrite it with one built for other firmware.
     let misc_bytes = insert_hook(stock_misc)?;
+    check_boot_verified_hook(stock_misc, &misc_bytes, allow_unverified_hook)?;
     let config_text = String::from_utf8(read(config_template)?)
         .map_err(|_| "config template is not UTF-8".to_string())?;
     let config_bytes = render_config(&config_text).into_bytes();
@@ -422,11 +424,59 @@ pub fn install_plan(
 // is preserved, and for the RC400L firmware the result is byte-identical to the
 // hooked script upstream ships (checked against the device). `remove_hook` undoes
 // it exactly and refuses anything that is not precisely `insert_hook(stock)`.
-const HOOK_START_ANCHOR: &[u8] = b"           /etc/init.d/start_atfwd_daemon start\n        fi\n\n";
+// Each anchor starts with "\n" so it can only match whole lines (never the tail of
+// a commented-out or deeper-indented line); the insertion point, its end, is unchanged.
+const HOOK_START_ANCHOR: &[u8] =
+    b"\n           /etc/init.d/start_atfwd_daemon start\n        fi\n\n";
 const HOOK_START_BLOCK: &[u8] = b"        if [ -f /etc/init.d/rayhunter_daemon ]\n        then\n           /etc/init.d/rayhunter_daemon start\n        fi\n\n";
-const HOOK_STOP_ANCHOR: &[u8] = b"           /etc/init.d/start_loc_launcher stop\n        fi\n\n";
+const HOOK_STOP_ANCHOR: &[u8] = b"\n           /etc/init.d/start_loc_launcher stop\n        fi\n\n";
 const HOOK_STOP_BLOCK: &[u8] = b"        if [ -f /etc/init.d/rayhunter_daemon ]\n        then\n           /etc/init.d/rayhunter_daemon stop\n        fi\n\n";
 const HOOK_MARKER: &[u8] = b"rayhunter_daemon";
+
+/// SHA-256 of the stock `/etc/init.d/misc-daemon` on `ORB400L_V1.2.0_BVZRT`, the
+/// only firmware whose hooked script has been boot-verified on hardware.
+pub const BOOT_VERIFIED_STOCK_MISC_SHA256: &str =
+    "8f9bb4ce79eb878af49b366af2f784a44127736a62cce7992e4ab1c8fe3f1cf9";
+/// SHA-256 of `insert_hook` applied to that stock script: the boot-verified hooked
+/// script (identical to the copy upstream's installer ships).
+pub const BOOT_VERIFIED_HOOKED_MISC_SHA256: &str =
+    "dc8a6e9982ed320cda2b774432db57283f1900691d6c5b75173700f069e577bd";
+
+/// Pre-apply gate for the derived `misc-daemon`: it may be written only when the
+/// stock script is the boot-verified one AND the derived bytes are the boot-verified
+/// hooked script. Any other stock script yields bytes never booted on hardware, so it
+/// is refused unless `allow_unverified` is set (spare units only; a boot failure there
+/// needs EDL, as stock recovery cannot repair the root filesystem).
+pub fn check_boot_verified_hook(
+    stock: &[u8],
+    hooked: &[u8],
+    allow_unverified: bool,
+) -> Result<(), String> {
+    let stock_sha = crate::sha256::hex(stock);
+    if stock_sha == BOOT_VERIFIED_STOCK_MISC_SHA256 {
+        let hooked_sha = crate::sha256::hex(hooked);
+        if hooked_sha != BOOT_VERIFIED_HOOKED_MISC_SHA256 {
+            return Err(format!(
+                "derived misc-daemon {hooked_sha} is not the boot-verified hooked script \
+                 {BOOT_VERIFIED_HOOKED_MISC_SHA256}; refusing to write it"
+            ));
+        }
+        return Ok(());
+    }
+    if allow_unverified {
+        eprintln!(
+            "warning: stock misc-daemon {stock_sha} is not the boot-verified \
+             ORB400L_V1.2.0_BVZRT script; the hooked result has never been booted \
+             (--allow-unverified-hook: spare units only)"
+        );
+        return Ok(());
+    }
+    Err(format!(
+        "stock misc-daemon {stock_sha} is not the boot-verified ORB400L_V1.2.0_BVZRT script \
+         ({BOOT_VERIFIED_STOCK_MISC_SHA256}); the hooked result has never been booted on this \
+         firmware. Rehearse on a spare unit with --allow-unverified-hook first"
+    ))
+}
 
 /// Offsets of every occurrence of `needle` in `hay`.
 fn find_all(hay: &[u8], needle: &[u8]) -> Vec<usize> {
@@ -550,7 +600,7 @@ pub fn stock_misc_daemon(backup_dir: &Path) -> Result<Vec<u8>, String> {
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }
-    check_init_script(&out.stdout, "stock misc-daemon from backup")?;
+    // (`stock_of` validates the script on both branches.)
     // The backup may have been taken AFTER an install, in which case its
     // misc-daemon carries the hook. Restoring that would leave a dangling hook
     // once rayhunter_daemon is removed, so recover the stock script by stripping
@@ -1110,6 +1160,23 @@ mod tests {
             )
             .into_bytes();
         assert!(remove_hook(&partial).is_err());
+        // Start and stop blocks swapped: neither canonical pair is present.
+        let start_block = std::str::from_utf8(HOOK_START_BLOCK).unwrap();
+        let stop_block = std::str::from_utf8(HOOK_STOP_BLOCK).unwrap();
+        let swapped = String::from_utf8(hooked.clone())
+            .unwrap()
+            .replacen(start_block, "@@START@@", 1)
+            .replacen(stop_block, start_block, 1)
+            .replacen("@@START@@", stop_block, 1)
+            .into_bytes();
+        assert_ne!(swapped, hooked);
+        assert!(remove_hook(&swapped).is_err());
+        // CRLF line endings: not a valid init script, never "stripped" to one.
+        let crlf = String::from_utf8(hooked.clone())
+            .unwrap()
+            .replace('\n', "\r\n")
+            .into_bytes();
+        assert!(remove_hook(&crlf).is_err());
         // An extra rayhunter reference outside the canonical blocks.
         let mut extra = hooked.clone();
         extra.extend_from_slice(b"# rayhunter_daemon\n");
@@ -1126,15 +1193,16 @@ mod tests {
     #[test]
     #[ignore]
     fn device_misc_daemon_golden_round_trip() {
-        let (Ok(s), Ok(h)) = (
-            std::env::var("ORX_STOCK_MISC"),
-            std::env::var("ORX_HOOKED_MISC"),
-        ) else {
-            eprintln!("ORX_STOCK_MISC / ORX_HOOKED_MISC not set; skipping");
-            return;
-        };
+        // Only runs when asked for (`--ignored`), so missing inputs are a failure,
+        // never a silent pass.
+        let s = std::env::var("ORX_STOCK_MISC").expect("set ORX_STOCK_MISC to the stock script");
+        let h = std::env::var("ORX_HOOKED_MISC").expect("set ORX_HOOKED_MISC to the hooked script");
         let stock = std::fs::read(s).unwrap();
         let hooked = std::fs::read(h).unwrap();
+        assert!(
+            check_boot_verified_hook(&stock, &hooked, false).is_ok(),
+            "real scripts must pass the boot-verified gate"
+        );
         assert_eq!(
             insert_hook(&stock).unwrap(),
             hooked,
@@ -1190,6 +1258,7 @@ mod tests {
             &d.join("rayhunter_daemon"),
             b"#!/bin/sh\nnohook\n",
             &d.join("config.toml.in"),
+            true,
         ) {
             Err(e) => assert!(e.contains("anchor")),
             Ok(_) => panic!("expected an error for an unrecognised stock misc-daemon"),
@@ -1213,13 +1282,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// The synthetic stock script is not the boot-verified one, so these plans opt
+    /// in with `allow_unverified_hook` (the gate itself is tested separately).
     fn plan_res(d: &Path) -> Result<Vec<Step>, String> {
         install_plan(
             &d.join("daemon"),
             &d.join("rayhunter_daemon"),
             &sample_stock(),
             &d.join("config.toml.in"),
+            true,
         )
+    }
+
+    #[test]
+    fn install_refuses_a_hook_never_booted_unless_explicitly_allowed() {
+        let d = tmp();
+        write_artifacts(&d);
+        match install_plan(
+            &d.join("daemon"),
+            &d.join("rayhunter_daemon"),
+            &sample_stock(),
+            &d.join("config.toml.in"),
+            false,
+        ) {
+            Err(e) => assert!(e.contains("boot-verified"), "{e}"),
+            Ok(_) => panic!("an unverified stock script must be refused by default"),
+        }
+        let stock = sample_stock();
+        let hooked = insert_hook(&stock).unwrap();
+        assert!(check_boot_verified_hook(&stock, &hooked, false).is_err());
+        assert!(check_boot_verified_hook(&stock, &hooked, true).is_ok());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     fn plan(d: &Path) -> Vec<Step> {
