@@ -100,10 +100,14 @@ still ~7.8% of DIAG messages; the other ~92% are the ML1/MAC physical-layer stre
 
 As in the earlier corpus, there are **zero** Authentication Request, Identity Request, or NAS
 Security Mode Command messages anywhere in the 181,599 messages: every attach is rejected before the
-network authenticates. So the three off-by-default detectors that guard the authenticated phase --
-`auth_failure` (#20/#21/#26), `null_integrity` (EIA0 in the SMC), and `nas_reject_identity` (#9/#10)
--- still cannot be true-positive-calibrated here. That calibration continues to require an active
-SIM that completes authentication and the security-mode command (T-OR-061).
+network authenticates. This silences the three off-by-default detectors for two distinct reasons:
+`auth_failure` (#20/#21/#26) and `null_integrity` (EIA0 in the SMC) are **authentication/
+security-mode-phase** detectors that never see their trigger because the network never authenticates;
+`nas_reject_identity` is a **pre-security** detector that fires on an Attach Reject with the
+identity-forcing causes **#9/#10** (no auth required) -- it stays silent simply because the observed
+rejects are #8/#15/#13/#11, not #9/#10. None can be **true-positive**-calibrated here: `auth_failure`/
+`null_integrity` need an attach that reaches authentication + the security-mode command, and
+`nas_reject_identity` needs an actual #9/#10 reject -- both require an active SIM / lab CSS (T-OR-061).
 
 ## Bottom line
 

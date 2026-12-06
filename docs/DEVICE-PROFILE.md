@@ -38,7 +38,7 @@ section 3); that is T-OR-032.
 
 | Item | Reported value | Source |
 |---|---|---|
-| SoC / CPU | Qualcomm **MDM9207** (`/sys/devices/soc0/soc_id` = 297, `machine` = `MDM9207`, USB descriptor `MDM9207-MTP` -- the device's authoritative self-ID), 1 x Cortex-A7 ARMv7. The kernel `uname` (`Linux mdm9607`) and device tree (`qcom,mdm9607-mtp`) use the generic 9x07-platform label; same family. | [orbic-soc-identity-2026-12-06.md](../ref-docs/orbic-soc-identity-2026-12-06.md); [orbic-rc400l-hardware.md](../ref-docs/orbic-rc400l-hardware.md) section 1 |
+| SoC / CPU | Qualcomm **MDM9207** (`/sys/devices/soc0/soc_id` = 297, `machine` = `MDM9207`, USB descriptor `MDM9207-MTP` -- the device's authoritative self-ID), 1 x Cortex-A7 ARMv7. The kernel `uname` (`Linux mdm9607`) and device tree (`qcom,mdm9607-mtp`) use the generic 9x07-platform label; same family. | `cat /sys/devices/soc0/{soc_id,machine}` read on-device 2026-12-06; [orbic-soc-identity-2026-12-06.md](../ref-docs/orbic-soc-identity-2026-12-06.md) |
 | Kernel | Linux 3.18.48 PREEMPT, built 2020-10-08, hostname `mdm9607` (firmware of that unit unknown) | [orbic-firmware-v1.2.0.md](../ref-docs/orbic-firmware-v1.2.0.md) section 3 |
 | RAM | size unknown; 2-4 MB free reported with Rayhunter plus Tailscale | [orbic-rc400l-hardware.md](../ref-docs/orbic-rc400l-hardware.md) section 1 |
 | Flash | raw NAND with UBI, no GPT; partitions `sbl, mibib, efs2, dynamic_nv, efs2_bak, tz, rpm, aboot, boot, scrub, modem, misc, recovery, usrdata, recoveryfs, sec, system`; `/proc/mtd` index 7 = `aboot` | [orbic-firmware-v1.2.0.md](../ref-docs/orbic-firmware-v1.2.0.md) section 4 |

@@ -94,8 +94,11 @@ cargo run -p orx-cli -- status
       `orx check` asserts `:24`/`:8081` closed over TCP; `orx harden` adds the shell-side view and
       `--apply` clears the setuid bit (symlink-safe, backup-gated).
 - [x] T-OR-087: file permissions for `config.toml` and `wpa_sta.conf`; secrets omitted from
-      `GET /api/config` -- **done (patch 0029 + install):** `config.toml` written 0600 and re-tightened
-      on load; GET redaction in place; `wpa_sta.conf` is managed by the stock UI, not orx.
+      `GET /api/config` -- **done (patch 0029 + install):** `config.toml` written 0600 by install and
+      re-tightened to 0600 by the daemon on load -- **best-effort**: if the `chmod` fails it logs a
+      warning and continues with the existing permissions. GET redaction in place. `wpa_sta.conf` is
+      **out of orx's scope** -- it is created and owned by the stock firmware's Wi-Fi-client UI, not
+      written by orx, so orx does not set or assert its permissions (noted, not silently claimed).
 
 Acceptance criteria: unauthenticated requests to every API route are rejected (test enumerates the
 router); `nmap` shows only intended listeners; existing installs keep working after the upgrade
