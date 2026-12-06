@@ -5,6 +5,7 @@
 //! (see `to-dos/`).
 
 pub mod alert;
+pub mod archive;
 pub mod backup;
 pub mod check;
 pub mod harden;

@@ -6,8 +6,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use orx_cli::{
-    alert, backup, check, harden, install, probe, pull, purge, rescue, status, transport, usb,
-    verify,
+    alert, archive, backup, check, harden, install, probe, pull, purge, rescue, status, transport,
+    usb, verify,
 };
 use transport::Shell;
 
@@ -562,6 +562,21 @@ fn cmd_pull_logs(ip: &str, to: &Path) -> ExitCode {
                 o.bytes,
                 to.display()
             );
+            // T-OR-089: refresh the local archive index from the files now on
+            // disk. A failure here must not mask a successful pull (the captures
+            // are safely downloaded) -- report it and still exit success.
+            match archive::update(to) {
+                Ok(entries) => {
+                    let alerts: u32 = entries.iter().map(|e| e.alerts.total()).sum();
+                    println!(
+                        "archive-index: {} recording(s), {} alert(s) -> {}",
+                        entries.len(),
+                        alerts,
+                        to.join("archive-index.json").display()
+                    );
+                }
+                Err(e) => eprintln!("warning: archive index not updated: {e}"),
+            }
             ExitCode::SUCCESS
         }
         Err(e) => {

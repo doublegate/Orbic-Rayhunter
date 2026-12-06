@@ -1,0 +1,372 @@
+//! T-OR-089: a local archive index over pulled recordings.
+//!
+//! `orx pull-logs` leaves `<name>.qmdl` plus (when the daemon has one)
+//! `<name>.ndjson` analysis report in the pull directory. This module builds a
+//! structured `archive-index.json` summarizing each recording: the QMDL SHA-256
+//! and size, whether an analysis report is present, the report-format version,
+//! the analyzer set (name + deployed version), and an alert tally by severity.
+//!
+//! The index is the host-pipeline's catalog: it is additive (an entry is kept
+//! for every `<name>.qmdl` on disk, even one since purged off the device) and is
+//! recomputed from the files present, so it never drifts from the directory.
+//! Re-analysis (T-OR-090) rewrites the `<name>.ndjson` reports and then calls
+//! [`update`] again, which re-reads the new analyzer versions and alert counts.
+//!
+//! std-only, matching the rest of orx-cli (no serde; the hand-rolled
+//! [`crate::json`] reader/writer).
+
+use crate::json::Json;
+use std::collections::BTreeMap;
+use std::path::Path;
+
+/// Alert counts for one recording, by the heuristic severity the daemon emits.
+/// `Informational` events are not alerts and are not counted.
+#[derive(Debug, Default, PartialEq, Eq, Clone)]
+pub struct AlertSummary {
+    pub high: u32,
+    pub medium: u32,
+    pub low: u32,
+}
+
+impl AlertSummary {
+    pub fn total(&self) -> u32 {
+        self.high + self.medium + self.low
+    }
+}
+
+/// One recording's entry in the archive index.
+#[derive(Debug, PartialEq, Eq, Clone)]
+pub struct ArchiveEntry {
+    pub name: String,
+    pub qmdl_sha256: String,
+    pub qmdl_size: u64,
+    /// Whether a `<name>.ndjson` analysis report is present alongside the QMDL.
+    pub report_present: bool,
+    /// The report-format version from the report metadata line (`None` if there
+    /// is no report, or its metadata omits/!parses the field).
+    pub report_version: Option<u64>,
+    /// `(analyzer name, deployed version)` from the report metadata, sorted by
+    /// name; empty when there is no report.
+    pub analyzers: Vec<(String, u64)>,
+    pub alerts: AlertSummary,
+}
+
+/// Severity rank of an analysis `event_type`, tolerant of both encodings the
+/// daemon has shipped: the current bare string (`"High"`) and the legacy tagged
+/// object (`{"type":"QualitativeWarning","severity":"High"}`). Returns `0`
+/// informational, `1` low, `2` medium, `3` high; anything unrecognized is `0`.
+fn severity_rank(event_type: &Json) -> u8 {
+    let rank = |s: &str| match s {
+        "High" => 3,
+        "Medium" => 2,
+        "Low" => 1,
+        _ => 0,
+    };
+    // New form: a bare string.
+    if let Some(s) = event_type.as_str() {
+        return rank(s);
+    }
+    // Legacy form: {"type":"QualitativeWarning","severity":"..."} or
+    // {"type":"Informational"}.
+    if event_type.get("type").and_then(|t| t.as_str()) == Some("QualitativeWarning") {
+        return event_type
+            .get("severity")
+            .and_then(|s| s.as_str())
+            .map(rank)
+            .unwrap_or(0);
+    }
+    0
+}
+
+/// Summarize an NDJSON analysis report: `(report_version, analyzers, alerts)`.
+///
+/// The first non-empty line is the report metadata (`analyzers`, `report_version`);
+/// each following line is an analysis row whose `events` are tallied by severity.
+/// A line that does not parse is skipped (fail-soft: a truncated report still
+/// yields the counts from its intact rows rather than erroring the whole index).
+pub fn summarize_report(ndjson: &str) -> (Option<u64>, Vec<(String, u64)>, AlertSummary) {
+    let mut report_version = None;
+    let mut analyzers = Vec::new();
+    let mut alerts = AlertSummary::default();
+    let mut seen_metadata = false;
+
+    for line in ndjson.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(v) = crate::json::parse(line) else {
+            continue;
+        };
+        if !seen_metadata {
+            seen_metadata = true;
+            report_version = v.get("report_version").and_then(|r| r.as_u64());
+            if let Some(arr) = v.get("analyzers").and_then(|a| a.as_array()) {
+                for a in arr {
+                    if let (Some(name), Some(ver)) = (
+                        a.get("name").and_then(|n| n.as_str()),
+                        a.get("version").and_then(|ver| ver.as_u64()),
+                    ) {
+                        analyzers.push((name.to_string(), ver));
+                    }
+                }
+            }
+            analyzers.sort();
+            continue;
+        }
+        // An analysis row: tally its events by severity.
+        if let Some(events) = v.get("events").and_then(|e| e.as_array()) {
+            for ev in events {
+                if ev.is_null() {
+                    continue;
+                }
+                let Some(ety) = ev.get("event_type") else {
+                    continue;
+                };
+                match severity_rank(ety) {
+                    3 => alerts.high += 1,
+                    2 => alerts.medium += 1,
+                    1 => alerts.low += 1,
+                    _ => {}
+                }
+            }
+        }
+    }
+    (report_version, analyzers, alerts)
+}
+
+fn entry_to_json(e: &ArchiveEntry) -> Json {
+    let mut obj = BTreeMap::new();
+    obj.insert("name".into(), Json::Str(e.name.clone()));
+    obj.insert("qmdl_sha256".into(), Json::Str(e.qmdl_sha256.clone()));
+    obj.insert("qmdl_size".into(), Json::Num(e.qmdl_size as f64));
+    obj.insert("report_present".into(), Json::Bool(e.report_present));
+    obj.insert(
+        "report_version".into(),
+        match e.report_version {
+            Some(v) => Json::Num(v as f64),
+            None => Json::Null,
+        },
+    );
+    obj.insert(
+        "analyzers".into(),
+        Json::Arr(
+            e.analyzers
+                .iter()
+                .map(|(n, v)| {
+                    let mut a = BTreeMap::new();
+                    a.insert("name".into(), Json::Str(n.clone()));
+                    a.insert("version".into(), Json::Num(*v as f64));
+                    Json::Obj(a)
+                })
+                .collect(),
+        ),
+    );
+    let mut al = BTreeMap::new();
+    al.insert("high".into(), Json::Num(e.alerts.high as f64));
+    al.insert("medium".into(), Json::Num(e.alerts.medium as f64));
+    al.insert("low".into(), Json::Num(e.alerts.low as f64));
+    obj.insert("alerts".into(), Json::Obj(al));
+    Json::Obj(obj)
+}
+
+/// Serialize the index to the on-disk JSON form.
+pub fn index_to_json(entries: &[ArchiveEntry]) -> String {
+    let mut root = BTreeMap::new();
+    root.insert("version".into(), Json::Num(1.0));
+    root.insert(
+        "entries".into(),
+        Json::Arr(entries.iter().map(entry_to_json).collect()),
+    );
+    Json::Obj(root).to_json()
+}
+
+/// Build the index from the files present in `dir`: one entry per `<name>.qmdl`,
+/// each with its SHA-256, size, and (if `<name>.ndjson` is present) its analyzer
+/// versions and alert tally. Sorted by recording name.
+pub fn build_index(dir: &Path) -> Result<Vec<ArchiveEntry>, String> {
+    let mut entries = Vec::new();
+    for ent in std::fs::read_dir(dir).map_err(|e| format!("read {}: {e}", dir.display()))? {
+        let path = ent.map_err(|e| format!("read dir entry: {e}"))?.path();
+        if !path.is_file() {
+            continue;
+        }
+        let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let Some(name) = fname.strip_suffix(".qmdl") else {
+            continue;
+        };
+        let qmdl_size = std::fs::metadata(&path)
+            .map_err(|e| format!("stat {}: {e}", path.display()))?
+            .len();
+        let qmdl_sha256 = crate::pull::file_sha256(&path)?;
+
+        let nd = dir.join(format!("{name}.ndjson"));
+        let (report_present, report_version, analyzers, alerts) = if nd.is_file() {
+            let body =
+                std::fs::read_to_string(&nd).map_err(|e| format!("read {}: {e}", nd.display()))?;
+            let (rv, an, al) = summarize_report(&body);
+            (true, rv, an, al)
+        } else {
+            (false, None, Vec::new(), AlertSummary::default())
+        };
+        entries.push(ArchiveEntry {
+            name: name.to_string(),
+            qmdl_sha256,
+            qmdl_size,
+            report_present,
+            report_version,
+            analyzers,
+            alerts,
+        });
+    }
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(entries)
+}
+
+/// Rebuild `archive-index.json` in `dir` from the files present and return the
+/// entries. Written atomically so a crash never leaves a truncated index.
+pub fn update(dir: &Path) -> Result<Vec<ArchiveEntry>, String> {
+    let entries = build_index(dir)?;
+    let json = index_to_json(&entries);
+    crate::pull::write_atomic(&dir.join("archive-index.json"), json.as_bytes())?;
+    Ok(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const META_NEW: &str = r#"{"analyzers":[{"name":"IMSI Requested","description":"d","version":2},{"name":"Null Cipher","description":"d","version":1}],"rayhunter":{"rayhunter_version":"0.13.0"},"report_version":3}"#;
+
+    #[test]
+    fn severity_rank_handles_both_encodings() {
+        // New bare-string form.
+        assert_eq!(severity_rank(&crate::json::parse(r#""High""#).unwrap()), 3);
+        assert_eq!(
+            severity_rank(&crate::json::parse(r#""Medium""#).unwrap()),
+            2
+        );
+        assert_eq!(severity_rank(&crate::json::parse(r#""Low""#).unwrap()), 1);
+        assert_eq!(
+            severity_rank(&crate::json::parse(r#""Informational""#).unwrap()),
+            0
+        );
+        // Legacy tagged-object form.
+        assert_eq!(
+            severity_rank(
+                &crate::json::parse(r#"{"type":"QualitativeWarning","severity":"High"}"#).unwrap()
+            ),
+            3
+        );
+        assert_eq!(
+            severity_rank(&crate::json::parse(r#"{"type":"Informational"}"#).unwrap()),
+            0
+        );
+    }
+
+    #[test]
+    fn summarize_counts_alerts_across_both_forms() {
+        // metadata + 3 rows: one High (new form), one Medium + Low (legacy form),
+        // one Informational (not counted) + a null event (skipped).
+        let ndjson = format!(
+            "{META_NEW}\n\
+             {}\n\
+             {}\n\
+             {}\n",
+            r#"{"packet_timestamp":null,"events":[{"event_type":"High","message":"m"}]}"#,
+            r#"{"packet_timestamp":null,"events":[{"event_type":{"type":"QualitativeWarning","severity":"Medium"},"message":"m"},{"event_type":{"type":"QualitativeWarning","severity":"Low"},"message":"m"}]}"#,
+            r#"{"packet_timestamp":null,"events":[{"event_type":"Informational","message":"m"},null]}"#,
+        );
+        let (rv, analyzers, alerts) = summarize_report(&ndjson);
+        assert_eq!(rv, Some(3));
+        assert_eq!(
+            analyzers,
+            vec![
+                ("IMSI Requested".to_string(), 2),
+                ("Null Cipher".to_string(), 1)
+            ]
+        );
+        assert_eq!(
+            alerts,
+            AlertSummary {
+                high: 1,
+                medium: 1,
+                low: 1
+            }
+        );
+        assert_eq!(alerts.total(), 3);
+    }
+
+    #[test]
+    fn summarize_metadata_only_report_has_no_alerts() {
+        let (rv, analyzers, alerts) = summarize_report(&format!("{META_NEW}\n"));
+        assert_eq!(rv, Some(3));
+        assert_eq!(analyzers.len(), 2);
+        assert_eq!(alerts, AlertSummary::default());
+    }
+
+    #[test]
+    fn summarize_skips_a_truncated_line_rather_than_erroring() {
+        // A half-written final row (common when a capture is pulled live) must
+        // not discard the counts from the intact rows before it.
+        let ndjson = format!(
+            "{META_NEW}\n{}\n{{\"packet_timestamp\":nul",
+            r#"{"packet_timestamp":null,"events":[{"event_type":"High","message":"m"}]}"#,
+        );
+        let (_, _, alerts) = summarize_report(&ndjson);
+        assert_eq!(alerts.high, 1);
+    }
+
+    #[test]
+    fn build_index_over_a_dir_with_and_without_reports() {
+        let dir = std::env::temp_dir().join(format!("orx-archive-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Recording A: qmdl + a report with one High alert.
+        std::fs::write(dir.join("a.qmdl"), b"qmdl-a-bytes").unwrap();
+        std::fs::write(
+            dir.join("a.ndjson"),
+            format!(
+                "{META_NEW}\n{}\n",
+                r#"{"packet_timestamp":null,"events":[{"event_type":"High","message":"m"}]}"#
+            ),
+        )
+        .unwrap();
+        // Recording B: qmdl only, no report yet.
+        std::fs::write(dir.join("b.qmdl"), b"qmdl-b").unwrap();
+        // A non-recording file that must be ignored.
+        std::fs::write(dir.join("PULL-MANIFEST.txt"), b"x").unwrap();
+
+        let entries = update(&dir).unwrap();
+        assert_eq!(entries.len(), 2);
+
+        let a = &entries[0];
+        assert_eq!(a.name, "a");
+        assert_eq!(a.qmdl_size, 12);
+        assert_eq!(a.qmdl_sha256.len(), 64);
+        assert!(a.report_present);
+        assert_eq!(a.report_version, Some(3));
+        assert_eq!(a.alerts.high, 1);
+
+        let b = &entries[1];
+        assert_eq!(b.name, "b");
+        assert!(!b.report_present);
+        assert_eq!(b.report_version, None);
+        assert_eq!(b.alerts.total(), 0);
+
+        // The written index is valid JSON and round-trips through the reader.
+        let on_disk = std::fs::read_to_string(dir.join("archive-index.json")).unwrap();
+        let parsed = crate::json::parse(&on_disk).unwrap();
+        assert_eq!(
+            parsed
+                .get("entries")
+                .and_then(|e| e.as_array())
+                .map(|a| a.len()),
+            Some(2)
+        );
+        assert_eq!(parsed.get("version").and_then(|v| v.as_u64()), Some(1));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
