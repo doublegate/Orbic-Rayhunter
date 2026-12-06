@@ -32,9 +32,15 @@ Qualcomm MDM9207 (unblown secure-boot fuse) running Linux 3.18.48 on UBI-over-NA
 reachable **before** the primary. **Recovery caveat (honest):** an init/rootfs edit that breaks boot
 has **no proven offline unbrick path** today -- on-device restore cannot rewrite the mounted
 `rootfs`/`system`, T-OR-147 proves only raw-`boot` recovery (not the UBI-backed rootfs), and stock
-recovery is **unverified** on the RC400L (below). So a Medium-tier write **to the primary** is gated on
-first establishing a proven offline rootfs/init recovery path; until then these changes are rehearsed
-on spares and the primary waits.
+recovery is **unverified** on the RC400L (below). So a **novel, boot-affecting** Medium-tier change
+**to the primary** is gated on first establishing a proven offline rootfs/init recovery path; until
+then such changes are rehearsed on spares and the primary waits.
+
+**Carve-out:** this gate does **not** block the already-validated install/upgrade flow -- `orx install
+--apply` / `orx uninstall` (incl. the `misc-daemon` hook) is spare-tested, boot-verified, and
+**byte-for-byte reversible on a booting device** (uninstall restores the stock files, SHA-checked), so
+it runs under the normal verified-backup rule. The gate targets *novel* init/rootfs edits whose boot
+effect is not yet validated; a future install that introduces such a change falls under the gate.
 
 - Minimal boot hook replacing the whole-file `misc-daemon` overwrite (T-OR-149), permanent OTA
   suppression (T-OR-150), disabling stock services one-at-a-time with before/after RAM/CPU/battery
@@ -82,11 +88,13 @@ T-OR-147 (on a spare unit) must:
 
 **No full or blanket NAND erase at any point** -- a full erase would wipe `mibib`/`sbl`/`tz`/`rpm` and
 the EFS/RF-calibration partitions and permanently brick even a spare. All writes are targeted and
-per-partition. **Writable targets are limited to the `boot` (kernel/ramdisk) partition; `aboot`,
-`mibib`, `sbl`, `tz`, `rpm`, EFS and the RF-calibration partitions are never written** by the routine
-flow (`tz`/`rpm`/`sbl` are secure-boot-chain critical, and **`aboot` implements the EDL/recovery-entry
-path** -- corrupting it removes the very recovery route the restore depends on). An `aboot` write, if
-ever needed, is a separate explicitly-gated exercise, not part of this tier. An on-device `ubiupdatevol` of a UBI volume is
+per-partition. **Writable targets are limited to the `boot` (kernel/ramdisk) partition** (plus the
+**verified-unused, backed-up `scrub` partition on a spare during T-OR-147's scratch rehearsal only** --
+not a production target); **`aboot`, `mibib`, `sbl`, `tz`, `rpm`, EFS and the RF-calibration partitions
+are never written** by the routine flow (`tz`/`rpm`/`sbl` are secure-boot-chain critical, and **`aboot`
+implements the EDL/recovery-entry path** -- corrupting it removes the very recovery route the restore
+depends on). An `aboot` write, if ever needed, is a separate explicitly-gated exercise, not part of
+this tier. An on-device `ubiupdatevol` of a UBI volume is
 useful but does **not** by itself satisfy the gate -- the gate is the raw-partition EDL write + cold boot.
 
 **No High-tier write-class ticket proceeds until T-OR-147 succeeds on a spare**, and High-tier work
