@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-06
+
 Firmware-level tier, first pass (Phase 7, v1.9.0 scope). Read-only reverse engineering of the boot
 chain, stock recovery and the DIAG driver settles what firmware-level changes are possible on this
 unit and how they can be undone, and the installer's boot hook stops overwriting a stock file. One
