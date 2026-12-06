@@ -107,7 +107,10 @@ sha256sum /etc/init.d/misc-daemon     # equals the stock backup value
       UBI volume is re-laid-out on write (erase counters, wear-leveling, bad-block remap), so the raw
       partition is NOT byte-identical to the backup even on a correct restore; compare the **extracted
       volume contents** (`ubireader`) / per-file hashes of the key rootfs + `/etc/init.d` files against
-      the backup, plus a functional check (`:24`/recording up). **Undo path:** the drill runs **only on
+      the backup. **The spare starts from a clean STOCK backup**, so a successful stock restore brings
+      back the stock `/etc/init.d` (Rayhunter is NOT running) -- the functional check is therefore
+      **stock boot + USB/ADB/hotspot up, NOT Rayhunter recording** (re-installing Rayhunter and
+      confirming recording is a separate step after recovery). **Undo path:** the drill runs **only on
       an expendable spare** -- if recovery fails, that spare may be lost (acceptable; 3 spares exist),
       and the read-only recovery-RE prerequisite above is what keeps the loss-probability low. The
       primary is never exposed to this drill. A restore that boots

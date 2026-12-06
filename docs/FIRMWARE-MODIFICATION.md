@@ -13,7 +13,11 @@ Qualcomm MDM9207 (unblown secure-boot fuse) running Linux 3.18.48 on UBI-over-NA
    path) -- the fs-archive gate alone is insufficient for those. See
    [BACKUP-AND-RECOVERY.md](BACKUP-AND-RECOVERY.md), [NAND-BACKUP.md](NAND-BACKUP.md).
 2. **Every change is reversible** with a documented, tested reversal. Uninstall restores stock files
-   byte-for-byte (verify `sha256sum` == stock backup).
+   byte-for-byte (verify `sha256sum` == stock backup). **Exception -- the proving drills on expendable
+   spares:** T-OR-147 Step 3 intentionally breaks `boot` (and T-OR-170 breaks the rootfs) on a spare
+   *before* the restore path is proven, and Step 2 notes a `scrub` read-back can mask bad ECC/OOB --
+   so a drill that fails **can permanently brick that spare**. This is accepted *only* because it runs
+   on an expendable spare (3 exist), never the primary.
 3. **Receive-only**; `adb -s <serial>` only; never blow the fuse; never write a signed-boot config
    that could lock out the test-key boot path.
 4. **Spare-unit-first for write-class changes.** 3 spare RC400L units exist; the primary is never the
@@ -89,7 +93,7 @@ T-OR-147 (on a spare unit) must:
   failure** -- write altered content to the target partition and confirm the device no longer boots --
   **then restore from backup and confirm it recovers**; restoring identical bytes to an
   already-healthy spare and seeing it boot proves nothing. Rehearse on a
-   non-critical raw region first; verify by read-back + SHA and a successful boot. Also confirm
+   `scrub` partition (the Step-2 scratch region, the only non-boot writable target) first; verify by read-back + SHA and a successful boot. Also confirm
    `edl reset`/Sahara recovers from an aborted write.
 
 **No full or blanket NAND erase at any point** -- a full erase would wipe `mibib`/`sbl`/`tz`/`rpm` and

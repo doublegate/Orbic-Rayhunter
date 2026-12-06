@@ -17,8 +17,9 @@ multi-factor score that supersedes per-message booleans, and 2G/3G coverage. Tic
       detectors (reject-cause, cell-identity, RSRP, SIB, paging, identity-exposure) into one score,
       replacing per-message booleans. Needs the >1-event-per-message format (T-OR-126).
 
-Acceptance: ratio + score computed over the stored corpus reproducibly; golden vectors for the
-53-message set; score weights documented in `docs/DETECTION-HEURISTICS.md`; the engine degrades
+Acceptance: ratio + score computed over the stored corpus reproducibly; golden vectors for the **LTE
+(EMM/RRC) subset** of the catalog (the 2G/3G message vectors are tied to T-OR-140, Sprint 10.2, not
+Sprint 10.1); score weights documented in `docs/DETECTION-HEURISTICS.md`; the engine degrades
 gracefully without an active-SIM denominator (reports "insufficient connections to baseline").
 
 ## Sprint 10.2: 2G/3G coverage (v2.3.0, part 2)

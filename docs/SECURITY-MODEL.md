@@ -132,10 +132,12 @@ rule holds for the lab validation rig (Phase 13) by **containment under a measur
 per [ADR 0003](adr/0003-lab-rig-conducted-rf.md): because the RC400L is a sealed hotspot with no
 external antenna port, opening it for a conducted tap still leaves its PCB/PA radiating, so the **whole
 radiating setup (SDR + UE) sits inside a certified RF-isolation enclosure** (a conducted tap is
-optional, inside it, for equipment protection only), with a **calibrated absolute leakage
-ceiling** established once (certified non-radiating enclosure + link budget, or under an FCC Part 5
-license -- never an ISM proxy or a radiated cellular test into an unverified enclosure), with
-**containment integrity re-verified each session** (not a radiated measurement). No active-SIM lab RF runs until
+optional, inside it, for equipment protection only). The **measured leakage ceiling** is an in-situ
+measurement of the assembled enclosure at operating conditions, done lawfully under an **FCC Part 5
+license/STA or an accredited RF test facility** (a datasheet spec + paper link budget does not suffice;
+Part 15 §15.209 is not a safe harbor for cellular-band TX) -- the exact basis is resolved in T-OR-155,
+and **ADR 0003 stays `proposed` until then**. Thereafter **containment integrity is re-verified each
+session** (not a radiated measurement). No active-SIM lab RF runs until
 that is established and measured ([LAB-VALIDATION.md](LAB-VALIDATION.md)).
 
 ## New endpoints in the v2.x arc (planned)

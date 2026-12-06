@@ -18,18 +18,17 @@ therefore kept by **physical containment under a measured, calibrated leakage ce
   effectiveness **at the target LTE bands**, RF-filtered feedthroughs on every cable) houses both. A
   conducted tap is optional and, if used, adds **inline attenuation (30-60 dB) + a DC block** only to
   protect the MDM9207 front-end / SDR LNA; the tapped UE still sits in the enclosure.
-- **Exactly one regulatory basis (identical to ADR 0003):** either **(i)** a **closed, non-radiating
-  system** -- the certified enclosure's shielding at the target bands + a link budget vs max TX power
-  shows the emission is contained (operates as closed RF plumbing, not an OTA transmitter); a one-time
-  paper/passive bound, **not** a radiated cellular test. **This is NOT an FCC Part 15 safe harbor**
-  (§15.209 does not authorize intentional TX on the licensed cellular bands; it only bounds the leakage
-  measurement) -- whether the closed-system basis is legally sufficient vs. requiring a license is
-  resolved in T-OR-155 with the FCC/counsel first. Or **(ii)** an **FCC Part 5 experimental license /
-  STA** (the unambiguous basis), which authorizes a radiated measurement. An ISM-band proxy is NOT
-  acceptable (shielding is frequency-dependent). Never key the cellular rig or drive a signal generator
-  at cellular frequencies into an unverified enclosure.
-- **Per session, re-verify containment INTEGRITY only** -- enclosure sealed, feedthroughs / attenuators
-  / DC-block / terminations intact -- not a per-session radiated emission measurement. A leakage pass
+- **Regulatory basis + in-situ leakage measurement -- resolved in T-OR-155 (ADR 0003 is `proposed`,
+  not accepted).** A *measured* leakage ceiling is an **in-situ** measurement of the assembled
+  enclosure (gasket, seams, feedthroughs) at the operating band/power/duty cycle; a datasheet S21 +
+  paper link budget does not measure that. Doing it lawfully needs an **FCC Part 5 license/STA** or an
+  **accredited RF test facility**. A bare "closed-system, no-license" argument is NOT asserted as
+  sufficient (and NOT an FCC Part 15 safe harbor -- §15.209 does not authorize intentional TX on the
+  licensed cellular bands). T-OR-155 resolves the exact basis + method with RF/regulatory expertise
+  **before any active RF**. Never key the cellular rig or drive a signal generator at cellular
+  frequencies into an unverified enclosure (an ISM proxy does not bound LTE-band leakage).
+- **Per session** (after T-OR-155 establishes the basis) re-verify containment **INTEGRITY only** --
+  enclosure sealed, feedthroughs / attenuators / DC-block / terminations intact. A leakage pass
   is a containment check, not TX authorization.
 - **Test PLMN `001/01` -- an identity control, not containment.** Configure the lab eNB/core to the
   reserved test PLMN so the signal never advertises a real carrier's identity; this does not change

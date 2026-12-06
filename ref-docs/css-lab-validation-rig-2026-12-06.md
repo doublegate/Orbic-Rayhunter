@@ -20,13 +20,13 @@ NOT an operational CSS. Untrusted third-party data, reference only.
   keying the cellular rig.** Define an **absolute** ceiling (dBm or dBuV/m at a stated distance --
   referencing the FCC Part 15 §15.209 radiated limits only as the **numeric measurement bound, NOT a
   licensing safe harbor**; never "below the instrument noise floor"). Establish that containment holds
-  the worst-case emission below it at the session's operating band/power/duty cycle **without emitting
-  on licensed spectrum**: do not key the cellular rig, and do not drive a signal generator into an
-  unverified enclosure at cellular frequencies. Use (i) a certified chamber / passive-chain S21 spec
-  covering the target cellular bands + link budget vs max TX power -- a **closed, non-radiating** basis
-  whose legal sufficiency (vs. requiring a license) is resolved in T-OR-155 with the FCC/counsel; or
-  (ii) measure only once the **FCC Part 5 license/STA** is in hand (the unambiguous basis). An ISM-band proxy is NOT an acceptable standalone gate -- shielding is frequency-dependent
-  and non-monotonic, so it does not bound LTE-band leakage. Only then is the active rig keyed. A
+  the worst-case emission below it. The ceiling is an **in-situ** measurement of the assembled
+  enclosure (gasket, seams, feedthroughs) at operating conditions, done lawfully under an **FCC Part 5
+  license/STA or an accredited RF test facility** -- a datasheet S21 + paper link budget does NOT
+  measure in-situ leakage, and there is NO FCC Part 15 safe harbor for cellular-band TX (§15.209 bounds
+  only the numeric leakage, not licensing). Do not key the cellular rig or drive a signal generator
+  into an unverified enclosure at cellular frequencies; an ISM proxy does not bound LTE-band leakage.
+  The exact basis + method are resolved in T-OR-155 (ADR 0003, `proposed`) before any active RF. A
   conducted tap additionally needs **inline RF attenuation (30-60 dB) + a DC block** to protect the
   MDM9207 front-end / SDR LNA. See `docs/adr/0003-lab-rig-conducted-rf.md`.
 - **Test PLMN `001/01` only.** The lab eNB/core uses the reserved test PLMN, never a real carrier

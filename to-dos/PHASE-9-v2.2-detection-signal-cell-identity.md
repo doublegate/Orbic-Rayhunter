@@ -27,6 +27,8 @@ existing corpus is reproducible.
       flag outliers; harden the existing SIB6/7 + incomplete-SIB rules.
 - [ ] T-OR-135: RACH timing-advance outlier (0xB167/0xB168/0xB062 -> `report_measurement`) -- realizes
       T-OR-117 (upstream #756). Single-sample, corroborating-only; needs active SIM to calibrate.
+      **These DIAG codes are enabled by the T-OR-137 capture profile (Sprint 9.3), so enable that
+      profile before this on-device work** (or treat T-OR-137 as a Sprint 9.2 prerequisite).
 - [ ] T-OR-136: paging anomaly + pre-security measurement/UEInformationRequest-solicitation flags.
 
 Acceptance: each heuristic ships golden vectors and is off-by-default pending T-OR-157; documented in
@@ -36,7 +38,8 @@ inactive-SIM corpus.
 ## Sprint 9.3: Capture profiles (v2.2.0, part 3)
 
 - [ ] T-OR-137: detector-targeted DIAG capture profiles (forensic/rach/measurement) enabling
-      0xB0C1/0xB0C2/0xB0EA/0xB0EB/0xB061/0xB167/0xB168, plugging into the existing `capture_profile`
+      0xB0C1/0xB0C2/0xB0EA/0xB0EB/0xB061/**0xB062**/0xB167/0xB168 (0xB062 is consumed by T-OR-135),
+      plugging into the existing `capture_profile`
       config + configurable `DiagDevice` log set (T-OR-067, patch 0024). Config-only (low-risk).
       **Gated on the read-only diagchar-contention check T-OR-099 (v1.9.0, Phase 7)**, which precedes
       this release -- confirming no stock DIAG client contends before enabling the added log codes.

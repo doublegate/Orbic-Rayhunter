@@ -98,7 +98,7 @@ recovery-entry path).
    and confirm the spare no longer boots -- **then**, with it powered off / in EDL, restore the
    partition over the firehose `program` (default ECC) from the payload-only logical dump and confirm
    it cold-boots. (Restoring identical bytes to an already-healthy spare and seeing it boot proves
-   nothing.) Rehearse on a non-critical raw region first; only then a `boot`-class partition, with the
+   nothing.) Rehearse on the `scrub` partition (the only non-boot writable target) first; only then a `boot`-class partition, with the
    restore verified by read-back + SHA and a successful cold boot.
 4. Confirm `edl reset` / Sahara recovers after an ABORTED/failed write session (not only after a read).
 5. Only after 1-4 succeed on the spare is the **raw-partition/boot** write-class ticket (T-OR-153)

@@ -1,6 +1,8 @@
 # ADR 0003: the Phase 13 lab rig contains RF under a measured leakage ceiling (the RC400L has no antenna port)
 
-**Status:** accepted (2026-12-06)
+**Status:** proposed (2026-12-06) -- **not accepted**: the exact regulatory basis and the in-situ
+leakage-measurement method are resolved in T-OR-155 (with RF/regulatory expertise) before any active
+RF; this ADR is promoted to `accepted` only then.
 
 ## Context
 
@@ -29,25 +31,20 @@ leakage ceiling**, under a stated regulatory basis -- not by assuming pure condu
   setup. A conducted tap (internal u.FL to the SDR) is optional and, if used, adds **inline attenuation
   (30-60 dB) + a DC block** purely to protect the MDM9207 front-end / SDR LNA (an equipment measure,
   not a containment measure); the tapped UE still sits inside the enclosure.
-- **Exactly one regulatory basis, stated identically in every doc:**
-  - (i) **Closed, non-radiating system** -- the certified enclosure's shielding effectiveness at the
-    target bands + a **link budget against max SDR/UE TX power** shows the emission is **contained**
-    (does not radiate into the environment), so the setup operates as closed RF plumbing rather than an
-    over-the-air transmitter. This is a one-time paper/passive characterization done **without emitting
-    on cellular bands**. **This is NOT an FCC Part 15 safe harbor** -- §15.209 does not authorize
-    intentional transmission on the licensed cellular bands (Parts 22/24/27) or restricted bands
-    (§15.205); it only bounds the acceptable *leakage* measurement. **Whether the closed-system basis
-    is legally sufficient (vs. still requiring a license) is a regulatory question resolved in T-OR-155
-    with the FCC/counsel BEFORE any active RF.** OR
-  - (ii) **FCC Part 5 experimental license / STA** for the bands used -- the unambiguous basis, which
-    authorizes a radiated cellular-band measurement of the leakage ceiling.
-- **Per session** re-verify **containment INTEGRITY** only -- enclosure sealed, feedthroughs /
-  attenuators / DC-block / terminations intact, test PLMN `001/01` + test-SIM allowlist set -- **not** a
-  per-session radiated cellular emission measurement (which option (i) forbids and option (ii) merely
-  permits under the license). Never key the cellular rig, and never drive a signal generator at
-  cellular frequencies into an unverified enclosure (an ISM-band proxy does not bound LTE-band leakage,
-  shielding being frequency-dependent). The exact enclosure spec, link budget, and (if used) license
-  path are resolved in **T-OR-155** before any active RF.
+- **Regulatory basis + in-situ leakage measurement -- resolved in T-OR-155, not asserted here.** A
+  *measured* leakage ceiling means an **in-situ** measurement of the assembled enclosure (door gasket,
+  seams, bulkhead feedthroughs) at the operating band/power/duty cycle -- a datasheet S21 + paper link
+  budget does **not** measure that. Performing that measurement lawfully requires either an **FCC Part 5
+  experimental license / STA**, or an **accredited RF test facility** that holds the authority to
+  radiate and measure. A bare "closed-system, no-license" argument from a certified enclosure spec is
+  **not** asserted as sufficient here (and **not** an FCC Part 15 safe harbor -- §15.209 does not
+  authorize intentional transmission on the licensed cellular bands, Parts 22/24/27, or restricted
+  bands §15.205). **T-OR-155 resolves the exact regulatory basis and measurement method with RF/
+  regulatory expertise before any active RF; this ADR stays `proposed` until then.**
+- **Per session** (once T-OR-155 has established the basis) re-verify **containment INTEGRITY** only --
+  enclosure sealed, feedthroughs / attenuators / DC-block / terminations intact, test PLMN `001/01` +
+  test-SIM allowlist set. Never key the cellular rig, and never drive a signal generator at cellular
+  frequencies into an unverified enclosure (an ISM-band proxy does not bound LTE-band leakage).
 - **No active-SIM lab RF runs until** the chosen coupling is established and its leakage verified below
   the ceiling at operating conditions. This is a gate on T-OR-155/156/157.
 

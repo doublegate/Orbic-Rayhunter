@@ -383,7 +383,7 @@ the long-pending T-OR-058 / T-OR-117 / T-OR-118.
 | T-OR-134 | SIB/MIB distribution monitor (learn per-operator SIB1/SIB2 fields; harden SIB6/7 + incomplete-SIB) | [UPSTREAM] | open |
 | T-OR-135 | RACH timing-advance outlier (0xB167/0xB168/0xB062 -> `report_measurement`) -- realizes T-OR-117 (upstream #756) | [UPSTREAM] | open |
 | T-OR-136 | Paging anomaly + pre-security measurement/UEInformationRequest-solicitation flags | [UPSTREAM] | open |
-| T-OR-137 | Detector-targeted DIAG capture profiles (forensic/rach/measurement) enabling 0xB0C1/0xB0C2/0xB0EA/0xB0EB/0xB061/0xB167/0xB168; config-only (low-risk), gated on the read-only diagchar-contention check T-OR-099 (v1.9.0, precedes this release) | [UPSTREAM] device | open |
+| T-OR-137 | Detector-targeted DIAG capture profiles (forensic/rach/measurement) enabling 0xB0C1/0xB0C2/0xB0EA/0xB0EB/0xB061/**0xB062**/0xB167/0xB168 (0xB062 is consumed by T-OR-135); config-only (low-risk), gated on the read-only diagchar-contention check T-OR-099 (v1.9.0). The capture-profile enablement is a prerequisite for the Sprint 9.2 heuristics that consume these codes (T-OR-130/135) -- enable the profile first | [UPSTREAM] device | open |
 | T-OR-171 | **Pre- vs post-security reject-cause gating** (the v2.2.0 completion of T-OR-128, deferred from v2.1.0): use the security-protected log codes `0xB0EA`/`0xB0EB` enabled by T-OR-137 to reliably classify a reject as protected vs plain (no longer guessing from SHT, which misclassifies on 0xB0EC). Gate/weight the reject-cause alerts on that classification | [UPSTREAM] | open |
 
 ## v2.3.0 Marlin Identity-Exposure engine + scoring + 2G/3G
@@ -393,7 +393,7 @@ Goal: the state-of-the-art flagship (Identity-Exposure Ratio) plus a weighted mu
 
 | ID | Ticket | Tag | Status |
 |---|---|---|---|
-| T-OR-138 | Identity-Exposing-Message ratio engine (full 53-message set, exposing/total with a learned baseline) -- Marlin NDSS'25 | [UPSTREAM] | open |
+| T-OR-138 | Identity-Exposing-Message ratio engine (exposing/total with a learned baseline) -- Marlin NDSS'25. v2.3.0 implements the **LTE (EMM/RRC) subset** of the 53-message catalog live; the 2G/3G messages are conditional on T-OR-140 | [UPSTREAM] | open |
 | T-OR-139 | Weighted multi-factor "catcher score" fusing per-connection features (SnoopSnitch-style), replacing per-message booleans; needs T-OR-126 | [UPSTREAM] | open |
 | T-OR-140 | 2G/3G L3 -> GSMTAP/PCAP (upstream #1013) + SnoopSnitch-class 2G/3G heuristics (A5/0-A5/1, missing auth, silent/Type-0 SMS, orphaned traffic, IMSI paging) where observable | [UPSTREAM] | open |
 
@@ -439,7 +439,7 @@ See [docs/LAB-VALIDATION.md](docs/LAB-VALIDATION.md) and
 
 | ID | Ticket | Tag | Status |
 |---|---|---|---|
-| T-OR-155 | Build the rig (srsRAN/OAI/Open5GS + test SIMs; eNB on test PLMN 001/01; only-own-SIM-attaches). Per ADR 0003 the whole radiating setup (SDR + the opened/tapped RC400L, whose PCB radiates) sits in a **certified RF-isolation enclosure** at the target LTE bands, resolved before any active RF; the leakage ceiling is established **once** (certified enclosure + link budget, OR under an FCC Part 5 license -- never an ISM proxy or a radiated cellular test into an unverified enclosure), containment integrity re-verified each session. Populate `docs/LAB-VALIDATION.md` | lab doc | open |
+| T-OR-155 | Build the rig (srsRAN/OAI/Open5GS + test SIMs; eNB on test PLMN 001/01; only-own-SIM-attaches). Per ADR 0003 the whole radiating setup (SDR + the opened/tapped RC400L, whose PCB radiates) sits in a **certified RF-isolation enclosure** at the target LTE bands, resolved before any active RF; the leakage ceiling is an **in-situ** measurement of the assembled enclosure at operating conditions, done lawfully under an **FCC Part 5 license/STA or an accredited RF test facility** (datasheet S21 + paper link budget does NOT suffice; no Part 15 safe harbor; no ISM proxy) -- **ADR 0003 stays `proposed` until T-OR-155 settles the basis**; thereafter containment integrity is re-verified each session. Populate `docs/LAB-VALIDATION.md` | lab doc | open |
 | T-OR-156 | Graded attacker-level (0-4) + multi-step-attack test corpus -> labeled TP/FP vectors per detector | lab | open |
 | T-OR-157 | True-positive calibration of the lab-applicable off-by-default detectors against the lab corpus -- the **TP half of T-OR-061**; set severities. Propagation/RSRP detectors (T-OR-133, RF side of 132/135) are lab-not-applicable and take TP evidence from the field. The real-carrier **false-positive baseline** comes from the active-SIM field soak (T-OR-167), not the lab; promote to on-by-default only once BOTH justify it | lab | open |
 | T-OR-158 | ML / graph anomaly fusion (offline/companion; message-transition graph or sequence model) trained on the lab corpus; not on-device armv7 | host | open |

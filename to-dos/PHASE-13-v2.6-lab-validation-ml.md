@@ -7,10 +7,11 @@ antenna radiates even in an otherwise-conducted setup -- a purely conducted rig 
 as-is. Per [ADR 0003](../docs/adr/0003-lab-rig-conducted-rf.md) the invariant is kept by **physical
 containment under a calibrated absolute leakage ceiling**: the whole radiating setup (SDR + the
 opened/tapped UE, whose PCB/PA radiate) sits inside a **certified RF-isolation enclosure** at the
-target LTE bands, resolved in T-OR-155 **before any active RF**. The ceiling is established **once** --
-either a **closed non-radiating system** (certified enclosure + link budget; NOT an FCC Part 15 safe
-harbor -- its legal sufficiency vs. requiring a license is resolved in T-OR-155 with the FCC/counsel)
-**or** under an **FCC Part 5 license** -- and **containment integrity is re-verified each session** (not a
+target LTE bands, resolved in T-OR-155 **before any active RF**. The measured leakage ceiling is an
+**in-situ** measurement of the assembled enclosure at operating conditions, done lawfully under an
+**FCC Part 5 license/STA or an accredited RF test facility** -- a datasheet S21 + paper link budget
+does NOT suffice, and there is NO Part 15 safe harbor for cellular-band TX (ADR 0003 is `proposed`
+until T-OR-155 settles the basis). Once established, **containment integrity is re-verified each session** (not a
 radiated measurement). Test PLMN `001/01` + test-SIMs only (identity controls, not containment).
 Tickets T-OR-155..159 ([ROADMAP.md](../ROADMAP.md)).
 See [docs/LAB-VALIDATION.md](../docs/LAB-VALIDATION.md),
@@ -32,13 +33,12 @@ See [docs/LAB-VALIDATION.md](../docs/LAB-VALIDATION.md),
 
 Acceptance: the whole radiating setup is inside a certified RF-isolation enclosure (conducted tap, if
 used, is inside it with inline attenuation + DC block) and the **absolute leakage ceiling is characterized FIRST without emitting on licensed
-spectrum** -- by exactly one of ADR 0003's two permitted methods: **(i)** a certified chamber /
-passive-chain S21 spec **covering the target cellular bands** + link budget vs max TX power, or
-**(ii)** a cellular-band measurement only **after** an FCC Part 5 license/STA is in hand (an ISM-band
-proxy is NOT acceptable -- shielding is frequency-dependent, so it does not bound LTE-band leakage) --
-**never by driving a signal generator (or the rig) into an unverified enclosure/tap at cellular
-frequencies**, not an idle check, not merely "sealed"; Part 15-bounded limit
-(ADR 0003) -- before the cellular rig is keyed; a stray device cannot attach (test-SIM allowlist); the corpus is
+spectrum** -- an **in-situ** measurement of the assembled enclosure at operating conditions, done
+lawfully under an **FCC Part 5 license/STA or an accredited RF test facility** (a datasheet S21 + paper
+link budget does NOT suffice; an ISM proxy does NOT bound LTE-band leakage; Part 15 §15.209 is NOT a
+safe harbor for cellular-band TX -- ADR 0003, `proposed`). **Never drive a signal generator (or the
+rig) into an unverified enclosure at cellular frequencies**, not an idle check, not merely "sealed";
+resolved in T-OR-155 before the cellular rig is keyed; a stray device cannot attach (test-SIM allowlist); the corpus is
 labeled and reproducible; an overshadow vector is included to
 measure the detectors' honest blind spot.
 
