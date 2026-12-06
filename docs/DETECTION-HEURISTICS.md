@@ -30,15 +30,17 @@ on/off state** -- is specified authoritatively in [ANALYZERS.md](ANALYZERS.md); 
 here to avoid drift. In brief: the upstream-inherited detectors (`imsi_requested`, 2G-downgrade,
 null-cipher, incomplete-SIB) are **on by default**; the project's added NAS/RRC detectors
 (`nas_reject_identity`, `auth_failure`, `null_integrity`/`rrc_null_integrity`, `rat_downgrade`,
-`cell_consistency` T-OR-059, `identity_exposure` T-OR-060) ship **off by default** pending
-true-positive calibration (T-OR-061/157), and several are `[SIM-cal]` (need an active SIM / lab CSS
-to calibrate). See `PROJECT-STATUS.md` for the current landed set.
+`cell_consistency` T-OR-059) ship **off by default** pending true-positive calibration (T-OR-061/157),
+and several are `[SIM-cal]` (need an active SIM / lab CSS to calibrate). `identity_exposure` (T-OR-060)
+is an **informational per-connection summary**, not an off-by-default alerting detector. See
+`ANALYZERS.md` for exact names/defaults and `PROJECT-STATUS.md` for the current landed set; the
+calibration catalog (severities, TP/FP) is **pending Phase 13** (T-OR-157).
 
 ### Planned v2.1.0-v2.3.0 (detection depth)
 
 | Heuristic | Flags | Source | FP risk | Ticket |
 |---|---|---|---|---|
-| Reject-cause / bidding-down | full NAS/MM reject-cause catalog + forced freq/band downgrade + NSA-release | NAS/RRC OTA | med; pre/post-security gated | T-OR-128 |
+| Reject-cause / bidding-down | LTE EMM/ESM reject causes + forced freq/band downgrade (per-cause severity; 2G/3G GMM/MM causes gated on T-OR-140; no NSA-release signal on this LTE-only device) | NAS/RRC OTA | med; pre/post-security via connection state | T-OR-128 |
 | Cell-identity consistency | ECGI/PCI/EARFCN/TAC churn; TAC-change-while-stationary | RRC/ML1 + GPS | med-high; corroborating | T-OR-132 |
 | Anomalous propagation / RSRP | impossible power; post-reselection dominance | ML1 0xB17F/0xB180 | high alone; weighted | T-OR-133 |
 | SIB/MIB distribution | per-operator SIB1/SIB2 outliers | RRC OTA | med; needs baseline period | T-OR-134 |

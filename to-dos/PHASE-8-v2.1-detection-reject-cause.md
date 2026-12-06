@@ -25,14 +25,18 @@ message; the harness accepts a synthetic non-DIAG event.
       is configurable: benign/operational causes default to **non-alerting (info/score-only)**, the
       identity-forcing/downgrade causes **alert**. Extends `nas_reject_identity` + `rat_downgrade`; off
       by default pending calibration (T-OR-157). The 5G-NSA-release signal is **not observable on the
-      LTE-only MDM9207** (no EN-DC) -- limit to passive SIB2 `upperLayerIndication` here; the active
-      NSA-release signal is for 5G-capable targets only.
+      LTE-only MDM9207** (no EN-DC); the active NSA-release signal is for 5G-capable targets only. SIB2
+      `upperLayerIndication` merely advertises 5G availability (not a downgrade event), so it is a
+      documented blind spot here, not a detector -- do not implement a 5G-downgrade alert on it.
       **Scope in v2.1.0: LTE (EMM/ESM) reject causes only.** The GMM/MM 2G/3G messages
       (LAU/RAU/CM-Service reject) require legacy decoding, which lands in **T-OR-140 (v2.3.0)** -- the
       2G/3G cause coverage is gated on it, not implemented here.
-      **Pre- vs post-security determination uses connection STATE, not the NAS header alone:** the
-      decrypted NAS log may drop the security-header type, so gate on whether the reject arrived before
-      the Security Mode Command in the connection (a verification vector must exercise this).
+      **Pre- vs post-security determination uses NAS security-context STATE, not the NAS header
+      alone:** the decrypted NAS log may drop the security-header type, and a Service Request can
+      **reuse an existing NAS security context** (no new Security Mode Command in this connection), so
+      per-connection "did an SMC occur here" is insufficient. Track whether a NAS security context is
+      established (across connections) and classify a reject as protected/unprotected on that state;
+      verification vectors must exercise both a fresh-context and a reused-context reject.
 - [ ] T-OR-129: populate `docs/DETECTION-HEURISTICS.md` (scaffolded in this PR: per-detector
       indicator, DIAG source, FP risk, calibration status, severity) and correct the RC400L-is-not-5G
       claims (upstream #1129).
@@ -45,7 +49,7 @@ the detector off and produces only the expected events when forced on.
 
 ## Verification
 
-- Host gate (`cargo +1.98.0 fmt --all --check && clippy --all-targets -- -D warnings && test`),
+- Host gate (`cargo +1.98.0 fmt --all --check && cargo +1.98.0 clippy --all-targets --locked -- -D warnings && cargo +1.98.0 test --locked`),
   `scripts/apply-patches.sh`, markdownlint.
 - Each detector carries committed golden vectors; `rayhunter-check -p <dir> --config <all-on>` over
   `backups/2026-12-06-captures` shows no regression.

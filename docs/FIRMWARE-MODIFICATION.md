@@ -70,7 +70,9 @@ T-OR-147 (on a spare unit) must:
 
 **No full or blanket NAND erase at any point** -- a full erase would wipe `mibib`/`sbl`/`tz`/`rpm` and
 the EFS/RF-calibration partitions and permanently brick even a spare. All writes are targeted and
-per-partition, never touching `mibib`/`sbl`/EFS/RF-cal. An on-device `ubiupdatevol` of a UBI volume is
+per-partition. **Writable targets are limited to the `boot`/`aboot`-class partitions; `mibib`, `sbl`,
+`tz`, `rpm`, EFS and the RF-calibration partitions are never written** (bricking them is unrecoverable
+and `tz`/`rpm`/`sbl` are secure-boot-chain critical). An on-device `ubiupdatevol` of a UBI volume is
 useful but does **not** by itself satisfy the gate -- the gate is the raw-partition EDL write + cold boot.
 
 **No High-tier write-class ticket proceeds until T-OR-147 succeeds on a spare**, and High-tier work
@@ -79,8 +81,11 @@ BCH8) and hashes here as they are established.
 
 ## Restore paths (in order of preference)
 
-1. **On-device** (device still boots): `ubiupdatevol` / `flash_erase`+`nandwrite` from backup over
-   the `:24` shell -- the primary restore route.
-2. **EDL firehose write** (device does not boot): last resort; requires the validated write loader
-   from T-OR-147.
-3. **Stock recovery** (`recovery`/`recoveryfs` partitions) where applicable.
+1. **On-device** (device still boots), for a **non-mounted** target only: `ubiupdatevol` /
+   `flash_erase`+`nandwrite` from backup over the `:24` shell. Note a **mounted** volume (the live
+   `rootfs`/`system`) cannot be rewritten in place from the running system -- restoring the active
+   rootfs requires booting from recovery or the EDL path below, not this route.
+2. **EDL firehose write** (device does not boot, or the target is the mounted rootfs): requires the
+   validated write loader from T-OR-147. This is the route the T-OR-147 drill proves.
+3. **Stock recovery** (`recovery`/`recoveryfs` partitions) where applicable -- e.g. to rewrite the
+   mounted rootfs from a non-running-rootfs context.

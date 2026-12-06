@@ -12,7 +12,9 @@ Tickets T-OR-141..146 ([ROADMAP.md](../ROADMAP.md)). See
       daemon** (the single DIAG consumer) so a second tool (SCAT/QCSuper) can consume concurrently
       without `EBUSY` (upstream #984) + a live-to-Wireshark path. The stream carries **unredacted
       IMSI/IMEI/ICCID/SMS/signaling**, so: **OFF by default**, behind **HTTP auth (T-OR-081)**, bound
-      **loopback / USB-only, never Wi-Fi or 0.0.0.0**, and documented in
+      **`127.0.0.1` only and reached over USB via `adb forward`** (the device shares 192.168.1.1
+      between USB and Wi-Fi, so binding the LAN IP would NOT exclude Wi-Fi); never the shared IP or
+      0.0.0.0. Documented in
       [docs/SECURITY-MODEL.md](../docs/SECURITY-MODEL.md). This is the only device-writing/daemon item
       in the phase.
 - [ ] T-OR-146: finalize SCAT/QCSuper cross-decode interop (extends T-OR-093) -- import their
@@ -34,11 +36,15 @@ match within a documented tolerance; a Wireshark live session works.
       (T-OR-091/092). **A shareable bundle is SCRUBBED first -- signing is not scrubbing.** The bundle
       contains the **scrubbed** QMDL/PCAP + analyzer output + config/version; the scrub report proves
       no original identifier survives; the hash chain + signature then attest that scrubbed artifact.
-      Raw (unscrubbed) QMDL stays local/gitignored and is never part of a shared bundle.
+      Raw (unscrubbed) QMDL stays local/gitignored and is never part of a shared bundle. **Any bundled
+      config has secrets removed** (ntfy/webhook tokens, API credentials, Wi-Fi keys) -- a redacted
+      config, not the live one.
 
 Acceptance: the DB persists across pulls and powers a "this cell is new here" query; known-cell
 cross-check flags an injected unknown cell; evidence bundles verify end-to-end (hash chain + scrub
-report proves no raw identifier survives); all identifier-bearing data stays in gitignored `backups/`.
+report proves no raw identifier survives); the cell-observation DB and identifier-bearing working
+state live in the gitignored `data/`/`archive/` tree (NOT `backups/`, which holds immutable recovery
+images); any bundled config is secret-redacted.
 
 ## Verification
 

@@ -29,7 +29,8 @@ new-cell-here query; TAC-change-while-stationary query.
 
 Storage: a local embedded store in a **dedicated gitignored `data/` (or `archive/`) tree -- NOT
 `backups/`**, which holds immutable device-recovery images; mixing mutable working state with recovery
-backups risks accidental pruning or verification conflicts. The v1.8.0 archive index extends into this
+backups risks accidental pruning or verification conflicts. The `/data/` and `/archive/` trees are in
+`.gitignore` so identifier-bearing rows are never committed. The v1.8.0 archive index extends into this
 store. Identifier-bearing rows are never committed; a scrubbed (T-OR-091) export is what leaves the
 host. The GPS-intake (T-OR-144) and fleet-aggregation (T-OR-160) endpoints are authenticated,
 loopback-bound by default, and validate input at the boundary (see

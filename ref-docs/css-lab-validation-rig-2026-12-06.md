@@ -56,8 +56,10 @@ Untrusted third-party data, reference only.
 
 ## Data handling
 
-- Real test-SIM QMDL captured in the lab stays gitignored (`backups/`); only synthetic/public test
-  vectors (test PLMN 001/01) are committed as golden vectors. Test-SIM identifiers are never recorded.
+- Raw lab QMDL **does contain the test SIM/UE identifiers** (IMSI/IMEI of the programmed test SIM); it
+  stays gitignored and is **scrubbed before any share**, exactly like field captures -- a test SIM does
+  not make raw QMDL safe to distribute. Only synthetic/public vectors (test PLMN 001/01, no real
+  identifiers) are committed as golden vectors.
 
 ## Sources
 

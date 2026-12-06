@@ -315,11 +315,12 @@ Bearer-token follow-up remain.
 ## v1.9.0 Firmware-level work (aggressive tier)
 
 Only after T-OR-017; every write has a documented restore. Receive-only rules unchanged.
-**Write-restore gate:** this is the first firmware-writing release, so any raw-partition/boot/kernel/NV
-write here is gated on the T-OR-147 EDL write-restore proof (v2.5.0). Until that lands, v1.9.0 performs
-only reversible file/config-level writes (the `misc-daemon` hook, OTA `.orx-disabled` block, service
-toggles) and defers higher-risk writes to v2.5.0, where T-OR-149..152 consolidate/harden this work
-under the proven restore rather than re-doing it.
+**Write-restore gate:** this is the first firmware-writing release, so any raw-partition/boot/kernel
+write here is gated on the T-OR-147 EDL write-restore proof (v2.5.0). **NV/EFS2 writes are out of
+scope regardless of T-OR-147** (boot/raw recovery is a different mechanism from NV restore). Until the
+proof lands, v1.9.0 performs only reversible file/config-level writes (the `misc-daemon` hook, OTA
+`.orx-disabled` block, service toggles) and defers higher-risk writes to v2.5.0, where T-OR-149..152
+consolidate/harden this work under the proven restore rather than re-doing it.
 
 | ID | Ticket | Tag | Status |
 |---|---|---|---|
@@ -364,7 +365,7 @@ structural refactors the later detection work needs. See
 |---|---|---|---|
 | T-OR-126 | Analysis format: allow >1 event per (analyzer, message) -- prerequisite for scoring and multi-flag alerts (upstream #1139) | [UPSTREAM] | open |
 | T-OR-127 | Single heuristic harness in `main` that can be fed non-DIAG inputs (Wi-Fi/GPS/timing), mirroring the upstream #1185 harness refactor | [UPSTREAM] | open |
-| T-OR-128 | Full NAS/MM reject-cause + bidding-down analyzer (Marlin family): Attach/TAU/Service/LAU/RAU/CM-Service/Auth reject with specific causes 2G/3G/4G, pre- vs post-security gating, forced frequency/band downgrade; extends `nas_reject_identity` + `rat_downgrade`. The 5G-NSA-release indicator is NOT observable on the LTE-only MDM9207 (no EN-DC) -- at most passive SIB2 `upperLayerIndication`; the active NSA-release signal applies only to 5G-capable targets | [UPSTREAM] | open |
+| T-OR-128 | NAS reject-cause + bidding-down analyzer (Marlin family). **v2.1.0 scope = LTE EMM/ESM reject causes** (Attach/TAU/Service Reject/Auth), pre- vs post-security gating, forced freq/band downgrade; extends `nas_reject_identity` + `rat_downgrade`. The GMM/MM 2G/3G causes (LAU/RAU/CM-Service) are gated on legacy decoding (T-OR-140, v2.3.0). No active 5G-NSA-release signal on the LTE-only MDM9207 (no EN-DC); SIB2 `upperLayerIndication` only indicates 5G *availability*, not a downgrade event | [UPSTREAM] | open |
 | T-OR-129 | Correct the RC400L-is-not-5G claims (upstream #1129) and populate `docs/DETECTION-HEURISTICS.md` (scaffolded in this PR) | doc | open |
 
 ## v2.2.0 Detection depth II -- signal / cell-identity / measurement
@@ -418,7 +419,7 @@ Every device write is gated on a verified full backup (T-OR-017) and must be rev
 
 | ID | Ticket | Tag | Status |
 |---|---|---|---|
-| T-OR-147 | **Prove an EDL write-restore path on a spare unit**: ECC-regenerating firehose `program` (default mode, payload-only input) raw-partition write + cold-boot from a powered-off state; non-destructive scratch write first; `ubireader`->`ubiupdatevol` for UBI volumes. No full erase. GATES every partition/boot/kernel/NV write everywhere (incl. v1.9.0). Populates `docs/FIRMWARE-MODIFICATION.md` | doc device | open |
+| T-OR-147 | **Prove an EDL write-restore path on a spare unit**: induce a boot failure, then restore via ECC-regenerating firehose `program` (default mode, payload-only input) + cold-boot from the non-booting state; non-destructive scratch write first; `ubireader`->`ubiupdatevol` for UBI volumes. No full erase. This ticket's own writes are the controlled proof on a spare; **once proven it GATES the production raw-partition/boot/kernel write-class tickets (T-OR-153 etc.) everywhere incl. v1.9.0**. NV/EFS2 writes stay out of scope regardless. Populates `docs/FIRMWARE-MODIFICATION.md` | doc device | open |
 | T-OR-148 | Deeper `diagchar` driver RE (beyond the read-only contention check, which is T-OR-099 in v1.9.0); optional, only if a capture profile needs more than the stock client exposes | doc | open |
 | T-OR-149 | Minimal boot hook replacing the whole-file `misc-daemon` overwrite -- realizes T-OR-095 (backup-gated) | [LOCAL] | open |
 | T-OR-150 | Permanent, reboot-persistent OTA suppression across an active SIM -- realizes T-OR-096 | device | open |
@@ -438,7 +439,7 @@ See [docs/LAB-VALIDATION.md](docs/LAB-VALIDATION.md) and
 |---|---|---|---|
 | T-OR-155 | Build the shielded rig (srsRAN/OAI/Open5GS + test SIMs; conducted-coax + fixed attenuation preferred, else Faraday box with RF-filtered feedthroughs + a measured leakage ceiling; eNB restricted to test PLMN 001/01; only-own-SIM-attaches). The rig EMITS RF (contained) -- it is not "receive-only". Populate `docs/LAB-VALIDATION.md` | lab doc | open |
 | T-OR-156 | Graded attacker-level (0-4) + multi-step-attack test corpus -> labeled TP/FP vectors per detector | lab | open |
-| T-OR-157 | True-positive calibration of all off-by-default detectors -- realizes T-OR-061; set severities; promote to on-by-default where justified | lab | open |
+| T-OR-157 | True-positive calibration of all off-by-default detectors against the lab corpus -- the **TP half of T-OR-061**; set severities. The real-carrier **false-positive baseline** comes from the active-SIM field soak (T-OR-167), not the lab; promote to on-by-default only once BOTH justify it | lab | open |
 | T-OR-158 | ML / graph anomaly fusion (offline/companion; message-transition graph or sequence model) trained on the lab corpus; not on-device armv7 | host | open |
 | T-OR-159 | Wi-Fi OUI heuristic (upstream #1185) if the RC400L exposes `nl80211` scan; corroborating-only | [UPSTREAM] | open |
 

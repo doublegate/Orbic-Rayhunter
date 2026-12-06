@@ -126,7 +126,8 @@ The v2.5.0 firmware tier (Phase 12) writes to the device. Its own threat is **br
 proven software unbrick path, so the policy in [FIRMWARE-MODIFICATION.md](FIRMWARE-MODIFICATION.md)
 gates every write on a verified full backup + tested reversal, bring-up's all write-class work
 (custom kernel/boot/NV) on a **spare unit behind a proven EDL write-restore path** (T-OR-147), and
-keeps NV/EFS2 writes out of scope until that restore is proven. Receive-only and the no-licensed-TX
+keeps NV/EFS2 writes out of scope **regardless** of T-OR-147 (boot/raw recovery is a different
+mechanism from NV restore, which needs its own proof; T-OR-154 is read-only). Receive-only and the no-licensed-TX
 rule are unchanged; the lab validation rig (Phase 13) emits only inside a shielded/cabled enclosure
 with test SIMs ([LAB-VALIDATION.md](LAB-VALIDATION.md)).
 
@@ -136,9 +137,12 @@ Several v2.x features add network surfaces; each carries explicit controls so it
 identifiers or widen the attack surface:
 
 - **Raw `/dev/diag` tap (T-OR-141, v2.4.0, on-device daemon).** Streams **unredacted**
-  IMSI/IMEI/ICCID/SMS/signaling for concurrent SCAT/QCSuper. **Off by default**, requires HTTP auth
-  (T-OR-081), and binds **loopback / USB-only -- never Wi-Fi or `0.0.0.0`**. It is the highest-exposure
-  endpoint in the project and is treated as such.
+  IMSI/IMEI/ICCID/SMS/signaling for concurrent SCAT/QCSuper. **Off by default** and requires HTTP auth
+  (T-OR-081). Reachability: the device serves the **same IP (192.168.1.1) on both USB tether and
+  Wi-Fi** (INSTALL.md), so binding to that IP does NOT exclude Wi-Fi clients. The tap therefore binds
+  **`127.0.0.1` only** and is reached over USB via `adb forward` (which Wi-Fi clients cannot use) --
+  never the shared LAN IP or `0.0.0.0`. It is the highest-exposure endpoint in the project and is
+  treated as such.
 - **GPS intake API (T-OR-144) and fleet aggregation endpoint (T-OR-160), host-side.** Authenticated,
   bound to loopback by default, with input validation at the boundary; they never accept or emit raw
   subscriber identifiers (scrubbed per [CELL-DATABASE.md](CELL-DATABASE.md)).
@@ -153,5 +157,7 @@ Detection efficacy is specified and calibrated in [DETECTION-HEURISTICS.md](DETE
 Three limits are documented rather than hidden: **overshadowing** (downlink/uplink injection) defeats
 all current passive detectors; the device is **LTE-only** so a 5G-SA SUCI-catcher is invisible except
 via an LTE-side downgrade; and Rayhunter observes only **this modem's own connection**, so it detects
-a 5G->LTE downgrade only when the **RC400L itself** is the target -- it cannot see a nearby handset's
-downgrade. The project detects what a single camped LTE modem experiences, not the whole RF environment.
+a 5G->LTE downgrade only in its own connection, not a nearby handset's -- and even for itself there is
+**no reliable passive downgrade signal** on this LTE-only modem (SIB2 `upperLayerIndication` only
+advertises 5G availability, not a downgrade), so 5G-downgrade detection is effectively a blind spot
+here. The project detects what a single camped LTE modem experiences, not the whole RF environment.

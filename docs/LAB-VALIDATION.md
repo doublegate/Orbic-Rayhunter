@@ -14,12 +14,16 @@ transmits uplink (RACH/NAS). It is **not** "receive-only"; the project's receive
   fixed attenuators, no over-the-air radiation). If an over-the-air Faraday enclosure is used, every
   cable leaving it (USB, power, Ethernet) MUST pass through an **RF-filtered bulkhead feedthrough** --
   an unfiltered cable exiting a Faraday box radiates as an antenna and defeats the shield.
-- **Measured leakage ceiling.** Define an explicit leakage threshold (e.g. emission at the operating
-  band measured outside the enclosure at the noise floor) and **verify it with a spectrum analyzer /
-  SDR before each session**. No session runs until leakage is confirmed below the ceiling.
-- **Test PLMN only.** The lab eNB/core is configured to **test PLMN `001/01`** (not any real carrier
-  MCC/MNC), especially for "Level-2+ cloned" vectors that otherwise mimic a real carrier's parameters
-  and would cause licensed-spectrum interference if they leaked.
+- **Measured leakage ceiling (absolute, not "noise floor").** Set an explicit **absolute** limit --
+  a field-strength / received-power threshold at the operating band, at a stated distance, safely below
+  the regulatory/interference level -- measured with a **calibrated** spectrum analyzer or SDR with a
+  known antenna/cable gain. "Below the instrument's noise floor" is NOT a ceiling: a weak instrument
+  hides emissions that still interfere. Verify before each session; no session runs until leakage is
+  confirmed below the absolute limit.
+- **Test PLMN only -- an identity control, not a containment control.** Configure the lab eNB/core to
+  **test PLMN `001/01`** so the signal never advertises a real carrier's identity (important for the
+  "Level-2+ cloned" vectors). This does **not** change the frequencies used or prevent interference if
+  RF escapes -- physical containment (above) is what prevents that.
 - **Test SIMs only.** Base stations accept only our own programmed test SIMs; a stray device cannot
   attach. The Orbic under test carries a test SIM. **The allowlist governs attach, not emission** -- it
   does not stop an outside device from *receiving* a leaked downlink or beginning registration, so it

@@ -19,14 +19,17 @@ reference only. Builds on the proven read-only EDL backup
 ## The restore problem (dump representation vs restore method)
 
 The flash is NAND with UBI volumes (`system`->`ubi0:rootfs`, `modem`, `usrdata`, `recoveryfs`) plus
-raw partitions. The method that restores a partition depends on the **representation** of the backup,
-and the existing EDL dumps are the wrong representation for either clean path -- this is the crux of
-the "no proven unbrick path" risk, not an afterthought:
+raw partitions. The method that restores a partition depends on the **representation** of the backup.
+The existing logical/no-OOB `edl rl` dump **is** the right representation for both primary paths; the
+"no proven unbrick path" risk is **not** a wrong-dump problem but an **unexercised-write-verb** problem
+(the firehose `program` has never been run on this device):
 
 - **What `edl rl --memory=nand` produced (T-OR-098) is ECC-corrected logical partition data with no
   OOB.** The firehose read applies BCH8 ECC and strips the spare/OOB area (bad-block markers and the
-  raw-NAND metadata live in OOB). It is **not** a UBI volume-content image, and **not** a bit-exact
-  raw-NAND image -- so it is not directly restorable by either method below.
+  raw-NAND metadata live in OOB). This is a **payload-only** image -- exactly what the ECC-regenerating
+  write paths below consume; for UBI it is the input `ubireader` extracts per-volume images from (a
+  whole-partition image is **not** fed to `ubiupdatevol` directly). It is not a bit-exact raw+OOB image
+  (only the ECC-disabled `--raw --oob` path would need that).
 - **UBI volumes** are restored with `ubiupdatevol`, which takes a **UBI volume image** -- the logical
   contents of one volume, extracted by `ubireader` **from the logical ECC-corrected partition dump**
   of the `system` MTD partition (not from a raw+OOB image). Raw-writing a whole-partition image over a
@@ -76,9 +79,12 @@ partitions and permanently brick even a spare. All writes are targeted, per-part
 1. Full verified backup of the spare: the logical `edl rl` dump (T-OR-098 form) + per-UBI-volume
    images via `ubireader` for the UBI partitions -- these payload-only images are what the primary
    restore paths consume. (A raw+OOB dump is optional, only for the ECC-disabled fallback.)
-2. Non-destructive scratch write: write the small `scrub` partition over the firehose `program` verb
-   in default ECC mode; verify read-back == written bytes (proves the write loader + geometry + that
-   the controller regenerates valid ECC).
+2. Scratch write: first **confirm the `scrub` partition is genuinely unused scratch** (inspect the
+   partition table / its current contents) before writing it. Write it over the firehose `program`
+   verb in default ECC mode. A read-back byte-match is **necessary but not sufficient** -- a read via
+   the ECC-enabled pipeline returns ECC-corrected data and can mask a mis-written spare area; so also
+   inspect the OOB via a raw read where possible. The real proof that ECC was regenerated correctly is
+   the successful **cold boot** in step 3, not the read-back alone.
 3. **EDL raw-partition write + cold-boot drill (the gating proof):** the drill must prove recovery of
    a BROKEN device, so first **induce** the failure -- write altered content to the target partition
    and confirm the spare no longer boots -- **then**, with it powered off / in EDL, restore the
@@ -87,7 +93,10 @@ partitions and permanently brick even a spare. All writes are targeted, per-part
    nothing.) Rehearse on a non-critical raw region first; only then a `boot`-class partition, with the
    restore verified by read-back + SHA and a successful cold boot.
 4. Confirm `edl reset` / Sahara recovers after an ABORTED/failed write session (not only after a read).
-5. Only after 1-4 succeed on the spare is any write-class ticket (T-OR-153, NV) allowed -- still on a
+5. Only after 1-4 succeed on the spare is the **raw-partition/boot** write-class ticket (T-OR-153)
+   allowed. **NV/EFS2 writes stay out of scope regardless** -- boot/raw recovery is a different
+   mechanism from NV restore, which needs its own separately-proven path (T-OR-154 is read-only).
+   Write-class work stays on a spare first -- still on a
    spare first; the primary is never the first target.
 
 ## Hard rules

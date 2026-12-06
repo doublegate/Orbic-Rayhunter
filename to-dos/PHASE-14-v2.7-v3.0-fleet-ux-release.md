@@ -10,10 +10,11 @@ the generic heuristics, soak with an active SIM, and ship **v3.0.0**. Tickets T-
       (approximates the coverage a single modem lacks) + pluggable alert sinks (MQTT/Matrix/syslog/
       email). Fulfilling **T-OR-050 requires a persistent retry queue that survives backhaul loss AND
       a daemon restart** (durable, not in-memory) -- include it, not just the sinks (T-OR-048).
-      **Privacy:** fleet upload + external sinks are new OUTBOUND paths for data the cell-DB spec keeps
-      local (precise location, cell IDs), so egress is **opt-in and scrubbed** (T-OR-091) -- never raw
-      identifiers or fine location without explicit configuration. See [CELL-DATABASE.md](../docs/CELL-DATABASE.md),
-      [SECURITY-MODEL.md](../docs/SECURITY-MODEL.md).
+      **Privacy:** fleet upload + external sinks are new OUTBOUND paths, opt-in. Scrubbing here removes
+      **subscriber** identifiers (IMSI/IMEI/ICCID) but, by design, **retains the cell identity**
+      (ECGI/PCI/EARFCN) that aggregation needs -- the network-side anomaly data, not the user. Precise
+      GPS is coarsened and never egressed raw without explicit configuration. See
+      [CELL-DATABASE.md](../docs/CELL-DATABASE.md), [SECURITY-MODEL.md](../docs/SECURITY-MODEL.md).
 - [ ] T-OR-161: finder / foxhunt "proximity mode" after an alert (RSRP-trend UI to home in on an
       emitter; receive-only; upstream #736).
 - [ ] T-OR-162: plain-language per-heuristic explanations enforced at compile time (an analyzer
@@ -39,7 +40,9 @@ UX items have web tests.
       SIB-distribution, scoring) as PRs to EFForg/rayhunter -- **the human's step** (AI policy: the
       maintainer writes the description + comments and discloses AI assistance).
 - [ ] T-OR-167: extended multi-day soak with an active SIM; hourly PERFORMANCE.md samples; confirm no
-      regression in CPU/RSS/battery/storage with the full detector set on.
+      regression in CPU/RSS/battery/storage with the full detector set on. **This soak also produces
+      the real-carrier false-positive baseline** that completes T-OR-061 (the half T-OR-157's lab
+      calibration does not cover): the measured FP rate of each detector on live benign carrier traffic.
 - [ ] T-OR-168: final security audit + threat-model refresh (document the 5G/SUCI/overshadow blind
       spots honestly) + signed release artifacts and `orx` signature verification before install --
       realizes T-OR-085.

@@ -42,7 +42,8 @@ inactive-SIM corpus.
       this release -- confirming no stock DIAG client contends before enabling the added log codes.
 
 Acceptance: config-only change; on-device the modem emits the added codes (verify packet versions);
-no contention with any stock DIAG client (per T-OR-148); storage growth measured.
+no contention with any stock DIAG client (per the read-only contention check T-OR-099, v1.9.0);
+storage growth measured.
 
 ## Verification
 

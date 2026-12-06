@@ -80,8 +80,10 @@ the device lean and the heavy work host-side:
 - **Offline ML + lab rig** (Phase 13): the ML / graph fusion layer and calibration run off-device on
   the shielded-lab corpus ([LAB-VALIDATION.md](LAB-VALIDATION.md)), never on the armv7 target.
 
-The firmware tier (Phase 12, [FIRMWARE-MODIFICATION.md](FIRMWARE-MODIFICATION.md)) is the only part
-that writes to the device, under the backup/reversal/spare-unit gates.
+Device-writing work is not confined to one phase: v1.9.0 (Phase 7) already writes file/config-level
+firmware, the v2.5.0 firmware tier (Phase 12, [FIRMWARE-MODIFICATION.md](FIRMWARE-MODIFICATION.md))
+adds the high-risk partition/boot writes, and T-OR-141 (v2.4.0) is an on-device daemon change. All
+device writes run under the backup/reversal gates, with high-risk writes spare-unit-gated behind T-OR-147.
 
 Decisions: [adr/0001-overlay-submodule.md](adr/0001-overlay-submodule.md),
 [adr/0002-gpl-licensing.md](adr/0002-gpl-licensing.md).
