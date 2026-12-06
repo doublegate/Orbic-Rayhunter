@@ -12,6 +12,11 @@ decompile, not guessed from strings).
 Dated research corpus — immutable. Corrections go in a new dated file. No device was touched; no
 firmware is committed (images stay gitignored; this is analysis prose only).
 
+> **Superseded in part:** the secure-boot hypothesis below ("fuse unblown suggests
+> verify-but-not-enforce") was tested by decompilation and is **wrong**. See
+> `orbic-aboot-secure-boot-enforcement-2026-12-06.md`: aboot's boot-image check is enforced,
+> fail-closed and fuse-independent.
+
 ## T-OR-094 — boot chain
 
 ### aboot (`aboot.bin`, 1,310,720 B partition; 394,992 B ELF content)
