@@ -42,27 +42,30 @@ const MIN_DIGITS: usize = 6;
 /// does NOT collapse `..` or resolve symlinks, so `a/../b` or a symlink could
 /// otherwise bypass an anti-clobber check.)
 pub fn canonical_ish(path: &std::path::Path) -> std::path::PathBuf {
-    let mut cur = path.to_path_buf();
-    let mut tail: Vec<std::ffi::OsString> = Vec::new();
-    loop {
-        if let Ok(c) = std::fs::canonicalize(&cur) {
-            let mut out = c;
-            for comp in tail.iter().rev() {
-                out.push(comp);
+    use std::path::Component;
+    // Make absolute first (resolves a bare relative name against cwd); absolute()
+    // does not touch the filesystem and does not collapse `..`.
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    // Walk root -> leaf: collapse `.`/`..` lexically, and canonicalize each
+    // existing prefix (resolving symlinks as they appear). A not-yet-created
+    // component simply stays appended.
+    let mut result = std::path::PathBuf::new();
+    for comp in abs.components() {
+        match comp {
+            Component::Prefix(_) | Component::RootDir => result.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                result.pop();
             }
-            return out;
-        }
-        match cur.file_name() {
-            Some(n) => {
-                tail.push(n.to_os_string());
-                match cur.parent() {
-                    Some(p) if !p.as_os_str().is_empty() => cur = p.to_path_buf(),
-                    _ => return path.to_path_buf(),
+            Component::Normal(n) => {
+                result.push(n);
+                if let Ok(c) = std::fs::canonicalize(&result) {
+                    result = c;
                 }
             }
-            None => return path.to_path_buf(),
         }
     }
+    result
 }
 
 /// NAS type-of-identity values (3GPP TS 24.008 10.5.1.4 / TS 24.301).
@@ -389,13 +392,16 @@ pub fn not_identifier_free_reasons(data: &[u8]) -> Vec<String> {
         }
         let d = hdlc_destuff(frame);
         // Only a well-formed SINGLE-record DIAG_LOG_F with an allowlisted log
-        // code is "safe". Header = cmd(1)+pending(1)+outer_len(2)+inner_len(2),
-        // then the inner log item (inner_len bytes), then a 2-byte CRC, so a
-        // single record is exactly `8 + inner_len` de-stuffed bytes. Anything
-        // else -- short, oversized, or multi-record -- fails closed.
+        // code is "safe". Layout: cmd(1) pending(1) outer_len(2) inner_len(2) then
+        // the inner log item, then a 2-byte CRC. `inner_len` COUNTS ITSELF plus
+        // log_type(2) + timestamp(8) + body (so >= 12), `outer_len == inner_len`,
+        // and the content after inner_len is `inner_len - 2` bytes -- making a
+        // single record exactly `6 + inner_len` de-stuffed bytes. Anything else
+        // (short, oversized, multi-record, outer != inner) fails closed.
         let ok_single_record = d.len() >= 8 && d[0] == 0x10 && {
+            let outer = u16::from_le_bytes([d[2], d[3]]) as usize;
             let inner = u16::from_le_bytes([d[4], d[5]]) as usize;
-            inner >= 10 && d.len() == 8 + inner
+            inner >= 12 && outer == inner && d.len() == 6 + inner
         };
         if ok_single_record {
             let code = u16::from_le_bytes([d[6], d[7]]);

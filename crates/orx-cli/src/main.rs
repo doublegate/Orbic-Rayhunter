@@ -622,6 +622,19 @@ fn cmd_reanalyze(dir: &Path, check_bin: Option<&Path>) -> ExitCode {
     }
 }
 
+/// Redact an unexpected CLI argument before echoing it: a token that contains a
+/// digit or an `=` may carry a subscriber identifier (e.g. `--imsi=310410...`),
+/// so it is reduced to its flag-name prefix / a length note rather than printed.
+fn redact_arg(s: &str) -> String {
+    if let Some((flag, _)) = s.split_once('=') {
+        return format!("{flag}=(redacted)");
+    }
+    if s.bytes().any(|b| b.is_ascii_digit()) {
+        return format!("(redacted, {} chars)", s.chars().count());
+    }
+    format!("{s:?}")
+}
+
 /// Read identifiers from a file so they need not appear on argv (which leaks via
 /// `/proc/<pid>/cmdline` and shell history). One per line: `<label> <value>`
 /// where label is imsi|imei|imeisv|iccid|tmsi|id; blank lines and `#` comments
@@ -1379,7 +1392,9 @@ fn main() -> ExitCode {
                     "--clear" => clear = true,
                     "--apply" => apply = true,
                     s @ ("status" | "test" | "set") if sub.is_none() => sub = Some(s.to_string()),
-                    other => return usage_err(&format!("unexpected argument {other:?}")),
+                    other => {
+                        return usage_err(&format!("unexpected argument {}", redact_arg(other)));
+                    }
                 }
             }
             match sub.as_deref() {
@@ -1418,7 +1433,9 @@ fn main() -> ExitCode {
                         Some(v) if !v.is_empty() => ip = v.clone(),
                         _ => return usage_err("--ip needs a value"),
                     },
-                    other => return usage_err(&format!("unexpected argument {other:?}")),
+                    other => {
+                        return usage_err(&format!("unexpected argument {}", redact_arg(other)));
+                    }
                 }
             }
             cmd_rescue(&ip)
@@ -1441,7 +1458,9 @@ fn main() -> ExitCode {
                         Some(v) if !v.is_empty() => ip = v.clone(),
                         _ => return usage_err("--ip needs a value"),
                     },
-                    other => return usage_err(&format!("unexpected argument {other:?}")),
+                    other => {
+                        return usage_err(&format!("unexpected argument {}", redact_arg(other)));
+                    }
                 }
             }
             if !apply && (force || pulled.is_some()) {
@@ -1473,7 +1492,9 @@ fn main() -> ExitCode {
                         Some(v) if !v.is_empty() => ip = v.clone(),
                         _ => return usage_err("--ip needs a value"),
                     },
-                    other => return usage_err(&format!("unexpected argument {other:?}")),
+                    other => {
+                        return usage_err(&format!("unexpected argument {}", redact_arg(other)));
+                    }
                 }
             }
             cmd_check(&ip)
@@ -1494,7 +1515,9 @@ fn main() -> ExitCode {
                         Some(v) if !v.is_empty() => ip = v.clone(),
                         _ => return usage_err("--ip needs a value"),
                     },
-                    other => return usage_err(&format!("unexpected argument {other:?}")),
+                    other => {
+                        return usage_err(&format!("unexpected argument {}", redact_arg(other)));
+                    }
                 }
             }
             if backup_dir.is_some() && !apply {
@@ -1511,7 +1534,9 @@ fn main() -> ExitCode {
                         Some(v) if !v.is_empty() => ip = v.clone(),
                         _ => return usage_err("--ip needs a value"),
                     },
-                    other => return usage_err(&format!("unexpected argument {other:?}")),
+                    other => {
+                        return usage_err(&format!("unexpected argument {}", redact_arg(other)));
+                    }
                 }
             }
             cmd_status(&ip)
@@ -1530,7 +1555,9 @@ fn main() -> ExitCode {
                         Some(v) if !v.is_empty() => to = Some(v.clone()),
                         _ => return usage_err("--to needs a value"),
                     },
-                    other => return usage_err(&format!("unexpected argument {other:?}")),
+                    other => {
+                        return usage_err(&format!("unexpected argument {}", redact_arg(other)));
+                    }
                 }
             }
             match to {
@@ -1552,7 +1579,9 @@ fn main() -> ExitCode {
                         Some(v) if !v.is_empty() => check_bin = Some(v.clone()),
                         _ => return usage_err("--check-bin needs a value"),
                     },
-                    other => return usage_err(&format!("unexpected argument {other:?}")),
+                    other => {
+                        return usage_err(&format!("unexpected argument {}", redact_arg(other)));
+                    }
                 }
             }
             match dir {
@@ -1610,7 +1639,9 @@ fn main() -> ExitCode {
                     other if input.is_none() && !other.starts_with('-') => {
                         input = Some(other.to_string())
                     }
-                    other => return usage_err(&format!("unexpected argument {other:?}")),
+                    other => {
+                        return usage_err(&format!("unexpected argument {}", redact_arg(other)));
+                    }
                 }
             }
             match (input, output, report) {
@@ -1661,7 +1692,9 @@ fn main() -> ExitCode {
                         _ => return usage_err("--ids-file needs a value"),
                     },
                     "--allow-ota" => allow_ota = true,
-                    other => return usage_err(&format!("unexpected argument {other:?}")),
+                    other => {
+                        return usage_err(&format!("unexpected argument {}", redact_arg(other)));
+                    }
                 }
             }
             match (dir, out) {
@@ -1705,7 +1738,9 @@ fn main() -> ExitCode {
                         Ok(v) => config = v,
                         Err(()) => return usage_err("--config needs a value"),
                     },
-                    other => return usage_err(&format!("unexpected argument {other:?}")),
+                    other => {
+                        return usage_err(&format!("unexpected argument {}", redact_arg(other)));
+                    }
                 }
             }
             let Some(backup) = backup else {

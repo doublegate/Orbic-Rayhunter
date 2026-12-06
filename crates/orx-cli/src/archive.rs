@@ -98,7 +98,13 @@ pub fn summarize_report(ndjson: &str) -> (Option<u64>, Vec<(String, u64)>, Alert
         let Ok(v) = crate::json::parse(line) else {
             continue;
         };
-        if !seen_metadata {
+        // Treat a line as the metadata header only if it actually looks like one
+        // (`analyzers`/`report_version` and no `events`). Otherwise a truncated or
+        // missing metadata line would cause the first analysis row to be consumed
+        // as metadata, silently dropping its alerts.
+        let looks_like_metadata = v.get("events").is_none()
+            && (v.get("analyzers").is_some() || v.get("report_version").is_some());
+        if !seen_metadata && looks_like_metadata {
             seen_metadata = true;
             report_version = v.get("report_version").and_then(|r| r.as_u64());
             if let Some(arr) = v.get("analyzers").and_then(|a| a.as_array()) {

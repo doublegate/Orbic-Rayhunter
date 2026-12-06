@@ -105,19 +105,6 @@ pub fn build_bundle(
             arch.display()
         ));
     }
-    std::fs::create_dir_all(out_dir).map_err(|e| format!("create {}: {e}", out_dir.display()))?;
-    // A pre-existing non-empty --out would contaminate the bundle/manifest with
-    // stale files -- require it empty.
-    if std::fs::read_dir(out_dir)
-        .map_err(|e| format!("read {}: {e}", out_dir.display()))?
-        .next()
-        .is_some()
-    {
-        return Err(format!(
-            "refusing to bundle: --out ({}) is not empty",
-            out_dir.display()
-        ));
-    }
 
     // Index the SOURCE archive for the summary (names, sizes, alerts).
     let entries = crate::archive::build_index(archive_dir)?;
@@ -168,6 +155,21 @@ pub fn build_bundle(
         }
     }
     let total_alerts: u32 = entries.iter().map(|e| e.alerts.total()).sum();
+
+    // Only now, after every pre-flight refusal has had its chance, create the
+    // output directory (a refusal leaves no empty dir behind) and require it empty
+    // (a pre-existing file would contaminate the bundle/manifest).
+    std::fs::create_dir_all(out_dir).map_err(|e| format!("create {}: {e}", out_dir.display()))?;
+    if std::fs::read_dir(out_dir)
+        .map_err(|e| format!("read {}: {e}", out_dir.display()))?
+        .next()
+        .is_some()
+    {
+        return Err(format!(
+            "refusing to bundle: --out ({}) is not empty",
+            out_dir.display()
+        ));
+    }
 
     let mut outcome = BundleOutcome {
         total_alerts,
@@ -323,16 +325,8 @@ mod tests {
         let archive = root.join("a");
         std::fs::create_dir_all(&archive).unwrap();
         // A well-formed single-record DIAG_LOG_F carrying LTE NAS OTA log code
-        // 0xB0EC (LE bytes EC B0 at d[6..8]). Layout: cmd(1) pending(1) outer(2)
-        // inner_len(2)=10 | log_type(2)=0xB0EC + timestamp(8) | crc(2).
-        // De-stuffed length = 8 + inner_len = 18, so it passes the single-record
-        // length check and is refused specifically for its OTA log code.
-        let mut inner = vec![0x10u8, 0x00, 0x00, 0x00, 0x0A, 0x00, 0xEC, 0xB0];
-        inner.extend_from_slice(&[0u8; 8]); // timestamp (rest of the 10-byte inner)
-        inner.extend_from_slice(&[0u8, 0u8]); // 2-byte CRC
-        let mut frame = crate::scrub::hdlc_stuff(&inner);
-        frame.push(0x7E);
-        std::fs::write(archive.join("r.qmdl"), &frame).unwrap();
+        // 0xB0EC, so it passes the length check and is refused for its log code.
+        std::fs::write(archive.join("r.qmdl"), log_frame(0xB0EC)).unwrap();
 
         let ids = [("imsi".to_string(), "310410123456789".to_string())];
         // Refuses by default...
@@ -371,5 +365,34 @@ mod tests {
 
     fn contains(hay: &[u8], needle: &[u8]) -> bool {
         hay.windows(needle.len()).any(|w| w == needle)
+    }
+
+    /// A well-formed single-record DIAG_LOG_F HDLC frame carrying `code`:
+    /// cmd(1) pending(1) outer_len(2)=12 inner_len(2)=12 | log_type(2)=code +
+    /// timestamp(8) | crc(2), de-stuffed length 6 + 12 = 18.
+    fn log_frame(code: u16) -> Vec<u8> {
+        let [lo, hi] = code.to_le_bytes();
+        let mut d = vec![0x10u8, 0x00, 0x0C, 0x00, 0x0C, 0x00, lo, hi];
+        d.extend_from_slice(&[0u8; 8]); // timestamp (completes the 12-byte inner)
+        d.extend_from_slice(&[0u8, 0u8]); // 2-byte CRC
+        let mut f = crate::scrub::hdlc_stuff(&d);
+        f.push(0x7E);
+        f
+    }
+
+    #[test]
+    fn build_bundle_allows_real_ml1_only_capture_without_allow_ota() {
+        // A capture whose only frame is an allowlisted ML1 measurement log
+        // (0xB17F) must bundle WITHOUT --allow-ota (the deny-by-default gate must
+        // not over-refuse a well-formed, identifier-free frame).
+        let root = std::env::temp_dir().join(format!("orx-bundle-ml1-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let archive = root.join("a");
+        std::fs::create_dir_all(&archive).unwrap();
+        std::fs::write(archive.join("r.qmdl"), log_frame(0xB17F)).unwrap();
+        let ids = [("imsi".to_string(), "310410123456789".to_string())];
+        let out = build_bundle(&archive, &root.join("b"), &ids, false);
+        assert!(out.is_ok(), "ML1-only capture should bundle: {out:?}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
