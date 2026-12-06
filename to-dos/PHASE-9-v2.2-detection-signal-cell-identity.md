@@ -1,0 +1,64 @@
+# Phase 9: Detection depth II -- signal / cell-identity / measurement (v2.2.0)
+
+Goal: adopt the upstream measurement-parsing branches and build the heuristics they unlock. Realizes
+the long-pending follow-ups T-OR-117 (RACH TA) and T-OR-118 (cell consistency), extending the
+T-OR-058 measurement plumbing (done) to neighbour cells.
+Parse-only; the one device-touching item (T-OR-137) is config-only. Tickets T-OR-130..137 + T-OR-171
+([ROADMAP.md](../ROADMAP.md)).
+
+## Sprint 9.1: Capture profiles + measurement / MAC parsing (v2.2.0, part 1)
+
+- [ ] T-OR-137: detector-targeted DIAG capture profiles (forensic/rach/measurement) enabling
+      0xB0C1/0xB0C2/0xB0EA/0xB0EB/0xB061/**0xB062**/0xB167/0xB168, plugging into the existing
+      `capture_profile` config + configurable `DiagDevice` log set (T-OR-067, patch 0024). Config-only
+      (low-risk). **Gated on the read-only diagchar-contention check T-OR-099 (v1.9.0, Phase 7).**
+      **Enabled FIRST in this phase** because Sprint 9.2's heuristics (T-OR-135: 0xB167/0xB168/0xB062)
+      and T-OR-171 (0xB0EA/0xB0EB) consume these codes.
+- [ ] T-OR-130: adopt/rebase upstream `fix-81-2` -- serving + neighbour RSRP/RSRQ/PCI/EARFCN via ML1
+      0xB17F/0xB180, modularizing `lib/diag`. Feeds the `Ml1Measurement`/`report_measurement` trait
+      already landed by T-OR-058 (patch 0018, done), extending it to serving + neighbour cells.
+- [ ] T-OR-131: adopt upstream `fix-457` -- LTE MAC DL/UL parsing into GSMTAP/PCAP (foxhunting data).
+
+Acceptance: the T-OR-137 capture profiles enable 0xB0C1/0xB0C2/0xB0EA/0xB0EB/0xB061/0xB062/0xB167/
+0xB168 on-device (verify packet versions) with **no contention with any stock DIAG client** (per the
+read-only T-OR-099 check, v1.9.0) and **measured storage growth** (config-only change);
+RSRP/RSRQ/PCI/EARFCN for serving + neighbours surface in the measurement stream and the web
+System-Stats panel; MAC frames appear in `--pcapify` output; `rayhunter-check` re-analysis of the
+existing corpus is reproducible.
+
+## Sprint 9.2: Signal / cell-identity heuristics (v2.2.0, part 2)
+
+- [ ] T-OR-132: cell-identity consistency monitor (ECGI/PCI/EARFCN/TAC churn; TAC-change-while-
+      stationary using GPS when available) -- realizes T-OR-118. Corroborating-weight; per-region tuning.
+- [ ] T-OR-133: anomalous-propagation / RSRP fingerprint (impossible power; post-reselection
+      dominance). Corroborating-weight only (RF swings from mobility/multipath = high FP alone).
+- [ ] T-OR-134: SIB/MIB distribution monitor -- learn per-operator SIB1/SIB2 field distributions and
+      flag outliers; harden the existing SIB6/7 + incomplete-SIB rules.
+- [ ] T-OR-135: RACH timing-advance outlier (0xB167/0xB168/0xB062 -> `report_measurement`) -- realizes
+      T-OR-117 (upstream #756). Single-sample, corroborating-only; needs active SIM to calibrate.
+      Its DIAG codes are enabled by T-OR-137, which now lands first in Sprint 9.1.
+- [ ] T-OR-136: paging anomaly + pre-security measurement/UEInformationRequest-solicitation flags.
+
+Acceptance: each heuristic ships golden vectors and is off-by-default pending T-OR-157; documented in
+`docs/DETECTION-HEURISTICS.md` with its FP risk and the data it consumes; 0 new warnings on the
+inactive-SIM corpus.
+
+## Sprint 9.3: Pre/post-security reject gating (v2.2.0, part 3)
+
+- [ ] T-OR-171: **pre- vs post-security reject-cause gating** -- the v2.2.0 completion of T-OR-128
+      (deferred from v2.1.0). Using the security-protected log codes `0xB0EA`/`0xB0EB` that T-OR-137
+      enables, reliably classify a reject as protected vs plain (no longer guessing from the NAS
+      security-header type, which misclassifies on `0xB0EC` -- plain EMM is also emitted with `SHT=0`
+      for the decrypted inner PDU of a protected message). Gate/weight the reject-cause alerts on that
+      classification. Golden vectors from the T-OR-137 capture profile.
+
+Acceptance: golden vectors (test PLMN 001/01) show a security-protected reject (`0xB0EA`/`0xB0EB`)
+classified **protected** and a plain reject (`0xB0EC`) classified **plain**, with no misclassification
+from the security-header type alone; the reject-cause alerts are gated/weighted on that classification;
+off-by-default pending T-OR-157; documented in `docs/DETECTION-HEURISTICS.md`.
+
+## Verification
+
+- Host gate + `apply-patches` + markdownlint per release.
+- On-device: install, confirm the new codes appear in a short capture, `orx check` clean, re-analysis
+  reproducible. True-positive calibration of T-OR-132..136 is deferred to Phase 13 (active SIM / lab).

@@ -119,3 +119,68 @@ read path (reachable via the Reset+Power button combo; secure boot not enforced 
 modem baseband compromise. Baseband vulnerabilities found during this work go to Qualcomm PSIRT and
 the OEM, not to this public repository
 ([ref-docs/legal-and-ethics.md](../ref-docs/legal-and-ethics.md) section 6).
+
+## Firmware-modification tier (v2.5.0, planned)
+
+The v2.5.0 firmware tier (Phase 12) writes to the device. Its own threat is **bricking**: there is no
+proven software unbrick path, so the policy in [FIRMWARE-MODIFICATION.md](FIRMWARE-MODIFICATION.md)
+gates every write on a verified full backup + tested reversal, bring-up's all write-class work
+(custom kernel/boot; NV/EFS2 out of scope regardless) on a **spare unit behind a proven EDL write-restore path** (T-OR-147), and
+keeps NV/EFS2 writes out of scope **regardless** of T-OR-147 (boot/raw recovery is a different
+mechanism from NV restore, which needs its own proof; T-OR-154 is read-only). Receive-only and the no-licensed-TX
+rule holds for the lab validation rig (Phase 13) by **containment under a measured leakage ceiling**,
+per [ADR 0003](adr/0003-lab-rig-conducted-rf.md): because the RC400L is a sealed hotspot with no
+external antenna port, opening it for a conducted tap still leaves its PCB/PA radiating, so the **whole
+radiating setup (SDR + UE) sits inside a certified RF-isolation enclosure** (a conducted tap is
+optional, inside it, for equipment protection only). The **measured leakage ceiling** is an in-situ
+measurement of the assembled enclosure at operating conditions, done lawfully under an **FCC Part 5
+license/STA or an accredited RF test facility** (a datasheet spec + paper link budget does not suffice;
+Part 15 §15.209 is not a safe harbor for cellular-band TX) -- the exact basis is resolved in T-OR-155,
+and **ADR 0003 stays `proposed` until then**. Thereafter **containment integrity is re-verified each
+session** (not a radiated measurement). No active-SIM lab RF runs until
+that is established and measured ([LAB-VALIDATION.md](LAB-VALIDATION.md)).
+
+## New endpoints in the v2.x arc (planned)
+
+Several v2.x features add network surfaces; each carries explicit controls so it cannot leak
+identifiers or widen the attack surface:
+
+- **Raw `/dev/diag` tap (T-OR-141, v2.4.0, on-device daemon).** Streams **unredacted**
+  IMSI/IMEI/ICCID/SMS/signaling for concurrent SCAT/QCSuper. **Off by default** and requires HTTP auth
+  (T-OR-081). Reachability: the device serves the **same IP (192.168.1.1) on both USB tether and
+  Wi-Fi** (INSTALL.md), so binding to that IP does NOT exclude Wi-Fi clients. The tap therefore binds
+  **`127.0.0.1` only** and is reached over USB via `adb forward` (which Wi-Fi clients cannot use) --
+  never the shared LAN IP or `0.0.0.0`. It MUST be a **dedicated loopback-only TCP listener on its own
+  port**, NOT a route mounted on the main web-UI server (whose `bind_address` is configurable and
+  commonly `192.168.1.1`, shared across USB and Wi-Fi) -- mounting it there would either expose
+  unredacted subscriber identifiers to Wi-Fi clients or break LAN UI access. The dedicated listener
+  **refuses to bind any address other than `127.0.0.1` regardless of the web UI's `bind_address`**. It
+  **fails closed**: the tap listener refuses to start unless HTTP-auth credentials are set (they are
+  optional on the main web UI, so the tap enforces its own), and it uses a **bounded, lossy fan-out
+  buffer** so a stalled SCAT/QCSuper reader cannot block the daemon's DIAG capture loop. On the
+  single-core armv7 target it also enforces a **low concurrent-client cap (1-2)** to bound memory/CPU,
+  rejecting further connections. It is the highest-exposure endpoint in the project and is treated as such.
+- **GPS intake API (T-OR-144) and fleet aggregation endpoint (T-OR-160), host-side.** Authenticated,
+  bound to loopback by default, with input validation at the boundary; they never accept or emit raw
+  subscriber identifiers (scrubbed per [CELL-DATABASE.md](CELL-DATABASE.md)). **When either binds
+  off-loopback** (a companion phone's GPS must cross a network), **TLS is required** -- or an
+  SSH/WireGuard tunnel -- so coordinates and auth credentials are never sent in cleartext.
+- **Evidence-bundle signing (T-OR-145).** Keys live outside the repo (env/secret store); the signing
+  posture and key management are documented with the ticket.
+- The mutable cell-observation DB lives in a dedicated gitignored `data/`/`archive/` tree, **not** in
+  `backups/` (which holds immutable device-recovery images), to avoid mixing live state with recovery backups.
+
+## Detection blind spots (honesty)
+
+Detection efficacy is specified and calibrated in [DETECTION-HEURISTICS.md](DETECTION-HEURISTICS.md).
+Three limits are documented rather than hidden:
+
+1. **Overshadowing** (downlink/uplink injection) defeats all current passive detectors.
+2. **5G is out of the device's observation space.** The MDM9207 is **LTE-only and never camps on 5G**,
+   so it never experiences a 5G->LTE transition in its own connection, and -- because Rayhunter
+   observes only this modem's own connection -- it sees nothing of a nearby 5G-capable handset's
+   connection either. A 5G-SA SUCI-catcher and the 5G->LTE downgrade it induces are therefore **not
+   detectable on this device at all**. SIB2 `upperLayerIndication` is broadcast 5G-capability
+   information, not downgrade evidence.
+3. **Single-connection scope.** The project detects what a single camped LTE modem experiences, not
+   the whole RF environment.

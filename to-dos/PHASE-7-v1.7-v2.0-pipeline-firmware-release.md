@@ -39,6 +39,24 @@ grep -c -a '<original-imsi-digits>' <out>.qmdl     # must print 0
 
 ## Sprint 7.2: Boot chain and init (v1.9.0, part 1)
 
+> **Write-restore gate.** v1.9.0 is the first release that writes device firmware. **Any**
+> **raw-partition/boot/kernel** write **anywhere -- primary or spare** -- is gated on the EDL
+> write-restore proof (T-OR-147, see [PHASE-12](PHASE-12-v2.5-firmware-tier.md) and
+> [docs/FIRMWARE-MODIFICATION.md](../docs/FIRMWARE-MODIFICATION.md)). The **only** exception is
+> T-OR-147's own controlled rehearsal (which IS the proof -- no circular dependency); every other such
+> write, including on a spare, waits for the proof.
+> **NV/EFS2 writes are out of scope entirely** (not merely deferred): boot/raw recovery does not
+> establish NV restore. Until the proof lands, v1.9.0 performs only reversible, backup-gated
+> **file/config-level** writes (the `misc-daemon` hook, the `.orx-disabled` OTA block, service toggles)
+> and defers raw-partition/boot/kernel writes to v2.5.0. Every write has a verified backup + tested
+> reversal. **These rootfs/init writes are also spare-unit-first** (rehearse on a spare, confirm boot +
+> `:24`/ADB) because a bad init edit can break boot, and **there is no proven offline rootfs/init
+> unbrick path yet** (on-device cannot rewrite a mounted rootfs; EDL UBI-rootfs restore and stock
+> recovery are unproven -- see [docs/FIRMWARE-MODIFICATION.md](../docs/FIRMWARE-MODIFICATION.md)); a
+> rootfs/init write **to the primary** waits on **T-OR-170** (the offline rootfs/init recovery proof,
+> also in v1.9.0), which is the ticket that establishes that path -- so this is a deferral with a
+> concrete unblocking ticket, not a deadlock.
+
 - [ ] T-OR-094: read-only RE of `aboot`, `boot` and kernel command line from the backup images;
       document signing (test key) and boot order
 - [ ] T-OR-095: `[LOCAL]` replace the whole-file `misc-daemon` overwrite with a minimal hook that
@@ -75,6 +93,37 @@ sha256sum /etc/init.d/misc-daemon     # equals the stock backup value
 - [ ] T-OR-098: EDL/firehose research: identify a loader candidate for HWID `000480e1`, prove it
       read-only (enumerate, read a partition, compare with the backup) before any write is
       considered; hardware test point documented with photos of our unit
+- [ ] T-OR-170: **establish & test an offline rootfs/init recovery path on a spare, via stock
+      `recovery`/`recoveryfs` only** -- **no EDL/NAND write in v1.9.0** (consistent with this sprint's
+      "no NAND write over EDL" rule). **Prerequisite -- prove a restore mechanism EXISTS before
+      breaking anything:** first a **read-only offline RE of the T-OR-098 `recovery`/`recoveryfs` dump**
+      (already captured) to establish that stock recovery actually has a `ubi0:rootfs` restore path (not
+      just a `usrdata` wipe). Only if that inspection shows a plausible rootfs-restore mechanism does
+      the destructive drill proceed. **Pass criteria (induced-failure drill, like T-OR-147):** verified
+      spare-backup first (`orx backup` + a read-only EDL dump); then **deliberately break the spare's
+      rootfs/init** (e.g. corrupt `/etc/init.d` so it will not boot); confirm the device no longer
+      boots; then invoke stock recovery and confirm it **restores `ubi0:rootfs`/`system` and the device
+      cold-boots**. Verify restoration at the **logical content level, not a raw-partition SHA** -- a
+      UBI volume is re-laid-out on write (erase counters, wear-leveling, bad-block remap), so the raw
+      partition is NOT byte-identical to the backup even on a correct restore; compare the **extracted
+      volume contents** (`ubireader`) / per-file hashes of the key rootfs + `/etc/init.d` files against
+      the backup. **The spare starts from a clean STOCK backup**, so a successful stock restore brings
+      back the stock `/etc/init.d` (Rayhunter is NOT running) -- the functional check is therefore
+      **stock boot + USB/ADB/hotspot up, NOT Rayhunter recording** (re-installing Rayhunter and
+      confirming recording is a separate step after recovery). **Undo path:** the drill runs **only on
+      an expendable spare** -- if recovery fails, that spare may be lost (acceptable; 3 spares exist),
+      and the read-only recovery-RE prerequisite above is what keeps the loss-probability low. The
+      primary is never exposed to this drill. A restore that boots
+      but whose **extracted volume contents / per-file hashes** do not match the backup, or that only
+      partially restores, is a FAIL (the check is logical-content, never a raw-partition SHA -- see
+      above). **Caveat:** a stock
+      *factory reset* typically wipes only `usrdata` and does NOT rewrite `ubi0:rootfs`, so it will NOT
+      fix a broken `/etc/init.d` -- a factory-reset-only "recovery" does not pass this gate.
+      **This satisfies the Medium-tier recovery gate**: only on a genuine pass do the `misc-daemon`
+      hook / OTA suppression / service-disable writes (T-OR-095/096/097) become eligible for the
+      primary; until then they stay spare-only. If stock recovery does NOT pass, the **EDL
+      UBI-rootfs-write fallback is deferred to v2.5.0 behind T-OR-147** (spare-backup + a UBI-aware
+      `ubinize` image, never a raw write). Receive-only; no primary write during this research.
 
 Acceptance criteria: OTA client absent after reboot with the active SIM for an extended period;
 each disabled service has a measured benefit or is reverted; no NAND write over EDL in this

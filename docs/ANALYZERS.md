@@ -7,6 +7,15 @@ The research behind every entry is
 internals are in [ref-docs/rayhunter-upstream-overview.md](../ref-docs/rayhunter-upstream-overview.md)
 section 5.
 
+> The advanced v2.1.0->v3.0.0 detection suite -- reject-cause/bidding-down, the Marlin
+> Identity-Exposure Ratio, cell-identity consistency, RSRP/SIB/paging/RACH-TA heuristics, the
+> weighted "catcher score", and the ML fusion layer (T-OR-126..140, T-OR-158, T-OR-171) -- is catalogued with
+> its calibration status (the lab **true-positive** rates are pending Phase 13 / T-OR-157; the
+> live-carrier **false-positive** baseline is pending the T-OR-167 field soak -- a detector is
+> `calibrated` only with both) in [DETECTION-HEURISTICS.md](DETECTION-HEURISTICS.md), on the research in
+> [ref-docs/css-detection-sota-2026-12-06.md](../ref-docs/css-detection-sota-2026-12-06.md). This
+> file remains the spec for the shipped v1.2.x suite.
+
 ## How analyzers work upstream
 
 - Each analyzer implements the `Analyzer` trait in `lib/src/analysis/analyzer.rs`

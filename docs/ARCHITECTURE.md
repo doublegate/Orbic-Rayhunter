@@ -65,5 +65,26 @@ and post-install verification. Details: [INSTALL.md](INSTALL.md).
 - Notifications: upstream ships ntfy; additional sinks extend the same notification path.
 - Host pipeline: `orx pull-logs` and later aggregation stay host-side to keep the device lean.
 
+## Extension points for v2.x (v2.1.0 -> v3.0.0)
+
+The v2.x arc ([ROADMAP.md](../ROADMAP.md) Phases 8-14) adds four architectural seams, all keeping
+the device lean and the heavy work host-side:
+
+- **Heuristic harness refactor** (T-OR-126/127): the analysis result type allows >1 event per
+  (analyzer, message), and a single harness accepts non-DIAG inputs (Wi-Fi/GPS/timing) -- so the
+  advanced detectors and the weighted "catcher score" (T-OR-139) compose without per-message booleans.
+- **Measurement + scoring** (T-OR-130/135/138/139): the existing `report_measurement` trait carries
+  RSRP/neighbour/RACH-TA; detectors feed a fused score rather than independent flags.
+- **Host cell-observation platform** (Phase 11): a long-term cell DB + known-cell cross-check + GPS,
+  all host-side ([CELL-DATABASE.md](CELL-DATABASE.md)); fleet aggregation (T-OR-160) merges units.
+- **Offline ML + lab rig** (Phase 13): the ML / graph fusion layer and calibration run off-device on
+  the shielded-lab corpus ([LAB-VALIDATION.md](LAB-VALIDATION.md)), never on the armv7 target.
+
+Device-writing work is not confined to one phase (all the following are planned/open): v1.9.0
+(Phase 7, T-OR-095..097) will write file/config-level firmware, the v2.5.0 firmware tier (Phase 12,
+[FIRMWARE-MODIFICATION.md](FIRMWARE-MODIFICATION.md)) adds the high-risk partition/boot writes, and
+T-OR-141 (v2.4.0) is an on-device daemon change. All
+device writes run under the backup/reversal gates, with high-risk writes spare-unit-gated behind T-OR-147.
+
 Decisions: [adr/0001-overlay-submodule.md](adr/0001-overlay-submodule.md),
 [adr/0002-gpl-licensing.md](adr/0002-gpl-licensing.md).

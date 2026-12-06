@@ -5,6 +5,9 @@
 # Device backups and captures: never committed (firmware blobs, IMEI/IMSI, ICCID)
 /backups/*
 !/backups/README.md
+# Host working state (cell-observation DB, archive index) -- identifier-bearing, never committed (v2.4.0+)
+/data/
+/archive/
 *.qmdl
 *.qmdl.gz
 *.ndjson
