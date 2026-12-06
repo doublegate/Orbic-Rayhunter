@@ -37,7 +37,7 @@ grep -c -a '<original-imsi-digits>' <out>.qmdl     # must print 0
   [ref-docs/qualcomm-diag-qmdl.md](../ref-docs/qualcomm-diag-qmdl.md) section 7).
 - Upstream `doc/faq.md` (what EFF wants in a submission).
 
-## Sprint 7.2: Boot chain and init (v1.8.0, part 1)
+## Sprint 7.2: Boot chain and init (v1.9.0, part 1)
 
 - [ ] T-OR-094: read-only RE of `aboot`, `boot` and kernel command line from the backup images;
       document signing (test key) and boot order
@@ -67,7 +67,7 @@ sha256sum /etc/init.d/misc-daemon     # equals the stock backup value
 - mjg59 posts on aboot and test-key signing ([ref-docs/orbic-firmware-v1.2.0.md](../ref-docs/orbic-firmware-v1.2.0.md)
   section 7).
 
-## Sprint 7.3: OTA suppression, services, recovery research (v1.8.0, part 2)
+## Sprint 7.3: OTA suppression, services, recovery research (v1.9.0, part 2)
 
 - [ ] T-OR-096: permanent OTA suppression from the T-OR-018 findings, with exact reversal
 - [ ] T-OR-097: disable stock services not needed for the hotspot or Rayhunter, one at a time,
@@ -97,7 +97,7 @@ lsusb -d 05c6:9008
   ([ref-docs/orbic-rc400l-hardware.md](../ref-docs/orbic-rc400l-hardware.md) section 4).
 - XDA "Resetting Verizon Orbic Speed RC400L" thread (test point, Sahara IDs).
 
-## Sprint 7.4: Upstream sync and soak (v1.9.0)
+## Sprint 7.4: Upstream sync and soak (v1.10.0)
 
 - [ ] T-OR-100: `scripts/sync-upstream.sh <latest>`; re-create failing patches on the new tag
 - [ ] T-OR-101: drop `[UPSTREAM]` patches merged upstream; CHANGELOG entry per dropped patch
