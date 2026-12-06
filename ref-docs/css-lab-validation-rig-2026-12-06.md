@@ -47,8 +47,9 @@ NOT an operational CSS. Untrusted third-party data, reference only.
 - **Enclosure + coupling:** the whole radiating setup (SDR + the opened/tapped RC400L, whose PCB/PA
   radiate) inside a **certified RF-isolation enclosure** at the target LTE bands (ADR 0003); a
   conducted tap is optional and adds inline atten + DC block for equipment protection only (not
-  containment). Leakage ceiling established once (certified enclosure + link budget, or under a Part 5
-  license); containment integrity re-verified each session -- a bare tap does not suffice because the
+  containment). Leakage ceiling established once by an **in-situ measurement under an FCC Part 5
+  license/STA or an accredited RF test facility** (a datasheet S21 + paper link budget does NOT
+  suffice; ADR 0003); containment integrity re-verified each session -- a bare tap does not suffice because the
   opened hotspot radiates.
 
 ## Test vectors the rig produces (mapped to detectors)

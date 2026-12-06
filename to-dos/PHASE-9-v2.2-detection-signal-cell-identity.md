@@ -19,8 +19,11 @@ Parse-only; the one device-touching item (T-OR-137) is config-only. Tickets T-OR
       already landed by T-OR-058 (patch 0018, done), extending it to serving + neighbour cells.
 - [ ] T-OR-131: adopt upstream `fix-457` -- LTE MAC DL/UL parsing into GSMTAP/PCAP (foxhunting data).
 
-Acceptance: RSRP/RSRQ/PCI/EARFCN for serving + neighbours surface in the measurement stream and the
-web System-Stats panel; MAC frames appear in `--pcapify` output; `rayhunter-check` re-analysis of the
+Acceptance: the T-OR-137 capture profiles enable 0xB0C1/0xB0C2/0xB0EA/0xB0EB/0xB061/0xB062/0xB167/
+0xB168 on-device (verify packet versions) with **no contention with any stock DIAG client** (per the
+read-only T-OR-099 check, v1.9.0) and **measured storage growth** (config-only change);
+RSRP/RSRQ/PCI/EARFCN for serving + neighbours surface in the measurement stream and the web
+System-Stats panel; MAC frames appear in `--pcapify` output; `rayhunter-check` re-analysis of the
 existing corpus is reproducible.
 
 ## Sprint 9.2: Signal / cell-identity heuristics (v2.2.0, part 2)
@@ -49,9 +52,10 @@ inactive-SIM corpus.
       for the decrypted inner PDU of a protected message). Gate/weight the reject-cause alerts on that
       classification. Golden vectors from the T-OR-137 capture profile.
 
-Acceptance: config-only change; on-device the modem emits the added codes (verify packet versions);
-no contention with any stock DIAG client (per the read-only contention check T-OR-099, v1.9.0);
-storage growth measured.
+Acceptance: golden vectors (test PLMN 001/01) show a security-protected reject (`0xB0EA`/`0xB0EB`)
+classified **protected** and a plain reject (`0xB0EC`) classified **plain**, with no misclassification
+from the security-header type alone; the reject-cause alerts are gated/weighted on that classification;
+off-by-default pending T-OR-157; documented in `docs/DETECTION-HEURISTICS.md`.
 
 ## Verification
 

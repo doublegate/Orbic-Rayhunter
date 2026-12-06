@@ -23,8 +23,9 @@ See [docs/LAB-VALIDATION.md](../docs/LAB-VALIDATION.md),
       Open5GS core. **First set up containment (ADR 0003):** the whole radiating setup (SDR + the
       opened/tapped UE, whose PCB/PA radiate) inside a **certified RF-isolation enclosure** at the
       target LTE bands -- a conducted tap is optional, inside the enclosure, for equipment protection
-      only (not a substitute for it); establish the **calibrated absolute leakage ceiling** (certified
-      enclosure + link budget, or under a Part 5 license) before any active RF. Base
+      only (not a substitute for it); establish the **calibrated absolute leakage ceiling** by an
+      in-situ measurement under an FCC Part 5 license or accredited RF test facility (a paper link
+      budget does NOT suffice; ADR 0003) before any active RF. Base
       stations configured so **only our own programmed test SIMs attach**; minimal power, no jamming.
       Populate `docs/LAB-VALIDATION.md` (setup + safety + ethics + reproducibility).
 - [ ] T-OR-156: generate the graded attacker-level (0-4: naive -> fully cloned -> reshaping) +

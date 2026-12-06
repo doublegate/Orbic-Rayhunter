@@ -45,9 +45,9 @@ therefore kept by **physical containment under a measured, calibrated leakage ce
 | LTE base station | srsRAN or OpenAirInterface |
 | 2G/3G base station (optional, for T-OR-140) | YateBTS/OpenBTS, OpenBTS-UMTS |
 | Core network | Open5GS |
-| SDR | lab SDR (USRP / BladeRF / LimeSDR) on the conducted path |
+| SDR | lab SDR (USRP / BladeRF / LimeSDR) coupled into the enclosure |
 | UE under test | Orbic RC400L + test SIM, capturing DIAG as labeled QMDL |
-| Enclosure + coupling | the whole radiating setup (SDR + opened/tapped UE) inside a certified RF-isolation enclosure at the target LTE bands, per ADR 0003; leakage ceiling established once (certified enclosure + link budget, or under a Part 5 license), containment integrity re-verified each session; optional conducted tap adds inline atten + DC block for equipment protection |
+| Enclosure + coupling | the whole radiating setup (SDR + opened/tapped UE) inside a certified RF-isolation enclosure at the target LTE bands, per ADR 0003; leakage ceiling established once by an in-situ measurement under an FCC Part 5 license or accredited RF test facility (a paper link budget does NOT suffice), containment integrity re-verified each session; optional conducted tap adds inline atten + DC block for equipment protection |
 
 ## Test corpus (T-OR-156)
 
