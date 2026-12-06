@@ -7,16 +7,15 @@ Untrusted third-party data, reference only.
 
 ## Non-negotiable safety / legal frame
 
-- **The rig EMITS RF and must be fully contained -- it is NOT "receive-only".** The SDR transmits
-  downlink and the Orbic UE (active test SIM) transmits uplink. Contain it, strongest first: a
-  **conducted/coaxial path** with fixed attenuators (no OTA radiation) is preferred; an OTA **Faraday
-  enclosure** is acceptable only if every exiting cable (USB/power/Ethernet) passes an **RF-filtered
-  bulkhead feedthrough** (an unfiltered cable radiates as an antenna). This is how the published
-  datasets (Marlin NDSS'25, the FBS/MSAD survey) were built -- "to prevent loss of control over nearby
-  people." The project's receive-only rule governs operational use, not this contained lab.
-- **Measured leakage ceiling.** Define an explicit out-of-enclosure leakage threshold at the operating
-  band and verify it with a spectrum analyzer / SDR **before each session**; do not run until leakage
-  is below the ceiling.
+- **Strictly CONDUCTED, non-radiating rig (required).** The base-station SDR and the Orbic UE are
+  coupled over **coaxial cable with fixed attenuators into matched terminations** -- no antennas, no
+  over-the-air radiation. A conducted closed loop does **not emit into licensed spectrum**, so the
+  project's "never transmit on licensed spectrum" invariant is **genuinely unchanged** (not carved
+  out). This is how the published datasets (Marlin NDSS'25, the FBS/MSAD survey) were built.
+- **Any over-the-air variant is OUT OF SCOPE here and requires a dedicated ADR** (regulatory basis --
+  e.g. an experimental license, or a verified non-radiating shielded enclosure -- **plus** a concrete
+  numeric leakage ceiling in dBm or dBuV/m at a stated distance, measured with a calibrated
+  instrument). It is not authorized by this planning doc. See `docs/adr/0003-lab-rig-conducted-rf.md`.
 - **Test PLMN `001/01` only.** The lab eNB/core uses the reserved test PLMN, never a real carrier
   MCC/MNC -- critical for the "Level-2+ cloned" vectors that mimic real carrier parameters.
 - **Test SIMs only.** The base stations accept **only our own programmed test SIMs**; a stray device
@@ -31,8 +30,9 @@ Untrusted third-party data, reference only.
   OpenBTS-UMTS (3G) to exercise the 2G/3G heuristics (T-OR-140).
 - **Core:** Open5GS (the standard controlled-CSS core).
 - **UE:** the Orbic RC400L with a test SIM, capturing DIAG as labeled QMDL.
-- **SDR:** a lab SDR (e.g. USRP/BladeRF/LimeSDR) inside the enclosure.
-- **Enclosure:** Faraday box or cabled attenuated path; verify leakage is below noise before use.
+- **SDR:** a lab SDR (e.g. USRP/BladeRF/LimeSDR) on the conducted path.
+- **Coupling:** coaxial cable + fixed attenuators into matched terminations -- non-radiating. (An OTA
+  shielded enclosure is only permissible under the ADR above, with its numeric leakage ceiling.)
 
 ## Test vectors the rig produces (mapped to detectors)
 

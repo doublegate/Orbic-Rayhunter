@@ -6,31 +6,26 @@ calibrate the detectors and train the ML layer (T-OR-155..158). Research + safet
 
 ## Safety / legal (non-negotiable)
 
-This rig **emits RF** -- the SDR base station transmits downlink and the Orbic UE (active test SIM)
-transmits uplink (RACH/NAS). It is **not** "receive-only"; the project's receive-only rule governs
-*operational* use, not this lab. The emission must be **fully contained**:
+The base-station SDR transmits downlink and the Orbic UE (active test SIM) transmits uplink, so the rig
+**must be strictly conducted and non-radiating** -- the project's "never transmit on licensed spectrum"
+invariant is kept by emitting nothing OTA, not by carving the rule out.
 
-- **Containment, strongest first.** Prefer a **conducted/coaxial path** (SDR <-> UE over cable with
-  fixed attenuators, no over-the-air radiation). If an over-the-air Faraday enclosure is used, every
-  cable leaving it (USB, power, Ethernet) MUST pass through an **RF-filtered bulkhead feedthrough** --
-  an unfiltered cable exiting a Faraday box radiates as an antenna and defeats the shield.
-- **Measured leakage ceiling (absolute, not "noise floor").** Set an explicit **absolute** limit --
-  a field-strength / received-power threshold at the operating band, at a stated distance, safely below
-  the regulatory/interference level -- measured with a **calibrated** spectrum analyzer or SDR with a
-  known antenna/cable gain. "Below the instrument's noise floor" is NOT a ceiling: a weak instrument
-  hides emissions that still interfere. Verify before each session; no session runs until leakage is
-  confirmed below the absolute limit.
-- **Test PLMN only -- an identity control, not a containment control.** Configure the lab eNB/core to
-  **test PLMN `001/01`** so the signal never advertises a real carrier's identity (important for the
-  "Level-2+ cloned" vectors). This does **not** change the frequencies used or prevent interference if
-  RF escapes -- physical containment (above) is what prevents that.
-- **Test SIMs only.** Base stations accept only our own programmed test SIMs; a stray device cannot
-  attach. The Orbic under test carries a test SIM. **The allowlist governs attach, not emission** -- it
-  does not stop an outside device from *receiving* a leaked downlink or beginning registration, so it
-  is not a containment control. Containment is the coax/feedthrough + the measured leakage ceiling
-  above, verified independently (and signed off) before each session.
-- **Minimal power, no jamming.** Lowest power that lets the controlled UE camp; narrow to the band
-  under test.
+- **Conducted, non-radiating path (required).** Couple the base-station SDR and the UE over **coaxial
+  cable with fixed attenuators into matched terminations** -- no antennas, no over-the-air radiation.
+  A conducted closed loop radiates nothing into licensed spectrum, so the receive-only / no-licensed-TX
+  invariant genuinely holds.
+- **Over-the-air is OUT OF SCOPE without an ADR.** An OTA shielded-enclosure rig is permitted only
+  under a dedicated ADR ([../docs/adr/0003-lab-rig-conducted-rf.md](adr/0003-lab-rig-conducted-rf.md))
+  stating the regulatory basis (experimental license, or a verified non-radiating enclosure) **and** a
+  concrete **absolute** numeric leakage ceiling (dBm or dBuV/m at a stated distance, measured with a
+  calibrated instrument -- never "below the instrument noise floor", which hides interfering
+  emissions). This planning doc does not authorize an OTA rig.
+- **Test PLMN `001/01` -- an identity control, not a containment control.** Configure the lab eNB/core
+  to the reserved test PLMN so the signal never advertises a real carrier's identity. This does not
+  change frequencies or prevent interference -- containment (conducted path) does that.
+- **Test SIMs only.** Base stations accept only our own programmed test SIMs. The allowlist governs
+  attach, not emission; containment is the conducted path, not the allowlist.
+- **Minimal power, no jamming.** Lowest level that drives the conducted link.
 - Device rules still apply (verified backup before any device change; `adb -s <serial>`).
 
 ## Rig components
@@ -40,9 +35,9 @@ transmits uplink (RACH/NAS). It is **not** "receive-only"; the project's receive
 | LTE base station | srsRAN or OpenAirInterface |
 | 2G/3G base station (optional, for T-OR-140) | YateBTS/OpenBTS, OpenBTS-UMTS |
 | Core network | Open5GS |
-| SDR | lab SDR (USRP / BladeRF / LimeSDR) inside the enclosure |
+| SDR | lab SDR (USRP / BladeRF / LimeSDR) on the conducted path |
 | UE under test | Orbic RC400L + test SIM, capturing DIAG as labeled QMDL |
-| Enclosure | Faraday box or cabled/attenuated path (leakage-verified) |
+| Coupling | coaxial cable + fixed attenuators into matched terminations (non-radiating); OTA only under the ADR |
 
 ## Test corpus (T-OR-156)
 

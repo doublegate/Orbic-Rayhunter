@@ -2,10 +2,12 @@
 
 Goal: the shielded lab rig produces the labeled true-positive/false-positive corpus that unlocks
 honest detector claims and the ML fusion layer, and finally calibrates the off-by-default detectors
-(realizes T-OR-061). **The rig EMITS RF (SDR downlink + active-SIM UE uplink) and must be fully
-contained -- conducted/coaxial path preferred, else a Faraday box with RF-filtered feedthroughs,
-a measured leakage ceiling verified before each session, and test PLMN `001/01` + test-SIMs only.**
-It is NOT "receive-only" -- that rule governs operational use, not this contained lab.
+(realizes T-OR-061). **The rig must be STRICTLY CONDUCTED and non-radiating** -- base-station SDR and
+UE coupled over coaxial cable + fixed attenuators into matched terminations, no antennas, no OTA
+radiation -- so it emits nothing into licensed spectrum and the "never transmit on licensed spectrum"
+invariant genuinely holds. An over-the-air variant is **out of scope without a dedicated ADR**
+([../docs/adr/0003-lab-rig-conducted-rf.md](../docs/adr/0003-lab-rig-conducted-rf.md): regulatory
+basis + numeric leakage ceiling). Test PLMN `001/01` + test-SIMs only.
 Tickets T-OR-155..159 ([ROADMAP.md](../ROADMAP.md)).
 See [docs/LAB-VALIDATION.md](../docs/LAB-VALIDATION.md),
 [ref-docs/css-lab-validation-rig-2026-12-06.md](../ref-docs/css-lab-validation-rig-2026-12-06.md).
@@ -13,7 +15,8 @@ See [docs/LAB-VALIDATION.md](../docs/LAB-VALIDATION.md),
 ## Sprint 13.1: Build the rig + corpus (v2.6.0, part 1)
 
 - [ ] T-OR-155: build the shielded rig -- srsRAN / OpenAirInterface (LTE), optionally YateBTS/OpenBTS
-      (2G/3G), Open5GS core; a Faraday enclosure or fully cabled path; base stations configured so
+      (2G/3G), Open5GS core; **conducted coaxial path + attenuators into matched terminations
+      (non-radiating)**; base stations configured so
       **only our own programmed test SIMs attach**; minimal power, no jamming. Author
       `docs/LAB-VALIDATION.md` (setup + safety + ethics + reproducibility).
 - [ ] T-OR-156: generate the graded attacker-level (0-4: naive -> fully cloned -> reshaping) +
@@ -46,6 +49,7 @@ promotions are justified by the numbers.
 
 ## Verification
 
-- Lab emissions contained (shielded/cabled, measured); test-SIM allowlist enforced.
+- Rig is conducted/non-radiating (no OTA emission); test-SIM allowlist enforced; any OTA variant only
+  under the ADR with its numeric leakage ceiling.
 - Calibration reproducible from the committed (synthetic/public-vector) corpus; captured real test-SIM
   QMDL stays gitignored. ML training data provenance documented.

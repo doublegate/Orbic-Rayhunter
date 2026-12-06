@@ -128,8 +128,11 @@ gates every write on a verified full backup + tested reversal, bring-up's all wr
 (custom kernel/boot/NV) on a **spare unit behind a proven EDL write-restore path** (T-OR-147), and
 keeps NV/EFS2 writes out of scope **regardless** of T-OR-147 (boot/raw recovery is a different
 mechanism from NV restore, which needs its own proof; T-OR-154 is read-only). Receive-only and the no-licensed-TX
-rule are unchanged; the lab validation rig (Phase 13) emits only inside a shielded/cabled enclosure
-with test SIMs ([LAB-VALIDATION.md](LAB-VALIDATION.md)).
+rule are unchanged: the lab validation rig (Phase 13) is **strictly conducted (coaxial + attenuators
+into matched terminations, non-radiating)**, so it emits nothing into licensed spectrum. Any
+over-the-air lab variant is out of scope without a dedicated ADR
+([adr/0003-lab-rig-conducted-rf.md](adr/0003-lab-rig-conducted-rf.md)) carrying a regulatory basis and
+a numeric leakage ceiling ([LAB-VALIDATION.md](LAB-VALIDATION.md)).
 
 ## New endpoints in the v2.x arc (planned)
 
