@@ -30,14 +30,17 @@ leakage ceiling**, under a stated regulatory basis -- not by assuming pure condu
   (30-60 dB) + a DC block** purely to protect the MDM9207 front-end / SDR LNA (an equipment measure,
   not a containment measure); the tapped UE still sits inside the enclosure.
 - **Exactly one regulatory basis, stated identically in every doc:**
-  - (i) **Certified non-radiating enclosure** -- the enclosure's manufacturer-certified shielding
-    effectiveness at the target bands, combined with a **link budget against max SDR/UE TX power**,
-    shows the worst-case emission outside stays below the **FCC Part 15** spurious limit. Nothing
-    reaches licensed spectrum, so no transmit license is needed; this certification + link budget is a
-    one-time characterization done **without emitting on cellular bands** (it is a paper/passive bound,
-    not a radiated test). OR
-  - (ii) **FCC Part 5 experimental license / STA** for the bands used -- which authorizes a radiated
-    cellular-band measurement of the leakage ceiling.
+  - (i) **Closed, non-radiating system** -- the certified enclosure's shielding effectiveness at the
+    target bands + a **link budget against max SDR/UE TX power** shows the emission is **contained**
+    (does not radiate into the environment), so the setup operates as closed RF plumbing rather than an
+    over-the-air transmitter. This is a one-time paper/passive characterization done **without emitting
+    on cellular bands**. **This is NOT an FCC Part 15 safe harbor** -- §15.209 does not authorize
+    intentional transmission on the licensed cellular bands (Parts 22/24/27) or restricted bands
+    (§15.205); it only bounds the acceptable *leakage* measurement. **Whether the closed-system basis
+    is legally sufficient (vs. still requiring a license) is a regulatory question resolved in T-OR-155
+    with the FCC/counsel BEFORE any active RF.** OR
+  - (ii) **FCC Part 5 experimental license / STA** for the bands used -- the unambiguous basis, which
+    authorizes a radiated cellular-band measurement of the leakage ceiling.
 - **Per session** re-verify **containment INTEGRITY** only -- enclosure sealed, feedthroughs /
   attenuators / DC-block / terminations intact, test PLMN `001/01` + test-SIM allowlist set -- **not** a
   per-session radiated cellular emission measurement (which option (i) forbids and option (ii) merely

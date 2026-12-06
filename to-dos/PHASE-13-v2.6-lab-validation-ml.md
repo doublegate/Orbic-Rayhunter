@@ -8,8 +8,9 @@ as-is. Per [ADR 0003](../docs/adr/0003-lab-rig-conducted-rf.md) the invariant is
 containment under a calibrated absolute leakage ceiling**: the whole radiating setup (SDR + the
 opened/tapped UE, whose PCB/PA radiate) sits inside a **certified RF-isolation enclosure** at the
 target LTE bands, resolved in T-OR-155 **before any active RF**. The ceiling is established **once** --
-a certified non-radiating enclosure + link budget (no license needed, no radiated cellular test) **or**
-under an **FCC Part 5 license** -- and **containment integrity is re-verified each session** (not a
+either a **closed non-radiating system** (certified enclosure + link budget; NOT an FCC Part 15 safe
+harbor -- its legal sufficiency vs. requiring a license is resolved in T-OR-155 with the FCC/counsel)
+**or** under an **FCC Part 5 license** -- and **containment integrity is re-verified each session** (not a
 radiated measurement). Test PLMN `001/01` + test-SIMs only (identity controls, not containment).
 Tickets T-OR-155..159 ([ROADMAP.md](../ROADMAP.md)).
 See [docs/LAB-VALIDATION.md](../docs/LAB-VALIDATION.md),

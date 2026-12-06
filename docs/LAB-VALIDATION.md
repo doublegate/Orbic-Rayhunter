@@ -18,14 +18,16 @@ therefore kept by **physical containment under a measured, calibrated leakage ce
   effectiveness **at the target LTE bands**, RF-filtered feedthroughs on every cable) houses both. A
   conducted tap is optional and, if used, adds **inline attenuation (30-60 dB) + a DC block** only to
   protect the MDM9207 front-end / SDR LNA; the tapped UE still sits in the enclosure.
-- **Exactly one regulatory basis (identical to ADR 0003):** either **(i)** a **certified non-radiating
-  enclosure** -- its certified shielding at the target bands + a link budget vs max TX power shows the
-  worst-case emission outside stays below the **FCC Part 15** spurious limit, so nothing reaches
-  licensed spectrum and no license is needed (a one-time paper/passive bound, **not** a radiated
-  cellular test); or **(ii)** an **FCC Part 5 experimental license / STA**, which authorizes a radiated
-  measurement. An ISM-band proxy is NOT acceptable (shielding is frequency-dependent -- it cannot bound
-  LTE-band leakage). Never key the cellular rig or drive a signal generator at cellular frequencies
-  into an unverified enclosure.
+- **Exactly one regulatory basis (identical to ADR 0003):** either **(i)** a **closed, non-radiating
+  system** -- the certified enclosure's shielding at the target bands + a link budget vs max TX power
+  shows the emission is contained (operates as closed RF plumbing, not an OTA transmitter); a one-time
+  paper/passive bound, **not** a radiated cellular test. **This is NOT an FCC Part 15 safe harbor**
+  (§15.209 does not authorize intentional TX on the licensed cellular bands; it only bounds the leakage
+  measurement) -- whether the closed-system basis is legally sufficient vs. requiring a license is
+  resolved in T-OR-155 with the FCC/counsel first. Or **(ii)** an **FCC Part 5 experimental license /
+  STA** (the unambiguous basis), which authorizes a radiated measurement. An ISM-band proxy is NOT
+  acceptable (shielding is frequency-dependent). Never key the cellular rig or drive a signal generator
+  at cellular frequencies into an unverified enclosure.
 - **Per session, re-verify containment INTEGRITY only** -- enclosure sealed, feedthroughs / attenuators
   / DC-block / terminations intact -- not a per-session radiated emission measurement. A leakage pass
   is a containment check, not TX authorization.

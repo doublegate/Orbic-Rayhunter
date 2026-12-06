@@ -10,21 +10,22 @@ NOT an operational CSS. Untrusted third-party data, reference only.
 ## Non-negotiable safety / legal frame
 
 - **Contained under a measured leakage ceiling (per ADR 0003).** The **RC400L is a sealed hotspot
-  with no external antenna port**, so its internal antenna radiates even in an otherwise-conducted
-  setup -- a purely conducted rig is not realizable as-is. UE coupling is therefore either a
-  **conducted tap** (if a teardown exposes an RF connector + the internal antenna can be
-  disconnected/terminated) or a **shielded RF-isolation enclosure** (`docs/adr/0003-lab-rig-conducted-rf.md`),
-  resolved in T-OR-155 before any active RF. This is how the published datasets (Marlin NDSS'25, the
-  FBS/MSAD survey) were built.
+  with no external antenna port**, and opening it for a conducted tap still leaves the PCB/PA
+  radiating -- so a bare tap is not containment. The **whole radiating setup (SDR + the opened/tapped
+  UE) sits inside a certified RF-isolation enclosure** at the target LTE bands
+  (`docs/adr/0003-lab-rig-conducted-rf.md`); a conducted tap is optional, inside the enclosure, for
+  equipment protection only. Resolved in T-OR-155 before any active RF. This is how the published
+  datasets (Marlin NDSS'25, the FBS/MSAD survey) were built.
 - **Calibrated absolute leakage ceiling + regulatory basis (required), characterized FIRST without
-  keying the cellular rig.** Define an **absolute** ceiling (dBm or dBuV/m at a stated distance -- e.g.
-  FCC Part 15 spurious limits; never "below the instrument noise floor"). Establish that containment
-  holds the worst-case emission below it at the session's operating band/power/duty cycle **without
-  emitting on licensed spectrum**: do not key the cellular rig, and do not drive a signal generator
-  into an unverified enclosure at cellular frequencies (that is itself a licensed-band emission if
-  containment fails). Use (i) a certified chamber / passive-chain S21 spec covering the target cellular
-  bands + link budget vs max TX power, or (ii) the measurement only once the FCC Part 5 license/STA is
-  in hand. An ISM-band proxy is NOT an acceptable standalone gate -- shielding is frequency-dependent
+  keying the cellular rig.** Define an **absolute** ceiling (dBm or dBuV/m at a stated distance --
+  referencing the FCC Part 15 §15.209 radiated limits only as the **numeric measurement bound, NOT a
+  licensing safe harbor**; never "below the instrument noise floor"). Establish that containment holds
+  the worst-case emission below it at the session's operating band/power/duty cycle **without emitting
+  on licensed spectrum**: do not key the cellular rig, and do not drive a signal generator into an
+  unverified enclosure at cellular frequencies. Use (i) a certified chamber / passive-chain S21 spec
+  covering the target cellular bands + link budget vs max TX power -- a **closed, non-radiating** basis
+  whose legal sufficiency (vs. requiring a license) is resolved in T-OR-155 with the FCC/counsel; or
+  (ii) measure only once the **FCC Part 5 license/STA** is in hand (the unambiguous basis). An ISM-band proxy is NOT an acceptable standalone gate -- shielding is frequency-dependent
   and non-monotonic, so it does not bound LTE-band leakage. Only then is the active rig keyed. A
   conducted tap additionally needs **inline RF attenuation (30-60 dB) + a DC block** to protect the
   MDM9207 front-end / SDR LNA. See `docs/adr/0003-lab-rig-conducted-rf.md`.
