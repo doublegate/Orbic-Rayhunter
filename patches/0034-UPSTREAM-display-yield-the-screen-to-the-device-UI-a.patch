@@ -1,6 +1,6 @@
-From 42cbadff3703c4232364f713f873f3041c3738fb Mon Sep 17 00:00:00 2001
+From ebf6940d5e990380f1860e8facf46dcb2d48a482 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
-Date: Sun, 6 Dec 2026 16:44:30 -0500
+Date: Sun, 6 Dec 2026 17:26:02 -0500
 Subject: [PATCH] [UPSTREAM] display: yield the screen to the device UI after a
  button press (T-OR-172)
 
@@ -11,44 +11,66 @@ device's menu is wiped within a second of every button press and can't be
 navigated. Subtle mode only paints a 2-pixel status line, which is why it
 does not show the problem.
 
-Watch the /dev/input/event* devices for EV_KEY events (a plain open, no
-EVIOCGRAB, so the device's UI still receives every press) and skip our
-repaint for 20 s after the most recent press. The first repaint after the
-window restores our image with the latest status. State updates are still
-consumed while yielding.
+In the full-screen modes, watch the /dev/input/event* devices that report
+EV_KEY (per sysfs capabilities/ev) for key events and skip our repaint for
+20 s after the most recent press. A plain open, no EVIOCGRAB, so the
+device's UI still receives every press. The first repaint after the window
+restores our image with the latest status. An active (non-informational)
+warning is never hidden: it is drawn even while the menu is in use.
+
+Devices are opened O_NONBLOCK and polled through tokio's AsyncFd (adds the
+"net" feature, already enabled transitively), so shutdown cancels the
+watchers at once; a tokio::fs read would leave a blocking-pool thread in
+read(2) and make runtime drop wait forever.
 
 Proximity/SAR sensors are excluded by name. On the Orbic RC400L the
 "SX9310 Cap Touch" sensor reports near/far as key codes (3, 4, 11) whenever
 a hand or body moves nearby; treating those as presses would keep our
-status, including warnings, off the screen. The buttons there are
-qpnp_pon (KEY_POWER), powerkey (110) and wps_reset (9, 10).
+status off the screen. The buttons there are qpnp_pon (KEY_POWER),
+powerkey (110) and wps_reset (9, 10).
 
-struct input_event is read with the kernel's own layout (a timeval of two
-C longs, then u16 type, u16 code, i32 value): 16-byte events on the 32-bit
+struct input_event is read with the kernel's layout (a timeval of two C
+longs, then u16 type, u16 code, i32 value): 16-byte events on the 32-bit
 Orbic daemon, 24-byte events on 64-bit targets.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Signed-off-by: DoubleGate <parobek@gmail.com>
 ---
- daemon/src/display/generic_framebuffer.rs | 186 +++++++++++++++++++++-
- 1 file changed, 185 insertions(+), 1 deletion(-)
+ daemon/Cargo.toml                         |   2 +-
+ daemon/src/display/generic_framebuffer.rs | 322 ++++++++++++++++++++--
+ 2 files changed, 301 insertions(+), 23 deletions(-)
 
+diff --git a/daemon/Cargo.toml b/daemon/Cargo.toml
+index 0d12bbb..ed3a3da 100644
+--- a/daemon/Cargo.toml
++++ b/daemon/Cargo.toml
+@@ -25,7 +25,7 @@ wifi-station = "0.10.1"
+ toml = "0.8.8"
+ serde = { version = "1.0.193", features = ["derive"] }
+ serde_repr = "0.1"
+-tokio = { version = "1.44.2", default-features = false, features = ["fs", "signal", "process", "rt", "time"] }
++tokio = { version = "1.44.2", default-features = false, features = ["fs", "net", "signal", "process", "rt", "time"] }
+ axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
+ base64 = "0.22"
+ subtle = "2"
 diff --git a/daemon/src/display/generic_framebuffer.rs b/daemon/src/display/generic_framebuffer.rs
-index 9fcfb4f..2302c86 100644
+index 9fcfb4f..69da435 100644
 --- a/daemon/src/display/generic_framebuffer.rs
 +++ b/daemon/src/display/generic_framebuffer.rs
-@@ -1,7 +1,9 @@
+@@ -1,7 +1,10 @@
  use async_trait::async_trait;
  use image::{AnimationDecoder, DynamicImage, codecs::gif::GifDecoder, imageops::FilterType};
- use std::io::Cursor;
+-use std::io::Cursor;
 -use std::time::Duration;
++use std::io::{Cursor, Read};
++use std::os::unix::fs::OpenOptionsExt;
 +use std::sync::{Arc, Mutex};
 +use std::time::{Duration, Instant};
-+use tokio::io::AsyncReadExt;
++use tokio::io::unix::AsyncFd;
  
  use crate::config::{self, UiLevel};
  use crate::display::DisplayState;
-@@ -15,6 +17,117 @@ use include_dir::{Dir, include_dir};
+@@ -15,6 +18,179 @@ use include_dir::{Dir, include_dir};
  
  const REFRESH_RATE: u64 = 1000; //how often in milliseconds to refresh the display
  
@@ -62,8 +84,8 @@ index 9fcfb4f..2302c86 100644
 +const EV_KEY: u16 = 1;
 +
 +/// Offset of `type` in the kernel's `struct input_event`, which starts with a `struct timeval`
-+/// of two C `long`s (the width of `usize` on Linux).
-+const INPUT_EVENT_TYPE_OFFSET: usize = 2 * std::mem::size_of::<usize>();
++/// of two C `long`s.
++const INPUT_EVENT_TYPE_OFFSET: usize = 2 * std::mem::size_of::<std::ffi::c_long>();
 +
 +/// Size of `struct input_event`: the timeval, then `u16` type, `u16` code and `i32` value.
 +const INPUT_EVENT_SIZE: usize = INPUT_EVENT_TYPE_OFFSET + 8;
@@ -83,9 +105,25 @@ index 9fcfb4f..2302c86 100644
 +/// warnings, off the screen for long stretches.
 +fn is_proximity_sensor(device_name: &str) -> bool {
 +    let name = device_name.to_ascii_lowercase();
-+    ["proximity", "cap touch", "sx93", "sx95", " sar"]
-+        .iter()
-+        .any(|pattern| name.contains(pattern))
++    if name.contains("proximity") || name.contains("cap touch") {
++        return true;
++    }
++    name.split(|c: char| !c.is_ascii_alphanumeric())
++        .any(|token| token == "sar" || token.starts_with("sx93") || token.starts_with("sx95"))
++}
++
++/// Whether a device's `capabilities/ev` sysfs bitmap (hex words, most significant first)
++/// includes `EV_KEY`. `None` if it cannot be parsed.
++fn ev_caps_have_key(caps: &str) -> Option<bool> {
++    let lowest_word = caps.split_whitespace().last()?;
++    let bits = u64::from_str_radix(lowest_word, 16).ok()?;
++    Some(bits & (1 << EV_KEY) != 0)
++}
++
++/// Whether this display level paints over the whole screen, and so needs to step aside for
++/// the device's own menu. The subtle level only draws a 2-pixel line.
++fn yields_on_buttons(level: UiLevel) -> bool {
++    !matches!(level, UiLevel::Invisible | UiLevel::Subtle)
 +}
 +
 +/// True while the screen belongs to the device's own UI: within `INPUT_YIELD` of the last
@@ -94,9 +132,22 @@ index 9fcfb4f..2302c86 100644
 +    last_key.is_some_and(|t| now.saturating_duration_since(t) < INPUT_YIELD)
 +}
 +
-+/// Record the time of every key event on each `/dev/input/event*` device. Opening an input
-+/// device without an exclusive grab gives this reader its own copy of each event, so the
-+/// device's own UI still receives every press.
++/// Whether to skip this repaint. A detected warning is never hidden: it keeps being drawn
++/// even while the device's menu is in use.
++fn should_yield(
++    level: UiLevel,
++    warning_active: bool,
++    last_key: Option<Instant>,
++    now: Instant,
++) -> bool {
++    yields_on_buttons(level) && !warning_active && yielding_to_device_ui(last_key, now)
++}
++
++/// Record the time of every key event on each `/dev/input/event*` device that can report
++/// keys. Opening an input device without an exclusive grab gives this reader its own copy of
++/// each event, so the device's own UI still receives every press. Devices are opened
++/// non-blocking and polled through `AsyncFd`, so cancellation is immediate and no blocking
++/// thread is left inside `read(2)` at shutdown.
 +fn spawn_input_watchers(
 +    task_tracker: &TaskTracker,
 +    shutdown_token: CancellationToken,
@@ -118,9 +169,16 @@ index 9fcfb4f..2302c86 100644
 +        if !is_event_device {
 +            continue;
 +        }
-+        // Skip sensors that report keys but are not buttons (see is_proximity_sensor). A
-+        // device whose name cannot be read is watched: it is most likely a button.
 +        if let Some(event) = path.file_name().and_then(|n| n.to_str()) {
++            // Only devices that can report keys. Unreadable capabilities: watch it anyway.
++            let caps_path = format!("/sys/class/input/{event}/device/capabilities/ev");
++            if let Ok(caps) = std::fs::read_to_string(&caps_path)
++                && ev_caps_have_key(&caps) == Some(false)
++            {
++                continue;
++            }
++            // Skip sensors that report keys but are not buttons (see is_proximity_sensor). A
++            // device whose name cannot be read is watched: it is most likely a button.
 +            let name_path = format!("/sys/class/input/{event}/device/name");
 +            if let Ok(name) = std::fs::read_to_string(&name_path)
 +                && is_proximity_sensor(name.trim())
@@ -132,28 +190,54 @@ index 9fcfb4f..2302c86 100644
 +                continue;
 +            }
 +        }
++        let file = match std::fs::OpenOptions::new()
++            .read(true)
++            .custom_flags(libc::O_NONBLOCK)
++            .open(&path)
++        {
++            Ok(file) => file,
++            Err(e) => {
++                error!("cannot open {} for button presses: {e}", path.display());
++                continue;
++            }
++        };
 +        let token = shutdown_token.clone();
 +        let last_key = last_key.clone();
 +        task_tracker.spawn(async move {
-+            let mut file = match tokio::fs::File::open(&path).await {
-+                Ok(file) => file,
++            let device = match AsyncFd::new(file) {
++                Ok(device) => device,
 +                Err(e) => {
-+                    error!("cannot open {} for button presses: {e}", path.display());
++                    error!("cannot poll {} for button presses: {e}", path.display());
 +                    return;
 +                }
 +            };
-+            let mut event = [0u8; INPUT_EVENT_SIZE];
++            let mut buffer = [0u8; INPUT_EVENT_SIZE * 16];
 +            loop {
-+                tokio::select! {
++                let mut guard = tokio::select! {
 +                    _ = token.cancelled() => return,
-+                    result = file.read_exact(&mut event) => {
-+                        if let Err(e) = result {
-+                            error!("stopped reading {}: {e}", path.display());
++                    ready = device.readable() => match ready {
++                        Ok(guard) => guard,
++                        Err(e) => {
++                            error!("stopped polling {}: {e}", path.display());
 +                            return;
 +                        }
++                    },
++                };
++                // evdev returns whole events; a would-block result just re-arms the poll.
++                let read = match guard.try_io(|inner| inner.get_ref().read(&mut buffer)) {
++                    Ok(Ok(0)) => return,
++                    Ok(Ok(read)) => read,
++                    Ok(Err(e)) => {
++                        error!("stopped reading {}: {e}", path.display());
++                        return;
 +                    }
-+                }
-+                if is_key_event(&event)
++                    Err(_would_block) => continue,
++                };
++                if buffer[..read]
++                    .as_chunks::<INPUT_EVENT_SIZE>()
++                    .0
++                    .iter()
++                    .any(|event| is_key_event(event))
 +                    && let Ok(mut last) = last_key.lock()
 +                {
 +                    *last = Some(Instant::now());
@@ -166,32 +250,80 @@ index 9fcfb4f..2302c86 100644
  #[derive(Copy, Clone)]
  pub struct Dimensions {
      pub height: u32,
-@@ -184,6 +297,9 @@ pub fn update_ui(
+@@ -184,6 +360,12 @@ pub fn update_ui(
      let colorblind_mode = config.colorblind_mode;
      let mut display_style = display_style_from_state(DisplayState::Recording, colorblind_mode);
  
 +    let last_key: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
-+    spawn_input_watchers(task_tracker, shutdown_token.clone(), last_key.clone());
++    if yields_on_buttons(display_level) {
++        spawn_input_watchers(task_tracker, shutdown_token.clone(), last_key.clone());
++    }
++    let mut warning_active = false;
 +
      task_tracker.spawn(async move {
          // this feels wrong, is there a more rusty way to do this?
          let mut img: Option<&[u8]> = None;
-@@ -215,6 +331,14 @@ pub fn update_ui(
+@@ -209,33 +391,129 @@ pub fn update_ui(
+             }
+             match ui_update_rx.try_recv() {
+                 Ok(state) => {
++                    warning_active = matches!(
++                        state,
++                        DisplayState::WarningDetected { event_type }
++                            if !matches!(event_type, EventType::Informational)
++                    );
+                     display_style = display_style_from_state(state, colorblind_mode);
+                 }
+                 Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {}
                  Err(e) => error!("error receiving framebuffer update message: {e}"),
              }
  
+-            let mut status_bar_height = 2;
+-            match display_level {
+-                UiLevel::Demo => fb.draw_gif(img.unwrap()).await,
+-                UiLevel::EffLogo => fb.draw_img(img.unwrap()).await,
+-                UiLevel::HighVisibility => {
+-                    status_bar_height = fb.dimensions().height;
+-                }
+-                UiLevel::TransFlag => {
+-                    fb.draw_line(Color::Cyan, 128).await;
+-                    fb.draw_line(Color::Pink, 102).await;
+-                    fb.draw_line(Color::White, 76).await;
+-                    fb.draw_line(Color::Pink, 50).await;
+-                    fb.draw_line(Color::Cyan, 25).await;
+-                }
+-                // UiLevel::Subtle (1) and anything else: just the status bar line
+-                _ => {}
+-            };
+-            let (color, pattern) = display_style;
+-            fb.draw_patterned_line(color, status_bar_height, pattern)
+-                .await;
 +            // Leave the screen to the device's own UI while its buttons are in use; the next
 +            // repaint after the window restores our image with the latest state.
 +            let last = last_key.lock().ok().and_then(|t| *t);
-+            if yielding_to_device_ui(last, Instant::now()) {
-+                tokio::time::sleep(Duration::from_millis(REFRESH_RATE)).await;
-+                continue;
++            if !should_yield(display_level, warning_active, last, Instant::now()) {
++                let mut status_bar_height = 2;
++                match display_level {
++                    UiLevel::Demo => fb.draw_gif(img.unwrap()).await,
++                    UiLevel::EffLogo => fb.draw_img(img.unwrap()).await,
++                    UiLevel::HighVisibility => {
++                        status_bar_height = fb.dimensions().height;
++                    }
++                    UiLevel::TransFlag => {
++                        fb.draw_line(Color::Cyan, 128).await;
++                        fb.draw_line(Color::Pink, 102).await;
++                        fb.draw_line(Color::White, 76).await;
++                        fb.draw_line(Color::Pink, 50).await;
++                        fb.draw_line(Color::Cyan, 25).await;
++                    }
++                    // UiLevel::Subtle (1) and anything else: just the status bar line
++                    _ => {}
++                };
++                let (color, pattern) = display_style;
++                fb.draw_patterned_line(color, status_bar_height, pattern)
++                    .await;
 +            }
-+
-             let mut status_bar_height = 2;
-             match display_level {
-                 UiLevel::Demo => fb.draw_gif(img.unwrap()).await,
-@@ -239,3 +363,63 @@ pub fn update_ui(
+             tokio::time::sleep(Duration::from_millis(REFRESH_RATE)).await;
          }
      });
  }
@@ -240,7 +372,33 @@ index 9fcfb4f..2302c86 100644
 +        assert!(!is_proximity_sensor("wps_reset"));
 +        assert!(is_proximity_sensor("Proximity Sensor"));
 +        assert!(is_proximity_sensor("sx9500 sar"));
++        assert!(is_proximity_sensor("SAR Sensor"));
++        assert!(is_proximity_sensor("sar_sensor"));
 +        assert!(!is_proximity_sensor("gpio-keys"));
++        assert!(!is_proximity_sensor("sarah-keys"));
++    }
++
++    #[test]
++    fn ev_capabilities_select_key_devices() {
++        // The RC400L's buttons report EV=3 (EV_SYN | EV_KEY).
++        assert_eq!(ev_caps_have_key("3\n"), Some(true));
++        assert_eq!(ev_caps_have_key("9"), Some(false)); // EV_SYN | EV_ABS
++        assert_eq!(ev_caps_have_key("0 3"), Some(true)); // lowest word is last
++        assert_eq!(ev_caps_have_key(""), None);
++        assert_eq!(ev_caps_have_key("zz"), None);
++    }
++
++    #[test]
++    fn only_full_screen_levels_yield_and_warnings_are_never_hidden() {
++        let t0 = Instant::now();
++        let pressed = Some(t0);
++        assert!(should_yield(UiLevel::EffLogo, false, pressed, t0));
++        assert!(should_yield(UiLevel::Demo, false, pressed, t0));
++        assert!(should_yield(UiLevel::HighVisibility, false, pressed, t0));
++        assert!(should_yield(UiLevel::TransFlag, false, pressed, t0));
++        assert!(!should_yield(UiLevel::Subtle, false, pressed, t0));
++        assert!(!should_yield(UiLevel::EffLogo, true, pressed, t0));
++        assert!(!should_yield(UiLevel::EffLogo, false, None, t0));
 +    }
 +
 +    #[test]
