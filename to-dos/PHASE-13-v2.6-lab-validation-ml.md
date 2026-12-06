@@ -5,10 +5,12 @@ honest detector claims and the ML fusion layer, and finally calibrates the off-b
 (realizes T-OR-061). **The RC400L is a sealed hotspot with no external antenna port**, so its internal
 antenna radiates even in an otherwise-conducted setup -- a purely conducted rig is not realizable
 as-is. Per [ADR 0003](../docs/adr/0003-lab-rig-conducted-rf.md) the invariant is kept by **physical
-containment under a measured, calibrated absolute leakage ceiling**: UE coupling is either a conducted
-tap (if a teardown exposes an RF port) or a **shielded RF-isolation enclosure**, resolved in T-OR-155
-**before any active RF**, with leakage verified below the ceiling each session and a stated regulatory
-basis. Test PLMN `001/01` + test-SIMs only (identity controls, not containment).
+containment under a calibrated absolute leakage ceiling**: the whole radiating setup (SDR + the
+opened/tapped UE, whose PCB/PA radiate) sits inside a **certified RF-isolation enclosure** at the
+target LTE bands, resolved in T-OR-155 **before any active RF**. The ceiling is established **once** --
+a certified non-radiating enclosure + link budget (no license needed, no radiated cellular test) **or**
+under an **FCC Part 5 license** -- and **containment integrity is re-verified each session** (not a
+radiated measurement). Test PLMN `001/01` + test-SIMs only (identity controls, not containment).
 Tickets T-OR-155..159 ([ROADMAP.md](../ROADMAP.md)).
 See [docs/LAB-VALIDATION.md](../docs/LAB-VALIDATION.md),
 [ref-docs/css-lab-validation-rig-2026-12-06.md](../ref-docs/css-lab-validation-rig-2026-12-06.md).

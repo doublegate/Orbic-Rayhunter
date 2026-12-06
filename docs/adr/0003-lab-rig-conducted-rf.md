@@ -21,36 +21,30 @@ emit on licensed spectrum from the UE's internal antenna.
 The rig maintains the no-licensed-TX invariant by **physical containment with a measured, calibrated
 leakage ceiling**, under a stated regulatory basis -- not by assuming pure conduction. Concretely:
 
-- **UE coupling (resolve in T-OR-155 before any active RF):** either
-  - (a) a **conducted** tap, *if* a teardown establishes an internal RF connector (e.g. u.FL) that can
-    be cabled to the SDR with the internal antenna disconnected/terminated. **Mandatory inline
-    protection:** fixed RF attenuation (typically 30-60 dB, sized to the SDR TX power and the MDM9207
-    front-end max input) **and** a DC block between the SDR TX port and the UE antenna port -- a direct
-    coupling can destroy the MDM9207 RF front-end or the SDR LNA. Cabling alone does **not** prove
-    containment (cables/connectors radiate), so a conducted tap is accepted only once it passes the
-    measured leakage ceiling below; or
-  - (b) a **shielded RF-isolation enclosure** (anechoic box / TEM cell) housing the UE, with the
-    base-station SDR coupled by cable into the enclosure. This matches the user's standing allowance
-    of a "shielded box / cabled setup".
-- **In both cases:** a **calibrated absolute leakage ceiling** (a field-strength / spurious-emission
-  limit in dBuV/m or dBm at a stated distance -- e.g. bounded by the **FCC Part 15 spurious-emission
-  limits** for the environment outside the enclosure -- never "below the instrument noise floor"). The
-  lab eNB uses **test PLMN 001/01** and a test-SIM allowlist (identity controls, not containment). A
-  leakage pass is a **containment check, not legal authorization to transmit**: a separate **regulatory
-  basis** is stated and required (an **FCC Part 5 experimental/STA license** for the bands used, or an
-  independently certified non-radiating enclosure).
-- **Characterize containment FIRST, without emitting on licensed spectrum.** Do NOT key the cellular
-  rig to find out whether it leaks -- and note that driving a **signal generator into an unverified
-  enclosure/tap at the cellular bands is itself a licensed-spectrum emission if containment fails**. So
-  the pre-check must be one of exactly two: (i) a **manufacturer-certified chamber / passive-chain S21**
-  spec for the enclosure+cabling **covering the target cellular bands** (a hardware attenuation figure,
-  no environmental emission), with a link-budget bound against max SDR/UE TX power; or (ii) performed
-  only **after the FCC Part 5 license/STA is in hand**, which authorizes the cellular-band source
-  (including test gear). An unlicensed-band (ISM) proxy is **not** an acceptable standalone gate --
-  shielding effectiveness is strongly frequency-dependent and non-monotonic (aperture/slot/cavity
-  resonances), so an ISM figure does not bound leakage at the LTE bands. Only once an in-band bound
-  shows the worst-case emission below the ceiling at the session's band/power/duty-cycle is the active
-  cellular base station / UE keyed.
+- **The entire radiating setup goes inside a certified RF-isolation enclosure.** Both the base-station
+  SDR **and** the UE radiate; and because a teardown "conducted tap" leaves the RC400L **opened** (its
+  PCB/PA radiate even with the antenna disconnected), a bare conducted tap does **not** provide
+  containment. So the enclosure -- a chamber / shielded box certified for shielding effectiveness **at
+  the target LTE bands**, with RF-filtered bulkhead feedthroughs on every cable -- houses the whole
+  setup. A conducted tap (internal u.FL to the SDR) is optional and, if used, adds **inline attenuation
+  (30-60 dB) + a DC block** purely to protect the MDM9207 front-end / SDR LNA (an equipment measure,
+  not a containment measure); the tapped UE still sits inside the enclosure.
+- **Exactly one regulatory basis, stated identically in every doc:**
+  - (i) **Certified non-radiating enclosure** -- the enclosure's manufacturer-certified shielding
+    effectiveness at the target bands, combined with a **link budget against max SDR/UE TX power**,
+    shows the worst-case emission outside stays below the **FCC Part 15** spurious limit. Nothing
+    reaches licensed spectrum, so no transmit license is needed; this certification + link budget is a
+    one-time characterization done **without emitting on cellular bands** (it is a paper/passive bound,
+    not a radiated test). OR
+  - (ii) **FCC Part 5 experimental license / STA** for the bands used -- which authorizes a radiated
+    cellular-band measurement of the leakage ceiling.
+- **Per session** re-verify **containment INTEGRITY** only -- enclosure sealed, feedthroughs /
+  attenuators / DC-block / terminations intact, test PLMN `001/01` + test-SIM allowlist set -- **not** a
+  per-session radiated cellular emission measurement (which option (i) forbids and option (ii) merely
+  permits under the license). Never key the cellular rig, and never drive a signal generator at
+  cellular frequencies into an unverified enclosure (an ISM-band proxy does not bound LTE-band leakage,
+  shielding being frequency-dependent). The exact enclosure spec, link budget, and (if used) license
+  path are resolved in **T-OR-155** before any active RF.
 - **No active-SIM lab RF runs until** the chosen coupling is established and its leakage verified below
   the ceiling at operating conditions. This is a gate on T-OR-155/156/157.
 

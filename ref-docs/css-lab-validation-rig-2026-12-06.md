@@ -43,9 +43,12 @@ NOT an operational CSS. Untrusted third-party data, reference only.
 - **Core:** Open5GS (the standard controlled-CSS core).
 - **UE:** the Orbic RC400L with a test SIM, capturing DIAG as labeled QMDL.
 - **SDR:** a lab SDR (e.g. USRP/BladeRF/LimeSDR) feeding the base-station side.
-- **UE coupling:** conducted tap (if a teardown exposes an RF port) or a shielded RF-isolation
-  enclosure (ADR 0003), with a calibrated absolute leakage ceiling verified each session -- the
-  RC400L has no external antenna port, so the internal antenna must be addressed either way.
+- **Enclosure + coupling:** the whole radiating setup (SDR + the opened/tapped RC400L, whose PCB/PA
+  radiate) inside a **certified RF-isolation enclosure** at the target LTE bands (ADR 0003); a
+  conducted tap is optional and adds inline atten + DC block for equipment protection only (not
+  containment). Leakage ceiling established once (certified enclosure + link budget, or under a Part 5
+  license); containment integrity re-verified each session -- a bare tap does not suffice because the
+  opened hotspot radiates.
 
 ## Test vectors the rig produces (mapped to detectors)
 

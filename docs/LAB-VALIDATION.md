@@ -12,25 +12,23 @@ an otherwise-conducted setup -- a purely conducted rig is not realizable as-is. 
 therefore kept by **physical containment under a measured, calibrated leakage ceiling**, per
 [ADR 0003](adr/0003-lab-rig-conducted-rf.md), honoring the standing "shielded box / cabled" allowance.
 
-- **UE coupling -- resolved in T-OR-155 before any active RF.** Either (a) a **conducted tap** if a
-  teardown exposes an internal RF connector (u.FL) that can be cabled with the internal antenna
-  disconnected/terminated -- **with mandatory inline RF attenuation (typically 30-60 dB, sized to the
-  SDR TX power and the MDM9207 front-end max input) and a DC block** (direct SDR-TX-to-UE-antenna
-  coupling can destroy the MDM9207 front-end or the SDR LNA) -- or (b) a **shielded RF-isolation
-  enclosure** (anechoic box / TEM cell) housing the UE, with the base-station SDR cabled in. Neither
-  is assumed to work until established and measured.
-- **Calibrated absolute leakage ceiling, characterized FIRST without emitting on licensed spectrum.**
-  Set an **absolute** limit (dBuV/m or dBm at a stated distance -- e.g. bounded by the **FCC Part 15**
-  spurious limits outside the enclosure, never "below the instrument noise floor"). Establish that the
-  shielding / cable-tap isolation holds the worst-case emission below it **at the session's operating
-  band/power/duty cycle** -- but **do not key the cellular rig, and do not drive a signal generator
-  into an unverified enclosure at cellular frequencies** (that is itself a licensed-spectrum emission
-  if containment fails). Use one of exactly two: (i) a **certified chamber / passive-chain S21** spec
-  **covering the target cellular bands** + link budget vs max TX power; or (ii) the measurement
-  performed **only after the FCC Part 5 license/STA is in hand**. An ISM-band proxy is **not** an
-  acceptable standalone gate (shielding is frequency-dependent/non-monotonic -- an ISM figure does not
-  bound LTE-band leakage). Only then is the active cellular rig keyed. A leakage pass is a containment
-  check, not TX authorization.
+- **The whole radiating setup goes inside a certified RF-isolation enclosure (resolved in T-OR-155).**
+  Both the SDR and the UE radiate, and a teardown "conducted tap" leaves the RC400L **opened** so its
+  PCB/PA still radiate -- a bare tap is NOT containment. The enclosure (certified for shielding
+  effectiveness **at the target LTE bands**, RF-filtered feedthroughs on every cable) houses both. A
+  conducted tap is optional and, if used, adds **inline attenuation (30-60 dB) + a DC block** only to
+  protect the MDM9207 front-end / SDR LNA; the tapped UE still sits in the enclosure.
+- **Exactly one regulatory basis (identical to ADR 0003):** either **(i)** a **certified non-radiating
+  enclosure** -- its certified shielding at the target bands + a link budget vs max TX power shows the
+  worst-case emission outside stays below the **FCC Part 15** spurious limit, so nothing reaches
+  licensed spectrum and no license is needed (a one-time paper/passive bound, **not** a radiated
+  cellular test); or **(ii)** an **FCC Part 5 experimental license / STA**, which authorizes a radiated
+  measurement. An ISM-band proxy is NOT acceptable (shielding is frequency-dependent -- it cannot bound
+  LTE-band leakage). Never key the cellular rig or drive a signal generator at cellular frequencies
+  into an unverified enclosure.
+- **Per session, re-verify containment INTEGRITY only** -- enclosure sealed, feedthroughs / attenuators
+  / DC-block / terminations intact -- not a per-session radiated emission measurement. A leakage pass
+  is a containment check, not TX authorization.
 - **Test PLMN `001/01` -- an identity control, not containment.** Configure the lab eNB/core to the
   reserved test PLMN so the signal never advertises a real carrier's identity; this does not change
   frequencies or prevent interference -- containment + the measured ceiling do that.
@@ -48,7 +46,7 @@ therefore kept by **physical containment under a measured, calibrated leakage ce
 | Core network | Open5GS |
 | SDR | lab SDR (USRP / BladeRF / LimeSDR) on the conducted path |
 | UE under test | Orbic RC400L + test SIM, capturing DIAG as labeled QMDL |
-| UE coupling | conducted tap (if a teardown exposes an RF port) or a shielded RF-isolation enclosure, per ADR 0003; a calibrated absolute leakage ceiling is verified each session (the RC400L has no external antenna port) |
+| Enclosure + coupling | the whole radiating setup (SDR + opened/tapped UE) inside a certified RF-isolation enclosure at the target LTE bands, per ADR 0003; leakage ceiling established once (certified enclosure + link budget, or under a Part 5 license), containment integrity re-verified each session; optional conducted tap adds inline atten + DC block for equipment protection |
 
 ## Test corpus (T-OR-156)
 
