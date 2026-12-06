@@ -1,4 +1,4 @@
-From b63359e37f89963ea892437134b2f9c047f64715 Mon Sep 17 00:00:00 2001
+From e084758b74111e0e34d909b0e85321bc55bda2b3 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 6 Dec 2026 18:30:34 -0500
 Subject: [PATCH] [UPSTREAM] display: live status screens and glyph rain
@@ -527,7 +527,7 @@ index 0000000..1cecab8
 +    }
 +}
 diff --git a/daemon/src/display/generic_framebuffer.rs b/daemon/src/display/generic_framebuffer.rs
-index 20ccafb..3964c9c 100644
+index d17ba0a..ff4fffe 100644
 --- a/daemon/src/display/generic_framebuffer.rs
 +++ b/daemon/src/display/generic_framebuffer.rs
 @@ -8,6 +8,8 @@ use tokio::io::unix::AsyncFd;
@@ -567,7 +567,7 @@ index 20ccafb..3964c9c 100644
  /// `EV_KEY` from `<linux/input-event-codes.h>`: a key or button event.
  const EV_KEY: u16 = 1;
  
-@@ -368,8 +391,21 @@ pub fn update_ui(
+@@ -371,8 +394,21 @@ pub fn update_ui(
          spawn_input_watchers(task_tracker, shutdown_token.clone(), last_key.clone());
      }
      let mut warning_active = false;
@@ -589,7 +589,7 @@ index 20ccafb..3964c9c 100644
          // this feels wrong, is there a more rusty way to do this?
          let mut img: Option<&[u8]> = None;
          if display_level == UiLevel::Demo {
-@@ -408,7 +444,65 @@ pub fn update_ui(
+@@ -411,7 +447,65 @@ pub fn update_ui(
              // Leave the screen to the device's own UI while its buttons are in use; the next
              // repaint after the window restores our image with the latest state.
              let last = last_key.lock().ok().and_then(|t| *t);
@@ -656,7 +656,7 @@ index 20ccafb..3964c9c 100644
                  let mut status_bar_height = 2;
                  match display_level {
                      UiLevel::Demo => fb.draw_gif(img.unwrap()).await,
-@@ -469,6 +563,20 @@ mod tests {
+@@ -472,6 +566,20 @@ mod tests {
          )); // short
      }
  
@@ -2009,7 +2009,7 @@ index a0ae622..9d848da 100644
  mod pcap;
  mod qmdl_store;
 diff --git a/daemon/web/src/lib/components/ConfigForm.svelte b/daemon/web/src/lib/components/ConfigForm.svelte
-index bba4199..0c7e844 100644
+index bba4199..31f87f5 100644
 --- a/daemon/web/src/lib/components/ConfigForm.svelte
 +++ b/daemon/web/src/lib/components/ConfigForm.svelte
 @@ -175,6 +175,9 @@
@@ -2018,7 +2018,7 @@ index bba4199..0c7e844 100644
                          <option value={4}>High visibility (full screen color)</option>
 +                        <option value={5}>Glyph rain (colored by alert level)</option>
 +                        <option value={6}>Live status (summary)</option>
-+                        <option value={7}>Live status (technical, two pages)</option>
++                        <option value={7}>Live status (technical, three pages)</option>
                      </select>
                  </FormField>
  
