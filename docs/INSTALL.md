@@ -192,7 +192,10 @@ With `--apply` it, in order:
      owner-only, since it holds secrets -- T-OR-087; the daemon also re-tightens it to 0600 on load).
      Values and reasons: [CONFIGURATION.md](CONFIGURATION.md);
    - `rayhunter_daemon` -> `/etc/init.d/rayhunter_daemon` (0755);
-   - the hooked `misc-daemon` -> `/etc/init.d/misc-daemon` (0755), last before reboot.
+   - the stock `misc-daemon` from the verified backup with the boot hook inserted (T-OR-095) ->
+     `/etc/init.d/misc-daemon` (0755), last before reboot. The hook is two self-guarding blocks
+     placed after unique anchors; every stock byte is kept, and on this firmware the result is
+     byte-identical to the hooked script upstream's installer ships.
 
    Each transfer streams over a one-shot device-side `nc -l` listener on TCP 8081 (the data path is
    socket -> file, no shell pipe): the control shell on TCP 24 drops bytes on a bulk `cat >` write,
@@ -205,7 +208,8 @@ With `--apply` it, in order:
 The daemon binary and both init scripts are validated before any write: the daemon must be a
 32-bit little-endian ARM ELF, the init scripts must have a `#!/bin/sh` shebang with no CRLF/NUL and
 valid UTF-8, the `rayhunter_daemon` init must reference `/data/rayhunter/rayhunter-daemon`, and the
-`misc-daemon` must reference `rayhunter_daemon` (the hook). The daemon is also verified against a
+stock `misc-daemon` must contain each hook anchor exactly once; install refuses an unrecognised
+stock script rather than overwrite it with one built for other firmware. The daemon is also verified against a
 `SHA256SUMS` beside it; a corrupted, swapped, or **missing** `SHA256SUMS` is refused (pass
 `--allow-unverified` to install without it), and an unstripped (devel) daemon is refused unless
 `--allow-unstripped` -- so a stale ~16 MB debug build cannot be pushed where the ~6 MB firmware
@@ -269,8 +273,14 @@ is **dry-run by default** and **backup-gated** like install. With `--apply` it
 restores the **true stock** `/etc/init.d/misc-daemon` -- extracted from the verified backup's
 `root.tar` (piped to `tar -xO -f -`), NOT copied from the device, because the device may already carry the
 hooked script -- atomically (`<path>.orx-new` -> `chmod 755` -> `mv`), then removes
-`/etc/init.d/rayhunter_daemon` and `/data/rayhunter/{rayhunter-daemon,config.toml}`, leaving the
-`/data/rayhunter-data` recordings, and reboots.
+`/etc/init.d/rayhunter_daemon`, `/data/rayhunter/{rayhunter-daemon,config.toml}` and the
+`/data/rayhunter/{scripts,bin}` directories, leaving the recordings, and reboots. A backup taken
+*after* an install works too (T-OR-095): its hooked `misc-daemon` is reduced to stock by removing
+exactly our two hook blocks, and a hook that is not exactly ours is refused.
+
+**Known issue (T-OR-174):** removing `/data/rayhunter/bin` also deletes the Wi-Fi client helpers
+(`wpa_supplicant`, `wpa_cli`, `iw`) that upstream's installer placed there, and `orx install` does
+not put them back. They are unused while `wifi_enabled = false`.
 
 Upstream has no automated uninstaller, and its manual routine leaves the real data directory and
 the overwritten `misc-daemon` behind

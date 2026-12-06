@@ -44,13 +44,31 @@ the primary waits -- a deferral with a concrete unblocking ticket, not a deadloc
 cannot restore rootfs, the **EDL UBI-rootfs-write fallback is deferred to v2.5.0 behind T-OR-147**
 (spare-backup + a UBI-aware `ubinize` image, never a raw write -- see the target allowlist below).
 
+**T-OR-170 outcome (v1.9.0): stock recovery cannot restore rootfs.** Its prerequisite inspection
+found no usable mechanism, so the destructive drill was not run
+([../ref-docs/orbic-t-or-170-recovery-drill-assessment-2026-12-06.md](../ref-docs/orbic-t-or-170-recovery-drill-assessment-2026-12-06.md)).
+Once init is broken, recovery cannot be entered: aboot has no recovery key, and entry needs either a
+running kernel or a raw `misc` write. Even when entered, recovery only installs a carrier-signed
+`/cache/update.zip` and reboots itself within seconds, with no shell. **So the EDL fallback
+(T-OR-147, v2.5.0) is now the only offline repair path, and novel Medium-tier writes stay
+spare-only until it is proven.**
+
 **Carve-out (narrow):** the gate does **not** block the **existing shipped install/upgrade flow** --
 `orx install --apply` / `orx uninstall` as it ships today, i.e. the current **whole-file `misc-daemon`
 overwrite** -- which is spare-tested, boot-verified, and **byte-for-byte reversible on a booting
 device** (uninstall restores the stock files, SHA-checked). This carve-out is **only** that existing
-overwrite. It does **NOT** exempt the *novel* **T-OR-095 / T-OR-149 minimal boot hook** that
-*replaces* the whole-file overwrite, nor any other novel init/rootfs edit whose boot effect is not yet
-validated -- those remain gated on T-OR-170.
+overwrite. It does **NOT** exempt any novel init/rootfs edit whose boot effect is not yet validated
+-- those remain gated as below.
+
+What the carve-out turns on is the **bytes the device receives**, not how the host computes them.
+The **T-OR-095 minimal boot hook** (v1.9.0) changes only the host side: `orx install` now builds
+`misc-daemon` as the backup's stock script plus two inserted blocks (`insert_hook`) instead of
+copying upstream's whole file. On `ORB400L_V1.2.0_BVZRT` the result is **byte-identical** to the
+whole-file overwrite (golden test against the real scripts; live pre-apply hash gate), so its boot
+effect is the carve-out's. It was applied and boot-verified on 2026-12-06 on the unit designated as
+the drill unit, with every deployed file hash-identical before and after reboot. On any other
+firmware the hook either refuses (anchors missing or ambiguous) or yields bytes never booted on
+hardware, which are novel and fall under the spare-first rule.
 
 - Minimal boot hook replacing the whole-file `misc-daemon` overwrite (T-OR-149), permanent OTA
   suppression (T-OR-150), disabling stock services one-at-a-time with before/after RAM/CPU/battery
@@ -61,8 +79,18 @@ validated -- those remain gated on T-OR-170.
 not a routine target -- it is the recovery-entry path; NV/EFS2 writes are out of scope regardless of
 T-OR-147, see below):
 
-- Custom kernel module / boot-image tweak (T-OR-153). Requires a rebuilt 3.18.48 + bootimg repack;
-  the unblown fuse *may* boot a test-key/unsigned image (untested). Any NV/EFS2 **write** is
+- Custom kernel module / boot-image tweak (T-OR-153). **The boot-image route is closed:** aboot
+  checks the boot image's signature unconditionally (`target_use_signed_kernel()` returns a constant
+  true, with no fuse query), halts with "Device is tampered" on a mismatch, and the device record is
+  locked with no software unlock. The unblown fuse does not change that stage. A rebuilt or repacked
+  `boot`/`recovery` image will not boot unless signed with the CodeAurora "Android LK" key, whose
+  private half is not known to be available
+  ([../ref-docs/orbic-aboot-secure-boot-enforcement-2026-12-06.md](../ref-docs/orbic-aboot-secure-boot-enforcement-2026-12-06.md)).
+  **Never write a modified `boot` or `recovery` partition.** **The kernel-module route is open:** the
+  kernel is built with `CONFIG_MODULES=y` and no `CONFIG_MODULE_SIG`, so a module built against this
+  exact 3.18.48 configuration (embedded `IKCFG`) can be loaded from the root filesystem without
+  touching the signed image
+  ([../ref-docs/orbic-firmware-re-addendum-2026-12-06.md](../ref-docs/orbic-firmware-re-addendum-2026-12-06.md)). Any NV/EFS2 **write** is
   **out of scope regardless of T-OR-147**: T-OR-147 proves raw-partition/boot recovery over the
   firehose, a *different* mechanism from NV/EFS2 restore (log-structured, wear-levelled, holds RF
   calibration). Boot recovery does not establish NV recovery, so NV writes stay prohibited until a

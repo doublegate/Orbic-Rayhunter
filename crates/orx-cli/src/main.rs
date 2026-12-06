@@ -666,9 +666,26 @@ fn cmd_install(o: &InstallOpts) -> ExitCode {
         allow_unstripped,
         allow_unverified,
     } = *o;
+    // Gate FIRST, before touching root.tar (a tampered archive must be refused by
+    // the gate, not handed to `tar`), then take the stock misc-daemon from it:
+    // it is both the rollback source and the base the boot hook is inserted into
+    // (T-OR-095). A backup with no recoverable stock script cannot roll the
+    // install back, so refuse before any write.
+    if let Err(e) = verify::gate(backup) {
+        eprintln!("error: backup gate not satisfied, refusing to install: {e}");
+        return ExitCode::from(1);
+    }
+    let stock_misc = match install::stock_misc_daemon(backup) {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!(
+                "error: backup has no stock misc-daemon to roll back to, refusing to install: {e}"
+            );
+            return ExitCode::from(1);
+        }
+    };
     let init = dist.join("scripts/rayhunter_daemon");
-    let misc = dist.join("scripts/misc-daemon");
-    let steps = match install::install_plan(daemon, &init, &misc, config) {
+    let steps = match install::install_plan(daemon, &init, &stock_misc, config) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("error: {e}");
@@ -722,20 +739,6 @@ fn cmd_install(o: &InstallOpts) -> ExitCode {
             eprintln!("error: {e}");
             return ExitCode::from(1);
         }
-    }
-    // Refuse to install unless the backup can roll the install BACK: gate first,
-    // then confirm it holds an unhooked stock misc-daemon (`orx uninstall`'s
-    // restore source). A backup taken after an earlier install would pass the
-    // gate but leave no clean rollback -- fail closed here, before any write.
-    if let Err(e) = verify::gate(backup) {
-        eprintln!("error: backup gate not satisfied, refusing to install: {e}");
-        return ExitCode::from(1);
-    }
-    if let Err(e) = install::stock_misc_daemon(backup) {
-        eprintln!(
-            "error: backup has no stock misc-daemon to roll back to, refusing to install: {e}"
-        );
-        return ExitCode::from(1);
     }
     run_plan(&steps, backup, ip, apply, "install")
 }
