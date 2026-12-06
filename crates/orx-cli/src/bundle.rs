@@ -33,9 +33,21 @@ pub struct BundleOutcome {
 
 /// Render a human-readable Markdown summary of the archive: one row per
 /// recording with its size, alert tally, and report/analyzer status.
-pub fn summary_markdown(entries: &[ArchiveEntry]) -> String {
+pub fn summary_markdown(entries: &[ArchiveEntry], allow_ota: bool) -> String {
     let mut s = String::new();
     s.push_str("# Rayhunter capture summary\n\n");
+    if allow_ota {
+        s.push_str(
+            "> **--allow-ota was used:** the deny-by-default ML1-only gate was BYPASSED, so this \
+             bundle may carry RRC/NAS OTA frames whose identifiers byte-scrubbing cannot be \
+             guaranteed to remove. Review by hand before sharing.\n\n",
+        );
+    } else {
+        s.push_str(
+            "> Passed the deny-by-default gate: every frame is an allowlisted, identifier-free ML1 \
+             measurement record.\n\n",
+        );
+    }
     let total_alerts: u32 = entries.iter().map(|e| e.alerts.total()).sum();
     s.push_str(&format!(
         "{} recording(s), {} alert(s) total.\n\n",
@@ -108,6 +120,12 @@ pub fn build_bundle(
 
     // Index the SOURCE archive for the summary (names, sizes, alerts).
     let entries = crate::archive::build_index(archive_dir)?;
+    if entries.is_empty() {
+        return Err(format!(
+            "no .qmdl recordings in {} (wrong --dir?)",
+            archive_dir.display()
+        ));
+    }
 
     // A recording NAME that contains a declared identifier would leak it into the
     // bundled filename and BUNDLE-MANIFEST.txt (which are not scrubbed) -- refuse.
@@ -204,7 +222,7 @@ pub fn build_bundle(
 
     // SUMMARY.md from the index, scrubbed too (defence: a recording name could
     // contain an identifier). Fails closed if a declared identifier survives.
-    let summary = summary_markdown(&entries);
+    let summary = summary_markdown(&entries, allow_ota);
     let (summary_scrubbed, _) =
         crate::scrub::scrub_report_text_checked(summary.as_bytes(), identifiers)?;
     crate::pull::write_atomic(&out_dir.join("SUMMARY.md"), &summary_scrubbed)?;
@@ -255,8 +273,9 @@ mod tests {
 
     #[test]
     fn summary_lists_recordings_and_totals() {
-        let md = summary_markdown(&[entry("a", 2), entry("b", 0)]);
+        let md = summary_markdown(&[entry("a", 2), entry("b", 0)], false);
         assert!(md.contains("2 recording(s), 2 alert(s) total"));
+        assert!(md.contains("deny-by-default gate"));
         assert!(md.contains("| a | 100 | v3 | 2 | 0 | 0 |"));
         assert!(md.contains("| b | 100 | v3 | 0 | 0 | 0 |"));
     }

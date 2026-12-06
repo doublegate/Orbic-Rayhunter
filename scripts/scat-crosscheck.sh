@@ -138,8 +138,14 @@ for q in "${qmdls[@]}"; do
     continue
   fi
   scat="$(pcap_count "$pcap")"
+  # An empty/non-numeric count is a COUNTER error, not a real zero -- flag it
+  # rather than coercing to 0 (which would fabricate a bogus comparison).
   case "$scat" in
-    ''|*[!0-9]*) scat=0 ;;
+    ''|*[!0-9]*)
+      printf '%-32s %12s %12s %8s %s\n' "$name" "$our" "?" "-" "ERROR(pcap-count)"
+      fails=$(( fails + 1 ))
+      continue
+      ;;
   esac
 
   # Divergence as a percentage of the larger count.

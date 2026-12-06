@@ -201,6 +201,9 @@ pub fn build_index(dir: &Path) -> Result<Vec<ArchiveEntry>, String> {
         let Some(name) = fname.strip_suffix(".qmdl") else {
             continue;
         };
+        if name.is_empty() {
+            continue; // a literal ".qmdl" file has no recording name
+        }
         let qmdl_size = std::fs::metadata(&path)
             .map_err(|e| format!("stat {}: {e}", path.display()))?
             .len();
@@ -208,8 +211,11 @@ pub fn build_index(dir: &Path) -> Result<Vec<ArchiveEntry>, String> {
 
         let nd = dir.join(format!("{name}.ndjson"));
         let (report_present, report_version, analyzers, alerts) = if nd.is_file() {
-            let body =
-                std::fs::read_to_string(&nd).map_err(|e| format!("read {}: {e}", nd.display()))?;
+            // Read bytes + lossy: a live-pulled report may be truncated mid
+            // multi-byte UTF-8, which read_to_string would reject (failing the
+            // whole index); summarize_report already tolerates a partial line.
+            let raw = std::fs::read(&nd).map_err(|e| format!("read {}: {e}", nd.display()))?;
+            let body = String::from_utf8_lossy(&raw);
             let (rv, an, al) = summarize_report(&body);
             (true, rv, an, al)
         } else {

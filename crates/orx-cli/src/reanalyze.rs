@@ -90,6 +90,12 @@ where
     R: Fn(&Path, &Path) -> Result<(), String>,
 {
     let qmdls = qmdl_files(dir)?;
+    if qmdls.is_empty() {
+        return Err(format!(
+            "no .qmdl files in {} (wrong --dir?)",
+            dir.display()
+        ));
+    }
     // All-or-nothing: run each into a `.part`, and only after EVERY run succeeds
     // rename them onto the live reports. A failure partway through removes the
     // staged parts and leaves the existing reports (and index) untouched, so the

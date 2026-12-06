@@ -72,6 +72,8 @@ pub fn canonical_ish(path: &std::path::Path) -> std::path::PathBuf {
 const TYPE_IMSI: u8 = 0b001;
 const TYPE_IMEI: u8 = 0b010;
 const TYPE_IMEISV: u8 = 0b011;
+/// LTE EPS Mobile Identity IMEI (3GPP TS 24.301 9.9.3.12).
+const TYPE_EPS_IMEI: u8 = 0b011;
 
 fn digit_values(digits: &str) -> Option<Vec<u8>> {
     if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
@@ -203,6 +205,9 @@ pub fn subs_for(label: &str, value: &str) -> Result<Vec<Sub>, String> {
             ("hex", format!("{n:x}")),
             ("HEX", format!("{n:X}")),
             ("0xhex", format!("0x{n:x}")),
+            ("hex8", format!("{n:08x}")),
+            ("HEX8", format!("{n:08X}")),
+            ("0xhex8", format!("0x{n:08x}")),
         ] {
             if s.len() >= MIN_DIGITS {
                 push_sub(
@@ -233,16 +238,20 @@ pub fn subs_for(label: &str, value: &str) -> Result<Vec<Sub>, String> {
         true,
     );
     push_sub(&mut subs, format!("{label} (TBCD)"), tbcd_pack(&d), false);
-    let nas_type = match low.as_str() {
-        "imsi" => Some(TYPE_IMSI),
-        "imei" => Some(TYPE_IMEI),
-        "imeisv" => Some(TYPE_IMEISV),
-        _ => None,
+    // NAS Mobile Identity type-of-identity. IMEI appears BOTH as the 2G/3G
+    // Mobile Identity (TS 24.008, type 0b010) and the LTE EPS Mobile Identity
+    // (TS 24.301, type 0b011) -- on this LTE target the EPS form is the common
+    // one, so generate both or a declared IMEI leaks.
+    let nas_types: &[u8] = match low.as_str() {
+        "imsi" => &[TYPE_IMSI],
+        "imei" => &[TYPE_IMEI, TYPE_EPS_IMEI],
+        "imeisv" => &[TYPE_IMEISV],
+        _ => &[],
     };
-    if let Some(t) = nas_type {
+    for (i, &t) in nas_types.iter().enumerate() {
         push_sub(
             &mut subs,
-            format!("{label} (NAS)"),
+            format!("{label} (NAS{i})"),
             nas_mobile_identity(&d, t),
             false,
         );
@@ -299,13 +308,18 @@ pub fn scrub_qmdl(data: &[u8], subs: &[Sub]) -> (Vec<u8>, Vec<(String, usize)>) 
     let mut i = 0;
     let process_frame =
         |frame: &[u8],
+         has_crc: bool,
          out: &mut Vec<u8>,
          totals: &mut std::collections::BTreeMap<String, usize>| {
             if frame.is_empty() {
                 return;
             }
             let destuffed = hdlc_destuff(frame);
-            let (payload, crc) = if destuffed.len() >= 2 {
+            // Only a properly 0x7E-terminated frame carries a trailing 2-byte
+            // CRC; a truncated trailing fragment (no closing flag) does not, so
+            // scrub it WHOLE -- otherwise an identifier in its last 2 bytes is
+            // skipped and the re-scan fails the file.
+            let (payload, crc) = if has_crc && destuffed.len() >= 2 {
                 (
                     destuffed[..destuffed.len() - 2].to_vec(),
                     destuffed[destuffed.len() - 2..].to_vec(),
@@ -330,15 +344,15 @@ pub fn scrub_qmdl(data: &[u8], subs: &[Sub]) -> (Vec<u8>, Vec<(String, usize)>) 
 
     while i < data.len() {
         if data[i] == 0x7E {
-            process_frame(&data[start..i], &mut out, &mut totals);
+            process_frame(&data[start..i], true, &mut out, &mut totals);
             out.push(0x7E);
             start = i + 1;
         }
         i += 1;
     }
     if start < data.len() {
-        // trailing frame with no closing flag
-        process_frame(&data[start..], &mut out, &mut totals);
+        // Trailing fragment with no closing flag: no CRC to strip.
+        process_frame(&data[start..], false, &mut out, &mut totals);
     }
 
     let counts = totals.into_iter().collect();
@@ -431,7 +445,10 @@ fn hex_lower(bytes: &[u8]) -> String {
 pub fn report_text_subs(identifiers: &[(String, String)]) -> Result<Vec<Sub>, String> {
     let mut subs = Vec::new();
     let mut add = |label: String, s: String| {
-        if s.len() >= 4 {
+        // >= MIN_DIGITS: a 4-5 char numeric needle (e.g. "2026", "9999") would
+        // collide with a year in a recording name or a byte count in SUMMARY.md
+        // and falsely trip the re-scan / refuse the bundle.
+        if s.len() >= MIN_DIGITS {
             subs.push(Sub {
                 label,
                 needle: s.as_bytes().to_vec(),
@@ -466,9 +483,14 @@ pub fn report_text_subs(identifiers: &[(String, String)]) -> Result<Vec<Sub>, St
         let is_tmsi = low == "tmsi" || low == "m-tmsi" || low == "s-tmsi";
         if is_tmsi && let Some(n) = parse_u32(value) {
             add(format!("{label} dec"), n.to_string());
+            // Both minimal and zero-padded-to-8 hex (a TMSI with leading zero
+            // bytes, e.g. 0x00001234, prints 8 hex digits in many reports).
             add(format!("{label} hex"), format!("{n:x}"));
             add(format!("{label} HEX"), format!("{n:X}"));
             add(format!("{label} 0xhex"), format!("0x{n:x}"));
+            add(format!("{label} hex8"), format!("{n:08x}"));
+            add(format!("{label} HEX8"), format!("{n:08X}"));
+            add(format!("{label} 0xhex8"), format!("0x{n:08x}"));
         }
     }
     Ok(subs)
