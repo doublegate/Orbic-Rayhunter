@@ -310,8 +310,10 @@ This rehearsal is T-OR-024 and is repeated for every release that changes the in
 orx pull-logs --to <dir> [--ip <addr>]   # T-OR-038 (v1.0.3)
 ```
 
-`orx pull-logs` downloads every recording from the daemon's unauthenticated `:8080` API to a host
-directory: the raw QMDL (`/api/qmdl/{name}`) and, best-effort, the analysis report
+`orx pull-logs` downloads every recording from the daemon's `:8080` API to a host directory
+(unauthenticated by default; if `[api_auth]` is set, export `ORX_API_PASSWORD_FILE`/`ORX_API_PASSWORD`
+first — see [CONFIGURATION.md](CONFIGURATION.md)): the raw QMDL (`/api/qmdl/{name}`) and,
+best-effort, the analysis report
 (`/api/analysis-report/{name}`, NDJSON). It writes `PULL-MANIFEST.txt` (SHA-256 of each file) and a
 `.orx-pull-state` file recording each recording's manifest size, so a re-run **skips completed
 recordings that have not changed** and only re-pulls the live one. Each download is streamed to disk

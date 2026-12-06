@@ -1,0 +1,923 @@
+From 33587bffe400dd8ab88a50c3b11a623fae134184 Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Sat, 5 Dec 2026 19:38:26 -0500
+Subject: [PATCH] [UPSTREAM] daemon: optional HTTP Basic Auth for API and web
+ UI (T-OR-081)
+
+Add an `[api_auth]` config section (username, optional password). When a
+non-empty password is set, an axum middleware layer requires HTTP Basic Auth
+on every API and static-UI route; when unset the daemon behaves exactly as
+before (unauthenticated) and logs a startup warning. Additive and off by
+default (serde(default), so existing config.toml files keep working).
+
+- auth.rs: constant-time (subtle) credential check over a length-bounded
+  (64 KiB) base64-decoded Authorization: Basic header; bounds-checked, never
+  panics on malformed input; 401 with a Basic WWW-Authenticate challenge. The
+  doc notes ct_eq still leaks length. CSRF defense: when auth is on, a
+  cross-origin state-changing request (Origin present and != Host) is rejected
+  403, so a logged-in browser's cached credentials cannot be driven
+  cross-origin by a malicious LAN page; non-browser clients send no Origin.
+- config.rs: ApiAuthConfig with is_enabled() (non-empty, non-whitespace pw);
+  password redacted from GET /api/config; Debug redacts the password.
+- server.rs: api_auth is config-file-only (like [webdav]) and is NEVER settable
+  through POST /api/config -- an unauthenticated client cannot turn auth on with
+  an attacker password or clobber the username, and an authenticated config
+  round-trip preserves the stored credential.
+- main.rs: warns at startup if api_auth.username contains ':' (RFC 7617), fail-closed.
+- Scope: plaintext LAN HTTP; guards against casual same-network clients, not a
+  wire attacker; the Wi-Fi key remains the primary boundary.
+
+Tests: credential-parser units, Origin/CSRF unit + smoke, config default/
+backwards-compat/enable/Debug-redaction, GET redaction, set_config tests that
+the request body cannot enable/change api_auth and that an authenticated write
+preserves the stored credential, and a smoke test (401 without creds on API/
+root/config-POST/UI, 401 wrong, 200 with creds on API+UI, 403 cross-origin write).
+
+Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
+Signed-off-by: DoubleGate <parobek@gmail.com>
+---
+ Cargo.lock            |   2 +
+ daemon/Cargo.toml     |   2 +
+ daemon/src/auth.rs    | 284 ++++++++++++++++++++++++++++++++++++++++++
+ daemon/src/config.rs  | 110 ++++++++++++++++
+ daemon/src/main.rs    |  24 +++-
+ daemon/src/server.rs  | 124 ++++++++++++++++++
+ daemon/tests/smoke.rs | 171 +++++++++++++++++++++++--
+ 7 files changed, 708 insertions(+), 9 deletions(-)
+ create mode 100644 daemon/src/auth.rs
+
+diff --git a/Cargo.lock b/Cargo.lock
+index e5954b7..7b33b0e 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -4667,6 +4667,7 @@ dependencies = [
+  "async-trait",
+  "async_zip",
+  "axum",
++ "base64 0.22.1",
+  "chrono",
+  "futures",
+  "futures-macro",
+@@ -4681,6 +4682,7 @@ dependencies = [
+  "serde",
+  "serde_json",
+  "serde_repr",
++ "subtle",
+  "tempfile",
+  "thiserror 1.0.69",
+  "tokio",
+diff --git a/daemon/Cargo.toml b/daemon/Cargo.toml
+index 7c0387c..0d12bbb 100644
+--- a/daemon/Cargo.toml
++++ b/daemon/Cargo.toml
+@@ -27,6 +27,8 @@ serde = { version = "1.0.193", features = ["derive"] }
+ serde_repr = "0.1"
+ tokio = { version = "1.44.2", default-features = false, features = ["fs", "signal", "process", "rt", "time"] }
+ axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"] }
++base64 = "0.22"
++subtle = "2"
+ thiserror = "1.0.52"
+ libc = "0.2.150"
+ log = "0.4.20"
+diff --git a/daemon/src/auth.rs b/daemon/src/auth.rs
+new file mode 100644
+index 0000000..7d17d87
+--- /dev/null
++++ b/daemon/src/auth.rs
+@@ -0,0 +1,284 @@
++//! HTTP Basic Auth middleware for the Rayhunter API and web UI (T-OR-081).
++//!
++//! Authentication is enforced only when `config.api_auth` carries a non-empty
++//! password (see [`crate::config::ApiAuthConfig::is_enabled`]). When it is unset
++//! the middleware is a pass-through, preserving upstream's unauthenticated
++//! behavior, so the feature is additive and off by default.
++//!
++//! Scope: over plaintext LAN HTTP this guards against casual same-network
++//! clients reading or changing recordings and config; it is NOT a confidential
++//! channel and NOT protection against a network attacker who can observe the
++//! wire. The Wi-Fi key (and optionally `bind_address`) remain the primary
++//! boundary. Credentials are compared in constant time and never logged.
++//!
++//! When auth is enabled, state-changing requests also get an `Origin`-based
++//! CSRF check so a logged-in browser's cached credentials cannot be driven
++//! cross-origin by a malicious LAN page.
++
++use std::sync::Arc;
++
++use axum::{
++    extract::{Request, State},
++    http::{HeaderMap, Method, StatusCode, header},
++    middleware::Next,
++    response::{IntoResponse, Response},
++};
++use base64::Engine as _;
++use subtle::ConstantTimeEq as _;
++
++use crate::server::ServerState;
++
++/// axum middleware that enforces HTTP Basic Auth when a password is configured.
++///
++/// Fail-safe: if no password is configured the request passes through
++/// unchanged. When a password is configured, a request is allowed only if it
++/// carries a `Basic` credential whose decoded `user:pass` matches; anything
++/// else (missing header, wrong scheme, malformed base64, wrong credentials)
++/// gets `401` with a `WWW-Authenticate` challenge.
++pub async fn require_auth(
++    State(state): State<Arc<ServerState>>,
++    req: Request,
++    next: Next,
++) -> Response {
++    let auth = &state.config.api_auth;
++    if !auth.is_enabled() {
++        return next.run(req).await;
++    }
++
++    // CSRF defense: a browser auto-attaches cached Basic credentials to requests
++    // for this origin, so a malicious LAN page could drive a state-changing call
++    // (delete recordings, rewrite config) using the victim's logged-in session.
++    // Reject a cross-origin mutating request (its `Origin` is present and does
++    // not match our `Host`). Non-browser clients like `orx` send no `Origin`
++    // and are unaffected; same-origin requests from our own UI match. Safe
++    // methods (GET/HEAD/OPTIONS) are not CSRF-sensitive and pass.
++    if is_cross_origin_write(req.method(), req.headers()) {
++        return forbidden();
++    }
++
++    // is_enabled() guarantees a non-empty password; default to "" defensively
++    // so a logic change can never turn into an accept-anything path.
++    let expected_pw = auth.password.as_deref().unwrap_or_default();
++
++    let presented = req
++        .headers()
++        .get(header::AUTHORIZATION)
++        .and_then(|v| v.to_str().ok());
++
++    if let Some(h) = presented
++        && credentials_match(h, &auth.username, expected_pw)
++    {
++        return next.run(req).await;
++    }
++    unauthorized()
++}
++
++/// True iff this is a state-changing request whose `Origin` header is present
++/// and does not match the `Host` (a cross-origin write => CSRF). A missing
++/// `Origin` (non-browser clients, or same-origin GET-driven navigations) is
++/// treated as same-origin and allowed; safe methods are never blocked.
++fn is_cross_origin_write(method: &Method, headers: &HeaderMap) -> bool {
++    if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
++        return false;
++    }
++    let origin = match headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
++        Some(o) => o,
++        None => return false,
++    };
++    // Compare the Origin's authority (host[:port], after the scheme) to Host.
++    let origin_authority = origin.split_once("://").map(|(_, rest)| rest);
++    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
++    match (origin_authority, host) {
++        // Both present and equal -> same origin. Anything else (mismatch, a
++        // schemeless/"null" Origin, or a missing Host) is treated as cross-origin.
++        (Some(o), Some(h)) => o != h,
++        _ => true,
++    }
++}
++
++/// The `403` response for a rejected cross-origin (CSRF) write.
++fn forbidden() -> Response {
++    (StatusCode::FORBIDDEN, "Forbidden: cross-origin request\n").into_response()
++}
++
++/// The `401` response that prompts a browser to collect Basic credentials.
++fn unauthorized() -> Response {
++    (
++        StatusCode::UNAUTHORIZED,
++        [(
++            header::WWW_AUTHENTICATE,
++            "Basic realm=\"Rayhunter\", charset=\"UTF-8\"",
++        )],
++        "Unauthorized\n",
++    )
++        .into_response()
++}
++
++/// True iff `header_value` is a `Basic` credential whose decoded `user:pass`
++/// equals the configured `username`/`password`.
++///
++/// Parsing is bounds-checked and never panics on malformed input. The content
++/// comparison uses `subtle`'s `ct_eq`, which does not short-circuit on the byte
++/// values and compares both fields (no `&&`). It is not fully constant-time
++/// overall: `ct_eq` returns early on a length mismatch, so the LENGTHS of the
++/// presented username/password are still timing-observable -- acceptable here
++/// (plaintext LAN HTTP, lengths are not the secret), noted so the guarantee is
++/// not overstated.
++fn credentials_match(header_value: &str, username: &str, password: &str) -> bool {
++    // Bound the token before decoding: caps work (and the decode allocation) on
++    // the 256 MiB MDM9607 if a client sends a huge Authorization header. The cap
++    // is generous (64 KiB ~= a 48 KiB credential) so a realistic username/
++    // password never hits it; it only stops abuse.
++    const MAX_B64_LEN: usize = 64 * 1024;
++    // RFC 7617: "Basic <token68>"; the scheme is case-insensitive.
++    let b64 = match header_value.split_once(' ') {
++        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("basic") => rest.trim(),
++        _ => return false,
++    };
++    if b64.len() > MAX_B64_LEN {
++        return false;
++    }
++    let decoded = match base64::engine::general_purpose::STANDARD.decode(b64) {
++        Ok(d) => d,
++        Err(_) => return false,
++    };
++    // Credential is "user:pass"; split on the FIRST ':' so a password may
++    // itself contain ':'. A credential with no ':' is malformed.
++    let sep = match decoded.iter().position(|&b| b == b':') {
++        Some(i) => i,
++        None => return false,
++    };
++    let got_user = &decoded[..sep];
++    let got_pass = &decoded[sep + 1..];
++
++    let user_ok = got_user.ct_eq(username.as_bytes());
++    let pass_ok = got_pass.ct_eq(password.as_bytes());
++    (user_ok & pass_ok).unwrap_u8() == 1
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn basic(user: &str, pass: &str) -> String {
++        let token = base64::engine::general_purpose::STANDARD.encode(format!("{user}:{pass}"));
++        format!("Basic {token}")
++    }
++
++    #[test]
++    fn correct_credentials_match() {
++        assert!(credentials_match(
++            &basic("admin", "s3cret"),
++            "admin",
++            "s3cret"
++        ));
++    }
++
++    #[test]
++    fn wrong_password_or_user_rejected() {
++        assert!(!credentials_match(
++            &basic("admin", "nope"),
++            "admin",
++            "s3cret"
++        ));
++        assert!(!credentials_match(
++            &basic("eve", "s3cret"),
++            "admin",
++            "s3cret"
++        ));
++    }
++
++    #[test]
++    fn scheme_is_case_insensitive() {
++        let token = base64::engine::general_purpose::STANDARD.encode("admin:s3cret");
++        assert!(credentials_match(
++            &format!("basic {token}"),
++            "admin",
++            "s3cret"
++        ));
++    }
++
++    #[test]
++    fn password_may_contain_colon() {
++        assert!(credentials_match(
++            &basic("admin", "a:b:c"),
++            "admin",
++            "a:b:c"
++        ));
++    }
++
++    #[test]
++    fn malformed_inputs_rejected_without_panic() {
++        // Wrong scheme, missing token, bad base64, no colon, empty.
++        assert!(!credentials_match("Bearer abc", "admin", "s3cret"));
++        assert!(!credentials_match("Basic", "admin", "s3cret"));
++        assert!(!credentials_match(
++            "Basic !!!not base64!!!",
++            "admin",
++            "s3cret"
++        ));
++        let nocolon = base64::engine::general_purpose::STANDARD.encode("adminpass");
++        assert!(!credentials_match(
++            &format!("Basic {nocolon}"),
++            "admin",
++            "s3cret"
++        ));
++        assert!(!credentials_match("", "admin", "s3cret"));
++    }
++
++    fn hdrs(pairs: &[(&str, &str)]) -> HeaderMap {
++        let mut h = HeaderMap::new();
++        for (k, v) in pairs {
++            h.insert(
++                header::HeaderName::from_bytes(k.as_bytes()).unwrap(),
++                v.parse().unwrap(),
++            );
++        }
++        h
++    }
++
++    #[test]
++    fn cross_origin_writes_are_rejected_but_safe_and_same_origin_pass() {
++        // Safe methods never blocked, even cross-origin.
++        assert!(!is_cross_origin_write(
++            &Method::GET,
++            &hdrs(&[
++                ("origin", "http://evil.example"),
++                ("host", "192.168.1.1:8080")
++            ])
++        ));
++        // No Origin (orx / non-browser) -> allowed.
++        assert!(!is_cross_origin_write(
++            &Method::POST,
++            &hdrs(&[("host", "192.168.1.1:8080")])
++        ));
++        // Same-origin browser POST -> allowed.
++        assert!(!is_cross_origin_write(
++            &Method::POST,
++            &hdrs(&[
++                ("origin", "http://192.168.1.1:8080"),
++                ("host", "192.168.1.1:8080")
++            ])
++        ));
++        // Cross-origin POST -> blocked.
++        assert!(is_cross_origin_write(
++            &Method::POST,
++            &hdrs(&[
++                ("origin", "http://evil.example"),
++                ("host", "192.168.1.1:8080")
++            ])
++        ));
++        // "null" / schemeless Origin -> treated as cross-origin.
++        assert!(is_cross_origin_write(
++            &Method::POST,
++            &hdrs(&[("origin", "null"), ("host", "192.168.1.1:8080")])
++        ));
++    }
++
++    #[test]
++    fn empty_username_field_still_requires_exact_match() {
++        // An empty configured username matches only an empty presented username.
++        assert!(credentials_match(&basic("", "s3cret"), "", "s3cret"));
++        assert!(!credentials_match(&basic("admin", "s3cret"), "", "s3cret"));
++    }
++}
+diff --git a/daemon/src/config.rs b/daemon/src/config.rs
+index 13f6bec..0cee6d5 100644
+--- a/daemon/src/config.rs
++++ b/daemon/src/config.rs
+@@ -176,6 +176,12 @@ pub struct Config {
+     pub dns_servers: Option<Vec<String>>,
+     /// WebDAV upload configuration. The upload worker runs whenever `webdav.url` is non-empty.
+     pub webdav: WebdavConfig,
++    /// HTTP Basic Auth for the API and web UI. Authentication is enforced only
++    /// when `api_auth.password` is set and non-empty; otherwise the API and web
++    /// UI are unauthenticated (upstream default). Over plaintext LAN HTTP this
++    /// guards against casual same-network clients, not a network attacker; the
++    /// Wi-Fi key remains the primary boundary (T-OR-081).
++    pub api_auth: ApiAuthConfig,
+ }
+ 
+ /// Configuration for uploading finished QMDL recordings to a WebDAV server.
+@@ -199,6 +205,56 @@ pub struct WebdavConfig {
+     pub delete_on_upload: bool,
+ }
+ 
++/// HTTP Basic Auth credentials for the Rayhunter API and web UI.
++///
++/// `Debug` is implemented by hand to redact `password`; do not add it to the
++/// derive, or a `{:?}` of `Config` (debug logs, error context, a panic) would
++/// print the plaintext credential.
++#[derive(Clone, Deserialize, Serialize)]
++#[serde(default)]
++#[cfg_attr(feature = "apidocs", derive(utoipa::ToSchema))]
++pub struct ApiAuthConfig {
++    /// Username for HTTP Basic Auth. Defaults to "admin". Not a secret. Must not
++    /// contain ':' (RFC 7617 forbids it in the userid); a ':' makes every login
++    /// fail, so the daemon warns at startup if one is configured.
++    pub username: String,
++    /// Password for HTTP Basic Auth. When `None` or empty/whitespace, the API
++    /// and web UI are unauthenticated (upstream default). Secret: redacted from
++    /// `GET /api/config`. Config-file-only -- never settable via `POST
++    /// /api/config` (see `server::set_config`).
++    pub password: Option<String>,
++}
++
++impl std::fmt::Debug for ApiAuthConfig {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.debug_struct("ApiAuthConfig")
++            .field("username", &self.username)
++            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
++            .finish()
++    }
++}
++
++impl Default for ApiAuthConfig {
++    fn default() -> Self {
++        ApiAuthConfig {
++            username: "admin".to_string(),
++            password: None,
++        }
++    }
++}
++
++impl ApiAuthConfig {
++    /// Authentication is enforced only when a non-empty password is configured.
++    /// A whitespace-only password is treated as unset (matches the config
++    /// write's secret-clearing semantics), so it never silently enables auth
++    /// with an unusable credential.
++    pub fn is_enabled(&self) -> bool {
++        self.password
++            .as_deref()
++            .is_some_and(|p| !p.trim().is_empty())
++    }
++}
++
+ impl Default for WebdavConfig {
+     fn default() -> Self {
+         WebdavConfig {
+@@ -248,6 +304,7 @@ impl Default for Config {
+             wifi_enabled: false,
+             dns_servers: None,
+             webdav: WebdavConfig::default(),
++            api_auth: ApiAuthConfig::default(),
+         }
+     }
+ }
+@@ -428,6 +485,59 @@ mod tests {
+         assert_eq!(cfg.bind_address, "127.0.0.1");
+     }
+ 
++    #[test]
++    fn api_auth_defaults_disabled_and_is_backwards_compatible() {
++        // Default: username "admin", no password, so auth is OFF (upstream
++        // behavior). An existing config.toml predates the [api_auth] section;
++        // serde(default) must apply it rather than fail to parse.
++        let def = Config::default();
++        assert_eq!(def.api_auth.username, "admin");
++        assert!(def.api_auth.password.is_none());
++        assert!(!def.api_auth.is_enabled());
++
++        let cfg: Config = toml::from_str("port = 8080\ndevice = \"orbic\"\n").unwrap();
++        assert!(!cfg.api_auth.is_enabled());
++    }
++
++    #[test]
++    fn api_auth_enables_only_with_nonempty_password() {
++        // A set, non-empty password turns auth on and round-trips.
++        let cfg: Config =
++            toml::from_str("[api_auth]\nusername = \"alice\"\npassword = \"s3cret\"\n").unwrap();
++        assert_eq!(cfg.api_auth.username, "alice");
++        assert!(cfg.api_auth.is_enabled());
++
++        // An empty or whitespace-only password is treated as unset, so it never
++        // silently enables auth with an unusable credential (fail-safe: the API
++        // stays open and loudly warned rather than locking everyone out).
++        let cfg: Config = toml::from_str("[api_auth]\npassword = \"\"\n").unwrap();
++        assert!(!cfg.api_auth.is_enabled());
++        let cfg: Config = toml::from_str("[api_auth]\npassword = \"   \"\n").unwrap();
++        assert!(!cfg.api_auth.is_enabled());
++    }
++
++    #[test]
++    fn api_auth_debug_redacts_password() {
++        // A {:?} of the config (debug logs, panics, error context) must never
++        // print the plaintext password.
++        let cfg = ApiAuthConfig {
++            username: "admin".to_string(),
++            password: Some("super-secret-pw".to_string()),
++        };
++        let dbg = format!("{cfg:?}");
++        assert!(
++            !dbg.contains("super-secret-pw"),
++            "ApiAuthConfig Debug leaked the password: {dbg}"
++        );
++        assert!(dbg.contains("redacted"));
++        // The whole Config must stay clean too, since it embeds ApiAuthConfig.
++        let full = Config {
++            api_auth: cfg,
++            ..Config::default()
++        };
++        assert!(!format!("{full:?}").contains("super-secret-pw"));
++    }
++
+     #[test]
+     fn config_without_capture_profile_loads_and_defaults_to_full() {
+         // Backwards compatibility: an existing on-device config.toml predates
+diff --git a/daemon/src/main.rs b/daemon/src/main.rs
+index c7124f7..a0ae622 100644
+--- a/daemon/src/main.rs
++++ b/daemon/src/main.rs
+@@ -1,4 +1,5 @@
+ mod analysis;
++mod auth;
+ mod battery;
+ mod config;
+ mod crypto_provider;
+@@ -108,8 +109,29 @@ async fn run_server(
+     });
+     let addr = SocketAddr::new(ip, state.config.port);
+     info!("binding HTTP server to {addr}");
++    if state.config.api_auth.is_enabled() {
++        info!("API/web UI authentication is ENABLED (HTTP Basic Auth)");
++        if state.config.api_auth.username.contains(':') {
++            warn!(
++                "api_auth.username contains ':' (RFC 7617 forbids it in the userid): \
++                 EVERY login will be rejected until you remove it from config.toml. \
++                 Authentication stays enforced (fail-closed), so the API is locked."
++            );
++        }
++    } else {
++        warn!(
++            "API/web UI on {addr} has NO authentication: any client that can reach it \
++             can download/delete recordings and change config. Set [api_auth] \
++             username/password in config.toml to require a login (T-OR-081)."
++        );
++    }
+     let listener = TcpListener::bind(&addr).await.unwrap();
+-    let app = get_router().with_state(state);
++    let app = get_router()
++        .layer(axum::middleware::from_fn_with_state(
++            state.clone(),
++            auth::require_auth,
++        ))
++        .with_state(state);
+ 
+     task_tracker.spawn(async move {
+         info!("The orca is hunting for stingrays...");
+diff --git a/daemon/src/server.rs b/daemon/src/server.rs
+index 636ae8a..1699b88 100644
+--- a/daemon/src/server.rs
++++ b/daemon/src/server.rs
+@@ -152,6 +152,8 @@ pub async fn get_config(
+     config.wifi_password = None;
+     config.ntfy_auth = None;
+     config.gotify_token = None;
++    // API Basic Auth password is a secret; never echo it back.
++    config.api_auth.password = None;
+     // A webhook URL can embed a credential (e.g. a Slack/Discord token in the
+     // path), so treat it as a secret too.
+     config.webhook_url = None;
+@@ -277,6 +279,15 @@ pub async fn set_config(
+         config.webhook_url.clone(),
+         state.config.webhook_url.as_deref(),
+     );
++    // api_auth is config-file-only (like [webdav]): never settable through the
++    // config API. This is a security boundary, not a convenience limit -- the
++    // config API is unauthenticated when auth is OFF, so letting a request set
++    // api_auth would let an unauthenticated LAN client turn auth ON with an
++    // attacker-chosen password and lock out the owner (and a body that omits the
++    // section could clobber the username). Enable/rotate/clear it out-of-band by
++    // editing config.toml over the shell and restarting the daemon. Always keep
++    // the stored credential regardless of what the body carried.
++    config.api_auth = state.config.api_auth.clone();
+     let mut config_to_write = config.clone();
+     config_to_write.wifi_ssid = None;
+     config_to_write.wifi_password = None;
+@@ -849,6 +860,10 @@ mod tests {
+             ntfy_auth: Some("Bearer tk_secret".to_string()),
+             webhook_url: Some("https://hooks.example/T/B/secret".to_string()),
+             gotify_token: Some("A-app-token".to_string()),
++            api_auth: crate::config::ApiAuthConfig {
++                username: "admin".to_string(),
++                password: Some("super-secret".to_string()),
++            },
+             ..Config::default()
+         };
+         let state = create_test_server_state_with_config(store_lock, config);
+@@ -866,6 +881,115 @@ mod tests {
+             returned.gotify_token, None,
+             "gotify_token must be redacted from GET /api/config"
+         );
++        assert_eq!(
++            returned.api_auth.password, None,
++            "api_auth.password must be redacted from GET /api/config"
++        );
++        assert_eq!(
++            returned.api_auth.username, "admin",
++            "api_auth.username is not a secret and must be returned"
++        );
++    }
++
++    #[tokio::test]
++    async fn set_config_ignores_api_auth_from_the_request_body() {
++        // Security: api_auth is config-file-only. The config API is
++        // unauthenticated when auth is OFF, so a request body MUST NOT be able
++        // to turn auth on (or change the credential) -- otherwise an
++        // unauthenticated LAN client could set a password and lock out the
++        // owner. Here the stored config has auth OFF; a POST that tries to
++        // enable it must be ignored, and the persisted config must stay OFF.
++        let (_temp_dir, store_lock) = create_test_qmdl_store().await;
++        let tmp = tempfile::NamedTempFile::new().unwrap();
++        let config_path = tmp.path().to_string_lossy().into_owned();
++
++        let state = create_test_server_state(store_lock);
++        // Point the state at our own temp config_path (the shared builder path
++        // would race other tests).
++        let state = Arc::new(ServerState {
++            config_path: config_path.clone(),
++            config: state.config.clone(),
++            qmdl_store_lock: state.qmdl_store_lock.clone(),
++            diag_device_ctrl_sender: state.diag_device_ctrl_sender.clone(),
++            analysis_status_lock: state.analysis_status_lock.clone(),
++            analysis_sender: state.analysis_sender.clone(),
++            daemon_restart_token: state.daemon_restart_token.clone(),
++            ui_update_sender: state.ui_update_sender.clone(),
++            wifi_status: state.wifi_status.clone(),
++            wifi_scan_lock: tokio::sync::Mutex::new(()),
++            gps_state: state.gps_state.clone(),
++            update_status_lock: state.update_status_lock.clone(),
++        });
++
++        let malicious = Config {
++            api_auth: crate::config::ApiAuthConfig {
++                username: "attacker".to_string(),
++                password: Some("attacker-password".to_string()),
++            },
++            ..Config::default()
++        };
++        let (status, _body) = set_config(State(state), Json(malicious)).await.unwrap();
++        assert_eq!(status, StatusCode::ACCEPTED);
++
++        // The persisted config must NOT have auth enabled.
++        let written = std::fs::read_to_string(&config_path).unwrap();
++        let parsed: Config = toml::from_str(&written).unwrap();
++        assert!(
++            !parsed.api_auth.is_enabled(),
++            "an unauthenticated config write must not enable api_auth"
++        );
++        assert_ne!(
++            parsed.api_auth.username, "attacker",
++            "api_auth.username must not be settable via the config API"
++        );
++    }
++
++    #[tokio::test]
++    async fn set_config_preserves_api_auth_when_enabled() {
++        // With auth ENABLED (a stored password), an authenticated config write
++        // that omits api_auth must KEEP the stored credential -- config-file-only
++        // means the API neither sets nor clears it. This proves a normal config
++        // round-trip does not accidentally disable auth.
++        let (_temp_dir, store_lock) = create_test_qmdl_store().await;
++        let tmp = tempfile::NamedTempFile::new().unwrap();
++        let config_path = tmp.path().to_string_lossy().into_owned();
++
++        let base = create_test_server_state(store_lock);
++        let state = Arc::new(ServerState {
++            config_path: config_path.clone(),
++            config: Config {
++                api_auth: crate::config::ApiAuthConfig {
++                    username: "operator".to_string(),
++                    password: Some("stored-pw".to_string()),
++                },
++                ..Config::default()
++            },
++            qmdl_store_lock: base.qmdl_store_lock.clone(),
++            diag_device_ctrl_sender: base.diag_device_ctrl_sender.clone(),
++            analysis_status_lock: base.analysis_status_lock.clone(),
++            analysis_sender: base.analysis_sender.clone(),
++            daemon_restart_token: base.daemon_restart_token.clone(),
++            ui_update_sender: base.ui_update_sender.clone(),
++            wifi_status: base.wifi_status.clone(),
++            wifi_scan_lock: tokio::sync::Mutex::new(()),
++            gps_state: base.gps_state.clone(),
++            update_status_lock: base.update_status_lock.clone(),
++        });
++
++        // A normal config write that omits api_auth (default-constructed).
++        let (status, _) = set_config(State(state), Json(Config::default()))
++            .await
++            .unwrap();
++        assert_eq!(status, StatusCode::ACCEPTED);
++
++        let parsed: Config =
++            toml::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
++        assert!(
++            parsed.api_auth.is_enabled(),
++            "an authenticated config write must not disable auth"
++        );
++        assert_eq!(parsed.api_auth.username, "operator");
++        assert_eq!(parsed.api_auth.password.as_deref(), Some("stored-pw"));
+     }
+ 
+     #[tokio::test]
+diff --git a/daemon/tests/smoke.rs b/daemon/tests/smoke.rs
+index c86c783..39f17a7 100644
+--- a/daemon/tests/smoke.rs
++++ b/daemon/tests/smoke.rs
+@@ -79,10 +79,11 @@ fn wait_for_port(port: u16, timeout: Duration) -> bool {
+     false
+ }
+ 
+-#[tokio::test(flavor = "current_thread")]
+-async fn daemon_serves_index_and_api() {
+-    let port = pick_free_port();
+-
++/// Seed a temp dir with an empty QMDL store and a config.toml. `extra` is
++/// appended verbatim (e.g. an `[api_auth]` section). Returns the temp dir
++/// (kept alive by the caller) and the config path. debug_mode is on so the
++/// daemon serves without a real diag device.
++fn seed_config(port: u16, extra: &str) -> (TempDir, std::path::PathBuf) {
+     let tmp = TempDir::new().unwrap();
+     let qmdl_dir = tmp.path().join("qmdl");
+     std::fs::create_dir(&qmdl_dir).unwrap();
+@@ -94,16 +95,22 @@ async fn daemon_serves_index_and_api() {
+     std::fs::write(
+         &config_path,
+         format!(
+-            "qmdl_store_path = \"{}\"\nport = {}\ndebug_mode = true\n",
++            "qmdl_store_path = \"{}\"\nport = {}\ndebug_mode = true\n{}",
+             qmdl_dir.display(),
+             port,
++            extra,
+         ),
+     )
+     .unwrap();
++    (tmp, config_path)
++}
+ 
++/// Spawn the daemon binary against `config_path`, capturing stderr into the
++/// returned guard. The caller waits for the port and shuts it down.
++fn spawn_daemon(config_path: &std::path::Path) -> DaemonGuard {
+     let daemon_bin = env!("CARGO_BIN_EXE_rayhunter-daemon");
+     let mut child = Command::new(daemon_bin)
+-        .arg(&config_path)
++        .arg(config_path)
+         .stdout(Stdio::null())
+         .stderr(Stdio::piped())
+         .spawn()
+@@ -123,10 +130,17 @@ async fn daemon_serves_index_and_api() {
+         });
+     }
+ 
+-    let mut guard = DaemonGuard {
++    DaemonGuard {
+         child: Some(child),
+         stderr: stderr_buf,
+-    };
++    }
++}
++
++#[tokio::test(flavor = "current_thread")]
++async fn daemon_serves_index_and_api() {
++    let port = pick_free_port();
++    let (_tmp, config_path) = seed_config(port, "");
++    let mut guard = spawn_daemon(&config_path);
+ 
+     if !wait_for_port(port, STARTUP_TIMEOUT) {
+         panic!(
+@@ -183,3 +197,144 @@ async fn daemon_serves_index_and_api() {
+         guard.stderr_dump(),
+     );
+ }
++
++#[tokio::test(flavor = "current_thread")]
++async fn daemon_enforces_basic_auth_when_configured() {
++    let port = pick_free_port();
++    let (_tmp, config_path) = seed_config(
++        port,
++        "[api_auth]\nusername = \"admin\"\npassword = \"s3cret\"\n",
++    );
++    let mut guard = spawn_daemon(&config_path);
++
++    if !wait_for_port(port, STARTUP_TIMEOUT) {
++        panic!(
++            "daemon did not start listening on {port} within {STARTUP_TIMEOUT:?}\n--- daemon stderr ---\n{}",
++            guard.stderr_dump(),
++        );
++    }
++
++    rayhunter_daemon::crypto_provider::install_default();
++    let client = reqwest::Client::builder()
++        .timeout(REQUEST_TIMEOUT)
++        .gzip(true)
++        .build()
++        .unwrap();
++    let base = format!("http://127.0.0.1:{port}");
++
++    // No credentials -> 401 with a Basic challenge.
++    let resp = client
++        .get(format!("{base}/api/qmdl-manifest"))
++        .send()
++        .await
++        .expect("GET without creds failed");
++    assert_eq!(
++        resp.status(),
++        reqwest::StatusCode::UNAUTHORIZED,
++        "unauthenticated API request must be rejected"
++    );
++    assert!(
++        resp.headers()
++            .get(reqwest::header::WWW_AUTHENTICATE)
++            .and_then(|v| v.to_str().ok())
++            .is_some_and(|v| v.to_ascii_lowercase().contains("basic")),
++        "401 must carry a Basic WWW-Authenticate challenge"
++    );
++
++    // Wrong password -> 401.
++    let resp = client
++        .get(format!("{base}/api/qmdl-manifest"))
++        .basic_auth("admin", Some("wrong"))
++        .send()
++        .await
++        .expect("GET with wrong creds failed");
++    assert_eq!(
++        resp.status(),
++        reqwest::StatusCode::UNAUTHORIZED,
++        "wrong password must be rejected"
++    );
++
++    // Correct credentials -> 200. The static UI is also protected.
++    let resp = client
++        .get(format!("{base}/api/qmdl-manifest"))
++        .basic_auth("admin", Some("s3cret"))
++        .send()
++        .await
++        .expect("GET with correct creds failed");
++    assert!(
++        resp.status().is_success(),
++        "correct credentials must be accepted, got {}",
++        resp.status(),
++    );
++
++    // The static UI itself is protected: 401 without creds, 200 with.
++    let resp = client
++        .get(format!("{base}/index.html"))
++        .send()
++        .await
++        .expect("GET /index.html without creds failed");
++    assert_eq!(
++        resp.status(),
++        reqwest::StatusCode::UNAUTHORIZED,
++        "the web UI itself must also require authentication"
++    );
++    let resp = client
++        .get(format!("{base}/index.html"))
++        .basic_auth("admin", Some("s3cret"))
++        .send()
++        .await
++        .expect("GET /index.html with creds failed");
++    assert!(
++        resp.status().is_success(),
++        "the web UI must be served with valid credentials, got {}",
++        resp.status(),
++    );
++
++    // The redirect root and a mutating POST are also behind auth.
++    let resp = client
++        .get(format!("{base}/"))
++        .send()
++        .await
++        .expect("GET / without creds failed");
++    assert_eq!(
++        resp.status(),
++        reqwest::StatusCode::UNAUTHORIZED,
++        "the root route must require authentication"
++    );
++    // Auth runs as a layer before the handler, so the body is irrelevant here.
++    let resp = client
++        .post(format!("{base}/api/config"))
++        .send()
++        .await
++        .expect("POST /api/config without creds failed");
++    assert_eq!(
++        resp.status(),
++        reqwest::StatusCode::UNAUTHORIZED,
++        "a config write must require authentication"
++    );
++
++    // CSRF: a cross-origin mutating request WITH valid cached credentials is
++    // rejected (403), so a malicious LAN page cannot drive the logged-in
++    // browser's session against a state-changing endpoint.
++    let resp = client
++        .post(format!("{base}/api/delete-all-recordings"))
++        .basic_auth("admin", Some("s3cret"))
++        .header(reqwest::header::ORIGIN, "http://evil.example")
++        .send()
++        .await
++        .expect("cross-origin POST failed");
++    assert_eq!(
++        resp.status(),
++        reqwest::StatusCode::FORBIDDEN,
++        "a cross-origin write must be rejected even with valid credentials"
++    );
++
++    let status = guard
++        .shutdown(SHUTDOWN_TIMEOUT)
++        .expect("waiting for daemon exit failed");
++    assert!(
++        status.success(),
++        "daemon did not exit cleanly after SIGINT: {status}\n--- daemon stderr ---\n{}",
++        guard.stderr_dump(),
++    );
++}
+-- 
+2.56.1
+

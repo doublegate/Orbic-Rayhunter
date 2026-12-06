@@ -30,11 +30,13 @@ back to EFForg/rayhunter.
 > so LTE MAC frames stop counting as unsupported skips. It builds on v1.5.0's UI/UX (`orx status`,
 > sysfs framebuffer probe, charge-only-boot display), the IMSI-catcher detector suite, storage
 > retention, and daemon supervision. The reproducible build is **installed and verified on the real
-> ORB400L_V1.2.0_BVZRT** (currently v1.5.0, 31 patches, stripped release; on-device daemon SHA-256
-> matches the released asset; the v1.6.0 install follows; see [PROJECT-STATUS.md](PROJECT-STATUS.md)).
+> ORB400L_V1.2.0_BVZRT** (v1.6.0 installed and verified, on-device daemon SHA-256 matches the
+> released asset; v1.7.0 adds optional HTTP Basic Auth for the API/web UI, 33 patches, stripped
+> release; see [PROJECT-STATUS.md](PROJECT-STATUS.md)).
 > The full `orx` tooling (doctor, backup, verify, install, uninstall, pull-logs, check, purge,
-> rescue, alert, status, and the new `orx harden`) is backup-gated. Carried forward to a later
-> release: HTTP API authentication (T-OR-081) and signed release artifacts (T-OR-085).
+> rescue, alert, status, and `orx harden`) is backup-gated. v1.7.0 (in preparation) adds optional
+> HTTP API authentication (T-OR-081, Basic Auth); carried forward: signed release artifacts
+> (T-OR-085) and a Bearer-token auth alternative (T-OR-125).
 
 ## Support matrix
 

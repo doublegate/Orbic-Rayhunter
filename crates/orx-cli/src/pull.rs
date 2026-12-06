@@ -1,13 +1,104 @@
 //! `orx pull-logs`: download recordings from the device's HTTP API to a host
 //! directory, with a manifest and SHA-256, skipping entries already pulled
 //! unchanged. Per recording it fetches the raw QMDL (`/api/qmdl/{name}`) and the
-//! analysis report (`/api/analysis-report/{name}`, NDJSON, best-effort). The
-//! device API is unauthenticated on `0.0.0.0:8080`; this is a read-only pull.
+//! analysis report (`/api/analysis-report/{name}`, NDJSON, best-effort). This
+//! is a read-only pull. The device API is unauthenticated by default; when the
+//! daemon's `[api_auth]` is configured, [`set_api_auth`] installs an HTTP Basic
+//! `Authorization` header that every request below carries (T-OR-081).
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::Path;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+
+/// Optional `Authorization` header VALUE (e.g. "Basic dXNlcjpwdw==") sent with
+/// every daemon API request. `None`/unset means no header (the daemon is
+/// unauthenticated unless its `[api_auth]` is configured).
+static API_AUTH: OnceLock<Option<String>> = OnceLock::new();
+
+/// Install the API credential used by all subsequent HTTP requests. Idempotent:
+/// the first call wins (orx is a one-shot CLI; `main` sets it once before
+/// dispatch). A later call is ignored rather than overwriting.
+pub fn set_api_auth(header_value: Option<String>) {
+    let _ = API_AUTH.set(header_value);
+}
+
+/// Build an HTTP Basic `Authorization` header value from a username and
+/// password, e.g. ("user","pass") -> "Basic dXNlcjpwYXNz".
+pub fn basic_auth_value(username: &str, password: &str) -> String {
+    format!(
+        "Basic {}",
+        base64_encode(format!("{username}:{password}").as_bytes())
+    )
+}
+
+/// The `Authorization` request-header LINE to splice into a raw request to
+/// `addr` ("Authorization: <value>\r\n"), or empty when no credential is
+/// configured. Shared with other raw HTTP clients in this crate (e.g. `probe`).
+///
+/// Scoped to the Rayhunter daemon port: the credential is only ever sent to
+/// `probe::RAYHUNTER_PORT`, so a caller that reuses this client against another
+/// service (the stock GoAhead UI on `:80`, a stale `:8081` transfer listener)
+/// cannot leak the Rayhunter password to it. orx always reaches the daemon on
+/// that port.
+pub(crate) fn auth_header_line(addr: SocketAddr) -> String {
+    if addr.port() != crate::probe::RAYHUNTER_PORT {
+        return String::new();
+    }
+    match API_AUTH.get() {
+        Some(Some(v)) => format!("Authorization: {v}\r\n"),
+        _ => String::new(),
+    }
+}
+
+/// Minimal standard-alphabet (RFC 4648) base64 encoder with padding. Encoding
+/// only -- it never parses untrusted input -- so orx-cli stays dependency-free.
+fn base64_encode(input: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
+        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(ALPHABET[((n >> 18) & 63) as usize] as char);
+        out.push(ALPHABET[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            ALPHABET[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            ALPHABET[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// Build the request-header block for a GET. `auth` is the (possibly empty)
+/// `Authorization` line from [`auth_header_line`]. Factored out so the header
+/// composition (incl. the optional auth line) is unit-testable.
+fn get_request_head(path: &str, addr: SocketAddr, auth: &str) -> String {
+    format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nAccept: */*\r\n{auth}\r\n")
+}
+
+/// Build the request-header block for a POST. `content_type` and `auth` are
+/// each a full header line or empty. Factored out for the same reason as
+/// [`get_request_head`].
+fn post_request_head(
+    path: &str,
+    addr: SocketAddr,
+    content_type: &str,
+    auth: &str,
+    body_len: usize,
+) -> String {
+    format!(
+        "POST {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n{content_type}{auth}Content-Length: {body_len}\r\n\r\n"
+    )
+}
 
 /// Typed outcome of an HTTP GET, so a caller can distinguish a genuine 404 (the
 /// resource is absent -- fine for a best-effort fetch) from a transport error,
@@ -85,10 +176,7 @@ fn post_impl(
     let ct = content_type
         .map(|c| format!("Content-Type: {c}\r\n"))
         .unwrap_or_default();
-    let req = format!(
-        "POST {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n{ct}Content-Length: {}\r\n\r\n",
-        body.len()
-    );
+    let req = post_request_head(path, addr, &ct, &auth_header_line(addr), body.len());
     stream
         .write_all(req.as_bytes())
         .map_err(|e| format!("write: {e}"))?;
@@ -196,8 +284,7 @@ pub fn http_get_to(
     // HTTP/1.1 so the daemon frames a streamed body with chunked encoding (an
     // explicit 0-chunk terminator we can use to detect truncation), rather than
     // HTTP/1.0 close-delimited, where a mid-transfer close looks like a clean EOF.
-    let req =
-        format!("GET {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nAccept: */*\r\n\r\n");
+    let req = get_request_head(path, addr, &auth_header_line(addr));
     stream
         .write_all(req.as_bytes())
         .map_err(|e| format!("write: {e}"))?;
@@ -698,6 +785,72 @@ fn read_pull_state(path: &Path) -> std::collections::BTreeMap<String, u64> {
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    #[test]
+    fn base64_encode_matches_rfc4648_vectors() {
+        assert_eq!(base64_encode(b""), "");
+        assert_eq!(base64_encode(b"f"), "Zg==");
+        assert_eq!(base64_encode(b"fo"), "Zm8=");
+        assert_eq!(base64_encode(b"foo"), "Zm9v");
+        assert_eq!(base64_encode(b"foob"), "Zm9vYg==");
+        assert_eq!(base64_encode(b"fooba"), "Zm9vYmE=");
+        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
+        // A byte that exercises the '+' and '/' alphabet slots.
+        assert_eq!(base64_encode(&[0xfb, 0xff, 0xbf]), "+/+/");
+    }
+
+    #[test]
+    fn basic_auth_value_encodes_user_colon_pass() {
+        assert_eq!(basic_auth_value("user", "pass"), "Basic dXNlcjpwYXNz");
+        // A password containing ':' is preserved (split is the daemon's job).
+        assert_eq!(basic_auth_value("admin", "a:b"), "Basic YWRtaW46YTpi");
+    }
+
+    #[test]
+    fn request_heads_include_auth_line_only_when_present() {
+        let addr: SocketAddr = "127.0.0.1:8080".parse().unwrap();
+        let g = get_request_head("/api/x", addr, "");
+        assert!(!g.contains("Authorization"));
+        assert!(g.starts_with("GET /api/x HTTP/1.1\r\n"));
+        assert!(g.ends_with("\r\n\r\n"));
+
+        let g = get_request_head("/api/x", addr, "Authorization: Basic dXNlcjpwYXNz\r\n");
+        assert!(g.contains("Authorization: Basic dXNlcjpwYXNz\r\n"));
+        assert!(g.ends_with("\r\n\r\n"), "header block must still terminate");
+
+        let p = post_request_head("/api/y", addr, "", "", 0);
+        assert!(!p.contains("Authorization"));
+        assert!(p.contains("Content-Length: 0\r\n"));
+        let p = post_request_head(
+            "/api/y",
+            addr,
+            "Content-Type: application/json\r\n",
+            "Authorization: Basic abc\r\n",
+            7,
+        );
+        assert!(p.contains("Content-Type: application/json\r\n"));
+        assert!(p.contains("Authorization: Basic abc\r\n"));
+        assert!(p.contains("Content-Length: 7\r\n"));
+    }
+
+    #[test]
+    fn auth_header_line_is_scoped_to_the_daemon_port() {
+        // Installs the process-wide credential (write-once; this is the only
+        // test that sets it). The header must go only to the daemon port.
+        set_api_auth(Some("Basic dXNlcjpwYXNz".to_string()));
+        let daemon: SocketAddr = format!("127.0.0.1:{}", crate::probe::RAYHUNTER_PORT)
+            .parse()
+            .unwrap();
+        let stock_ui: SocketAddr = "127.0.0.1:80".parse().unwrap();
+        let transfer: SocketAddr = "127.0.0.1:8081".parse().unwrap();
+        assert!(auth_header_line(daemon).contains("Authorization: Basic dXNlcjpwYXNz"));
+        assert_eq!(
+            auth_header_line(stock_ui),
+            "",
+            "must never send the daemon credential to the stock UI port"
+        );
+        assert_eq!(auth_header_line(transfer), "");
+    }
 
     #[test]
     fn safe_name_rejects_traversal_and_junk() {

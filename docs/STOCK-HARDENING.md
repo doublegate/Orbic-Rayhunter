@@ -34,7 +34,9 @@ Do the steps in this order — opening the stock web UI triggers an OTA check, s
    done). Make it long, random, and different from the Wi-Fi key where the firmware permits. This
    is the control that most reduces blast radius, because of the post-auth root injection above.
 3. **Set a strong WPA2 key** (long, random). The Wi-Fi key gates every service on the LAN,
-   including the unauthenticated Rayhunter API on `:8080` (T-OR-081 tracks adding API auth).
+   including the Rayhunter API on `:8080`, which is unauthenticated unless you set `[api_auth]`
+   (v1.7.0, T-OR-081). Even with `[api_auth]` the Wi-Fi key is the primary boundary, because the
+   API is plaintext HTTP on the LAN.
 4. **Disable stock remote-access / management features** you do not use in the web UI.
 5. **After installing Rayhunter, verify no install-left exposure** (next section).
 6. **Keep a verified backup** before any device write (see
