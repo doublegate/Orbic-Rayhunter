@@ -28,7 +28,8 @@ config template over the device's `config.toml` (T-OR-173), so re-apply them aft
   `struct input_event` is read with the kernel's own layout (16 bytes on this 32-bit daemon, 24 on
   64-bit targets). SAR/proximity sensors that report key codes are excluded by name: the RC400L's
   "SX9310 Cap Touch" sends key events when a hand moves near the unit, which would otherwise keep
-  status and warnings off the screen. Verified on hardware 2026-12-06 with the EFF logo selected.
+  the normal status display off the screen. Verified on hardware 2026-12-06 with the EFF logo
+  selected.
 
 ### Changed
 

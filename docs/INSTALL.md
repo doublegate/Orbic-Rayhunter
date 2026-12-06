@@ -189,7 +189,10 @@ With `--apply` it, in order:
    - our hardened `config.toml` (from `device/config/config.orbic.toml` by default, override with
      `--config <path>`; `device = "orbic"` is enforced) -> `/data/rayhunter/config.toml` (**0600**,
      owner-only, since it holds secrets -- T-OR-087; the daemon also re-tightens it to 0600 on load).
-     Values and reasons: [CONFIGURATION.md](CONFIGURATION.md);
+     Values and reasons: [CONFIGURATION.md](CONFIGURATION.md). **This overwrites the device's
+     existing `config.toml`** (unlike upstream's installer, which writes it only if absent), so
+     settings changed in the web UI and a hand-added `[api_auth]` are lost; re-apply them after the
+     install until T-OR-173 preserves the existing config;
    - `rayhunter_daemon` -> `/etc/init.d/rayhunter_daemon` (0755);
    - the stock `misc-daemon` from the verified backup with the boot hook inserted (T-OR-095) ->
      `/etc/init.d/misc-daemon` (0755), last before reboot. The hook is two self-guarding blocks
@@ -302,7 +305,8 @@ manual procedure:
    `sha256sum /etc/init.d/misc-daemon.tmp` is the stock value (on `ORB400L_V1.2.0_BVZRT`:
    `8f9bb4ce79eb878af49b366af2f784a44127736a62cce7992e4ab1c8fe3f1cf9`) and that
    `grep -c rayhunter_daemon /etc/init.d/misc-daemon.tmp` prints `0`, then
-   `mv /etc/init.d/misc-daemon.tmp /etc/init.d/misc-daemon && chmod 755 /etc/init.d/misc-daemon`.
+   `chmod 755 /etc/init.d/misc-daemon.tmp && mv /etc/init.d/misc-daemon.tmp /etc/init.d/misc-daemon`
+   (mode first, so the boot script is never in place without its execute bit).
 6. Remove Rayhunter: `rm -rf /data/rayhunter /data/rayhunter-data /etc/init.d/rayhunter_daemon`.
 7. USB-installer path only: `rm -f /bin/rootshell` and restore `/usrdata/mode.cfg` from the
    backup (upstream's instruction is `echo 3 > /usrdata/mode.cfg`; the backed-up value is

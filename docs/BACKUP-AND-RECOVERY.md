@@ -249,9 +249,12 @@ stays there until power-cycled; nothing has been written to flash.
 
 1. **Optional, to learn why:** read the RAM dump. It is read-only, but needs root for this USB ID,
    and it contains device secrets (IMSI/IMEI/ICCID, Wi-Fi key, admin password), so write it only
-   under `backups/` (gitignored). From an empty directory under `backups/`, run the venv's
-   `edl memorydump --vid=11f6 --pid=900e`. The kernel's panic message is in `DDRCS0.BIN`
-   (`grep -a 'Kernel panic'`). Extract only the crash lines; never commit the dump.
+   under `backups/` (gitignored). Create an empty directory under `backups/` with mode 700
+   (`mkdir -m 700 <dir>`), and from inside it run the venv's
+   `edl memorydump --vid=11f6 --pid=900e` with root's umask restricted (`sudo sh -c 'umask 077;
+   exec <venv>/bin/edl memorydump --vid=11f6 --pid=900e'`), then `chown -R` the result back to
+   yourself. The kernel's panic message is in `DDRCS0.BIN` (`grep -a 'Kernel panic'`). Extract only
+   the crash lines; never commit the dump.
 2. **Recover:** hold Power about 15 s until the unit turns off, then power it on.
 
 Observed once (2026-12-06), on the first boot after an install: the stock **modem firmware** raised
