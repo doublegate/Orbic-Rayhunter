@@ -1,5 +1,25 @@
 ## [Unreleased]
 
+### Added
+
+- **Three new on-device display modes** (patch 0035, `[UPSTREAM]`, T-OR-176..178), selectable as
+  "Device UI Level" in the web UI:
+  - **Glyph rain** (`ui_level = 5`): falling columns of katakana-style symbols (drawn for this
+    project as 5x7 bitmaps, plus digits, randomly mirrored) with bright heads and fading trails,
+    coloured by the highest severity in the current recording: green (blue in colorblind mode)
+    when clear, then yellow, orange, red. 10 fps on external power, 4 fps on battery or when the
+    power state is unknown.
+  - **Live status** (`ui_level = 6`): a summary card with a header and clock, the state as a large
+    word (CLEAR / LOW / MEDIUM / HIGH) and the detector that caused it, recording time and size,
+    free disk, a battery gauge, per-severity alert counts and time since the last alert.
+  - **Technical status** (`ui_level = 7`): three pages rotating every 5 s: the DIAG stream
+    (message counts by type, rate, skipped and failed analyses, QMDL size, uptime), every enabled
+    detector with its hit count (hits first), and the last event with its full message.
+  - Data comes from a live snapshot fed by the recording loop and the recording's analysis; the
+    screens show counts, sizes, times and detector messages only, never identifiers. All three
+    keep the button yield (the stock menu stays usable) and never hide an active warning.
+  - Measured daemon CPU: 1.8-2.1% of one core in every mode (`docs/PERFORMANCE.md`).
+
 ### Changed
 
 - **Seven of the project's detectors are now on by default** in the shipped config template

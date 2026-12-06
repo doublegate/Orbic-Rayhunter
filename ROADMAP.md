@@ -344,6 +344,12 @@ consolidate/harden this work under the proven restore rather than re-doing it.
 | T-OR-101 | Drop `[UPSTREAM]` patches merged upstream; record in CHANGELOG | host | open |
 | T-OR-102 | 72 h continuous recording soak with PERFORMANCE.md metrics sampled hourly | device | open |
 | T-OR-103 | Release candidate v2.0.0-rc.1 with full uninstall/restore rehearsal | device | open |
+| T-OR-176 | `ui_level` 5: falling-glyph rain (katakana-style symbols drawn for the project, mirrored at random), coloured by severity; 10/4 fps powered/battery. **Done (patch 0035)** | [UPSTREAM] | done |
+| T-OR-177 | `ui_level` 6: live status card (state, recording, disk, battery gauge, alert counts, last alert). **Done (patch 0035)** | [UPSTREAM] | done |
+| T-OR-178 | `ui_level` 7: technical status, three rotating pages (DIAG stream, per-detector hits, last event). **Done (patch 0035)** | [UPSTREAM] | done |
+| T-OR-179 | v1.9.0 review deferrals: single boot-hook gate check (no double warning), `AsyncFd` read-interest/`select!` polish in patch 0034, CLI test for `--allow-unverified-hook`, remove the `[api_auth]` `.bak` after a confirmed edit | host [UPSTREAM] doc | open |
+| T-OR-180 | Detector defaults: enable the seven project detectors with zero false positives on all recordings in the shipped config template. **Done (v1.10.0)** | config | done |
+| T-OR-181 | Technical screen radio fields: serving cell (PLMN, ECGI/TAC, PCI, EARFCN) and RSRP/RSRQ from the analysis harness's cell and ML1 measurement data | [UPSTREAM] | open |
 
 Exit criteria: soak completes with no daemon exit, no storage exhaustion, hotspot reachable
 throughout.

@@ -51,6 +51,23 @@ following the "no optimization without a measured hot path" rule:
 All **active-LTE** rows below likewise need an active SIM (the built-in Verizon SIM is inactive;
 [DEVICE-PROFILE.md](DEVICE-PROFILE.md)). They are left empty rather than estimated.
 
+## Display mode cost (v1.10.0, patch 0035)
+
+Measured on the unit 2026-12-06 (USB-connected, recording, SIM inactive): daemon CPU time
+(`utime + stime` from `/proc/<pid>/stat`) over 30 s per mode, 15 s after each switch.
+
+| `ui_level` | Daemon CPU (one core) |
+|---|---:|
+| 3 EFF logo (baseline) | 1.8% |
+| 5 glyph rain | 2.1% |
+| 6 live status | 1.8% |
+| 7 technical status | 1.9% |
+
+The rain ran at its 4 fps battery rate: this unit's battery driver reports `is_plugged_in = false`
+even on USB, so the 10 fps powered rate was not exercised; extrapolated linearly it would be about
++0.75 percentage points over the baseline. The display's CPU cost is small in every mode; battery
+drain itself is still unmeasured (T-OR-072).
+
 ## Stock service inventory (T-OR-097, v1.9.0)
 
 Measured on the unit 2026-12-06, read-only, about a minute after boot (SIM inactive, Wi-Fi hotspot
