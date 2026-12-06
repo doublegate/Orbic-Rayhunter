@@ -46,7 +46,7 @@ calibration catalog (severities, TP/FP) is **pending Phase 13** (T-OR-157).
 
 | Heuristic | Flags | Source | FP risk | Ticket |
 |---|---|---|---|---|
-| Reject-cause / bidding-down | **LTE EMM/ESM reject causes only** + forced freq/band downgrade (per-cause severity). 2G/3G GMM/MM causes are **deferred to T-OR-140** (not in v2.1.0); there is **no 5G/NSA-release signal** on this LTE-only device (out of scope, not a detector) | NAS/RRC OTA | med; pre/post-security via NAS security-context state | T-OR-128 |
+| Reject-cause / bidding-down | **LTE EMM/ESM reject causes only** + forced freq/band downgrade (per-cause severity). 2G/3G GMM/MM causes are **deferred to T-OR-140** (not in v2.1.0); there is **no 5G/NSA-release signal** on this LTE-only device (out of scope, not a detector) | NAS/RRC OTA | med; best-effort SHT-based pre/post-security (passive observer, no NAS-MAC verification; high-confidence split deferred to v2.2.0 / T-OR-137 codes) | T-OR-128 |
 | Cell-identity consistency | ECGI/PCI/EARFCN/TAC churn; TAC-change-while-stationary | RRC/ML1 + GPS | med-high; corroborating | T-OR-132 |
 | Anomalous propagation / RSRP | impossible power; post-reselection dominance | ML1 0xB17F/0xB180 | high alone; weighted | T-OR-133 |
 | SIB/MIB distribution | per-operator SIB1/SIB2 outliers | RRC OTA | med; needs baseline period | T-OR-134 |
