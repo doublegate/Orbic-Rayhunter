@@ -27,11 +27,16 @@ measure the detectors' honest blind spot.
 ## Sprint 13.2: Calibration + ML (v2.6.0, part 2)
 
 - [ ] T-OR-157: true-positive calibration of every off-by-default detector against the labeled corpus
-      -- realizes T-OR-061. Set severities; state a true-positive rate + false-positive boundary per
-      detector (not a guess); promote detectors to on-by-default where the measured FP rate justifies it.
+      -- completes the **true-positive-calibration half of T-OR-061** against the labeled lab corpus.
+      Set severities; state a measured TP rate per detector against known attacks (not a guess). The
+      **real-carrier false-positive baseline** that T-OR-061 also needs comes from the active-SIM field
+      soak (T-OR-167), NOT the lab -- promote a detector to on-by-default only once BOTH the lab TP
+      rate and the field FP baseline justify it.
 - [ ] T-OR-158: ML / graph anomaly fusion (offline/companion host tool; message-transition graph or
-      sequence model over the NAS/RRC features) trained on the lab corpus. Not on-device (armv7
-      single-core); runs in the host pipeline (Phase 11).
+      sequence model over the NAS/RRC features) trained on the lab corpus. **Split train vs eval by
+      capture/session (never packets/windows from one capture across the split)**; report accuracy +
+      FPR on a session-disjoint held-out set. Not on-device (armv7 single-core); runs in the host
+      pipeline (Phase 11).
 - [ ] T-OR-159: Wi-Fi OUI heuristic (upstream #1185) if the RC400L exposes `nl80211` scan; match
       BSSIDs against known IMSI-catcher vendor OUIs. Corroborating-only. Verify scan support first.
 

@@ -44,7 +44,7 @@ to calibrate). See `PROJECT-STATUS.md` for the current landed set.
 | SIB/MIB distribution | per-operator SIB1/SIB2 outliers | RRC OTA | med; needs baseline period | T-OR-134 |
 | RACH timing-advance outlier | small/implausible TA to a distant cell | MAC 0xB167/0xB168/0xB062 | high alone; corroborating | T-OR-135 `[SIM-cal]` |
 | Paging / measurement solicitation | IMSI-paging, empty-page floods, pre-security RLF/measurement solicitation | RRC OTA | med-high | T-OR-136 `[SIM-cal]` |
-| Identity-Exposure Ratio (Marlin) | exposing-connections / total vs learned baseline | NAS/RRC OTA | low for the ratio | T-OR-138 `[SIM-cal]` |
+| Identity-Exposure Ratio (Marlin) | exposing-connections / total vs learned baseline | NAS/RRC OTA | low after per-operator threshold calibration (T-OR-157); the Marlin sub-3% median is a measured typical, not an assumed FP bound | T-OR-138 `[SIM-cal]` |
 | Weighted "catcher score" | fuse all per-connection features into one score | derived | model-dependent | T-OR-139 |
 | 2G/3G (SnoopSnitch-class) | A5/0-A5/1, missing auth, silent SMS, orphaned traffic, IMSI paging | 2G/3G L3 | med | T-OR-140 `[SIM-cal]` |
 

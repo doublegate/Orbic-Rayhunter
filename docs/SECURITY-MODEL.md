@@ -150,7 +150,8 @@ identifiers or widen the attack surface:
 ## Detection blind spots (honesty)
 
 Detection efficacy is specified and calibrated in [DETECTION-HEURISTICS.md](DETECTION-HEURISTICS.md).
-Two limits are documented rather than hidden: **overshadowing** (downlink/uplink injection) defeats
-all current passive detectors, and the device is **LTE-only** so a 5G-SA SUCI-catcher is invisible
-except via the LTE-side downgrade it induces. The project detects what a single camped LTE modem can
-observe, not the whole RF environment.
+Three limits are documented rather than hidden: **overshadowing** (downlink/uplink injection) defeats
+all current passive detectors; the device is **LTE-only** so a 5G-SA SUCI-catcher is invisible except
+via an LTE-side downgrade; and Rayhunter observes only **this modem's own connection**, so it detects
+a 5G->LTE downgrade only when the **RC400L itself** is the target -- it cannot see a nearby handset's
+downgrade. The project detects what a single camped LTE modem experiences, not the whole RF environment.

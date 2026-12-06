@@ -30,8 +30,11 @@ match within a documented tolerance; a Wireshark live session works.
       caveats documented.
 - [ ] T-OR-144: GPS intake (companion phone / USB-GPS over the headless API, GPSD-style; the RC400L
       has no GPS) + geotagged war-driving map + per-recording metadata (upstream #971/#1047/#1133).
-- [ ] T-OR-145: signed / hash-chained reproducible evidence bundles (raw QMDL + derived PCAP +
-      analyzer output + config/version), extending the v1.8.0 `orx scrub` (T-OR-091/092).
+- [ ] T-OR-145: signed / hash-chained reproducible evidence bundles, extending the v1.8.0 `orx scrub`
+      (T-OR-091/092). **A shareable bundle is SCRUBBED first -- signing is not scrubbing.** The bundle
+      contains the **scrubbed** QMDL/PCAP + analyzer output + config/version; the scrub report proves
+      no original identifier survives; the hash chain + signature then attest that scrubbed artifact.
+      Raw (unscrubbed) QMDL stays local/gitignored and is never part of a shared bundle.
 
 Acceptance: the DB persists across pulls and powers a "this cell is new here" query; known-cell
 cross-check flags an injected unknown cell; evidence bundles verify end-to-end (hash chain + scrub

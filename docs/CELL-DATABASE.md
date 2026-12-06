@@ -18,7 +18,8 @@ single-sample noise. Fleet aggregation (T-OR-160) merges several units' DBs for 
 One observation row per decoded serving/neighbour cell sighting:
 
 - `ts` (UTC), `recording_id`
-- `ecgi` (MCC/MNC/TAC/Cell-ID), `pci`, `earfcn`, `band`
+- `ecgi` (MCC/MNC + 28-bit E-UTRAN Cell Identity -- **TAC is NOT part of ECGI**), `tac` (separate
+  column, so a TAC change on the same ECGI is detectable, not a new cell), `pci`, `earfcn`, `band`
 - `rsrp`, `rsrq`, `is_serving` (serving vs neighbour)
 - `lat`/`lon`/`gps_source`/`accuracy` (nullable; from T-OR-144 companion GPS)
 - `sib_fingerprint` (hash of the broadcast-param set used by T-OR-134)

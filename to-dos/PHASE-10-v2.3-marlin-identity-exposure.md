@@ -6,10 +6,13 @@ multi-factor score that supersedes per-message booleans, and 2G/3G coverage. Tic
 
 ## Sprint 10.1: Identity-Exposure ratio + scoring (v2.3.0, part 1)
 
-- [ ] T-OR-138: Identity-Exposing-Message ratio engine -- the full 53-message downlink set (Identity
-      Request + the TMSI-exposing reject/detach messages), computing exposing-connections / total
-      with a learned per-operator baseline; alert on statistically anomalous upticks. The causal SOTA
-      signal (benign <3% of LTE connections vs ~100% for open-source CSSs).
+- [ ] T-OR-138: Identity-Exposing-Message ratio engine -- computing exposing-connections / total with
+      a learned per-operator baseline; alert on statistically anomalous upticks. The causal SOTA signal
+      (Marlin's benign LTE median is low single-digit %, a measured typical not an FP bound; open-source
+      CSS ~100%). **Scope to what this device observes:** the full 53-message catalog spans 2G/3G/4G,
+      but the RC400L live-decodes **LTE only** -- so v2.3.0 implements the **LTE (EMM/RRC) subset**
+      live, and the 2G/3G messages apply only when 2G/3G decoding exists (T-OR-140, conditional) or to
+      offline analysis of captures that already contain them.
 - [ ] T-OR-139: weighted multi-factor "catcher score" fusing the per-connection features from all
       detectors (reject-cause, cell-identity, RSRP, SIB, paging, identity-exposure) into one score,
       replacing per-message booleans. Needs the >1-event-per-message format (T-OR-126).

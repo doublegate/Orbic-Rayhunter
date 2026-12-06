@@ -8,7 +8,10 @@ Qualcomm MDM9207 (unblown secure-boot fuse) running Linux 3.18.48 on UBI-over-NA
 ## Hard rules (every firmware change)
 
 1. **Verified full backup first** (`orx backup` + `orx verify`, T-OR-017) -- no device write without
-   it. See [BACKUP-AND-RECOVERY.md](BACKUP-AND-RECOVERY.md), [NAND-BACKUP.md](NAND-BACKUP.md).
+   it. `orx backup` covers the **filesystem archive**; a partition/boot/kernel-class write (T-OR-153)
+   additionally requires a verified **EDL dump of the exact partition(s) being written** (T-OR-098
+   path) -- the fs-archive gate alone is insufficient for those. See
+   [BACKUP-AND-RECOVERY.md](BACKUP-AND-RECOVERY.md), [NAND-BACKUP.md](NAND-BACKUP.md).
 2. **Every change is reversible** with a documented, tested reversal. Uninstall restores stock files
    byte-for-byte (verify `sha256sum` == stock backup).
 3. **Receive-only**; `adb -s <serial>` only; never blow the fuse; never write a signed-boot config
@@ -33,9 +36,11 @@ Qualcomm MDM9207 (unblown secure-boot fuse) running Linux 3.18.48 on UBI-over-NA
 **High (kernel / aboot / NV writes)** -- **gated behind T-OR-147 and done on a spare unit**:
 
 - Custom kernel module / boot-image tweak (T-OR-153). Requires a rebuilt 3.18.48 + bootimg repack;
-  the unblown fuse *may* boot a test-key/unsigned image (untested). Any NV/EFS2 **write** is high-risk
-  (log-structured FS, can soft-brick the modem, restore unproven) and is **out of scope** until the
-  write-restore path is proven.
+  the unblown fuse *may* boot a test-key/unsigned image (untested). Any NV/EFS2 **write** is
+  **out of scope regardless of T-OR-147**: T-OR-147 proves raw-partition/boot recovery over the
+  firehose, a *different* mechanism from NV/EFS2 restore (log-structured, wear-levelled, holds RF
+  calibration). Boot recovery does not establish NV recovery, so NV writes stay prohibited until a
+  separate NV-restore path is independently proven; T-OR-154 is read-only.
 
 ## The gating milestone: T-OR-147 (EDL write-restore proof)
 
@@ -54,7 +59,9 @@ T-OR-147 (on a spare unit) must:
    valid BCH8 ECC).
 3. **Gating proof** -- the specific recovery the High tier depends on: with the spare powered off /
    forced into EDL, write a RAW `boot`-class partition back over the firehose `program` (default ECC)
-   from the payload-only logical dump and **cold-boot from that non-booting state**. Rehearse on a
+   from the payload-only logical dump and **cold-boot from that non-booting state** -- the recovery
+  must succeed over pure EDL **without relying on a running on-device OS or tools** (that is the whole
+  point: T-OR-153 can leave the device unable to boot Linux). Rehearse on a
    non-critical raw region first; verify by read-back + SHA and a successful boot. Also confirm
    `edl reset`/Sahara recovers from an aborted write.
 

@@ -7,8 +7,13 @@ the generic heuristics, soak with an active SIM, and ship **v3.0.0**. Tickets T-
 ## Sprint 14.1: Fleet + power-user UX (v2.7.0)
 
 - [ ] T-OR-160: fleet aggregation endpoint merging multi-unit observations into one cell-DB/map
-      (approximates the coverage a single receive-only modem lacks) + pluggable alert sinks
-      (MQTT/Matrix/syslog/email) -- realizes T-OR-048/050.
+      (approximates the coverage a single modem lacks) + pluggable alert sinks (MQTT/Matrix/syslog/
+      email). Fulfilling **T-OR-050 requires a persistent retry queue that survives backhaul loss AND
+      a daemon restart** (durable, not in-memory) -- include it, not just the sinks (T-OR-048).
+      **Privacy:** fleet upload + external sinks are new OUTBOUND paths for data the cell-DB spec keeps
+      local (precise location, cell IDs), so egress is **opt-in and scrubbed** (T-OR-091) -- never raw
+      identifiers or fine location without explicit configuration. See [CELL-DATABASE.md](../docs/CELL-DATABASE.md),
+      [SECURITY-MODEL.md](../docs/SECURITY-MODEL.md).
 - [ ] T-OR-161: finder / foxhunt "proximity mode" after an alert (RSRP-trend UI to home in on an
       emitter; receive-only; upstream #736).
 - [ ] T-OR-162: plain-language per-heuristic explanations enforced at compile time (an analyzer

@@ -27,6 +27,12 @@ message; the harness accepts a synthetic non-DIAG event.
       by default pending calibration (T-OR-157). The 5G-NSA-release signal is **not observable on the
       LTE-only MDM9207** (no EN-DC) -- limit to passive SIB2 `upperLayerIndication` here; the active
       NSA-release signal is for 5G-capable targets only.
+      **Scope in v2.1.0: LTE (EMM/ESM) reject causes only.** The GMM/MM 2G/3G messages
+      (LAU/RAU/CM-Service reject) require legacy decoding, which lands in **T-OR-140 (v2.3.0)** -- the
+      2G/3G cause coverage is gated on it, not implemented here.
+      **Pre- vs post-security determination uses connection STATE, not the NAS header alone:** the
+      decrypted NAS log may drop the security-header type, so gate on whether the reject arrived before
+      the Security Mode Command in the connection (a verification vector must exercise this).
 - [ ] T-OR-129: populate `docs/DETECTION-HEURISTICS.md` (scaffolded in this PR: per-detector
       indicator, DIAG source, FP risk, calibration status, severity) and correct the RC400L-is-not-5G
       claims (upstream #1129).

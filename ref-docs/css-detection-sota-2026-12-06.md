@@ -24,7 +24,10 @@ Replace the single "IMSI Requested" rule with the full 3GPP set of **~53 IMSI/TM
 messages** and compute an **IMSI-Exposure Ratio** (exposing-connections / total), alerting on
 statistically anomalous upticks against a learned baseline. It is *causal* (a CSS must emit these to
 harvest IDs), so it survives an adversary that clones Cell-ID/LAC/RF power. Measured separation:
-benign LTE **<3%** of connections vs open-source CSS **~100%**. Includes the TMSI-deleting reject
+in Marlin's commercial-traffic measurements the exposure ratio is a low single-digit **median
+(~sub-3%)** for benign LTE vs **~100%** for an open-source CSS -- a measured median/typical separation,
+**not a hard upper bound on benign traffic nor a guaranteed false-positive rate** (the on-device
+threshold is calibrated per operator in T-OR-157, not assumed from this figure). Includes the TMSI-deleting reject
 messages today's tools ignore. -> **T-OR-138**. Needs an active-SIM denominator to calibrate.
 ([Tucker et al., NDSS 2025](https://cise.ufl.edu/~butler/pubs/ndss25-tucker-marlin.pdf))
 
