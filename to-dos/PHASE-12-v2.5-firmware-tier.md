@@ -30,8 +30,9 @@ high-risk tier.
       then the **gating proof**: write a RAW partition back over the firehose `program` (default ECC)
       from the payload-only dump and **cold-boot from a powered-off state** (the real T-OR-153
       recovery), rehearsed on a non-critical raw region before any `boot`-class partition. **No
-      full/blanket NAND erase** -- targeted per-partition only (the writable target is `boot`); never
-`mibib`/`sbl`/`tz`/`rpm`/`aboot`/EFS/RF-cal.
+      full/blanket NAND erase** -- the writable target is `boot` (plus the verified non-critical
+      `scrub` region, for the T-OR-147 loader-validation rehearsal only); never
+      `mibib`/`sbl`/`tz`/`rpm`/`aboot`/EFS/RF-cal.
       Populate `docs/FIRMWARE-MODIFICATION.md` with the proven loader/verbs/geometry/hashes. **This
       GATES every high-risk write (here and in v1.9.0).**
 - [ ] T-OR-148: **deeper** diagchar driver RE (beyond the read-only contention check, which is

@@ -50,9 +50,11 @@ measure the detectors' honest blind spot.
 - [ ] T-OR-159: Wi-Fi OUI heuristic (upstream #1185) if the RC400L exposes `nl80211` scan; match
       BSSIDs against known IMSI-catcher vendor OUIs. Corroborating-only. Verify scan support first.
 
-Acceptance: each detector's `docs/DETECTION-HEURISTICS.md` row gains a measured TP rate + FP boundary
-and a calibration date; the ML layer reports accuracy + FPR on a held-out split; on-by-default
-promotions are justified by the numbers.
+Acceptance: each detector's `docs/DETECTION-HEURISTICS.md` row records the measured **lab TP rate** +
+coverage + date and moves to `lab-TP-only`; the ML layer reports accuracy + FPR on a session-disjoint
+held-out split. The **false-positive boundary and the on-by-default / `calibrated` decisions are
+DEFERRED** -- they need the live-carrier FP baseline from the T-OR-167 soak, which is not part of
+Phase 13. Phase 13 does not promote any detector to on-by-default.
 
 ## Verification
 
