@@ -18,8 +18,11 @@ noted; promotion to on-by-default is justified by a measured false-positive rate
 
 - **Shipped**: landed in the patch series (v1.2.x detector suite).
 - **Planned vX.Y.0 (T-OR-NNN)**: scheduled; see [../ROADMAP.md](../ROADMAP.md).
-- **Calibration**: `FP-only` (validated against inactive-SIM corpus) or `TP+FP` (lab-calibrated, with
-  a stated rate) once Phase 13 completes.
+- **Calibration**: a new detector is **`uncalibrated`** until it has both (a) a **lab true-positive
+  rate** against the known-attack corpus (T-OR-157, Phase 13) and (b) a **live-carrier false-positive
+  baseline** from the active-SIM soak (T-OR-167). "Validated against the inactive-SIM corpus" is only a
+  no-false-positive-here spot check, **not** FP calibration, and does not mark a detector calibrated.
+  A detector is enabled by default only once **both** (a) and (b) justify it.
 
 ## Catalog
 
@@ -40,7 +43,7 @@ calibration catalog (severities, TP/FP) is **pending Phase 13** (T-OR-157).
 
 | Heuristic | Flags | Source | FP risk | Ticket |
 |---|---|---|---|---|
-| Reject-cause / bidding-down | LTE EMM/ESM reject causes + forced freq/band downgrade (per-cause severity; 2G/3G GMM/MM causes gated on T-OR-140; no NSA-release signal on this LTE-only device) | NAS/RRC OTA | med; pre/post-security via connection state | T-OR-128 |
+| Reject-cause / bidding-down | **LTE EMM/ESM reject causes only** + forced freq/band downgrade (per-cause severity). 2G/3G GMM/MM causes are **deferred to T-OR-140** (not in v2.1.0); there is **no 5G/NSA-release signal** on this LTE-only device (out of scope, not a detector) | NAS/RRC OTA | med; pre/post-security via NAS security-context state | T-OR-128 |
 | Cell-identity consistency | ECGI/PCI/EARFCN/TAC churn; TAC-change-while-stationary | RRC/ML1 + GPS | med-high; corroborating | T-OR-132 |
 | Anomalous propagation / RSRP | impossible power; post-reselection dominance | ML1 0xB17F/0xB180 | high alone; weighted | T-OR-133 |
 | SIB/MIB distribution | per-operator SIB1/SIB2 outliers | RRC OTA | med; needs baseline period | T-OR-134 |

@@ -1,8 +1,9 @@
 # Orbic RC400L EDL / firehose write-restore research (2026-12-06)
 
 Research toward **T-OR-147** (prove a write-capable restore path on a spare unit), the gating
-milestone for the high-risk firmware tier (custom kernel/boot/NV). Untrusted third-party data,
-reference only. Builds on the proven read-only EDL backup
+milestone for the high-risk firmware tier (custom kernel/boot writes, T-OR-153). **NV/EFS2 writes are
+NOT in scope and are not unlocked by T-OR-147** -- boot/raw recovery is a different mechanism from NV
+restore and needs its own separate proof. Untrusted third-party data, reference only. Builds on the proven read-only EDL backup
 ([orbic-nand-image-re-2026-11-28.md](orbic-nand-image-re-2026-11-28.md), T-OR-098).
 
 ## What is proven (read) vs unproven (write)

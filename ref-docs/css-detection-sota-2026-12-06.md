@@ -91,11 +91,12 @@ the victim to LTE/NSA** -- the real catch happens on the band this device monito
 control messages before the 5G leg, so the reject-cause + identity-exposure logic already covers the
 NSA anchor. **Caveat on the RC400L:** the MDM9207 is LTE Cat 4 (Rel-10) with no EN-DC, so it never
 establishes or receives a release for a 5G-NSA leg -- an *active* NSA-release indicator is not
-observable here and applies only to 5G-capable upstream targets. SIB2 `upperLayerIndication` only
-advertises that **5G is available** in the area -- it is **not** a downgrade event and does not by
-itself indicate an attack; so there is effectively **no reliable on-device 5G-downgrade signal** on
-this LTE-only device. Treat it as a documented blind spot, not a detector. SUCI-catcher research is
-SA-only (document-only). ([Black Hat USA'21](https://i.blackhat.com/USA21/Wednesday-Handouts/us-21-5G-IMSI-Catchers-Mirage.pdf),
+observable here and applies only to 5G-capable upstream targets. Moreover the MDM9207 is **LTE-only
+and never camps on 5G**, so a 5G->LTE downgrade is **not in this device's observation space at all**
+(it never experiences one, and sees nothing of a 5G-capable victim's connection). SIB2
+`upperLayerIndication` only advertises that 5G is available in the area -- broadcast capability
+information, **not** a downgrade event or attack evidence. So there is no on-device 5G-downgrade
+detector here; it is a documented blind spot. SUCI-catcher research is SA-only (document-only). ([Black Hat USA'21](https://i.blackhat.com/USA21/Wednesday-Handouts/us-21-5G-IMSI-Catchers-Mirage.pdf),
 [arXiv 1811.02293](https://arxiv.org/pdf/1811.02293))
 
 ## Honest blind spot

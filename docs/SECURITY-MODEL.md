@@ -157,7 +157,9 @@ Detection efficacy is specified and calibrated in [DETECTION-HEURISTICS.md](DETE
 Three limits are documented rather than hidden: **overshadowing** (downlink/uplink injection) defeats
 all current passive detectors; the device is **LTE-only** so a 5G-SA SUCI-catcher is invisible except
 via an LTE-side downgrade; and Rayhunter observes only **this modem's own connection**, so it detects
-a 5G->LTE downgrade only in its own connection, not a nearby handset's -- and even for itself there is
-**no reliable passive downgrade signal** on this LTE-only modem (SIB2 `upperLayerIndication` only
-advertises 5G availability, not a downgrade), so 5G-downgrade detection is effectively a blind spot
-here. The project detects what a single camped LTE modem experiences, not the whole RF environment.
+a 5G->LTE downgrade at all: the **MDM9207 is LTE-only and never camps on 5G**, so it never experiences
+a 5G->LTE transition even in its own connection, and it sees nothing of a nearby 5G-capable handset's
+connection. 5G-downgrade detection is therefore **out of this device's observation space entirely** --
+SIB2 `upperLayerIndication` is broadcast 5G-capability information, not downgrade evidence, so any
+LTE-side observation is at most an indirect indicator, never proof of a downgrade. The project detects
+what a single camped LTE modem experiences, not the whole RF environment.

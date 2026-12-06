@@ -35,8 +35,11 @@ message; the harness accepts a synthetic non-DIAG event.
       alone:** the decrypted NAS log may drop the security-header type, and a Service Request can
       **reuse an existing NAS security context** (no new Security Mode Command in this connection), so
       per-connection "did an SMC occur here" is insufficient. Track whether a NAS security context is
-      established (across connections) and classify a reject as protected/unprotected on that state;
-      verification vectors must exercise both a fresh-context and a reused-context reject.
+      established (across connections) from **confirmed** NAS security evidence. An SMC can **fail**,
+      and a capture that starts mid-connection misses the setup -- when the protection state is
+      **unknown/unconfirmed, do NOT raise an unprotected-reject alert** (fail safe). Verification
+      vectors must exercise a fresh-context reject, a reused-context reject, a failed-SMC case, and a
+      mid-connection capture.
 - [ ] T-OR-129: populate `docs/DETECTION-HEURISTICS.md` (scaffolded in this PR: per-detector
       indicator, DIAG source, FP risk, calibration status, severity) and correct the RC400L-is-not-5G
       claims (upstream #1129).
