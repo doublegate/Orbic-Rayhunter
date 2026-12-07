@@ -592,11 +592,7 @@ mod tests {
             let stats = crate::json::parse(stats).unwrap();
             let mut r = CheckReport { items: Vec::new() };
             report_stats(&mut r, &stats);
-            r.items
-                .into_iter()
-                .find(|(_, m)| m.contains(what))
-                .map(|(l, m)| (l, m))
-                .unwrap()
+            r.items.into_iter().find(|(_, m)| m.contains(what)).unwrap()
         };
         let rt = r#""runtime_metadata":{"rayhunter_version":"1"}"#;
         // A negative (or >100) used percentage is not a reading.
