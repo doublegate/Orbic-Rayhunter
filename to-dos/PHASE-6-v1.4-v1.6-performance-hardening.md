@@ -8,9 +8,9 @@ T-OR-069..T-OR-088 ([ROADMAP.md](../ROADMAP.md)).
 
 - [ ] T-OR-069: re-run every runtime metric in [docs/PERFORMANCE.md](../docs/PERFORMANCE.md) on
       the v1.3 build (three runs per condition)
-- [ ] T-OR-070: CPU and RSS over time, idle versus active LTE; identify the dominant cost
+- [x] T-OR-070: CPU and RSS over time, idle versus active LTE; identify the dominant cost
       (DIAG read, gzip, analysis, HTTP) before proposing any change
-- [ ] T-OR-073: boot-to-recording time, cold boot, three runs
+- [x] T-OR-073: boot-to-recording time, cold boot, three runs
 
 Acceptance criteria: PERFORMANCE.md table complete for v1.3 with commands and conditions; a
 written hypothesis for each candidate optimization, tied to a measurement.
@@ -34,7 +34,7 @@ cat /proc/uptime
 
 - [ ] T-OR-071: QMDL write path: bytes written per hour and write batching; before/after rows
 - [ ] T-OR-072: battery drain per hour (bucketed) by `ui_level`, with a stock (no daemon) reference
-- [ ] T-OR-074: `[LOCAL]` daemon supervision (respawn with backoff in the init script or a small
+- [x] T-OR-074: `[LOCAL]` daemon supervision (respawn with backoff in the init script or a small
       supervisor); measured restart cost; no respawn loop on persistent failure
 
 Acceptance criteria: every change carries before and after rows; golden vectors unchanged.
@@ -56,11 +56,11 @@ scripts/apply-patches.sh && (cd build/rayhunter && cargo test)
 ## Sprint 6.3: UI/UX (v1.5.0)
 
 - [ ] T-OR-075: keep-screen-on option (#916, #539)
-- [ ] T-OR-076: do not show recording state in charge-mode boot (#1160)
+- [x] T-OR-076: do not show recording state in charge-mode boot (#1160) -- patch 0031
 - [ ] T-OR-077: web UI explanations and false-positive guidance for the v1.2 analyzers
 - [ ] T-OR-078: web UI configuration for WebDAV and notification sinks (secrets write-only)
-- [ ] T-OR-079: `orx status` live view from the API
-- [ ] T-OR-080: probe framebuffer geometry instead of hardcoding 128x128
+- [x] T-OR-079: `orx status` live view from the API -- v1.5.0
+- [x] T-OR-080: probe framebuffer geometry instead of hardcoding 128x128 -- patch 0030
 
 Acceptance criteria: upstream `daemon/web` gates pass (`npm run lint`, `check`, `test`); no
 secret is returned by any `GET`.
@@ -130,11 +130,11 @@ ls -l /bin/rootshell /data/rayhunter/config.toml /data/rayhunter/wpa_sta.conf
 
 ## Sprint 6.5: Supply chain, update path, audit (v1.6.0, part 2)
 
-- [ ] T-OR-084: stock admin hardening guidance and `orx doctor` checks (admin password distinct
+- [x] T-OR-084: stock admin hardening guidance and `orx doctor` checks (admin password distinct
       from the Wi-Fi key if the firmware allows; WPA2 key strength advice)
 - [ ] T-OR-085: sign release artifacts; `orx install` verifies the signature before transfer
-- [ ] T-OR-086: update checker scope documented; `orx doctor` reports OTA block state
-- [ ] T-OR-088: threat-model review of SECURITY-MODEL.md; pre-release security audit
+- [x] T-OR-086: update checker scope documented; `orx doctor` reports OTA block state
+- [x] T-OR-088: threat-model review of SECURITY-MODEL.md; pre-release security audit
 
 Acceptance criteria: an unsigned or modified `dist/` is refused by `orx install` (test); audit
 findings either fixed or recorded with rationale.

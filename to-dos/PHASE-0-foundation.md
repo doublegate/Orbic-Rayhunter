@@ -41,7 +41,7 @@ cargo run -p orx-cli -- doctor
 - [x] T-OR-007: `ROADMAP.md` with tickets T-OR-001..T-OR-105
 - [x] T-OR-007: `PROJECT-STATUS.md` with the fixed skeleton
 - [x] T-OR-007: `to-dos/` index and phase files 0-7
-- [ ] T-OR-007: maintainer review; correct the installer naming in `docs/ARCHITECTURE.md`
+- [x] T-OR-007: maintainer review; correct the installer naming in `docs/ARCHITECTURE.md`
       (`installer orbic` is the network installer, `orbic-usb` the USB one)
 
 Acceptance criteria: markdownlint clean on the new files; every ticket referenced in `docs/` and
@@ -70,7 +70,7 @@ comm -23 <(grep -rhoE 'T-OR-[0-9]{3}' docs to-dos PROJECT-STATUS.md | sort -u) \
       steps, no `continue-on-error` on blocking jobs, submodule checked out, patch series applied,
       armv7 build produced artifacts). Done: run 45041852700 on `b982d00`; the first run
       (45041531302) failed on script modes and was fixed in that commit.
-- [ ] T-OR-011: CHANGELOG `[Unreleased]` to `[0.1.0] - YYYY-MM-DD`, annotated tag v0.1.0, release
+- [x] T-OR-011: CHANGELOG `[Unreleased]` to `[0.1.0] - YYYY-MM-DD`, annotated tag v0.1.0, release
       assets verified
 
 Acceptance criteria: CI green on the tagged commit with every job's gate verified by reading its

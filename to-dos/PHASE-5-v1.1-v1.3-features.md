@@ -187,11 +187,11 @@ cargo run -p orx-cli -- pull-logs --out ~/orbic-captures/
 
 ## Sprint 5.5: Storage and retention (v1.3.0)
 
-- [ ] T-OR-065: on-device retention (size and age caps; oldest unflagged first; current recording
-      never deleted)
-- [ ] T-OR-066: root cause of the #1192 guard failure; `rayhunter.log` rotation
-- [ ] T-OR-067: configurable DIAG log-code subscription (generalizes T-OR-029)
-- [ ] T-OR-068: measure storage growth per hour (idle and active LTE) and set our caps and
+- [x] T-OR-065: on-device retention (size and age caps; oldest unflagged first; current recording
+      never deleted) -- patch 0025, v1.3.0
+- [x] T-OR-066: root cause of the #1192 guard failure; `rayhunter.log` rotation -- patch 0026
+- [x] T-OR-067: configurable DIAG log-code subscription (generalizes T-OR-029) -- patch 0024
+- [x] T-OR-068: measure storage growth per hour (idle and active LTE) and set our caps and
       free-space thresholds from data
 
 Acceptance criteria: fill test to the cap keeps the hotspot and web UI working; growth rates in

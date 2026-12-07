@@ -62,12 +62,12 @@ Goal: a buildable, lintable, documented overlay repository with upstream pinned 
 | ID | Ticket | Tag | Status |
 |---|---|---|---|
 | T-OR-001 | Repository scaffold: GPL-3.0-or-later, overlay layout, upstream submodule pinned to v0.13.0 | host | done |
-| T-OR-002 | CI workflows: `ci.yml`, `docs.yml`, `security.yml`, `release.yml`, `upstream-watch.yml` | host | done (authored, not yet run) |
+| T-OR-002 | CI workflows: `ci.yml`, `docs.yml`, `security.yml`, `release.yml`, `upstream-watch.yml` | host | done (running on every PR since v0.1.0) |
 | T-OR-003 | `orx doctor`: USB sysfs detection (f626 normal, f601 debug, 9008 EDL) and TCP probes of :80 and :8080 | host | done |
 | T-OR-004 | `scripts/apply-patches.sh`, `scripts/build.sh`, `scripts/sync-upstream.sh`, `scripts/gen-assets.sh` | host | done |
 | T-OR-005 | Research corpus in `ref-docs/` | doc | done |
 | T-OR-006 | GitHub repository `doublegate/Orbic-Rayhunter` created | host | done |
-| T-OR-007 | Specification docs, ROADMAP, PROJECT-STATUS, `to-dos/` | doc | done (uncommitted) |
+| T-OR-007 | Specification docs, ROADMAP, PROJECT-STATUS, `to-dos/` | doc | done |
 | T-OR-008 | First commit and push to `main` | host | done |
 | T-OR-009 | Branch protection on `main` with required checks | host | done |
 | T-OR-010 | First CI run on `main` with every job executing its real gate | host | done |
@@ -278,7 +278,7 @@ vectors.
 | T-OR-076 | Do not show recording state while booted in charge mode (#1160) | [UPSTREAM] | done (patch 0031; charge reasons verified from stock boot scripts) |
 | T-OR-077 | Web UI: per-analyzer explanations and false-positive guidance for new analyzers | [UPSTREAM] | open |
 | T-OR-078 | Web UI: WebDAV and notification sink configuration (today config-file only) | [UPSTREAM] | open |
-| T-OR-079 | `orx status`: host-side live view of device state via the API | host | open |
+| T-OR-079 | `orx status`: host-side live view of device state via the API | host | done (v1.5.0) |
 | T-OR-080 | Framebuffer geometry probed instead of hardcoded 128x128 | [UPSTREAM] | done (patch 0030) |
 
 ## v1.6.0 Security hardening
