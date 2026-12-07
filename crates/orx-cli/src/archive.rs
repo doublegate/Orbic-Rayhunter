@@ -96,17 +96,44 @@ pub fn summarize_report(ndjson: &str) -> ReportSummary {
 }
 
 /// Lines of `r`, each decoded lossily (a byte sequence cut mid-character becomes
-/// U+FFFD instead of failing the read), without loading the whole input.
-fn read_lines_lossy<R: std::io::BufRead>(
+/// U+FFFD instead of failing the read), without loading the whole input. A line
+/// longer than [`MAX_REPORT_LINE`] is an error (and ends the iteration) instead
+/// of being buffered: a newline-free file must not be read whole into memory.
+fn read_lines_lossy<R: std::io::BufRead>(r: R) -> impl Iterator<Item = std::io::Result<String>> {
+    read_lines_lossy_capped(r, MAX_REPORT_LINE)
+}
+
+/// Longest report line accepted (a real analysis row is a few KiB at most).
+const MAX_REPORT_LINE: usize = 1024 * 1024;
+
+fn read_lines_lossy_capped<R: std::io::BufRead>(
     mut r: R,
+    max: usize,
 ) -> impl Iterator<Item = std::io::Result<String>> {
+    use std::io::{BufRead, Read};
     let mut buf = Vec::new();
+    let mut done = false;
     std::iter::from_fn(move || {
+        if done {
+            return None;
+        }
         buf.clear();
-        match r.read_until(b'\n', &mut buf) {
+        // Read at most `max` bytes plus the newline; anything longer is refused.
+        let cap = u64::try_from(max).unwrap_or(u64::MAX).saturating_add(1);
+        match r.by_ref().take(cap).read_until(b'\n', &mut buf) {
             Ok(0) => None,
+            Ok(n) if n as u64 == cap && buf.last() != Some(&b'\n') => {
+                done = true;
+                Some(Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("a report line exceeds {max} bytes"),
+                )))
+            }
             Ok(_) => Some(Ok(String::from_utf8_lossy(&buf).into_owned())),
-            Err(e) => Some(Err(e)),
+            Err(e) => {
+                done = true;
+                Some(Err(e))
+            }
         }
     })
 }
@@ -365,6 +392,32 @@ mod tests {
         assert_eq!(streamed, in_memory);
         assert_eq!(streamed.2.high, 1);
         assert_eq!(streamed.2.low, 0, "the truncated row is skipped");
+    }
+
+    #[test]
+    fn an_overlong_report_line_is_an_error_not_buffered() {
+        // Exactly the cap (plus newline) is fine; one byte more is refused.
+        let ok = format!("{}\nnext\n", "a".repeat(16));
+        let lines: Vec<_> = read_lines_lossy_capped(std::io::Cursor::new(ok), 16).collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines.iter().all(Result::is_ok));
+        let ok_eof = "a".repeat(16);
+        let lines: Vec<_> = read_lines_lossy_capped(std::io::Cursor::new(ok_eof), 16).collect();
+        assert!(matches!(lines.as_slice(), [Ok(_)]));
+        let long = format!("{}\nnext\n", "a".repeat(17));
+        let lines: Vec<_> = read_lines_lossy_capped(std::io::Cursor::new(long), 16).collect();
+        assert_eq!(lines.len(), 1, "iteration stops at the error");
+        let err = lines.into_iter().next().unwrap().unwrap_err();
+        assert!(err.to_string().contains("exceeds 16 bytes"), "{err}");
+        // And through summarize_lines, the error propagates.
+        let no_newline = vec![b'x'; 40];
+        assert!(
+            summarize_lines(read_lines_lossy_capped(
+                std::io::Cursor::new(no_newline),
+                16
+            ))
+            .is_err()
+        );
     }
 
     #[test]

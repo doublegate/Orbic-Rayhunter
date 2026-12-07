@@ -149,19 +149,29 @@ where
     for (i, (part, out)) in staged.iter().enumerate() {
         if let Err(e) = std::fs::rename(part, out) {
             cleanup(&staged[i..]);
-            if let Err(me) = crate::pull::refresh_pull_manifest(dir, &replaced(i)) {
+            // Nothing replaced yet: the directory is exactly as before, so there
+            // is nothing to refresh, and a refresh error must not mask the
+            // rename failure that is the real cause.
+            if i == 0 {
                 return Err(format!(
-                    "commit {}: {e}; also could not update PULL-MANIFEST.txt: {me}",
+                    "commit {}: {e}; no report was replaced (the directory is unchanged)",
                     out.display()
                 ));
             }
+            // Some reports WERE replaced: bring the pull manifest and the index
+            // in line with what is on disk. Attempt both even if the first
+            // fails, so one error never leaves the other stale.
+            let manifest = match crate::pull::refresh_pull_manifest(dir, &replaced(i)) {
+                Ok(_) => String::new(),
+                Err(me) => format!("; also could not update PULL-MANIFEST.txt: {me}"),
+            };
             let index = match crate::archive::update(dir) {
                 Ok(_) => "the index was refreshed to match".to_string(),
                 Err(ie) => format!("the index could not be refreshed: {ie}"),
             };
             return Err(format!(
                 "commit {}: {e}; {i} of {analyzed} report(s) were replaced before the failure \
-                 and the rest keep their previous report ({index})",
+                 and the rest keep their previous report ({index}){manifest}",
                 out.display()
             ));
         }
@@ -298,16 +308,16 @@ fn run_and_convert(
     out: &Path,
 ) -> Result<(), String> {
     run_check_bin(bin, config, qmdl, out)?;
-    let converted = std::fs::read_to_string(out)
+    let result = std::fs::read_to_string(out)
         .map_err(|e| format!("read {}: {e}", out.display()))
-        .and_then(|t| checker_json_to_ndjson(&t));
-    match converted {
-        Ok(nd) => crate::pull::write_atomic(out, nd.as_bytes()),
-        Err(e) => {
-            let _ = std::fs::remove_file(out);
-            Err(e)
-        }
+        .and_then(|t| checker_json_to_ndjson(&t))
+        .and_then(|nd| crate::pull::write_atomic(out, nd.as_bytes()));
+    // On ANY failure (conversion or the rewrite) the staged `out` still holds
+    // the raw checker output: remove it rather than leave it behind.
+    if result.is_err() {
+        let _ = std::fs::remove_file(out);
     }
+    result
 }
 
 /// Re-analyze `dir` with the `rayhunter-check` binary at `bin`, optionally
@@ -490,6 +500,45 @@ mod tests {
             "uncommitted part removed"
         );
         assert!(dir.join("a.ndjson").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_manifest_error_after_a_partial_commit_still_refreshes_the_index() {
+        let dir = std::env::temp_dir().join(format!("orx-reanalyze-mfail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.qmdl"), b"qa").unwrap();
+        std::fs::write(dir.join("b.qmdl"), b"qb").unwrap();
+        std::fs::create_dir_all(dir.join("b.ndjson/x")).unwrap();
+        // An unreadable pull manifest (a directory) makes refresh_pull_manifest fail.
+        std::fs::create_dir_all(dir.join("PULL-MANIFEST.txt")).unwrap();
+        let run = |_q: &Path, out: &Path| -> Result<(), String> {
+            std::fs::write(out, format!("{META}\n")).map_err(|e| e.to_string())
+        };
+        let err = reanalyze_with(&dir, run).unwrap_err();
+        assert!(err.contains("1 of 2"), "got: {err}");
+        assert!(err.contains("PULL-MANIFEST.txt"), "got: {err}");
+        assert!(err.contains("index was refreshed"), "got: {err}");
+        assert!(dir.join("archive-index.json").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_first_commit_failure_is_not_masked_by_a_manifest_error() {
+        let dir = std::env::temp_dir().join(format!("orx-reanalyze-first-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.qmdl"), b"qa").unwrap();
+        std::fs::create_dir_all(dir.join("a.ndjson/x")).unwrap();
+        std::fs::create_dir_all(dir.join("PULL-MANIFEST.txt")).unwrap();
+        let run = |_q: &Path, out: &Path| -> Result<(), String> {
+            std::fs::write(out, format!("{META}\n")).map_err(|e| e.to_string())
+        };
+        let err = reanalyze_with(&dir, run).unwrap_err();
+        assert!(err.contains("no report was replaced"), "got: {err}");
+        assert!(!err.contains("PULL-MANIFEST"), "got: {err}");
+        assert!(!dir.join("a.ndjson.part").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
