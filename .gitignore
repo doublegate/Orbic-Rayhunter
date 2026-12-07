@@ -17,6 +17,9 @@
 # logs) carry identifiers or precise locations, wherever they are written.
 *.sqlite
 *.sqlite3
+# ...and their WAL/shared-memory/journal sidecars, which hold the same data.
+*.sqlite-*
+*.sqlite3-*
 *.gpx
 *.img
 *.bin

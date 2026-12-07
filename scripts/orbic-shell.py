@@ -13,7 +13,8 @@ arbitrary-execution program, no raw /dev/mtd* read) before it is sent, so a
 recon run cannot modify or wedge the device. Opening
 the shell itself is the one pre-backup action the backup plan allows
 (docs/BACKUP-AND-RECOVERY.md step 1); this tool does not open it -- run
-`installer util orbic-start-telnet --admin-password ...` first.
+`scripts/orbic-open-shell.py` first, which reads the admin password from a
+private file and never puts it on a command line.
 
 Usage:
     scripts/orbic-shell.py --selftest
@@ -232,7 +233,9 @@ def _raw_flash_path(tok: str) -> bool:
     # A glob is allowed only under /sys/, and only without `..`: lexical
     # normalisation would turn `/sys/x/*/../../../d*/m*` into `/sys/d*/m*` while
     # the device shell climbs out of /sys/ before expanding it.
-    if ".." in tok.split("/"):
+    # A dot-leading component in a glob (`.?`, `.*`, `.[.]`) also expands to `..`
+    # under BusyBox ash, which has no globskipdots, so refuse any of them.
+    if any(c.startswith(".") for c in tok.split("/")):
         return True
     return not posixpath.normpath(tok).startswith("/sys/")
 
@@ -630,6 +633,9 @@ def selftest() -> int:
         "cat /proc/kmsg",
         "head -c 64 /proc/kcore",
         "cat /sys/class/net/*/../../../d*/m*",
+        "cat /sys/.?/d*/m*",
+        "cat /sys/.*/d*/m*",
+        "cat /sys/.[.]/d*/m*",
         "grep -Ri x /etc",
         "grep --recursive x /",
         "diff -r /etc /data",

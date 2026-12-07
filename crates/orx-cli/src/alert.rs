@@ -101,6 +101,11 @@ pub fn redact_url(url: &str) -> String {
         b.next().is_some_and(|c| c.is_ascii_alphabetic())
             && b.all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'-' | b'.'))
     };
+    // Leading whitespace, control or invisible characters (a hand-edited
+    // config.toml may carry them) would hide the scheme from the test below.
+    let url = url.trim_start_matches(|c: char| {
+        c.is_whitespace() || c.is_control() || crate::check::is_invisible_format(c)
+    });
     let (scheme, rest) = match url.find("://") {
         Some(i) if is_scheme(&url[..i]) => url.split_at(i + 3),
         _ => ("", url),
@@ -115,13 +120,23 @@ pub fn redact_url(url: &str) -> String {
     // visible). A '\' deliberately does NOT end it: WHATWG would read it as a
     // path delimiter but RFC 3986 parsers would not, and over-redacting is the
     // safe side of that differential.
+    // Leading slashes (a scheme-relative `//user:pw@host` or a malformed
+    // `https:///user:pw@host`) are skipped before the authority is located.
+    let slashes = &pre[..pre.len() - pre.trim_start_matches('/').len()];
+    let pre = &pre[slashes.len()..];
     let auth_end = pre.find('/').unwrap_or(pre.len());
     let (authority, path) = pre.split_at(auth_end);
     let host = match authority.rfind('@') {
         Some(at) => format!("(redacted)@{}", &authority[at + 1..]),
         None => authority.to_string(),
     };
-    let mut out = format!("{scheme}{host}{path}");
+    // Fail-safe: an `@` left in the path of a malformed URL may still follow a
+    // credential, so redact up to the last one (over-redacting is the safe side).
+    let path = match path.rfind('@') {
+        Some(at) => format!("/(redacted)@{}", &path[at + 1..]),
+        None => path.to_string(),
+    };
+    let mut out = format!("{scheme}{slashes}{host}{path}");
     if redacted_tail {
         out.push_str("?(redacted)");
     }
@@ -946,6 +961,27 @@ mod tests {
         assert_eq!(s, "(redacted)@ntfy.sh/topic?(redacted)");
         let s = redact_url("ntfy.sh/a://b?auth=SECRET");
         assert!(!s.contains("SECRET"), "{s}");
+        // Leading junk, scheme-relative and triple-slash forms: the userinfo is
+        // hidden in every one.
+        for u in [
+            " https://user:pass@ntfy.sh/topic",
+            "\u{1b}https://user:pass@ntfy.sh/topic",
+            "\u{200b}https://user:pass@ntfy.sh/topic",
+            "//user:pass@ntfy.sh/topic",
+            "https:///user:pass@ntfy.sh/topic",
+            "https://ntfy.sh/x/user:pass@y",
+        ] {
+            let s = redact_url(u);
+            assert!(!s.contains("pass"), "{u:?} -> {s}");
+        }
+        assert_eq!(
+            redact_url("//user:pass@ntfy.sh/topic"),
+            "//(redacted)@ntfy.sh/topic"
+        );
+        assert_eq!(
+            redact_url(" https://user:pass@ntfy.sh/topic"),
+            "https://(redacted)@ntfy.sh/topic"
+        );
         // A real scheme with the allowed punctuation is still recognised.
         assert_eq!(
             redact_url("svn+ssh://u:p@host/r?t=1"),
@@ -974,8 +1010,10 @@ mod tests {
         // No scheme at all.
         assert_eq!(redact_url("u:p@host/t"), "(redacted)@host/t");
         assert_eq!(redact_url("host/t"), "host/t");
-        // An '@' in the path or query is not userinfo.
-        assert_eq!(redact_url("https://h/a@b"), "https://h/a@b");
+        // An '@' in the path is not userinfo, but a malformed URL can put a
+        // credential there, so the path is redacted up to it (fail-safe); one in
+        // the query is covered by the query redaction.
+        assert_eq!(redact_url("https://h/a@b"), "https://h/(redacted)@b");
         assert_eq!(redact_url("https://h/t?x=a@b"), "https://h/t?(redacted)");
         // A backslash does not end the authority (over-redact on the
         // WHATWG/RFC 3986 differential).

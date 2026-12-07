@@ -77,7 +77,8 @@
     repeated. Pulled captures are mode 600 in a 700 directory, and `pull-logs` refuses a
     previously pulled file that changed locally. The `alert` commands hide credentials in an
     `ntfy_url` (userinfo, query and fragment; a `://` later in a schemeless URL is not taken for
-    a scheme) and sanitise device text in their errors; config
+    a scheme, and leading whitespace/control characters and `//` or `///` forms cannot hide
+    userinfo) and sanitise device text in their errors; config
     snapshots are created exclusively (0600, fsync) and never overwritten; an unchanged
     `alert set --apply` no longer restarts the daemon. Concurrent `pull-logs` runs no longer
     collide (unique hidden temp files), an HTTP body must finish sending within the overall
@@ -112,7 +113,9 @@
     recording ever grew, even when every recording rolled over after two samples, and does not
     pass a soak in which every sample landed on a different recording; a malformed HTTP reply
     is a failed sample rather than a crash, redirects are refused, API replies are capped at
-    4 MiB, and the root-shell close check reads `ps w` (untruncated command lines). A
+    4 MiB, the root-shell close check reads `ps w` (untruncated command lines), the shell
+    sentinel is a per-call nonce, and the API credential follows `orx`'s rules (no `:` in the
+    user, no whitespace-only password). A
     `PULL-MANIFEST.txt` entry with leading spaces is refreshed by `reanalyze` like any other.
   - **soak.py:** an interrupted sample still fails the run if the `:24` shell could not be
     confirmed closed; a recording that stops growing for 3 consecutive samples fails the run;

@@ -14,8 +14,11 @@ its self-tested login machinery, so the secret never appears in any argv or
 transcript.
 
 "WRITE" here means it changes running device state -- it starts a root
-listener -- not that it writes flash or NVRAM: nothing is persisted, and a
-device reboot undoes it. That is why it carries no backup gate: opening this
+listener, which a reboot removes. It is not free of persistent effects: at
+least one config change, GetRemoteAccessCfg.telnetd 1 -> 0, is observed to
+survive a reboot, and whether anything else is written to flash is still open
+(docs/BACKUP-AND-RECOVERY.md step 1, DEVICE-PROFILE.md). It carries no backup
+gate only because opening this
 shell is the prerequisite for taking the backup (orbic-backup.py) in the first
 place (docs/BACKUP-AND-RECOVERY.md step 1).
 

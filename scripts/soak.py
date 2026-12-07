@@ -40,6 +40,7 @@ import ipaddress
 import json
 import math
 import os
+import secrets
 import signal
 import socket
 import subprocess
@@ -157,13 +158,19 @@ def auth_header(env: dict[str, str]) -> str | None:
     if path:
         with open(path, encoding="utf-8") as f:
             password = f.readline().rstrip("\r\n")
-        if not password:
+        if not password.strip():
             raise ValueError("ORX_API_PASSWORD_FILE has an empty first line")
     elif env.get("ORX_API_PASSWORD"):
         password = env["ORX_API_PASSWORD"]
+        # The same rules as orx: whitespace only is a mistake, not a password.
+        if not password.strip():
+            raise ValueError("ORX_API_PASSWORD is set but contains only whitespace")
     if password is None:
         return None
     user = env.get("ORX_API_USER", "admin")
+    if ":" in user:
+        # RFC 7617: the user-id cannot contain a colon (it would split wrongly).
+        raise ValueError("ORX_API_USER must not contain ':'")
     token = base64.b64encode(f"{user}:{password}".encode()).decode()
     return f"Basic {token}"
 
@@ -208,7 +215,8 @@ def int_or_none(value: object) -> int | None:
 
 def shell(ip: str, cmd: str) -> str:
     """Run one read-only command on the :24 shell and return its output."""
-    marker = "__SOAK_END__"
+    # A per-call nonce: device output can never contain it by accident.
+    marker = f"__SOAK_END_{secrets.token_hex(8)}__"
     # Bounded in total time and size, not just per recv: a device that keeps trickling
     # output can neither hang the sampler nor grow `out` without limit.
     deadline = time.monotonic() + SHELL_DEADLINE
@@ -667,6 +675,15 @@ def selftest() -> int:
     assert (auth_header({"ORX_API_PASSWORD": "pw", "ORX_API_USER": ""}) or "").endswith(
         base64.b64encode(b":pw").decode()
     )
+    for bad_env in (
+        {"ORX_API_PASSWORD": "   "},
+        {"ORX_API_PASSWORD": "pw", "ORX_API_USER": "a:b"},
+    ):
+        try:
+            auth_header(bad_env)
+            raise AssertionError(f"accepted {bad_env}")
+        except ValueError:
+            pass
     # JSON nulls are empty, not crashes.
     assert obj(None) == {} and int_or_none(None) is None and int_or_none(True) is None
     # Restart detection compares with the last sample that read the daemon, even across a
