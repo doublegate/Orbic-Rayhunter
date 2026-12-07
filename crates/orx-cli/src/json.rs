@@ -389,6 +389,7 @@ mod tests {
 
     #[test]
     fn unicode_escapes_and_surrogates() {
+        // JSON `\uXXXX` escapes (not literal UTF-8), so the escape decoder is exercised.
         assert_eq!(parse(r#""éA""#).unwrap().as_str(), Some("\u{e9}A"));
         // A surrogate pair decodes to one astral scalar.
         assert_eq!(parse(r#""😀""#).unwrap().as_str(), Some("\u{1F600}"));

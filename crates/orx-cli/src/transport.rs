@@ -403,8 +403,11 @@ impl Shell for TcpShell {
                     // Surface the device's own words: it may be a stale listener
                     // (EADDRINUSE), or the shell failing to open `{part}` (EROFS,
                     // ENOSPC, missing dir) before `nc` even ran.
-                    let said = String::from_utf8_lossy(&pbuf[..n]);
-                    let said = said.replace(|c: char| c.is_control(), " ");
+                    // Controls AND BiDi/format characters removed, like every other
+                    // device string printed to the terminal (`check::san`).
+                    let said = crate::check::san(
+                        &String::from_utf8_lossy(&pbuf[..n]).replace(['\n', '\r', '\t'], " "),
+                    );
                     return Err(format!(
                         "device listener on port {data_port} produced output before any transfer \
                          (did not bind -- stale listener, or the target could not be opened); aborted before sending: {}",
@@ -471,12 +474,11 @@ impl Shell for TcpShell {
                     }
                     // Surface what the device printed before the marker (e.g. an
                     // `mv` error), sanitized and bounded.
-                    let said: String = String::from_utf8_lossy(&raw[..at])
-                        .replace(|c: char| c.is_control(), " ")
-                        .trim()
-                        .chars()
-                        .take(200)
-                        .collect();
+                    let said: String = crate::check::san(
+                        &String::from_utf8_lossy(&raw[..at]).replace(['\n', '\r', '\t'], " "),
+                    )
+                    .trim()
+                    .to_string();
                     return Err(format!(
                         "device listener exited with status {status} ({}){}",
                         listener_status_meaning(status),

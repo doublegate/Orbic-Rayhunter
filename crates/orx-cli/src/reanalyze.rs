@@ -138,9 +138,23 @@ where
     // fail halfway through a file, but a later one can fail after earlier ones
     // succeeded; then remove the uncommitted parts, refresh the index so it
     // matches what IS on disk, and say exactly how far the commit got.
+    // Reports replaced so far, for the pull manifest (a pulled directory's
+    // PULL-MANIFEST.txt pins each `.ndjson`; see `pull::refresh_pull_manifest`).
+    let replaced = |upto: usize| -> Vec<String> {
+        staged[..upto]
+            .iter()
+            .filter_map(|(_, out)| out.file_name().and_then(|n| n.to_str()).map(String::from))
+            .collect()
+    };
     for (i, (part, out)) in staged.iter().enumerate() {
         if let Err(e) = std::fs::rename(part, out) {
             cleanup(&staged[i..]);
+            if let Err(me) = crate::pull::refresh_pull_manifest(dir, &replaced(i)) {
+                return Err(format!(
+                    "commit {}: {e}; also could not update PULL-MANIFEST.txt: {me}",
+                    out.display()
+                ));
+            }
             let index = match crate::archive::update(dir) {
                 Ok(_) => "the index was refreshed to match".to_string(),
                 Err(ie) => format!("the index could not be refreshed: {ie}"),
@@ -152,6 +166,7 @@ where
             ));
         }
     }
+    crate::pull::refresh_pull_manifest(dir, &replaced(analyzed))?;
     let entries = crate::archive::update(dir)?;
     let total_alerts = entries
         .iter()
@@ -312,6 +327,12 @@ mod tests {
         std::fs::write(dir.join("b.qmdl"), b"qb").unwrap();
         // Stale device report that re-analysis should overwrite.
         std::fs::write(dir.join("a.ndjson"), b"stale").unwrap();
+        // A pulled directory: its manifest pins the old report.
+        std::fs::write(
+            dir.join("PULL-MANIFEST.txt"),
+            "# orx pull-logs manifest\nqq  a.qmdl\nstale-sha  a.ndjson\n",
+        )
+        .unwrap();
 
         let calls = AtomicUsize::new(0);
         // Fake runner: writes a report with one High alert for `a`, none for `b`.
@@ -340,6 +361,14 @@ mod tests {
         assert!(a_report.contains("\"version\":5"));
         let index = std::fs::read_to_string(dir.join("archive-index.json")).unwrap();
         assert!(index.contains("\"high\":1") || index.contains("\"high\": 1"));
+        // The pull manifest now pins the NEW report (so the next pull-logs / purge
+        // --pulled verifies it), and its other lines are untouched.
+        let manifest = std::fs::read_to_string(dir.join("PULL-MANIFEST.txt")).unwrap();
+        let sha = crate::pull::file_sha256(&dir.join("a.ndjson")).unwrap();
+        assert_eq!(
+            manifest,
+            format!("# orx pull-logs manifest\nqq  a.qmdl\n{sha}  a.ndjson\n")
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

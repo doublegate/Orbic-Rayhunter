@@ -1303,9 +1303,29 @@ fn take_value(
     Ok(())
 }
 
-/// `orx <command> --help` (or `-h`) anywhere among a command's arguments.
+/// The subcommands `main` dispatches (keep in step with its `match`).
+const COMMANDS: &[&str] = &[
+    "doctor",
+    "backup",
+    "verify",
+    "alert",
+    "rescue",
+    "purge",
+    "check",
+    "harden",
+    "status",
+    "pull-logs",
+    "reanalyze",
+    "install",
+    "uninstall",
+];
+
+/// `orx <command> --help` (or `-h`) anywhere among a KNOWN command's arguments. An
+/// unknown command with `--help` falls through to the unknown-command usage error
+/// (exit 2) instead of reporting success.
 fn wants_help(args: &[String]) -> bool {
-    args.iter().skip(1).any(|a| a == "--help" || a == "-h")
+    args.first().is_some_and(|c| COMMANDS.contains(&c.as_str()))
+        && args.iter().skip(1).any(|a| a == "--help" || a == "-h")
 }
 
 fn main() -> ExitCode {

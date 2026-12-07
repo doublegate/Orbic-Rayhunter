@@ -908,6 +908,52 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
     result
 }
 
+/// After `orx reanalyze` replaced some reports in a pulled directory, record their new
+/// hashes in its `PULL-MANIFEST.txt`, so the next `pull-logs` and `purge --pulled` verify
+/// the current files instead of refusing a report that was deliberately rewritten. Only
+/// names the manifest already lists are updated; every other line (comments included) is
+/// kept byte for byte, and the file's mode is preserved. No manifest: nothing to do.
+/// Returns how many entries were updated.
+pub fn refresh_pull_manifest(dir: &Path, names: &[String]) -> Result<usize, String> {
+    let path = dir.join("PULL-MANIFEST.txt");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(format!("read {}: {e}", path.display())),
+    };
+    let mut updated = 0;
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        if !line.trim_start().starts_with('#')
+            && let Some((_, name)) = line.split_once("  ")
+            && names.iter().any(|n| n == name.trim())
+        {
+            let name = name.trim();
+            let sha = file_sha256(&dir.join(name))?;
+            out.push_str(&format!("{sha}  {name}\n"));
+            updated += 1;
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    if updated == 0 {
+        return Ok(0);
+    }
+    let perms = std::fs::metadata(&path)
+        .map_err(|e| format!("stat {}: {e}", path.display()))?
+        .permissions();
+    let tmp = dir.join("PULL-MANIFEST.txt.part");
+    let result = std::fs::write(&tmp, out)
+        .and_then(|()| std::fs::set_permissions(&tmp, perms))
+        .and_then(|()| std::fs::rename(&tmp, &path));
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("update {}: {e}", path.display()));
+    }
+    Ok(updated)
+}
+
 /// Read a previous `PULL-MANIFEST.txt` (`<sha256>  <name>` lines) into a map. A
 /// missing file is an empty map (first pull); an unreadable one is an error,
 /// since the hashes are what the next run verifies untouched files against.
@@ -923,9 +969,16 @@ fn read_pull_manifest(path: &Path) -> Result<std::collections::BTreeMap<String, 
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if let Some((sha, name)) = line.split_once("  ") {
-            map.insert(name.trim().to_string(), sha.trim().to_string());
-        }
+        // Fail closed, as `orx purge --pulled` does on the same file: a corrupted line
+        // must not silently exempt a file from the hash check.
+        let Some((sha, name)) = line.split_once("  ") else {
+            return Err(format!(
+                "{}: malformed line (expected `<sha256>  <name>`): {:?}",
+                path.display(),
+                line.chars().take(80).collect::<String>()
+            ));
+        };
+        map.insert(name.trim().to_string(), sha.trim().to_string());
     }
     Ok(map)
 }
@@ -1400,6 +1453,47 @@ mod tests {
         let m = read_pull_manifest(&p).unwrap();
         assert_eq!(m.len(), 2);
         assert_eq!(m.get("1.qmdl").map(String::as_str), Some("abc"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn read_pull_manifest_fails_closed_on_a_malformed_line() {
+        let dir = tmp();
+        let p = dir.join("PULL-MANIFEST.txt");
+        std::fs::write(&p, "# header\nabc  1.qmdl\ngarbage-without-separator\n").unwrap();
+        assert!(
+            read_pull_manifest(&p)
+                .unwrap_err()
+                .contains("malformed line")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refresh_pull_manifest_updates_only_listed_reports() {
+        let dir = tmp();
+        let p = dir.join("PULL-MANIFEST.txt");
+        std::fs::write(dir.join("1.qmdl"), b"q").unwrap();
+        std::fs::write(dir.join("1.ndjson"), b"new report").unwrap();
+        std::fs::write(dir.join("2.ndjson"), b"other").unwrap();
+        let before = "# orx pull-logs manifest\nOLDQ  1.qmdl\nOLDN  1.ndjson\n";
+        std::fs::write(&p, before).unwrap();
+        // 2.ndjson is not listed, so it is not added.
+        let n = refresh_pull_manifest(&dir, &["1.ndjson".into(), "2.ndjson".into()]).unwrap();
+        assert_eq!(n, 1);
+        let after = std::fs::read_to_string(&p).unwrap();
+        let sha = file_sha256(&dir.join("1.ndjson")).unwrap();
+        assert_eq!(
+            after,
+            format!("# orx pull-logs manifest\nOLDQ  1.qmdl\n{sha}  1.ndjson\n")
+        );
+        assert!(!dir.join("PULL-MANIFEST.txt.part").exists());
+        // No manifest at all: nothing to do.
+        std::fs::remove_file(&p).unwrap();
+        assert_eq!(
+            refresh_pull_manifest(&dir, &["1.ndjson".into()]).unwrap(),
+            0
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

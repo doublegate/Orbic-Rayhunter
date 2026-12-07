@@ -55,6 +55,10 @@ fn per_command_help_exits_zero_and_skips_credential_resolution() {
         assert_eq!(out.status.code(), Some(0), "{cmd}: {}", stderr(&out));
         assert!(String::from_utf8_lossy(&out.stdout).contains("USAGE:"));
     }
+    // An unknown command is still a usage error even with --help.
+    let out = orx(&["nonexistent", "--help"]);
+    assert_eq!(out.status.code(), Some(2), "stderr: {}", stderr(&out));
+    assert!(stderr(&out).contains("unknown command"));
 }
 
 #[test]

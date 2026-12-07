@@ -52,9 +52,14 @@ pub(crate) const REMEDIATE_CMD: &str = "if [ -L /bin/rootshell ]; then echo RS_S
 /// exit status propagates), confirmed absent -> a marker line, and a failing
 /// `[` (which `if`/`elif` read as false) -> `exit 1`, never a false "absent".
 pub(crate) fn pre_state_cmd(path: &str) -> String {
+    // Single-quoted for the shell (the real caller passes a fixed path, but a test
+    // passes a temp path that may contain spaces).
+    let quote = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
+    let p = quote(path);
+    let absent = quote(&format!("({path} absent)"));
     format!(
-        "if [ -e {path} ] || [ -L {path} ]; then ls -ld {path} 2>&1; \
-         elif [ ! -e {path} ] && [ ! -L {path} ]; then echo '({path} absent)'; \
+        "if [ -e {p} ] || [ -L {p} ]; then ls -ld {p} 2>&1; \
+         elif [ ! -e {p} ] && [ ! -L {p} ]; then echo {absent}; \
          else exit 1; fi"
     )
 }
@@ -654,7 +659,8 @@ mod tests {
 
     #[test]
     fn pre_state_cmd_fails_closed_under_a_real_shell() {
-        let dir = std::env::temp_dir().join(format!("orx-harden-pre-{}", std::process::id()));
+        // A space in the directory name: the path must be quoted for the shell.
+        let dir = std::env::temp_dir().join(format!("orx harden-pre-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir(&dir).unwrap();
         let run = |p: &std::path::Path| {
