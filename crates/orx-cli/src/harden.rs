@@ -311,28 +311,23 @@ pub fn capture_pre_state(shell: &mut dyn Shell) -> Result<String, String> {
 /// with `create_new`, so a second run cannot clobber an earlier record (which may
 /// be the only copy of the original `-rwsr-xr-x` state).
 pub fn write_undo_record(dir: &std::path::Path, pre: &str) -> Result<std::path::PathBuf, String> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|e| format!("system clock before 1970: {e}"))?;
     let (secs, nanos) = (now.as_secs(), now.subsec_nanos());
-    let path = dir.join(format!("harden-before-{secs}.{nanos:09}.txt"));
     let body = format!(
         "orx harden --apply undo record ({secs})\n\
          pre-remediation `ls -ld /bin/rootshell`:\n{pre}\n\
          if the setuid bit was cleared, restore it over the :24 shell: chmod u+s /bin/rootshell\n"
     );
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)
-        .map_err(|e| format!("cannot create {}: {e}", path.display()))?;
-    f.write_all(body.as_bytes())
-        .and_then(|()| f.sync_all())
-        .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    Ok(path)
+    // Exclusive create with a collision retry, and our own partial file removed
+    // on a write error (shared with the config snapshots).
+    crate::pull::create_exclusive(
+        dir,
+        &format!("harden-before-{secs}.{nanos:09}"),
+        "txt",
+        body.as_bytes(),
+    )
 }
 
 /// The documented removal path (T-OR-083). Runs only on `--apply`. Clears the

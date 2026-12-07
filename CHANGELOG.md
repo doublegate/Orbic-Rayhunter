@@ -84,7 +84,11 @@
     symlinked capture. `check` warns on an implausible disk percentage or an unreadable battery
     level, and `status` shows "battery: unknown". The archive index refuses a report line over
     1 MiB, and a failed `reanalyze` commit leaves the index consistent with the disk. `reanalyze`
-    gains `--config`, and its index now counts the checker's alerts (it always recorded zero).
+    gains `--config`, and its index now counts the checker's alerts (it always recorded zero);
+    its rewritten reports use the daemon's positional layout (each alert in its analyzer's
+    slot, so the web UI attributes it correctly), and an oversized checker report is refused.
+    A flag value may not start with `-` (`--to -h` no longer creates a directory `-h`), and a
+    value flag that swallows another option is a usage error even with `--help`.
     `harden` checks its gate before any device traffic, exits 1 on a failed probe or a failed
     pre-state capture/undo record, and uses a 30 s shell timeout;
     `doctor --json` gains an `ota` object. `install` refuses a shebang-only init script, stages
@@ -93,6 +97,10 @@
     `ORX_API_PASSWORD`/`ORX_API_USER` is an error instead of running unauthenticated. The
     backup gate rejects control and BiDi characters, duplicate mount points and colliding
     archive names.
+  - **Host scripts:** `orbic-backup.py` creates its archive and manifest temp files with
+    unique names, exclusively and without following symlinks; `orbic-ui-read.py` requires
+    HTTP 200 as well as retcode 0 for a login; `scat-crosscheck.sh` checks for `python3`
+    up front and counts packets without buffering the whole decode.
   - **soak.py:** an interrupted sample still fails the run if the `:24` shell could not be
     confirmed closed; a recording that stops growing for 3 consecutive samples fails the run;
     SIGTERM and SIGHUP are handled like Ctrl-C.

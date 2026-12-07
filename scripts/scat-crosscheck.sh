@@ -97,8 +97,11 @@ fi
 pcap_count() {
   local pcap="$1" out
   if command -v tshark >/dev/null 2>&1; then
-    out="$(tshark -r "$pcap" 2>/dev/null)" || return 1
-    if [ -z "$out" ]; then echo 0; else printf '%s\n' "$out" | wc -l | tr -d ' '; fi
+    # Stream one short field per frame into wc instead of holding the whole
+    # decode in a shell variable; tshark's own status (not wc's) decides.
+    out="$(tshark -r "$pcap" -T fields -e frame.number 2>/dev/null | wc -l; exit "${PIPESTATUS[0]}")" \
+      || return 1
+    printf '%s\n' "$out" | tr -d ' '
   elif command -v capinfos >/dev/null 2>&1; then
     # -M = machine-readable (plain integer); WITHOUT it capinfos SI-formats large
     # counts (e.g. "181 k"), which would parse to a bogus value.
@@ -113,6 +116,12 @@ pcap_count() {
 if [ "${#scat_argv[@]}" -eq 0 ]; then
   echo "SKIP: SCAT not installed (fgsect/scat); install it to run the cross-decode regression check."
   exit 0
+fi
+# The rayhunter-check JSON report is read with python3; without it every
+# recording would fail with a misleading per-recording report error.
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "error: python3 is required to read rayhunter-check reports" >&2
+  exit 2
 fi
 if [ -z "$check_bin" ]; then
   echo "SKIP: patched rayhunter-check not found (a \$PATH copy is not used); build it with 'cargo build --release -p rayhunter-check --manifest-path build/rayhunter/Cargo.toml' (after scripts/apply-patches.sh) or pass --check-bin <path>."

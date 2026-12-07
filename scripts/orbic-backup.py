@@ -165,6 +165,19 @@ def tar_command(mount_point: str, excludes: list[str]) -> str:
     return f"tar -C {mp} {ex} -cf - . 2>/dev/null".replace("  ", " ")
 
 
+def open_private_new(path: Path) -> int:
+    """Create `path` for writing, owner-only, refusing an existing entry.
+
+    O_EXCL never truncates or reuses a file that is already there, and O_NOFOLLOW
+    refuses a planted symlink, so a predictable name in the output directory
+    cannot redirect a write. Callers pick unique names; the archive and manifest
+    hold IMEI, Wi-Fi keys and hashes, so the file is 0600 from creation.
+    """
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    os.fchmod(fd, 0o600)
+    return fd
+
+
 def _label(mount_point: str) -> str:
     """A safe filename stem for a mount point (`/` -> `root`, `/data` -> `data`)."""
     if not valid_mount_point(mount_point):
@@ -235,8 +248,7 @@ class ShellTar:
             )
             # Owner-only from creation: the archive holds IMEI, Wi-Fi keys and other
             # identifiers, so the temp file must never exist world-readable.
-            fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            os.fchmod(fd, 0o600)
+            fd = open_private_new(dest)
             with os.fdopen(fd, "wb") as fh:
                 while time.monotonic() < end:
                     try:
@@ -332,8 +344,10 @@ def backup_all(
         )
         cmd = tar_command(mount_point, excludes_for(mount_point, all_mps))
         out_dir.mkdir(parents=True, exist_ok=True)
-        tmp1 = out_dir / f".{label}.pass1.tmp"
-        tmp2 = out_dir / f".{label}.pass2.tmp"
+        # Unique per run, created exclusively (see open_private_new).
+        nonce = secrets.token_hex(6)
+        tmp1 = out_dir / f".{label}.pass1.{nonce}.tmp"
+        tmp2 = out_dir / f".{label}.pass2.{nonce}.tmp"
         final = out_dir / f"{label}.tar"
 
         # A missing end marker (or a dropped connection) means the transfer was cut
@@ -503,6 +517,9 @@ def _selftest_transfer() -> int:
                 60,
                 connect=lambda *_a, s=step, **_k: ScriptedSock(archive, 0, s),
             )
+            # dump creates its destination exclusively, as the real caller's
+            # unique temp names guarantee, so each step starts from no file.
+            (d / "a.tar").unlink(missing_ok=True)
             got = st.dump("tar -cf - .", d / "a.tar")
             check(
                 got == (len(archive), hashlib.sha256(archive).hexdigest(), 0),
@@ -603,6 +620,25 @@ def selftest() -> int:
         if not cond:
             print(f"  FAIL  {msg}")
             bad += 1
+
+    # open_private_new: creates 0600, refuses an existing file and a planted
+    # symlink (neither is followed nor truncated).
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as td:
+        d = Path(td)
+        fd = open_private_new(d / "new.tmp")
+        os.close(fd)
+        check((d / "new.tmp").stat().st_mode & 0o777 == 0o600, "private file is 0600")
+        (d / "victim").write_text("keep")
+        (d / "link.tmp").symlink_to(d / "victim")
+        for name in ("new.tmp", "link.tmp"):
+            try:
+                os.close(open_private_new(d / name))
+                check(False, f"open_private_new refuses existing {name}")
+            except OSError:
+                pass
+        check((d / "victim").read_text() == "keep", "symlink target untouched")
 
     sample = (
         "rootfs / rootfs rw 0 0\nubi0:rootfs / ubifs rw 0 0\n"  # kernel lists `/` twice
@@ -829,14 +865,19 @@ def print_summary_and_write_manifest(
     # Write atomically via a temp file + os.replace so an interrupted write cannot
     # truncate an existing manifest; owner-only from creation (it lists each hash).
     out_dir.mkdir(parents=True, exist_ok=True)
-    tmp = manifest.with_suffix(".txt.tmp")
-    mfd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    os.fchmod(mfd, 0o600)
-    with os.fdopen(mfd, "w", encoding="utf-8") as fh:
-        fh.write(header + "\n")
-        for ln in lines:
-            fh.write(ln + "\n")
-    os.replace(tmp, manifest)
+    tmp = out_dir / f".MANIFEST.{secrets.token_hex(6)}.tmp"
+    mfd = open_private_new(tmp)
+    try:
+        with os.fdopen(mfd, "w", encoding="utf-8") as fh:
+            fh.write(header + "\n")
+            for ln in lines:
+                fh.write(ln + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, manifest)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     ok = sum(1 for r in results if r["verdict"] in ("ok", "ok-live"))
     # Denominator is every SELECTED filesystem: after an ABORT the unreached ones
     # are not backed up either (1/5, not 1/2).

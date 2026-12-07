@@ -422,42 +422,12 @@ fn create_snapshot_file(
     now: Duration,
     body: &[u8],
 ) -> Result<PathBuf, String> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
     let stem = format!(
         "orx-config-before-{label}-{}.{:09}",
         now.as_secs(),
         now.subsec_nanos()
     );
-    for attempt in 0u32..16 {
-        let name = if attempt == 0 {
-            format!("{stem}.json")
-        } else {
-            format!("{stem}-{}-{attempt}.json", std::process::id())
-        };
-        let path = dir.join(name);
-        let mut f = match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-        {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(format!("cannot create {}: {e}", path.display())),
-        };
-        if let Err(e) = f.write_all(body).and_then(|()| f.sync_all()) {
-            // Remove our own partial file (we created it, so it is not someone
-            // else's snapshot) rather than leave a truncated "undo" behind.
-            let _ = std::fs::remove_file(&path);
-            return Err(format!("cannot write {}: {e}", path.display()));
-        }
-        return Ok(path);
-    }
-    Err(format!(
-        "could not pick an unused config snapshot name in {}",
-        dir.display()
-    ))
+    pull::create_exclusive(dir, &stem, "json", body)
 }
 
 #[cfg(test)]

@@ -1290,7 +1290,9 @@ fn take_value(
     let v = match rest.next() {
         None => return Err(usage_err(&format!("{flag} needs a value"))),
         Some(v) if v.is_empty() => return Err(usage_err(&format!("{flag} value is empty"))),
-        Some(v) if v.starts_with("--") => {
+        // Any dash-led value is an option, not a value: no orx flag takes a negative
+        // number, and `--to -h` must not create a directory called `-h`.
+        Some(v) if v.starts_with('-') => {
             return Err(usage_err(&format!(
                 "{flag} needs a value, got the option {}",
                 redact_arg(v)
@@ -1329,12 +1331,15 @@ fn wants_help(args: &[String]) -> bool {
     if !args.first().is_some_and(|c| COMMANDS.contains(&c.as_str())) {
         return false;
     }
-    // A `-h` that is the VALUE of a flag (`orx status --ip -h`) is not a help
-    // request: it falls through to option parsing, which reports the bad value.
+    // A value flag followed by anything dash-led (`--ip -h`, `--dir --apply`) is a
+    // malformed command, not a help request: fall through to option parsing,
+    // which reports the missing value (`take_value` rejects dash-led values).
     let mut rest = args.iter().skip(1);
     while let Some(a) = rest.next() {
         if VALUE_FLAGS.contains(&a.as_str()) {
-            rest.next();
+            if rest.next().is_none_or(|v| v.starts_with('-')) {
+                return false;
+            }
         } else if a == "--help" || a == "-h" {
             return true;
         }
@@ -1730,6 +1735,12 @@ mod tests {
         // rejects the option-like value (exit 2).
         assert!(!wants_help(&args(&["status", "--ip", "-h"])));
         assert!(!wants_help(&args(&["verify", "--dir", "--help"])));
+        // A value flag that swallows another option is malformed, so a later
+        // --help does not turn it into exit-0 help.
+        assert!(!wants_help(&args(&[
+            "install", "--dir", "--apply", "--help"
+        ])));
+        assert!(!wants_help(&args(&["status", "--ip"])));
         // No help flag at all.
         assert!(!wants_help(&args(&["status", "--ip", "1.2.3.4"])));
     }
@@ -1878,6 +1889,11 @@ mod tests {
         assert!(
             take_value(&mut it, "--dir", &mut slot).is_err(),
             "option as value"
+        );
+        let short: Vec<String> = vec!["-h".into()];
+        assert!(
+            take_value(&mut short.iter(), "--to", &mut None).is_err(),
+            "single-dash option as value"
         );
         let mut it = args[1..2].iter();
         assert!(

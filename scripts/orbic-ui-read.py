@@ -486,12 +486,18 @@ class Session:
             }
         ).encode("utf-8")
         status, result = self.request("POST", "/goform/login", body)
-        if not isinstance(result, dict) or not retcode_ok(result.get("retcode")):
+        # Both the HTTP status and the device retcode must say success (as for
+        # GetLoginInfo above): a non-200 with a 0 retcode is not a login.
+        if (
+            status != 200
+            or not isinstance(result, dict)
+            or not retcode_ok(result.get("retcode"))
+        ):
             code = result.get("retcode") if isinstance(result, dict) else None
             raise SystemExit(
                 "login failed: incorrect password"
                 if code == 201
-                else f"login failed (retcode {code})"
+                else f"login failed (HTTP {status}, retcode {code})"
             )
 
     def logout(self) -> None:

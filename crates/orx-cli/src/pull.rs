@@ -889,6 +889,49 @@ pub(crate) fn is_regular_file(p: &Path) -> bool {
 /// symlink, fails closed if the name is pre-created; a collision is retried
 /// under a new name) and mode 0600 (the data may be sensitive -- captures hold
 /// IMSI/IMEI, a config snapshot a private topic URL).
+/// Create `<dir>/<stem>.<ext>` exclusively (`O_CREAT|O_EXCL`, mode 0600), write
+/// `body` and fsync it. A record file is never overwritten -- an earlier one may be
+/// the only copy of an older state -- so on a name collision a pid + attempt suffix
+/// is added and the create retried. A failed write removes our own partial file
+/// rather than leave a truncated record behind. Used for config snapshots and the
+/// harden undo record.
+pub(crate) fn create_exclusive(
+    dir: &Path,
+    stem: &str,
+    ext: &str,
+    body: &[u8],
+) -> Result<PathBuf, String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    for attempt in 0u32..16 {
+        let name = if attempt == 0 {
+            format!("{stem}.{ext}")
+        } else {
+            format!("{stem}-{}-{attempt}.{ext}", std::process::id())
+        };
+        let path = dir.join(name);
+        let mut f = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("cannot create {}: {e}", path.display())),
+        };
+        if let Err(e) = f.write_all(body).and_then(|()| f.sync_all()) {
+            let _ = std::fs::remove_file(&path);
+            return Err(format!("cannot write {}: {e}", path.display()));
+        }
+        return Ok(path);
+    }
+    Err(format!(
+        "could not pick an unused name for {stem}.{ext} in {}",
+        dir.display()
+    ))
+}
+
 fn create_temp_beside(path: &Path) -> Result<(PathBuf, std::fs::File), String> {
     use std::os::unix::fs::OpenOptionsExt;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -966,6 +1009,9 @@ pub fn refresh_pull_manifest(dir: &Path, names: &[String]) -> Result<usize, Stri
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(e) => return Err(format!("read {}: {e}", path.display())),
     };
+    // The existing manifest must be well formed (strict grammar, no duplicates)
+    // before anything is rewritten: a corrupt line is an error, not copied through.
+    parse_pull_manifest(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut updated = 0;
     let mut out = String::with_capacity(text.len());
     for line in text.lines() {
@@ -1680,8 +1726,9 @@ mod tests {
         std::fs::write(dir.join("1.qmdl"), b"q").unwrap();
         std::fs::write(dir.join("1.ndjson"), b"new report").unwrap();
         std::fs::write(dir.join("2.ndjson"), b"other").unwrap();
-        let before = "# orx pull-logs manifest\nOLDQ  1.qmdl\nOLDN  1.ndjson\n";
-        std::fs::write(&p, before).unwrap();
+        let (oldq, oldn) = ("a".repeat(64), "b".repeat(64));
+        let before = format!("# orx pull-logs manifest\n{oldq}  1.qmdl\n{oldn}  1.ndjson\n");
+        std::fs::write(&p, &before).unwrap();
         // 2.ndjson is not listed, so it is not added.
         let n = refresh_pull_manifest(&dir, &["1.ndjson".into(), "2.ndjson".into()]).unwrap();
         assert_eq!(n, 1);
@@ -1689,8 +1736,20 @@ mod tests {
         let sha = file_sha256(&dir.join("1.ndjson")).unwrap();
         assert_eq!(
             after,
-            format!("# orx pull-logs manifest\nOLDQ  1.qmdl\n{sha}  1.ndjson\n")
+            format!("# orx pull-logs manifest\n{oldq}  1.qmdl\n{sha}  1.ndjson\n")
         );
+        // A malformed or duplicated existing manifest is refused, not copied through.
+        for bad in [
+            format!("{oldq}  1.qmdl\ngarbage\n"),
+            format!("{oldq}  1.ndjson\n{oldn}  1.ndjson\n"),
+        ] {
+            std::fs::write(&p, &bad).unwrap();
+            assert!(
+                refresh_pull_manifest(&dir, &["1.ndjson".into()]).is_err(),
+                "{bad:?}"
+            );
+            assert_eq!(std::fs::read_to_string(&p).unwrap(), bad, "left untouched");
+        }
         // Rewritten at mode 0600 and no temp file is left beside it.
         use std::os::unix::fs::PermissionsExt;
         let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;

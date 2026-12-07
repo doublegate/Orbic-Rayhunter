@@ -268,6 +268,21 @@ pub fn checker_json_to_ndjson(text: &str) -> Result<String, String> {
         .get("reports")
         .and_then(Json::as_array)
         .ok_or_else(|| "rayhunter-check JSON has no reports array".to_string())?;
+    // The daemon's row is POSITIONAL: `events[i]` belongs to
+    // `metadata.analyzers[i]` (null where that analyzer reported nothing), which is
+    // how the Rayhunter web UI attributes an alert. Map each checker event to its
+    // analyzer's index by name; an unknown or missing analyzer fails closed.
+    let names: Vec<&str> = metadata
+        .get("analyzers")
+        .and_then(Json::as_array)
+        .ok_or_else(|| "rayhunter-check metadata has no analyzers array".to_string())?
+        .iter()
+        .map(|a| {
+            a.get("name")
+                .and_then(Json::as_str)
+                .ok_or_else(|| "rayhunter-check analyzer entry has no name".to_string())
+        })
+        .collect::<Result<_, _>>()?;
     let mut out = metadata.to_json();
     out.push('\n');
     for report in reports {
@@ -287,16 +302,43 @@ pub fn checker_json_to_ndjson(text: &str) -> Result<String, String> {
                 "packet_timestamp".to_string(),
                 ev.get("timestamp").cloned().unwrap_or(Json::Null),
             );
-            let mut event = inner.clone();
-            if let Some(a) = ev.get("analyzer") {
-                event.set("analyzer", a.clone())?;
-            }
-            row.insert("events".to_string(), Json::Arr(vec![event]));
+            let analyzer = ev
+                .get("analyzer")
+                .and_then(Json::as_str)
+                .ok_or_else(|| "rayhunter-check event names no analyzer".to_string())?;
+            let idx = names.iter().position(|n| *n == analyzer).ok_or_else(|| {
+                format!(
+                    "rayhunter-check event names an analyzer not in the metadata: {}",
+                    crate::check::san(analyzer)
+                )
+            })?;
+            let mut slots = vec![Json::Null; names.len()];
+            slots[idx] = inner.clone();
+            row.insert("events".to_string(), Json::Arr(slots));
             out.push_str(&Json::Obj(row).to_json());
             out.push('\n');
         }
     }
     Ok(out)
+}
+
+/// Upper bound on one `rayhunter-check -j` report read into memory. Reports hold
+/// one entry per alert, so a real one is far smaller; anything bigger is refused
+/// rather than buffered.
+const MAX_CHECKER_JSON: u64 = 64 * 1024 * 1024;
+
+/// Read `path` as UTF-8, refusing a file larger than `cap` bytes.
+fn read_bounded(path: &Path, cap: u64) -> Result<String, String> {
+    use std::io::Read;
+    let f = std::fs::File::open(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let mut buf = Vec::new();
+    f.take(cap + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("read {}: {e}", path.display()))?;
+    if buf.len() as u64 > cap {
+        return Err(format!("{} is larger than {cap} bytes", path.display()));
+    }
+    String::from_utf8(buf).map_err(|_| format!("{} is not UTF-8", path.display()))
 }
 
 /// Run `rayhunter-check` into `out` and rewrite its output in place as
@@ -308,8 +350,7 @@ fn run_and_convert(
     out: &Path,
 ) -> Result<(), String> {
     run_check_bin(bin, config, qmdl, out)?;
-    let result = std::fs::read_to_string(out)
-        .map_err(|e| format!("read {}: {e}", out.display()))
+    let result = read_bounded(out, MAX_CHECKER_JSON)
         .and_then(|t| checker_json_to_ndjson(&t))
         .and_then(|nd| crate::pull::write_atomic(out, nd.as_bytes()));
     // On ANY failure (conversion or the rewrite) the staged `out` still holds
@@ -352,9 +393,10 @@ mod tests {
         // Stale device report that re-analysis should overwrite.
         std::fs::write(dir.join("a.ndjson"), b"stale").unwrap();
         // A pulled directory: its manifest pins the old report.
+        let (qq, stale) = ("1".repeat(64), "2".repeat(64));
         std::fs::write(
             dir.join("PULL-MANIFEST.txt"),
-            "# orx pull-logs manifest\nqq  a.qmdl\nstale-sha  a.ndjson\n",
+            format!("# orx pull-logs manifest\n{qq}  a.qmdl\n{stale}  a.ndjson\n"),
         )
         .unwrap();
 
@@ -391,7 +433,7 @@ mod tests {
         let sha = crate::pull::file_sha256(&dir.join("a.ndjson")).unwrap();
         assert_eq!(
             manifest,
-            format!("# orx pull-logs manifest\nqq  a.qmdl\n{sha}  a.ndjson\n")
+            format!("# orx pull-logs manifest\n{qq}  a.qmdl\n{sha}  a.ndjson\n")
         );
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -450,9 +492,57 @@ mod tests {
         // Daemon layout: metadata line, then one row per event.
         assert_eq!(nd.lines().count(), 4);
         assert!(nd.lines().nth(1).unwrap().contains("\"packet_timestamp\""));
-        // Anything else fails closed.
+        // Positional: events[i] belongs to metadata.analyzers[i], null elsewhere.
+        let rows: Vec<_> = nd
+            .lines()
+            .skip(1)
+            .map(|l| crate::json::parse(l).unwrap())
+            .collect();
+        let slots = |r: &crate::json::Json| -> Vec<bool> {
+            r.get("events")
+                .and_then(crate::json::Json::as_array)
+                .unwrap()
+                .iter()
+                .map(|e| !matches!(e, crate::json::Json::Null))
+                .collect()
+        };
+        assert_eq!(
+            slots(&rows[0]),
+            vec![true, false],
+            "IMSI Requested -> slot 0"
+        );
+        assert_eq!(slots(&rows[1]), vec![false, true], "Null Cipher -> slot 1");
+        assert_eq!(slots(&rows[2]), vec![false, true]);
+        assert!(
+            !nd.contains("\"analyzer\":\""),
+            "no extra key inside the event"
+        );
+        // Anything else fails closed: no reports, not JSON, an analyzer that is
+        // not in the metadata, or an event that names none.
         assert!(checker_json_to_ndjson("{\"reports\":[]}").is_err());
         assert!(checker_json_to_ndjson("not json").is_err());
+        let unknown =
+            CHECKER_OUTPUT.replacen("\"analyzer\":\"Null Cipher\"", "\"analyzer\":\"Nope\"", 1);
+        assert!(checker_json_to_ndjson(&unknown).is_err());
+        let unnamed = CHECKER_OUTPUT.replacen("\"analyzer\":\"Null Cipher\",", "", 1);
+        assert!(checker_json_to_ndjson(&unnamed).is_err());
+    }
+
+    #[test]
+    fn read_bounded_refuses_an_oversized_report() {
+        let dir = std::env::temp_dir().join(format!("orx-rb-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("r.json");
+        std::fs::write(&p, "0123456789").unwrap();
+        assert_eq!(
+            read_bounded(&p, 10).unwrap(),
+            "0123456789",
+            "at the cap is fine"
+        );
+        assert!(read_bounded(&p, 9).is_err(), "one byte over is refused");
+        std::fs::write(&p, b"\xff\xfe").unwrap();
+        assert!(read_bounded(&p, 10).is_err(), "not UTF-8");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
