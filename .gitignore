@@ -13,6 +13,11 @@
 *.ndjson
 *.pcap
 *.pcapng
+# Host databases and GPS tracks (cell observations, fleet/SCAT exports, GPX
+# logs) carry identifiers or precise locations, wherever they are written.
+*.sqlite
+*.sqlite3
+*.gpx
 *.img
 *.bin
 *.ubi
@@ -25,7 +30,12 @@
 
 # Reverse-engineering working state (Ghidra projects, extracted firmware).
 # Extracted firmware/rootfs contains secrets (Wi-Fi keys, configs, identifiers) --
-# never commit it. These trees stay local only.
+# never commit it. These trees stay local only. Everything under /re/ is ignored
+# except the hand-written README and notes (the specific rules below are kept
+# so they still apply if a negation is ever widened).
+/re/*
+!/re/README.md
+!/re/notes/
 /re/ghidra/
 /re/extracted/
 /re/system_rootfs/
