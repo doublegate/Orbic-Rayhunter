@@ -246,6 +246,26 @@ def _selftest_boundaries() -> int:
     check(response_failed(500, {}) != "", "non-200 fails")
     check(response_failed(200, {"retcode": 3}) != "", "non-zero retcode fails")
     check(response_failed(200, {"_non_json_bytes": 9}) != "", "non-JSON body fails")
+    # `False == 0` and `0.0 == 0` in Python: neither is a success retcode.
+    check(response_failed(200, {"retcode": False}) != "", "retcode false fails")
+    check(response_failed(200, {"retcode": 0.0}) != "", "retcode 0.0 fails")
+    check(response_failed(200, {"retcode": "0"}) != "", "retcode '0' fails")
+    check(response_failed(200, {"retcode": None}) != "", "retcode null fails")
+    check(retcode_ok(0) and not retcode_ok(True), "retcode_ok needs a real int 0")
+
+    # Short reads: a reader that returns one byte at a time is still read to
+    # EOF (or the cap), never truncated after the first chunk.
+    src = io.BytesIO(b"secret\n")
+
+    def one_byte(_fd: int, _n: int) -> bytes:
+        return src.read(1)
+
+    check(_read_capped(0, 100, one_byte) == b"secret\n", "short reads loop to EOF")
+
+    def endless(_fd: int, n: int) -> bytes:
+        return b"y" * min(n, 3)
+
+    check(len(_read_capped(0, 10, endless)) == 10, "capped read stops at the cap")
     return bad
 
 
@@ -343,6 +363,24 @@ def selftest() -> int:
     return 1 if bad else 0
 
 
+def _read_capped(fd: int, cap: int, read=os.read) -> bytes:
+    """Read from `fd` until EOF or `cap` bytes, whichever comes first.
+
+    A single `os.read` may legally return fewer bytes than asked (a short read)
+    without being at EOF, which would silently truncate the file; loop instead.
+    An interrupted read is retried by Python itself (PEP 475). `read` is a seam
+    for the selftest."""
+    chunks: list[bytes] = []
+    got = 0
+    while got < cap:
+        chunk = read(fd, cap - got)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        got += len(chunk)
+    return b"".join(chunks)
+
+
 def read_password(path: Path) -> str:
     """The first line of a mode-600 regular file owned by this user.
 
@@ -374,7 +412,7 @@ def read_password(path: Path) -> str:
                 f"refusing {path}: mode {mode:o} lets others read it (chmod 600)"
             )
         # One byte over the limit tells an oversized file from an exact fit.
-        raw = os.read(fd, PASSWORD_FILE_MAX + 1)
+        raw = _read_capped(fd, PASSWORD_FILE_MAX + 1)
     finally:
         os.close(fd)
     if len(raw) > PASSWORD_FILE_MAX:
@@ -430,7 +468,7 @@ class Session:
         status, info = self.request("GET", "/goform/GetLoginInfo")
         if not isinstance(info, dict):
             raise SystemExit("GetLoginInfo did not return a JSON object")
-        if status != 200 or info.get("retcode") != 0:
+        if status != 200 or not retcode_ok(info.get("retcode")):
             raise SystemExit(
                 f"GetLoginInfo failed (HTTP {status}, retcode {info.get('retcode')})"
             )
@@ -448,7 +486,7 @@ class Session:
             }
         ).encode("utf-8")
         status, result = self.request("POST", "/goform/login", body)
-        if not isinstance(result, dict) or result.get("retcode") != 0:
+        if not isinstance(result, dict) or not retcode_ok(result.get("retcode")):
             code = result.get("retcode") if isinstance(result, dict) else None
             raise SystemExit(
                 "login failed: incorrect password"
@@ -591,9 +629,15 @@ def response_failed(status: int, data: object) -> str:
         return "body is not a JSON object"
     if "_non_json_bytes" in data:
         return f"non-JSON body ({data['_non_json_bytes']} bytes)"
-    if "retcode" in data and data["retcode"] != 0:
+    if "retcode" in data and not retcode_ok(data["retcode"]):
         return f"retcode {data['retcode']!r}"
     return ""
+
+
+def retcode_ok(code: object) -> bool:
+    """True only for a real integer 0. `bool` is an `int` subclass and
+    `False == 0`, so a `"retcode": false` (or `0.0`) must not read as success."""
+    return type(code) is int and code == 0
 
 
 if __name__ == "__main__":
