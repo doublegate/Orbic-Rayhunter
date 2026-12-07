@@ -211,6 +211,76 @@ pub fn run_check_bin(
     Ok(())
 }
 
+/// Convert `rayhunter-check -j` output into the daemon's NDJSON report format.
+///
+/// The checker writes ONE JSON object (check/src/json.rs, `IncrementalJsonWriter`):
+/// `{ "path": .., "metadata": <ReportMetadata>, "reports": [ { "events": [
+/// { "timestamp": .., "analyzer": .., "event": { "event_type": .., "message": .. } } ],
+/// .. } ] }`. The archive index (and every other consumer of `<name>.ndjson`)
+/// reads the daemon's layout instead: the metadata object on the first line,
+/// then one `{"packet_timestamp": .., "events": [..]}` row per line. Copying the
+/// checker output unconverted made the index find no analyzers and no alerts.
+/// Fails closed on any other shape rather than committing an unreadable report.
+pub fn checker_json_to_ndjson(text: &str) -> Result<String, String> {
+    use crate::json::Json;
+    let v = crate::json::parse(text).map_err(|e| format!("rayhunter-check JSON: {e}"))?;
+    let metadata = match v.get("metadata") {
+        Some(m @ Json::Obj(_)) => m,
+        _ => return Err("rayhunter-check JSON has no metadata object".to_string()),
+    };
+    let reports = v
+        .get("reports")
+        .and_then(Json::as_array)
+        .ok_or_else(|| "rayhunter-check JSON has no reports array".to_string())?;
+    let mut out = metadata.to_json();
+    out.push('\n');
+    for report in reports {
+        let events = report
+            .get("events")
+            .and_then(Json::as_array)
+            .ok_or_else(|| "rayhunter-check report has no events array".to_string())?;
+        for ev in events {
+            let inner = ev
+                .get("event")
+                .ok_or_else(|| "rayhunter-check event has no `event` object".to_string())?;
+            let mut row = std::collections::BTreeMap::new();
+            row.insert(
+                "packet_timestamp".to_string(),
+                ev.get("timestamp").cloned().unwrap_or(Json::Null),
+            );
+            let mut event = inner.clone();
+            if let Some(a) = ev.get("analyzer") {
+                event.set("analyzer", a.clone())?;
+            }
+            row.insert("events".to_string(), Json::Arr(vec![event]));
+            out.push_str(&Json::Obj(row).to_json());
+            out.push('\n');
+        }
+    }
+    Ok(out)
+}
+
+/// Run `rayhunter-check` into `out` and rewrite its output in place as
+/// daemon-format NDJSON (see [`checker_json_to_ndjson`]).
+fn run_and_convert(
+    bin: &Path,
+    config: Option<&Path>,
+    qmdl: &Path,
+    out: &Path,
+) -> Result<(), String> {
+    run_check_bin(bin, config, qmdl, out)?;
+    let converted = std::fs::read_to_string(out)
+        .map_err(|e| format!("read {}: {e}", out.display()))
+        .and_then(|t| checker_json_to_ndjson(&t));
+    match converted {
+        Ok(nd) => crate::pull::write_atomic(out, nd.as_bytes()),
+        Err(e) => {
+            let _ = std::fs::remove_file(out);
+            Err(e)
+        }
+    }
+}
+
 /// Re-analyze `dir` with the `rayhunter-check` binary at `bin`, optionally
 /// selecting analyzers from the rayhunter `config` file.
 pub fn reanalyze(
@@ -223,7 +293,7 @@ pub fn reanalyze(
     {
         return Err(format!("--config {} is not a file", c.display()));
     }
-    reanalyze_with(dir, |qmdl, out| run_check_bin(bin, config, qmdl, out))
+    reanalyze_with(dir, |qmdl, out| run_and_convert(bin, config, qmdl, out))
 }
 
 #[cfg(test)]
@@ -298,6 +368,62 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("b.ndjson")).unwrap(), b"old-b");
         assert!(!dir.join("a.ndjson.part").exists());
         assert!(!dir.join("b.ndjson.part").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What `rayhunter-check -p <qmdl> -j <out>` writes, byte-for-byte in the
+    /// layout of check/src/json.rs (`{ "path": .., "metadata": .., "reports": [`
+    /// then `]}`), with `Report`/`EventWithTimestamp` serialized as in
+    /// check/src/main.rs.
+    const CHECKER_OUTPUT: &str = r#"{ "path": "/archive/1795.qmdl", "metadata": {"analyzers":[{"name":"IMSI Requested","description":"d","version":3},{"name":"Null Cipher","description":"d","version":1}],"rayhunter":{"rayhunter_version":"0.13.0","system_os":"Linux","arch":"x86_64"},"report_version":2}, "reports": [{"skipped_reasons":{},"events":[{"timestamp":"2026-11-28T10:00:00+00:00","analyzer":"IMSI Requested","event":{"event_type":"High","message":"IMSI requested"}},{"timestamp":"2026-11-28T10:00:05+00:00","analyzer":"Null Cipher","event":{"event_type":"Medium","message":"EEA0"}},{"timestamp":"2026-11-28T10:00:06+00:00","analyzer":"Null Cipher","event":{"event_type":"Informational","message":"note"}}],"total_messages":812,"warnings":0,"skipped":3,"identity_exposure":{"IMSI Requested":1}}]}"#;
+
+    #[test]
+    fn checker_output_converts_to_a_report_the_index_can_read() {
+        // Unconverted, the index sees nothing (the bug this guards against).
+        let (_, raw_analyzers, raw_alerts) = crate::archive::summarize_report(CHECKER_OUTPUT);
+        assert!(raw_analyzers.is_empty() && raw_alerts.total() == 0);
+
+        let nd = checker_json_to_ndjson(CHECKER_OUTPUT).unwrap();
+        let (rv, analyzers, alerts) = crate::archive::summarize_report(&nd);
+        assert_eq!(rv, Some(2));
+        assert_eq!(
+            analyzers,
+            vec![
+                ("IMSI Requested".to_string(), 3),
+                ("Null Cipher".to_string(), 1)
+            ]
+        );
+        assert_eq!((alerts.high, alerts.medium, alerts.low), (1, 1, 0));
+        // Daemon layout: metadata line, then one row per event.
+        assert_eq!(nd.lines().count(), 4);
+        assert!(nd.lines().nth(1).unwrap().contains("\"packet_timestamp\""));
+        // Anything else fails closed.
+        assert!(checker_json_to_ndjson("{\"reports\":[]}").is_err());
+        assert!(checker_json_to_ndjson("not json").is_err());
+    }
+
+    #[test]
+    fn reanalyze_with_a_real_binary_indexes_the_checker_alerts() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("orx-reanalyze-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("1795.qmdl"), b"q").unwrap();
+        let sample = dir.join("sample.json");
+        std::fs::write(&sample, CHECKER_OUTPUT).unwrap();
+        let bin = dir.join("fake-check");
+        std::fs::write(
+            &bin,
+            format!(
+                "#!/bin/sh\nout=''\nprev=''\nfor a in \"$@\"; do [ \"$prev\" = -j ] && out=$a; prev=$a; done\n\
+                 cat '{}' > \"$out\"\n",
+                sample.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let o = reanalyze(&dir, &bin, None).unwrap();
+        assert_eq!((o.analyzed, o.index_entries, o.total_alerts), (1, 1, 2));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
