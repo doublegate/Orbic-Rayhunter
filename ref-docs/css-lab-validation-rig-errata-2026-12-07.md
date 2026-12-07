@@ -50,13 +50,14 @@ populated feedthroughs.
 ## Erratum 4 — what the published datasets establish (supersedes original lines 17-18)
 
 The original ends its containment bullet with "This is how the published datasets (Marlin NDSS'25,
-the FBS/MSAD survey) were built." That overstates the sources. Marlin describes its lab experiments
-with a software base station inside a Faraday cage, and its commercial-network data was collected
-passively, outside any lab setup; it does not describe a certified RF-isolation enclosure qualified
-by an in-situ leakage measurement, nor an opened RC400L. The corpus does not establish the survey's
-rig either. Read the sentence as: the cited work used shielded lab setups for its active
-experiments; the certified-enclosure, opened-RC400L containment specified here is this project's
-own requirement (ADR 0003), not a reproduction of their method.
+the FBS/MSAD survey) were built." That overstates the sources. The paper's own setup was not
+re-read for this erratum: the description that Marlin ran its lab experiments with a software base
+station inside a Faraday cage, and collected its commercial-network data passively outside any lab,
+comes from the PR #63 review and is unverified here. Neither this project's corpus nor that
+description establishes a certified RF-isolation enclosure qualified by an in-situ leakage
+measurement, or an opened RC400L, for either cited work. Read the sentence as: the cited work's
+active experiments ran in some shielded lab setup; the certified-enclosure, opened-RC400L containment
+specified here is this project's own requirement (ADR 0003), not a reproduction of their method.
 
 ## Erratum 5 — accreditation is not authorization; every band (supersedes original lines 15, 25, 48 and 51, and the "or at the accredited RF test facility" wording of Erratum 1)
 
