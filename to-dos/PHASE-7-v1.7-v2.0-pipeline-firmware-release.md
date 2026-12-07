@@ -14,7 +14,7 @@ verified backup and a documented reversal for every write), a rebase onto curren
       hash + size, report presence, report-format version, analyzer set, alert tally). **Done**
       (`crates/orx-cli/src/archive.rs`; auto-refreshes after `pull-logs`).
 - [x] T-OR-090: batch re-analysis with `rayhunter-check` from our patched build -- `orx reanalyze`
-      (`src/reanalyze.rs`; one invocation per QMDL to keep per-recording reports, then refresh the
+      (`crates/orx-cli/src/reanalyze.rs`; one invocation per QMDL to keep per-recording reports, then refresh the
       index). **Done.**
 - [ ] T-OR-091: `orx scrub` -- remove IMSI/IMEI/IMEISV/ICCID/TMSI from a capture. **DEFERRED out of
       v1.8.0 to a dedicated follow-up aligned with T-OR-145 (v2.4.0).** A prototype byte-matching

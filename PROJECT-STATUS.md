@@ -210,7 +210,8 @@ the real-capture calibration pass (patches 0021-0023) are on `main`, released on
 stripped release daemon is running on the device. State:
 
 - DONE (v1.2.0): analyzer harness + 11 detectors + identity-exposure summary, patches 0006-0020,
-  shipped OFF by default; host tooling `rayhunter-check --config` (T-OR-113) + RRC golden-vector
+  shipped OFF by default (still off in the daemon's code defaults; since v1.10.0 the Orbic
+  template turns seven on, T-OR-180); host tooling `rayhunter-check --config` (T-OR-113) + RRC golden-vector
   harness (T-OR-112) + pycrate-rs mobile-identity parsing (T-OR-110).
 - DONE (v1.2.1): real-capture calibration over ~1.05 M real messages pulled from the device ->
   ServingCellTiming 0xB114 parser fix (T-OR-120, recovered 224/238 skips), first non-synthetic

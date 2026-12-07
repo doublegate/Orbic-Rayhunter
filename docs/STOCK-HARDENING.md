@@ -4,7 +4,10 @@ Hardening the *stock* Orbic admin surface, separate from Rayhunter itself. This 
 and tooling behind **T-OR-084** (stock admin) and **T-OR-083/T-OR-086** (install-left exposure and
 the OTA path). The threat model is [SECURITY-MODEL.md](SECURITY-MODEL.md); reverse-engineering
 evidence is in [ref-docs/orbic-nand-image-re-2026-11-28.md](../ref-docs/orbic-nand-image-re-2026-11-28.md)
-and its [errata](../ref-docs/orbic-nand-deep-re-errata-2026-11-28.md).
+(with its [errata](../ref-docs/orbic-nand-image-re-errata-2026-12-07.md)) and the
+[deep-dive](../ref-docs/orbic-nand-deep-re-2026-11-28.md) with its
+[errata](../ref-docs/orbic-nand-deep-re-errata-2026-11-28.md) and
+[second errata](../ref-docs/orbic-nand-deep-re-errata-2026-12-07.md).
 
 ## Why the admin password is the pivotal control
 

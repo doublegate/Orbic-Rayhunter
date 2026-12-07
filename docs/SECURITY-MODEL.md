@@ -86,7 +86,9 @@ a confidential channel, so the Wi-Fi key remains the primary boundary.
 This model was reviewed (T-OR-088) against the full v1.5.0 NAND-image reverse engineering
 ([ref-docs/orbic-nand-image-re-2026-11-28.md](../ref-docs/orbic-nand-image-re-2026-11-28.md),
 its [deep-dive](../ref-docs/orbic-nand-deep-re-2026-11-28.md) and
-[errata](../ref-docs/orbic-nand-deep-re-errata-2026-11-28.md)). Findings that confirmed or
+[errata](../ref-docs/orbic-nand-deep-re-errata-2026-11-28.md); later narrowed by the
+[2026-12-07 image errata](../ref-docs/orbic-nand-image-re-errata-2026-12-07.md) and
+[deep-dive errata](../ref-docs/orbic-nand-deep-re-errata-2026-12-07.md)). Findings that confirmed or
 sharpened the model:
 
 - **GoAhead `/action` is auth-gated; `SetRemoteAccessCfg` is a *post-auth* command injection**
