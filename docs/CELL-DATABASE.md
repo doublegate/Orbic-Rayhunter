@@ -30,9 +30,9 @@ new-cell-here query; TAC-change-while-stationary query.
 Storage: a local embedded store in a **dedicated gitignored `data/` (or `archive/`) tree -- NOT
 `backups/`**, which holds immutable device-recovery images; mixing mutable working state with recovery
 backups risks accidental pruning or verification conflicts. The `/data/` and `/archive/` trees are in
-`.gitignore` so identifier-bearing rows are never committed. The v1.8.0 archive index extends into this
-store. Identifier-bearing rows are never committed; a scrubbed (T-OR-091) export is what leaves the
-host. The GPS-intake (T-OR-144) and fleet-aggregation (T-OR-160) endpoints are authenticated,
+`.gitignore` (as are `*.sqlite`, `*.sqlite3` and `*.gpx` anywhere), so identifier-bearing rows are
+never committed. The v1.8.0 archive index extends into this store. A scrubbed (T-OR-091) export is
+what leaves the host. The GPS-intake (T-OR-144) and fleet-aggregation (T-OR-160) endpoints are authenticated,
 loopback-bound by default, and validate input at the boundary (see
 [SECURITY-MODEL.md](SECURITY-MODEL.md)).
 
@@ -59,13 +59,17 @@ observations enable the war-driving map and the stationary-vs-moving discriminat
 GPS tracks and cell identifiers are sensitive. The DB stays local/gitignored. Two distinct egress
 paths, not to be conflated:
 
-- **Public/shareable exports** (EFF submissions, bundles): sanitized share bundles begin in v1.8.0
-  (`orx scrub`, T-OR-091/092); v2.4.0 adds **signing / hash-chaining** (T-OR-145). Subscriber
+- **Public/shareable exports** (EFF submissions, bundles): sanitized share bundles (`orx scrub`,
+  T-OR-091/092) were deferred out of v1.8.0 to the decoder-aligned follow-up in v2.4.0, which also
+  adds **signing / hash-chaining** (T-OR-145). Subscriber
   identifiers removed, GPS and cell IDs **coarsened**, with a scrub report proving no original
   identifier survives. This is the only form that leaves for an untrusted destination.
 - **The opted-in, authenticated fleet collector** (T-OR-160, a **host-side** service -- not on the
   armv7 device; each unit's `orx` pushes to it) receives **exact** cell identity
   (ECGI/PCI/EARFCN) because aggregation needs it -- but still no subscriber identifiers, only when the
   operator opts in, over an **authenticated AND encrypted (TLS) channel** (exact cell IDs approximate
-  location, so they are never sent in the clear). It is not a public export. External alert sinks never
-  receive exact cell IDs (see PHASE-14).
+  location, so they are never sent in the clear; a tunnel replaces TLS only when the collector's
+  plaintext listener is bound to the tunnel interface or loopback, never a LAN address -- see
+  [SECURITY-MODEL.md](SECURITY-MODEL.md)). It is not a public export. GPS goes to it only
+  coarsened (or not at all without a fix), at a precision T-OR-160 fixes and records here before any
+  upload ships. External alert sinks never receive exact cell IDs or GPS (see PHASE-14).

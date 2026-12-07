@@ -47,7 +47,32 @@ pub(crate) const OTA_PROBE: &str = "ls -1d /usr/bin/oma_dm /usr/bin/oma_dm.orx-d
 /// into `chmod`.
 pub(crate) const REMEDIATE_CMD: &str = "if [ -L /bin/rootshell ]; then echo RS_SYMLINK; elif [ ! -e /bin/rootshell ]; then echo RS_ABSENT; elif [ ! -L /bin/rootshell ] && [ -f /bin/rootshell ] && [ -u /bin/rootshell ]; then chmod u-s /bin/rootshell && echo RS_CLEARED || echo RS_CHMODFAIL; elif [ -f /bin/rootshell ] && [ ! -u /bin/rootshell ]; then echo RS_NOTSUID; else echo RS_ERR; fi";
 
-/// One port we expect to find no listener on after a settled install.
+/// Pre-remediation capture of `/bin/rootshell` for the `--apply` undo record.
+/// Same fail-closed shape as `ROOTSHELL_PROBE`: present -> `ls -ld` (whose own
+/// exit status propagates), confirmed absent -> a marker line, and a failing
+/// `[` (which `if`/`elif` read as false) -> `exit 1`, never a false "absent".
+pub(crate) fn pre_state_cmd(path: &str) -> String {
+    // Single-quoted for the shell (the real caller passes a fixed path, but a test
+    // passes a temp path that may contain spaces).
+    let quote = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
+    let p = quote(path);
+    let absent = quote(&format!("({path} absent)"));
+    format!(
+        "if [ -e {p} ] || [ -L {p} ]; then ls -ld {p} 2>&1; \
+         elif [ ! -e {p} ] && [ ! -L {p} ]; then echo {absent}; \
+         else exit 1; fi"
+    )
+}
+
+/// Is `token` one of the output's lines (trimmed)? Sentinels are matched as
+/// whole lines, never as substrings: every `RS_*` token also appears inside the
+/// command text itself, so a shell that echoes its input (a PTY, `set -x`) must
+/// not be able to satisfy a check with the echoed command.
+fn has_line(output: &str, token: &str) -> bool {
+    output.lines().any(|l| l.trim() == token)
+}
+
+/// The carrier OTA updater state as seen in a directory listing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OtaState {
     /// The updater binaries are renamed `.orx-disabled` (T-OR-018 block in place).
@@ -61,25 +86,26 @@ pub enum OtaState {
 }
 
 /// Does a BusyBox `netstat -ltn` listing show a LISTEN socket on `port`?
-/// Matches the local-address column ending in `:<port>` on a LISTEN line, for
-/// both IPv4 and IPv6 forms (`0.0.0.0:24`, `:::24`, `127.0.0.1:24`).
+/// Only the columns of a `tcp`/`tcp6` row are read: the local address (column 4)
+/// must end in `:<port>` and the state (column 6) must be exactly `LISTEN`, for
+/// both IPv4 and IPv6 forms (`0.0.0.0:24`, `:::24`, `127.0.0.1:24`). A foreign
+/// address that happens to end in `:<port>` is not a listener.
 pub fn port_in_listen(netstat: &str, port: u16) -> bool {
-    let needle = format!(":{port}");
+    let want = port.to_string();
     netstat.lines().any(|line| {
-        if !line.contains("LISTEN") {
-            return false;
-        }
-        line.split_whitespace().any(|col| {
-            col.rsplit_once(':')
-                .is_some_and(|(_, p)| p == port.to_string())
-                && col.ends_with(&needle)
-        })
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        cols.len() >= 6
+            && cols[0].starts_with("tcp")
+            && cols[5] == "LISTEN"
+            && cols[3].rsplit_once(':').is_some_and(|(_, p)| p == want)
     })
 }
 
-/// Classify the OTA updater state from a listing of candidate paths produced by
-/// `ls -d <real...> <.orx-disabled...> 2>&1` (one path or error per token).
-/// Blocked wins only when a real name is absent AND a disabled twin is present.
+/// Classify the OTA updater state from a `ls -1d <real...> <.orx-disabled...>
+/// 2>&1` listing (one path or error per line). Blocked needs, for EVERY updater,
+/// its `.orx-disabled` twin listed AND its real name confirmed absent by a
+/// "No such file" error line: a real name that errored for another reason (I/O,
+/// permission) is unresolved, not absent.
 pub fn ota_state_from_ls(ls: &str) -> OtaState {
     const BASES: [&str; 3] = [
         "/usr/bin/oma_dm",
@@ -91,26 +117,44 @@ pub fn ota_state_from_ls(ls: &str) -> OtaState {
     // file") never equals a bare path, so a listing error can never be mistaken
     // for the file existing.
     let present = |p: &str| ls.lines().any(|l| l.trim() == p);
-    // Classify EACH updater: real-name present (active), `.orx-disabled` twin
-    // present (blocked), or neither resolved (unresolved -- could be a clean
-    // absence or a per-candidate listing error; we must not assume absence).
-    // active = present under the real name; unresolved = confirmed under neither
-    // name (clean absence OR a per-candidate listing error -- not assumed absent).
-    // The remainder (not active, not unresolved) are the confirmed `.orx-disabled`.
+    // A "No such file" error naming exactly `p` (BusyBox `ls: /p: No such file
+    // ...`, GNU `ls: cannot access '/p': No such file ...`). The character after
+    // the path must close it, so `/usr/bin/oma_dm` is not matched by an error
+    // about `/usr/bin/oma_dm.orx-disabled`; and the character BEFORE it must
+    // open it (start of line, whitespace or a quote), so an error about
+    // `/tmp/usr/bin/oma_dm` does not confirm `/usr/bin/oma_dm` absent.
+    let confirmed_absent = |p: &str| {
+        ls.lines().any(|l| {
+            l.contains("No such file")
+                && l.match_indices(p).any(|(i, _)| {
+                    let opens = l[..i]
+                        .chars()
+                        .next_back()
+                        .is_none_or(|c| c.is_whitespace() || c == '\'');
+                    opens && matches!(l[i + p.len()..].chars().next(), Some(':' | '\''))
+                })
+        })
+    };
+    // Classify EACH updater: real-name present (active); `.orx-disabled` twin
+    // present AND real name confirmed absent (blocked); anything else is
+    // unresolved -- a clean absence of both names, or a listing error on either
+    // name -- and is never assumed safe.
     let mut active = 0usize;
-    let mut unresolved = 0usize;
+    let mut blocked = 0usize;
     for base in BASES {
         if present(base) {
             active += 1;
-        } else if !present(&format!("{base}.orx-disabled")) {
-            unresolved += 1;
+        } else if present(&format!("{base}.orx-disabled")) && confirmed_absent(base) {
+            blocked += 1;
         }
     }
+    let unresolved = BASES.len() - active - blocked;
+    let any_twin = BASES.iter().any(|b| present(&format!("{b}.orx-disabled")));
     if active > 0 {
         // Any updater under its real name means it is NOT blocked.
         OtaState::Active
-    } else if unresolved == BASES.len() {
-        // Nothing seen under either name at all.
+    } else if !any_twin && BASES.iter().all(|b| confirmed_absent(b)) {
+        // Every real name confirmed absent and no disabled twin listed.
         OtaState::Absent
     } else if unresolved > 0 {
         // Some confirmed `.orx-disabled`, but at least one candidate could not be
@@ -139,31 +183,31 @@ pub fn assess(shell: &mut dyn Shell) -> Vec<(Level, String)> {
             format!(
                 "cannot inspect /bin/rootshell (exit {}): {:.80}",
                 r.status,
-                r.output.trim()
+                crate::check::san(r.output.trim())
             ),
         )),
-        Ok(r) if r.output.contains("RS_SETUID") => out.push((
+        Ok(r) if has_line(&r.output, "RS_SETUID") => out.push((
             Level::Fail,
             "/bin/rootshell is setuid-root (local privilege escalation; `--apply` clears it)"
                 .to_string(),
         )),
-        Ok(r) if r.output.contains("RS_PLAIN") => out.push((
+        Ok(r) if has_line(&r.output, "RS_PLAIN") => out.push((
             Level::Ok,
             "/bin/rootshell present but not setuid".to_string(),
         )),
-        Ok(r) if r.output.contains("RS_SYMLINK") => out.push((
+        Ok(r) if has_line(&r.output, "RS_SYMLINK") => out.push((
             Level::Warn,
             "/bin/rootshell is a symlink; inspect its target manually (not auto-resolved)"
                 .to_string(),
         )),
-        Ok(r) if r.output.contains("RS_ABSENT") => {
+        Ok(r) if has_line(&r.output, "RS_ABSENT") => {
             out.push((Level::Ok, "/bin/rootshell not present".to_string()))
         }
         Ok(r) => out.push((
             Level::Warn,
             format!(
                 "cannot confirm /bin/rootshell state (unexpected output: {:.80})",
-                r.output.trim()
+                crate::check::san(r.output.trim())
             ),
         )),
         Err(e) => out.push((Level::Warn, format!("cannot inspect /bin/rootshell: {e}"))),
@@ -195,7 +239,7 @@ pub fn assess(shell: &mut dyn Shell) -> Vec<(Level, String)> {
             format!(
                 "cannot confirm :8081 closed (netstat exit {}): {:.80}",
                 r.status,
-                r.output.trim()
+                crate::check::san(r.output.trim())
             ),
         )),
         Err(e) => out.push((Level::Warn, format!("cannot read listeners: {e}"))),
@@ -208,6 +252,17 @@ pub fn assess(shell: &mut dyn Shell) -> Vec<(Level, String)> {
         Ok(r) if r.status == 127 => out.push((
             Level::Warn,
             "cannot inspect OTA updater (`ls` not found)".to_string(),
+        )),
+        // `ls` exits 1 (BusyBox) or 2 (GNU) when a listed path is missing, which
+        // is the normal case here; anything higher is a tooling failure, reported
+        // as such rather than classified as "no updater found".
+        Ok(r) if r.status > 2 || r.status < 0 => out.push((
+            Level::Warn,
+            format!(
+                "cannot inspect OTA updater (`ls` exit {}): {:.80}",
+                r.status,
+                crate::check::san(r.output.trim())
+            ),
         )),
         Ok(r) => out.push(match ota_state_from_ls(&r.output) {
             OtaState::Blocked => (
@@ -233,6 +288,46 @@ pub fn assess(shell: &mut dyn Shell) -> Vec<(Level, String)> {
     }
 
     out
+}
+
+/// Capture the pre-remediation state of `/bin/rootshell` for the undo record.
+/// Both a present file and a confirmed-absent one succeed; any other outcome (a
+/// failing `[`, an `ls` error, a transport error) is an `Err`, on which the
+/// caller must abort before any device write.
+pub fn capture_pre_state(shell: &mut dyn Shell) -> Result<String, String> {
+    match shell.run(&pre_state_cmd("/bin/rootshell")) {
+        Ok(r) if r.status == 0 && !r.output.trim().is_empty() => Ok(r.output),
+        Ok(r) => Err(format!(
+            "exit {}: {:.80}",
+            r.status,
+            crate::check::san(r.output.trim())
+        )),
+        Err(e) => Err(e),
+    }
+}
+
+/// Write the `--apply` undo record into `dir` as a new 0600 file. Never
+/// overwrites: the name carries a sub-second timestamp and the file is created
+/// with `create_new`, so a second run cannot clobber an earlier record (which may
+/// be the only copy of the original `-rwsr-xr-x` state).
+pub fn write_undo_record(dir: &std::path::Path, pre: &str) -> Result<std::path::PathBuf, String> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| format!("system clock before 1970: {e}"))?;
+    let (secs, nanos) = (now.as_secs(), now.subsec_nanos());
+    let body = format!(
+        "orx harden --apply undo record ({secs})\n\
+         pre-remediation `ls -ld /bin/rootshell`:\n{pre}\n\
+         if the setuid bit was cleared, restore it over the :24 shell: chmod u+s /bin/rootshell\n"
+    );
+    // Exclusive create with a collision retry, and our own partial file removed
+    // on a write error (shared with the config snapshots).
+    crate::pull::create_exclusive(
+        dir,
+        &format!("harden-before-{secs}.{nanos:09}"),
+        "txt",
+        body.as_bytes(),
+    )
 }
 
 /// The documented removal path (T-OR-083). Runs only on `--apply`. Clears the
@@ -263,31 +358,34 @@ pub fn remediate(shell: &mut dyn Shell) -> Vec<(Level, String)> {
             Level::Fail,
             format!("remediation command failed (exit {}); not cleared", r.status),
         )),
-        Ok(r) if r.output.contains("RS_CLEARED") => out.push((
+        Ok(r) if has_line(&r.output, "RS_CLEARED") => out.push((
             Level::Ok,
             "cleared setuid bit on /bin/rootshell (rollback over :24: `chmod u+s /bin/rootshell`)"
                 .to_string(),
         )),
-        Ok(r) if r.output.contains("RS_NOTSUID") => out.push((
+        Ok(r) if has_line(&r.output, "RS_NOTSUID") => out.push((
             Level::Ok,
             "/bin/rootshell is not setuid; nothing to clear".to_string(),
         )),
-        Ok(r) if r.output.contains("RS_ABSENT") => out.push((
+        Ok(r) if has_line(&r.output, "RS_ABSENT") => out.push((
             Level::Ok,
             "/bin/rootshell not present; nothing to clear".to_string(),
         )),
-        Ok(r) if r.output.contains("RS_SYMLINK") => out.push((
+        Ok(r) if has_line(&r.output, "RS_SYMLINK") => out.push((
             Level::Fail,
             "/bin/rootshell is a symlink; refusing to chmod (would affect its target) -- inspect manually"
                 .to_string(),
         )),
-        Ok(r) if r.output.contains("RS_CHMODFAIL") => out.push((
+        Ok(r) if has_line(&r.output, "RS_CHMODFAIL") => out.push((
             Level::Fail,
             "chmod u-s /bin/rootshell FAILED (read-only rootfs or EPERM); not cleared".to_string(),
         )),
         Ok(r) => out.push((
             Level::Fail,
-            format!("remediation produced unexpected output (not cleared): {:.80}", r.output.trim()),
+            format!(
+                "remediation produced unexpected output (not cleared): {:.80}",
+                crate::check::san(r.output.trim())
+            ),
         )),
         Err(e) => out.push((Level::Fail, format!("could not run remediation: {e}"))),
     }
@@ -316,24 +414,70 @@ mod tests {
         assert!(port_in_listen(ns, 8080));
         assert!(!port_in_listen(ns, 8081));
         assert!(!port_in_listen(ns, 2)); // must not match the :24 suffix
+        // IPv6 wildcard form.
+        assert!(port_in_listen("tcp 0 0 :::8081 :::* LISTEN\n", 8081));
+        // Only the local-address column counts, and only in state LISTEN: an
+        // established connection whose FOREIGN port is 8081 is not a listener.
+        let est = "tcp 0 0 192.168.1.1:24 192.168.1.10:8081 ESTABLISHED\n\
+                   tcp 0 0 192.168.1.1:8081 192.168.1.10:5000 ESTABLISHED\n";
+        assert!(!port_in_listen(est, 8081));
+        // A LISTEN token outside the state column (e.g. in a header) is ignored.
+        assert!(!port_in_listen("Proto LISTEN x 0.0.0.0:8081 y z\n", 8081));
     }
+
+    /// BusyBox `ls -1d` output for the blocked state: the three twins listed,
+    /// the three real names reported missing.
+    const OTA_BLOCKED: &str = "ls: /usr/bin/oma_dm: No such file or directory\n\
+        ls: /usr/bin/dmclient: No such file or directory\n\
+        ls: /usr/bin/mdm-daemon: No such file or directory\n\
+        /usr/bin/oma_dm.orx-disabled\n/usr/bin/dmclient.orx-disabled\n\
+        /usr/bin/mdm-daemon.orx-disabled";
 
     #[test]
     fn ota_classification() {
-        let blocked = "/usr/bin/oma_dm.orx-disabled\n/usr/bin/dmclient.orx-disabled\n\
-                       /usr/bin/mdm-daemon.orx-disabled\n\
-                       ls: /usr/bin/oma_dm: No such file or directory";
-        assert_eq!(ota_state_from_ls(blocked), OtaState::Blocked);
+        assert_eq!(ota_state_from_ls(OTA_BLOCKED), OtaState::Blocked);
+        // GNU quoting of the missing path also counts as confirmed absence.
+        let gnu = OTA_BLOCKED.replace(
+            "ls: /usr/bin/oma_dm:",
+            "ls: cannot access '/usr/bin/oma_dm':",
+        );
+        assert_eq!(ota_state_from_ls(&gnu), OtaState::Blocked);
         let active = "/usr/bin/oma_dm\n/usr/bin/dmclient\n/usr/bin/mdm-daemon";
         assert_eq!(ota_state_from_ls(active), OtaState::Active);
-        let absent = "ls: no matches";
+        let absent = "ls: /usr/bin/oma_dm: No such file or directory\n\
+             ls: /usr/bin/oma_dm.orx-disabled: No such file or directory\n\
+             ls: /usr/bin/dmclient: No such file or directory\n\
+             ls: /usr/bin/dmclient.orx-disabled: No such file or directory\n\
+             ls: /usr/bin/mdm-daemon: No such file or directory\n\
+             ls: /usr/bin/mdm-daemon.orx-disabled: No such file or directory";
         assert_eq!(ota_state_from_ls(absent), OtaState::Absent);
+        // Output that confirms nothing is not "absent".
+        assert_eq!(ota_state_from_ls("ls: no matches"), OtaState::Unknown);
+        // A real binary coexisting with its disabled twin is NOT blocked.
+        let twin = format!("{OTA_BLOCKED}\n/usr/bin/dmclient");
+        assert_eq!(ota_state_from_ls(&twin), OtaState::Active);
+        // Twins all present but one real name errored for another reason (I/O):
+        // that real name is unresolved, so the state must not read as Blocked.
+        let partial = OTA_BLOCKED.replace(
+            "ls: /usr/bin/dmclient: No such file or directory",
+            "ls: /usr/bin/dmclient: Input/output error",
+        );
+        assert_eq!(ota_state_from_ls(&partial), OtaState::Unknown);
         // One confirmed blocked, two candidates un-inspectable (I/O error, not a
         // clean "No such file"): must be Unknown, never Blocked.
         let indeterminate = "/usr/bin/oma_dm.orx-disabled\n\
              ls: /usr/bin/dmclient.orx-disabled: Input/output error\n\
              ls: /usr/bin/mdm-daemon.orx-disabled: Input/output error";
         assert_eq!(ota_state_from_ls(indeterminate), OtaState::Unknown);
+        // An error about a path that merely ENDS in the real name (here under
+        // /tmp) does not confirm the real name absent.
+        let suffix = OTA_BLOCKED.replace(
+            "ls: /usr/bin/oma_dm: No such file",
+            "ls: /tmp/usr/bin/oma_dm: No such file",
+        );
+        assert_eq!(ota_state_from_ls(&suffix), OtaState::Unknown);
+        let quoted_suffix = gnu.replace("'/usr/bin/oma_dm'", "'/x/usr/bin/oma_dm'");
+        assert_eq!(ota_state_from_ls(&quoted_suffix), OtaState::Unknown);
     }
 
     fn resp(sh: &mut FakeShell, cmd: &str, output: &str, status: i32) {
@@ -358,12 +502,7 @@ mod tests {
             &format!("{HDR}tcp 0 0 0.0.0.0:8080 0.0.0.0:* LISTEN\n"),
             0,
         );
-        resp(
-            &mut sh,
-            OTA_PROBE,
-            "/usr/bin/oma_dm.orx-disabled\n/usr/bin/dmclient.orx-disabled\n/usr/bin/mdm-daemon.orx-disabled",
-            0,
-        );
+        resp(&mut sh, OTA_PROBE, OTA_BLOCKED, 1);
         let report = assess(&mut sh);
         assert!(
             report.iter().all(|(l, _)| *l == Level::Ok),
@@ -486,5 +625,121 @@ mod tests {
         let mut sh = FakeShell::default();
         resp(&mut sh, REMEDIATE_CMD, "RS_ERR", 0);
         assert!(remediate(&mut sh).iter().any(|(l, _)| *l == Level::Fail));
+    }
+
+    #[test]
+    fn an_echoed_command_cannot_satisfy_a_sentinel() {
+        // A shell that echoes its input prints the whole command (which contains
+        // every RS_* token) before the real result line.
+        let mut sh = FakeShell::default();
+        resp(
+            &mut sh,
+            REMEDIATE_CMD,
+            &format!("{REMEDIATE_CMD}\nRS_SYMLINK"),
+            0,
+        );
+        let r = remediate(&mut sh);
+        assert!(
+            !r.iter().any(|(_, m)| m.contains("cleared setuid")),
+            "{r:?}"
+        );
+        assert!(
+            r.iter()
+                .any(|(l, m)| *l == Level::Fail && m.contains("symlink"))
+        );
+        // Echo alone, no result line: unexpected output, a Fail.
+        let mut sh2 = FakeShell::default();
+        resp(&mut sh2, REMEDIATE_CMD, REMEDIATE_CMD, 0);
+        assert!(remediate(&mut sh2).iter().any(|(l, _)| *l == Level::Fail));
+        // Same for the read-only probe: an echo is never "not present".
+        let mut sh3 = FakeShell::default();
+        resp(&mut sh3, ROOTSHELL_PROBE, ROOTSHELL_PROBE, 0);
+        resp(&mut sh3, LISTENER_PROBE, HDR, 0);
+        resp(&mut sh3, OTA_PROBE, OTA_BLOCKED, 1);
+        let a = assess(&mut sh3);
+        assert!(!a.iter().any(|(_, m)| m.contains("not present")), "{a:?}");
+    }
+
+    #[test]
+    fn ota_tooling_failure_is_reported_not_classified() {
+        let mut sh = FakeShell::default();
+        resp(&mut sh, ROOTSHELL_PROBE, "RS_ABSENT", 0);
+        resp(&mut sh, LISTENER_PROBE, HDR, 0);
+        resp(&mut sh, OTA_PROBE, "sh: ls: Permission denied", 126);
+        let a = assess(&mut sh);
+        assert!(
+            a.iter()
+                .any(|(l, m)| *l == Level::Warn && m.contains("exit 126")),
+            "{a:?}"
+        );
+        assert!(!a.iter().any(|(_, m)| m.contains("no OTA updater binary")));
+    }
+
+    #[test]
+    fn pre_state_cmd_fails_closed_under_a_real_shell() {
+        // A space in the directory name: the path must be quoted for the shell.
+        let dir = std::env::temp_dir().join(format!("orx harden-pre-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let run = |p: &std::path::Path| {
+            let o = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(pre_state_cmd(&p.display().to_string()))
+                .output()
+                .unwrap();
+            (
+                o.status.code(),
+                String::from_utf8_lossy(&o.stdout).into_owned(),
+            )
+        };
+        // Present: `ls -ld` output, exit 0.
+        let f = dir.join("rootshell");
+        std::fs::write(&f, "x").unwrap();
+        let (code, out) = run(&f);
+        assert_eq!(code, Some(0));
+        assert!(
+            out.contains("rootshell") && !out.contains("absent"),
+            "{out}"
+        );
+        // Confirmed absent: the marker line, exit 0.
+        let (code, out) = run(&dir.join("nope"));
+        assert_eq!(code, Some(0));
+        assert!(out.contains("absent"), "{out}");
+        // A dangling symlink is present (as a link), not absent.
+        let l = dir.join("dangling");
+        std::os::unix::fs::symlink(dir.join("missing-target"), &l).unwrap();
+        let (code, out) = run(&l);
+        assert_eq!(code, Some(0));
+        assert!(!out.contains("absent"), "{out}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn capture_pre_state_refuses_errors() {
+        let cmd = pre_state_cmd("/bin/rootshell");
+        let mut sh = FakeShell::default();
+        resp(&mut sh, &cmd, "", 1); // the `else exit 1` branch
+        assert!(capture_pre_state(&mut sh).is_err());
+        let mut sh = FakeShell::default();
+        resp(&mut sh, &cmd, "", 0); // no output at all
+        assert!(capture_pre_state(&mut sh).is_err());
+        let mut sh = FakeShell::default();
+        resp(&mut sh, &cmd, "(/bin/rootshell absent)\n", 0);
+        assert!(capture_pre_state(&mut sh).unwrap().contains("absent"));
+    }
+
+    #[test]
+    fn undo_records_are_private_and_never_overwritten() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("orx-harden-undo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let a = write_undo_record(&dir, "-rwsr-xr-x 1 root root /bin/rootshell").unwrap();
+        let b = write_undo_record(&dir, "-rwxr-xr-x 1 root root /bin/rootshell").unwrap();
+        assert_ne!(a, b);
+        assert!(std::fs::read_to_string(&a).unwrap().contains("-rwsr-xr-x"));
+        let mode = std::fs::metadata(&a).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

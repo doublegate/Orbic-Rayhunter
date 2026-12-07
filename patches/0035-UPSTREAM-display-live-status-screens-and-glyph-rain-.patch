@@ -1,4 +1,4 @@
-From e084758b74111e0e34d909b0e85321bc55bda2b3 Mon Sep 17 00:00:00 2001
+From 6e4f7cbb2f1c769055d5599ac3e1b69a5edfe004 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 6 Dec 2026 18:30:34 -0500
 Subject: [PATCH] [UPSTREAM] display: live status screens and glyph rain
@@ -39,15 +39,15 @@ Signed-off-by: DoubleGate <parobek@gmail.com>
  daemon/src/battery/mod.rs                     |   12 +
  daemon/src/config.rs                          |    6 +
  daemon/src/diag.rs                            |   35 +-
- daemon/src/display/font5x7.rs                 |  293 +++++
- daemon/src/display/generic_framebuffer.rs     |  110 +-
+ daemon/src/display/font5x7.rs                 |  296 +++++
+ daemon/src/display/generic_framebuffer.rs     |  120 +-
  daemon/src/display/mod.rs                     |    2 +
- daemon/src/display/screens.rs                 | 1007 +++++++++++++++++
+ daemon/src/display/screens.rs                 | 1006 +++++++++++++++++
  daemon/src/lib.rs                             |    1 +
  daemon/src/live_status.rs                     |  274 +++++
  daemon/src/main.rs                            |    1 +
  .../web/src/lib/components/ConfigForm.svelte  |    3 +
- 12 files changed, 1759 insertions(+), 12 deletions(-)
+ 12 files changed, 1771 insertions(+), 12 deletions(-)
  create mode 100644 daemon/src/display/font5x7.rs
  create mode 100644 daemon/src/display/screens.rs
  create mode 100644 daemon/src/live_status.rs
@@ -134,7 +134,7 @@ index bf5d341..023e33e 100644
      match tokio::fs::read_to_string(path)
          .await
 diff --git a/daemon/src/config.rs b/daemon/src/config.rs
-index 0cee6d5..bd2ee5e 100644
+index 38a09b7..2a5dfa2 100644
 --- a/daemon/src/config.rs
 +++ b/daemon/src/config.rs
 @@ -25,6 +25,12 @@ pub enum UiLevel {
@@ -151,10 +151,10 @@ index 0cee6d5..bd2ee5e 100644
  }
  
 diff --git a/daemon/src/diag.rs b/daemon/src/diag.rs
-index 8d1f41b..9e46428 100644
+index c027e08..80a548d 100644
 --- a/daemon/src/diag.rs
 +++ b/daemon/src/diag.rs
-@@ -201,10 +201,12 @@ impl DiagTask {
+@@ -237,10 +237,12 @@ impl DiagTask {
          let device_metadata = DeviceMetadata {
              home_plmn: rayhunter::sim::home_plmn(&self.device).await,
          };
@@ -168,7 +168,7 @@ index 8d1f41b..9e46428 100644
          self.state = DiagState::Recording {
              qmdl_writer,
              analysis_writer: Box::new(analysis_writer),
-@@ -223,6 +225,7 @@ impl DiagTask {
+@@ -259,6 +261,7 @@ impl DiagTask {
      /// Stop recording, optionally annotating the entry with a reason.
      async fn stop(&mut self, qmdl_store: &mut RecordingStore, reason: Option<String>) {
          self.stop_current_recording(qmdl_store).await;
@@ -176,7 +176,7 @@ index 8d1f41b..9e46428 100644
          if let Some(reason) = reason
              && let Err(e) = qmdl_store.set_current_stop_reason(reason).await
          {
-@@ -419,6 +422,7 @@ impl DiagTask {
+@@ -453,6 +456,7 @@ impl DiagTask {
                      "total QMDL bytes written: {}, updating manifest...",
                      file_size
                  );
@@ -184,7 +184,7 @@ index 8d1f41b..9e46428 100644
                  if let Err(e) = qmdl_store.update_current_entry_qmdl_size(file_size).await {
                      let reason = format!("failed to update manifest (disk full?): {e}");
                      error!("{reason}");
-@@ -428,16 +432,24 @@ impl DiagTask {
+@@ -462,16 +466,24 @@ impl DiagTask {
                  debug!("done!");
              }
  
@@ -219,7 +219,7 @@ index 8d1f41b..9e46428 100644
                  self.latest_packet_timestamp = Some(ts);
              }
  
-@@ -448,6 +460,7 @@ impl DiagTask {
+@@ -482,6 +494,7 @@ impl DiagTask {
                      Ok(t) => (t, false),
                      Err(e) => {
                          warn!("failed to analyze container: {e}");
@@ -229,10 +229,10 @@ index 8d1f41b..9e46428 100644
                  };
 diff --git a/daemon/src/display/font5x7.rs b/daemon/src/display/font5x7.rs
 new file mode 100644
-index 0000000..1cecab8
+index 0000000..f8abff5
 --- /dev/null
 +++ b/daemon/src/display/font5x7.rs
-@@ -0,0 +1,293 @@
+@@ -0,0 +1,296 @@
 +//! A 5x7 bitmap font for printable ASCII (0x20..=0x7E), and helpers that draw text into the
 +//! row-major RGB buffers the framebuffer backends take. The glyphs follow the common 5x7 LCD
 +//! character-generator layout (five column bytes per glyph, least significant bit at the top
@@ -363,8 +363,11 @@ index 0000000..1cecab8
 +
 +impl Canvas<'_> {
 +    pub fn set(&mut self, x: u32, y: u32, rgb: (u8, u8, u8)) {
-+        if x < self.width && y < self.height {
-+            self.buf[(y * self.width + x) as usize] = rgb;
++        if x < self.width
++            && y < self.height
++            && let Some(px) = self.buf.get_mut((y * self.width + x) as usize)
++        {
++            *px = rgb;
 +        }
 +    }
 +
@@ -527,7 +530,7 @@ index 0000000..1cecab8
 +    }
 +}
 diff --git a/daemon/src/display/generic_framebuffer.rs b/daemon/src/display/generic_framebuffer.rs
-index d17ba0a..ff4fffe 100644
+index 4a0477b..bbea695 100644
 --- a/daemon/src/display/generic_framebuffer.rs
 +++ b/daemon/src/display/generic_framebuffer.rs
 @@ -8,6 +8,8 @@ use tokio::io::unix::AsyncFd;
@@ -567,7 +570,7 @@ index d17ba0a..ff4fffe 100644
  /// `EV_KEY` from `<linux/input-event-codes.h>`: a key or button event.
  const EV_KEY: u16 = 1;
  
-@@ -371,8 +394,21 @@ pub fn update_ui(
+@@ -374,8 +397,28 @@ pub fn update_ui(
          spawn_input_watchers(task_tracker, shutdown_token.clone(), last_key.clone());
      }
      let mut warning_active = false;
@@ -576,20 +579,27 @@ index d17ba0a..ff4fffe 100644
  
      task_tracker.spawn(async move {
 +        // State for the text and rain screens (UiLevel::Rain/Status/TechStatus).
++        // Allocated only for the levels that draw them.
 +        let dims = fb.dimensions();
-+        let mut frame = vec![(0u8, 0u8, 0u8); (dims.width * dims.height) as usize];
-+        let seed = std::time::SystemTime::now()
-+            .duration_since(std::time::UNIX_EPOCH)
-+            .map(|d| d.as_nanos() as u64)
-+            .unwrap_or(0x9E37_79B9);
-+        let mut rain = screens::Rain::new(dims.width / CELL_W, dims.height / CELL_H, seed);
++        let mut frame = if is_live_screen(display_level) {
++            vec![(0u8, 0u8, 0u8); (dims.width * dims.height) as usize]
++        } else {
++            Vec::new()
++        };
++        let mut rain = (display_level == UiLevel::Rain).then(|| {
++            let seed = std::time::SystemTime::now()
++                .duration_since(std::time::UNIX_EPOCH)
++                .map(|d| d.as_nanos() as u64)
++                .unwrap_or(0x9E37_79B9);
++            screens::Rain::new(dims.width / CELL_W, dims.height / CELL_H, seed)
++        });
 +        let screens_started = Instant::now();
 +        let mut sys = screens::SysInfo::default();
 +        let mut sys_polled: Option<Instant> = None;
          // this feels wrong, is there a more rusty way to do this?
          let mut img: Option<&[u8]> = None;
          if display_level == UiLevel::Demo {
-@@ -411,7 +447,65 @@ pub fn update_ui(
+@@ -414,7 +457,68 @@ pub fn update_ui(
              // Leave the screen to the device's own UI while its buttons are in use; the next
              // repaint after the window restores our image with the latest state.
              let last = last_key.lock().ok().and_then(|t| *t);
@@ -608,6 +618,9 @@ index d17ba0a..ff4fffe 100644
 +                let (width, height) = (dims.width, dims.height);
 +                match display_level {
 +                    UiLevel::Rain => {
++                        let Some(rain) = rain.as_mut() else {
++                            continue;
++                        };
 +                        let color = screens::severity_color(live.max_severity(), colorblind_mode);
 +                        // About one second of animation, then re-check state and buttons.
 +                        let fps = rain_fps(sys.plugged_in);
@@ -656,7 +669,7 @@ index d17ba0a..ff4fffe 100644
                  let mut status_bar_height = 2;
                  match display_level {
                      UiLevel::Demo => fb.draw_gif(img.unwrap()).await,
-@@ -472,6 +566,20 @@ mod tests {
+@@ -475,6 +579,20 @@ mod tests {
          )); // short
      }
  
@@ -693,10 +706,10 @@ index 3b631a9..a90250d 100644
  pub mod orbic;
 diff --git a/daemon/src/display/screens.rs b/daemon/src/display/screens.rs
 new file mode 100644
-index 0000000..ec0bda7
+index 0000000..8ada8f2
 --- /dev/null
 +++ b/daemon/src/display/screens.rs
-@@ -0,0 +1,1007 @@
+@@ -0,0 +1,1006 @@
 +//! The text and animation screens: live status (`UiLevel::Status`), technical status
 +//! (`UiLevel::TechStatus`) and falling-glyph rain (`UiLevel::Rain`). Each renders into a
 +//! row-major RGB buffer from a `LiveStatus` snapshot, so layouts are testable on the host.
@@ -1047,7 +1060,7 @@ index 0000000..ec0bda7
 +    match &live.last_warning {
 +        Some(warning) => {
 +            let color = severity_color(Some(warning.severity), colorblind);
-+            let end = canvas.draw_str(VALUE_X + 6, y, short_severity(warning.severity), color, 1);
++            canvas.draw_str(VALUE_X + 6, y, short_severity(warning.severity), color, 1);
 +            canvas.draw_str_right(
 +                w - MARGIN,
 +                y,
@@ -1057,7 +1070,6 @@ index 0000000..ec0bda7
 +                ),
 +                WHITE,
 +            );
-+            let _ = end;
 +        }
 +        None => {
 +            canvas.draw_str(VALUE_X + 6, y, "none", DIM, 1);
@@ -1997,7 +2009,7 @@ index 0000000..1c4996e
 +    }
 +}
 diff --git a/daemon/src/main.rs b/daemon/src/main.rs
-index a0ae622..9d848da 100644
+index 858b318..a9e00d7 100644
 --- a/daemon/src/main.rs
 +++ b/daemon/src/main.rs
 @@ -9,6 +9,7 @@ mod error;

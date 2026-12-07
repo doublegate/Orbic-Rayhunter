@@ -40,7 +40,8 @@ has **no proven offline unbrick path** today -- on-device restore cannot rewrite
 recovery **cannot** restore the rootfs (T-OR-170, below). So a **novel, boot-affecting**
 Medium-tier change is done **on a spare only**, never the primary, until an offline repair path is
 proven: the **EDL UBI-rootfs-write route, v2.5.0 behind T-OR-147** (spare-backup + a UBI-aware
-`ubinize` image, never a raw write -- see the target allowlist below).
+`ubinize` image, never a raw write -- see the target allowlist below), which is unproven until its
+own spare-unit drill passes (T-OR-194, criteria under "Restore paths" below).
 
 **T-OR-170 outcome (v1.9.0): stock recovery cannot restore rootfs.** Its prerequisite inspection
 found no usable mechanism, so the destructive drill was not run
@@ -48,16 +49,17 @@ found no usable mechanism, so the destructive drill was not run
 Once init is broken, recovery cannot be entered: aboot has no recovery key, and entry needs either a
 running kernel or a raw `misc` write. Even when entered, recovery only installs a carrier-signed
 `/cache/update.zip` and reboots itself within seconds, with no shell. **So the EDL fallback
-(T-OR-147, v2.5.0) is the only offline repair path established so far, and novel Medium-tier
-writes stay spare-only until it is proven.** One question remains open: whether aboot's fastboot
+(T-OR-147, v2.5.0, plus the UBI-rootfs drill T-OR-194) is the only offline repair path identified
+so far, and novel Medium-tier writes stay spare-only until it is proven.** One question remains open: whether aboot's fastboot
 mode permits `flash`/`erase` on this locked unit (only the `oem unlock` permission was traced). It
 is not a planned route; it would also be reachable only when the boot image fails to load.
 
 **Carve-out (narrow):** the gate does **not** block the **existing shipped install/upgrade flow** --
-`orx install --apply` / `orx uninstall` as it ships today, i.e. the current **whole-file `misc-daemon`
-overwrite** -- which is spare-tested, boot-verified, and **byte-for-byte reversible on a booting
-device** (uninstall restores the stock files, SHA-checked). This carve-out is **only** that existing
-overwrite. It does **NOT** exempt any novel init/rootfs edit whose boot effect is not yet validated
+`orx install --apply` / `orx uninstall` as it ships today, i.e. the **`misc-daemon` bytes that were
+first installed as upstream's whole-file overwrite and are now derived by the T-OR-095 hook** (same
+bytes; see below) -- which is spare-tested, boot-verified, and **byte-for-byte reversible on a booting
+device** (uninstall restores the stock files, SHA-checked). This carve-out is **only** those exact
+bytes. It does **NOT** exempt any novel init/rootfs edit whose boot effect is not yet validated
 -- those remain gated as below.
 
 What the carve-out turns on is the **bytes the device receives**, not how the host computes them.
@@ -114,7 +116,12 @@ dump representation but the unexercised write verb (see
 T-OR-147 (on a spare unit) must:
 
 1. Capture a verified backup of the spare: the logical `edl rl` dump + per-UBI-volume images
-   (`ubireader`). These payload-only images are what the primary restore paths consume.
+   (`ubireader`). These payload-only images are what the primary restore paths consume. For each
+   partition, compare the image size with the partition size from the partition table and record
+   whether it contains a factory bad block; for any that does, confirm on the spare that the read and
+   the `program` write skip it identically before relying on that image (a skipped-vs-padded mismatch
+   shifts every later eraseblock; see the
+   [2026-12-07 errata](../ref-docs/orbic-edl-write-restore-errata-2026-12-07.md)).
 2. Validate a write-capable firehose loader for HWID 000480e1 with a scratch write to the `scrub`
    partition in default ECC mode. **First confirm `scrub` is genuinely unused** (inspect the partition
    table/contents). A read-back byte-match is **necessary but not sufficient** -- the ECC-enabled read
@@ -127,8 +134,11 @@ T-OR-147 (on a spare unit) must:
   point: T-OR-153 can leave the device unable to boot Linux). **The drill must first INDUCE the
   failure** -- write altered content to the target partition and confirm the device no longer boots --
   **then restore from backup and confirm it recovers**; restoring identical bytes to an
-  already-healthy spare and seeing it boot proves nothing. Rehearse on a
-   `scrub` partition (the Step-2 scratch region, the only non-boot writable target) first; verify by read-back + SHA and a successful boot. Also confirm
+  already-healthy spare and seeing it boot proves nothing. The Step-2 `scrub` write (the only
+   non-boot writable target) validates the **write path only** -- read-back + SHA of a scratch
+   region that nothing boots from -- and cannot demonstrate recovery from a non-booting device; the
+   recovery gate is this induced-failure `boot` drill alone, verified by a successful cold boot.
+   Also confirm
    `edl reset`/Sahara recovers from an aborted write.
 
 **No full or blanket NAND erase at any point** -- a full erase would wipe `mibib`/`sbl`/`tz`/`rpm` and
@@ -136,13 +146,17 @@ the EFS/RF-calibration partitions and permanently brick even a spare. All writes
 per-partition. **Writable targets are limited to the `boot` (kernel/ramdisk) partition** (plus the
 **verified-unused, backed-up `scrub` partition on a spare during T-OR-147's scratch rehearsal only** --
 not a production target); **`aboot`, `mibib`, `sbl`, `tz`, `rpm`, EFS and the RF-calibration partitions
-are never written** by the routine flow (`tz`/`rpm`/`sbl` are secure-boot-chain critical, and **`aboot`
-implements the EDL/recovery-entry path** -- corrupting it removes the very recovery route the restore
-depends on). An `aboot` write, if ever needed, is a separate explicitly-gated exercise, not part of
-this tier. The UBI `system`/rootfs partition is **not** a modification target either; the only write
+are never written** by the routine flow (`tz`/`rpm`/`sbl` are secure-boot-chain critical; `sbl` (with the boot ROM) owns the EDL/Sahara entry the restore depends
+on, and **`aboot`** (LK) owns fastboot, stock-recovery entry and kernel boot -- corrupting either
+removes a recovery route). An `aboot` write, if ever needed, is a separate explicitly-gated exercise,
+not part of this tier. The UBI `system`/rootfs partition is **not** a partition-level (EDL)
+modification target either (file-level rootfs/init edits are the Medium tier above); the only
+partition-level write
 to it contemplated anywhere is a **recovery** restore -- stock recovery was ruled out (T-OR-170,
 v1.9.0), which leaves the v2.5.0 T-OR-147-gated EDL write of a **UBI-aware `ubinize` image** (never a raw
-partition image, which would corrupt the UBI erase counters / BBT). An on-device `ubiupdatevol` of a
+partition image, which would corrupt the UBI erase counters / BBT). A UBI-formatted image does not
+make the EDL writer UBI-aware, so this route is **unproven** until its own spare-unit drill
+(T-OR-194) passes. An on-device `ubiupdatevol` of a
 UBI volume is useful but does **not** by itself satisfy the T-OR-147 gate -- that gate is the
 raw-`boot`-partition EDL write + cold boot.
 
@@ -167,3 +181,15 @@ BCH8) and hashes here as they are established.
    The EDL UBI-rootfs-write route is the separate **v2.5.0, T-OR-147-gated** item (spare-backup + a
    UBI-aware `ubinize` image, never a raw write); until it is proven, boot-affecting rootfs/init
    changes are spare-only.
+
+**Pass criteria for the EDL UBI-rootfs route (T-OR-194, spare only).** A UBI-formatted image does
+not make the firehose writer UBI-aware, so the route counts as proven only when a separate
+induced-failure drill on a spare shows all of: (a) the write preserves UBI erase counters and handles
+the partition's factory bad blocks the same way the backup read did (attach succeeds with no UBI
+errors in `dmesg`); (b) the spare cold-boots from the non-booting state; (c) the **complete**
+restored rootfs matches the backup -- every path, every regular file's SHA-256, every symlink target,
+and owner/group/mode, with nested mounts (`/data`, `/usrdata`, `/cache`, tmpfs) excluded identically
+on both sides. Key-file hashes alone are not enough: a missing file or a wrong init symlink can still
+boot and record. **Effect on the primary gate:** a T-OR-194 pass is what clears the primary for
+novel boot-affecting rootfs/init writes (T-OR-170 closed negative, so it can no longer do so); until
+then those writes stay spare-only and the fallback is not relied on as a recovery route.

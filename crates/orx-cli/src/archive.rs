@@ -30,7 +30,10 @@ pub struct AlertSummary {
 
 impl AlertSummary {
     pub fn total(&self) -> u32 {
-        self.high + self.medium + self.low
+        // Counts come from untrusted report files: saturate, never overflow.
+        self.high
+            .saturating_add(self.medium)
+            .saturating_add(self.low)
     }
 }
 
@@ -78,19 +81,75 @@ fn severity_rank(event_type: &Json) -> u8 {
     0
 }
 
+/// A report summary: `(report_version, analyzers (name, version), alerts)`.
+pub type ReportSummary = (Option<u64>, Vec<(String, u64)>, AlertSummary);
+
 /// Summarize an NDJSON analysis report: `(report_version, analyzers, alerts)`.
 ///
 /// The first non-empty line is the report metadata (`analyzers`, `report_version`);
 /// each following line is an analysis row whose `events` are tallied by severity.
 /// A line that does not parse is skipped (fail-soft: a truncated report still
 /// yields the counts from its intact rows rather than erroring the whole index).
-pub fn summarize_report(ndjson: &str) -> (Option<u64>, Vec<(String, u64)>, AlertSummary) {
+pub fn summarize_report(ndjson: &str) -> ReportSummary {
+    // Reading from a &str cannot fail.
+    summarize_lines(ndjson.lines().map(|l| Ok(l.to_string()))).unwrap_or_default()
+}
+
+/// Lines of `r`, each decoded lossily (a byte sequence cut mid-character becomes
+/// U+FFFD instead of failing the read), without loading the whole input. A line
+/// longer than [`MAX_REPORT_LINE`] is an error (and ends the iteration) instead
+/// of being buffered: a newline-free file must not be read whole into memory.
+fn read_lines_lossy<R: std::io::BufRead>(r: R) -> impl Iterator<Item = std::io::Result<String>> {
+    read_lines_lossy_capped(r, MAX_REPORT_LINE)
+}
+
+/// Longest report line accepted (a real analysis row is a few KiB at most).
+const MAX_REPORT_LINE: usize = 1024 * 1024;
+
+fn read_lines_lossy_capped<R: std::io::BufRead>(
+    mut r: R,
+    max: usize,
+) -> impl Iterator<Item = std::io::Result<String>> {
+    use std::io::{BufRead, Read};
+    let mut buf = Vec::new();
+    let mut done = false;
+    std::iter::from_fn(move || {
+        if done {
+            return None;
+        }
+        buf.clear();
+        // Read at most `max` bytes plus the newline; anything longer is refused.
+        let cap = u64::try_from(max).unwrap_or(u64::MAX).saturating_add(1);
+        match r.by_ref().take(cap).read_until(b'\n', &mut buf) {
+            Ok(0) => None,
+            Ok(n) if n as u64 == cap && buf.last() != Some(&b'\n') => {
+                done = true;
+                Some(Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("a report line exceeds {max} bytes"),
+                )))
+            }
+            Ok(_) => Some(Ok(String::from_utf8_lossy(&buf).into_owned())),
+            Err(e) => {
+                done = true;
+                Some(Err(e))
+            }
+        }
+    })
+}
+
+/// [`summarize_report`] over a stream of lines; an I/O error is returned.
+fn summarize_lines<I>(lines: I) -> std::io::Result<ReportSummary>
+where
+    I: IntoIterator<Item = std::io::Result<String>>,
+{
     let mut report_version = None;
     let mut analyzers = Vec::new();
     let mut alerts = AlertSummary::default();
     let mut seen_metadata = false;
 
-    for line in ndjson.lines() {
+    for line in lines {
+        let line = line?;
         let line = line.trim();
         if line.is_empty() {
             continue;
@@ -130,15 +189,15 @@ pub fn summarize_report(ndjson: &str) -> (Option<u64>, Vec<(String, u64)>, Alert
                     continue;
                 };
                 match severity_rank(ety) {
-                    3 => alerts.high += 1,
-                    2 => alerts.medium += 1,
-                    1 => alerts.low += 1,
+                    3 => alerts.high = alerts.high.saturating_add(1),
+                    2 => alerts.medium = alerts.medium.saturating_add(1),
+                    1 => alerts.low = alerts.low.saturating_add(1),
                     _ => {}
                 }
             }
         }
     }
-    (report_version, analyzers, alerts)
+    Ok((report_version, analyzers, alerts))
 }
 
 fn entry_to_json(e: &ArchiveEntry) -> Json {
@@ -211,12 +270,13 @@ pub fn build_index(dir: &Path) -> Result<Vec<ArchiveEntry>, String> {
 
         let nd = dir.join(format!("{name}.ndjson"));
         let (report_present, report_version, analyzers, alerts) = if nd.is_file() {
-            // Read bytes + lossy: a live-pulled report may be truncated mid
-            // multi-byte UTF-8, which read_to_string would reject (failing the
-            // whole index); summarize_report already tolerates a partial line.
-            let raw = std::fs::read(&nd).map_err(|e| format!("read {}: {e}", nd.display()))?;
-            let body = String::from_utf8_lossy(&raw);
-            let (rv, an, al) = summarize_report(&body);
+            // Stream it line by line (reports can be large; never hold the whole
+            // file), decoding each line lossily: a live-pulled report may be
+            // truncated mid multi-byte UTF-8, and summarize_lines tolerates a
+            // partial line rather than failing the whole index.
+            let f = std::fs::File::open(&nd).map_err(|e| format!("open {}: {e}", nd.display()))?;
+            let (rv, an, al) = summarize_lines(read_lines_lossy(std::io::BufReader::new(f)))
+                .map_err(|e| format!("read {}: {e}", nd.display()))?;
             (true, rv, an, al)
         } else {
             (false, None, Vec::new(), AlertSummary::default())
@@ -315,6 +375,59 @@ mod tests {
         assert_eq!(rv, Some(3));
         assert_eq!(analyzers.len(), 2);
         assert_eq!(alerts, AlertSummary::default());
+    }
+
+    #[test]
+    fn streamed_lines_decode_lossily_and_match_the_str_path() {
+        // A report cut mid multi-byte character, read through the streaming
+        // path, yields the same summary as the in-memory path over lossy text.
+        let mut bytes = format!(
+            "{META_NEW}\n{}\n",
+            r#"{"events":[{"event_type":"High","message":"m"}]}"#
+        )
+        .into_bytes();
+        bytes.extend_from_slice(b"{\"events\":[{\"event_type\":\"Low\",\"message\":\"\xc3");
+        let streamed = summarize_lines(read_lines_lossy(std::io::Cursor::new(&bytes))).unwrap();
+        let in_memory = summarize_report(&String::from_utf8_lossy(&bytes));
+        assert_eq!(streamed, in_memory);
+        assert_eq!(streamed.2.high, 1);
+        assert_eq!(streamed.2.low, 0, "the truncated row is skipped");
+    }
+
+    #[test]
+    fn an_overlong_report_line_is_an_error_not_buffered() {
+        // Exactly the cap (plus newline) is fine; one byte more is refused.
+        let ok = format!("{}\nnext\n", "a".repeat(16));
+        let lines: Vec<_> = read_lines_lossy_capped(std::io::Cursor::new(ok), 16).collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines.iter().all(Result::is_ok));
+        let ok_eof = "a".repeat(16);
+        let lines: Vec<_> = read_lines_lossy_capped(std::io::Cursor::new(ok_eof), 16).collect();
+        assert!(matches!(lines.as_slice(), [Ok(_)]));
+        let long = format!("{}\nnext\n", "a".repeat(17));
+        let lines: Vec<_> = read_lines_lossy_capped(std::io::Cursor::new(long), 16).collect();
+        assert_eq!(lines.len(), 1, "iteration stops at the error");
+        let err = lines.into_iter().next().unwrap().unwrap_err();
+        assert!(err.to_string().contains("exceeds 16 bytes"), "{err}");
+        // And through summarize_lines, the error propagates.
+        let no_newline = vec![b'x'; 40];
+        assert!(
+            summarize_lines(read_lines_lossy_capped(
+                std::io::Cursor::new(no_newline),
+                16
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn alert_totals_saturate() {
+        let a = AlertSummary {
+            high: u32::MAX,
+            medium: 1,
+            low: 1,
+        };
+        assert_eq!(a.total(), u32::MAX);
     }
 
     #[test]

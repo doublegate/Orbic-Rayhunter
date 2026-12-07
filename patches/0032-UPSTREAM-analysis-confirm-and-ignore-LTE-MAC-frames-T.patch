@@ -1,4 +1,4 @@
-From fa6d9fbf5aa65289e70840113fa0b57c186f20ca Mon Sep 17 00:00:00 2001
+From 82641f8c05491cd0c5ad0995279a01c47d2b7812 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 20:53:54 -0500
 Subject: [PATCH] [UPSTREAM] analysis: confirm-and-ignore LTE MAC frames
@@ -27,11 +27,11 @@ and asserts no skip reason is recorded.
 Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
 Signed-off-by: DoubleGate <parobek@gmail.com>
 ---
- lib/src/analysis/analyzer.rs | 72 ++++++++++++++++++++++++++++++++----
- 1 file changed, 64 insertions(+), 8 deletions(-)
+ lib/src/analysis/analyzer.rs | 121 ++++++++++++++++++++++++++++++++---
+ 1 file changed, 113 insertions(+), 8 deletions(-)
 
 diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
-index e79709c..49f47c0 100644
+index 58d479d..c11a223 100644
 --- a/lib/src/analysis/analyzer.rs
 +++ b/lib/src/analysis/analyzer.rs
 @@ -11,15 +11,23 @@ use crate::gsmtap::{GsmtapHeader, GsmtapMessage, GsmtapType, parser as gsmtap_pa
@@ -66,19 +66,36 @@ index e79709c..49f47c0 100644
      test_analyzer::TestAnalyzer,
  };
  
-@@ -521,6 +529,19 @@ impl Harness {
+@@ -94,6 +102,19 @@ impl Default for AnalyzerConfig {
+ 
+ pub const REPORT_VERSION: u32 = 2;
+ 
++/// GSMTAP types that are carried for visibility but are deliberately not
++/// analyzed (LTE MAC, including framed RACH attempts). A packet of one of these
++/// types is dropped without a skip reason; any other conversion failure is a
++/// real, counted skip.
++fn is_intentionally_unanalyzed(err: &InformationElementError) -> bool {
++    matches!(
++        err,
++        InformationElementError::UnsupportedGsmtapType(
++            GsmtapType::LteMac | GsmtapType::LteMacFramed
++        )
++    )
++}
++
+ /// The severity level of an event.
+ ///
+ /// Informational does not result in any alert on the display.
+@@ -525,6 +546,16 @@ impl Harness {
          };
          let element = match InformationElement::try_from(&gsmtap_message) {
              Ok(element) => element,
-+            // T-OR-124: LTE MAC frames (e.g. RACH) are carried into GSMTAP/pcap
-+            // for visibility but are not RRC/NAS information elements -- they are
++            // LTE MAC frames (e.g. RACH) are carried into GSMTAP/pcap for
++            // visibility but are not RRC/NAS information elements -- they are
 +            // intentionally not analyzed, not a parser coverage gap. Drop them
 +            // like any non-analyzer message (report_skipped_packet) WITHOUT a
-+            // skip reason, so they do not inflate the unsupported-skip metric. A
-+            // future LTE-MAC analyzer (T-OR-117) could consume them.
-+            Err(InformationElementError::UnsupportedGsmtapType(
-+                GsmtapType::LteMac | GsmtapType::LteMacFramed,
-+            )) => {
++            // skip reason, so they do not inflate the unsupported-skip metric.
++            Err(err) if is_intentionally_unanalyzed(&err) => {
 +                row.events = self.report_skipped_packet(packet_timestamp);
 +                self.assert_events_match_analyzers(&row.events);
 +                return row;
@@ -86,16 +103,14 @@ index e79709c..49f47c0 100644
              Err(err) => {
                  let msg = format!(
                      "in packet {}, failed to convert gsmtap message to IE: {err:?}",
-@@ -593,6 +614,16 @@ impl Harness {
+@@ -597,6 +628,14 @@ impl Harness {
  
          let element = match InformationElement::try_from(&gsmtap_msg) {
              Ok(element) => element,
-+            // T-OR-124: see the pcap path above -- intentionally-unanalyzed LTE
-+            // MAC frames are dropped without a skip reason, so they stop counting
-+            // as unsupported skips in `rayhunter-check`.
-+            Err(InformationElementError::UnsupportedGsmtapType(
-+                GsmtapType::LteMac | GsmtapType::LteMacFramed,
-+            )) => {
++            // See the pcap path above: intentionally-unanalyzed LTE MAC frames
++            // are dropped without a skip reason, so they do not count as
++            // unsupported skips in `rayhunter-check`.
++            Err(err) if is_intentionally_unanalyzed(&err) => {
 +                row.events = self.report_skipped_packet(timestamp);
 +                self.assert_events_match_analyzers(&row.events);
 +                return row;
@@ -103,11 +118,11 @@ index e79709c..49f47c0 100644
              Err(err) => {
                  row.skipped_message_reason = Some(format!("{err:?}"));
                  row.events = self.report_skipped_packet(timestamp);
-@@ -962,6 +993,31 @@ mod tests {
+@@ -967,6 +1006,72 @@ mod tests {
          }
      }
  
-+    // T-OR-124: a complete LTE MAC RACH attempt becomes a GsmtapType::LteMacFramed
++    // A complete LTE MAC RACH attempt becomes a GsmtapType::LteMacFramed
 +    // message, which is intentionally not an RRC/NAS information element. It must
 +    // be dropped WITHOUT a skip reason (so it stops counting as an unsupported
 +    // skip in rayhunter-check), not recorded as a skipped-with-reason packet.
@@ -130,6 +145,47 @@ index e79709c..49f47c0 100644
 +            "LteMacFramed must not be a counted (reasoned) skip: {:?}",
 +            row.skipped_message_reason
 +        );
++        // It still reaches the analyzers' skipped-packet path (one slot per
++        // analyzer), it just carries no reason.
++        assert_eq!(row.events.len(), harness.get_metadata().analyzers.len());
++    }
++
++    /// A pcapng packet as `analyze_pcap_packet` expects it: 28 bytes of IP/UDP
++    /// header, a 16-byte GSMTAP header (type at byte 2, subtype at byte 12), then
++    /// the payload.
++    fn pcap_packet(gsmtap_type: u8, subtype: u8, payload: &[u8]) -> EnhancedPacketBlock<'static> {
++        let mut data = vec![0u8; 28];
++        let mut header = [0u8; 16];
++        header[2] = gsmtap_type;
++        header[12] = subtype;
++        data.extend_from_slice(&header);
++        data.extend_from_slice(payload);
++        EnhancedPacketBlock {
++            interface_id: 0,
++            timestamp: std::time::Duration::ZERO,
++            original_len: data.len() as u32,
++            data: std::borrow::Cow::Owned(data),
++            options: vec![],
++        }
++    }
++
++    #[test]
++    fn lte_mac_in_a_pcap_is_not_a_counted_skip_but_other_unsupported_types_are() {
++        let mut harness = Harness::new();
++        // LteMac (0x0e) and LteMacFramed (0x0f): dropped without a reason.
++        for gsmtap_type in [0x0e, 0x0f] {
++            let row = harness.analyze_pcap_packet(pcap_packet(gsmtap_type, 0, &[0u8; 8]));
++            assert!(
++                row.skipped_message_reason.is_none(),
++                "type {gsmtap_type:#x}: {:?}",
++                row.skipped_message_reason
++            );
++        }
++        // A different unanalyzed type (GSMTAP 0x10, OsmocoreLog) is still a
++        // counted skip with a reason.
++        let row = harness.analyze_pcap_packet(pcap_packet(0x10, 0, &[0u8; 8]));
++        let reason = row.skipped_message_reason.expect("a reasoned skip");
++        assert!(reason.contains("UnsupportedGsmtapType"), "{reason}");
 +    }
 +
      // The upper 48 bits of a Timestamp tick every 1.25ms (see

@@ -87,4 +87,5 @@ T-OR-141 (v2.4.0) is an on-device daemon change. All
 device writes run under the backup/reversal gates, with high-risk writes spare-unit-gated behind T-OR-147.
 
 Decisions: [adr/0001-overlay-submodule.md](adr/0001-overlay-submodule.md),
-[adr/0002-gpl-licensing.md](adr/0002-gpl-licensing.md).
+[adr/0002-gpl-licensing.md](adr/0002-gpl-licensing.md),
+[adr/0003-lab-rig-conducted-rf.md](adr/0003-lab-rig-conducted-rf.md) (proposed).

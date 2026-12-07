@@ -167,9 +167,30 @@ agy_record_denied() {
       # would act on the terminal of whoever later reads this log.
       LC_ALL=C tr -d '\000-\010\013-\037\177' < "$src" | sort -u | cut -c1-253 \
         | AGY_DENIED_PREFIX="${stamp} ${tag} " awk '{ print ENVIRON["AGY_DENIED_PREFIX"] $0 }'   # not -v: it would expand backslashes
-    } > "$dst.new" || exit 1
-    tail -n 500 "$dst.new" > "$dst.tmp" && mv -f "$dst.tmp" "$dst" && rm -f -- "$dst.new"
+    } > "$dst.new" || { rm -f -- "$dst.new"; exit 1; }
+    # On any failure the scratch files are removed and the failure reported, never left behind.
+    if tail -n 500 "$dst.new" > "$dst.tmp" && mv -f "$dst.tmp" "$dst"; then
+      rm -f -- "$dst.new"
+    else
+      rm -f -- "$dst.new" "$dst.tmp"
+      exit 1
+    fi
   )
+}
+
+# Record this run's denied egress targets once, then drop the source so a second call (the EXIT
+# trap after the normal path) adds nothing. Called on the normal path and from cleanup(), so an
+# early exit that removes the jail runtime dir still keeps the list.
+agy_flush_denied() {
+  local src="${agy_jail_rt:-}/egress-denied.txt" dl
+  [ -s "$src" ] || return 0
+  dl="${AGY_EGRESS_DENIED_LOG:-$HOME/.gemini/antigravity-cli/agy-egress-denied.log}"
+  if agy_record_denied "$src" "$dl" "${REPO:-?}#${PR:-?}"; then
+    rm -f -- "$src"
+    printf '%s\n' "$dl"
+    return 0
+  fi
+  return 1
 }
 
 # True when the captured output is a jail launch diagnostic rather than agy's: its first
@@ -229,7 +250,7 @@ agy_redact_credentials() {
   # In memory, not through a scratch file: the capture is bounded (GitHub's comment limit), and a
   # predictable sibling in a shared TMPDIR would be readable or symlink-raceable. The `x` sentinel
   # keeps trailing newlines through the command substitution.
-  local f="$1" buf kind lead core trail groups n pass
+  local f="$1" buf kind lead core trail groups n pass rc
   for pass in 1 2 3; do
     while IFS='~' read -r kind lead core trail; do
       if [ "$kind" = private-key-block ]; then
@@ -258,10 +279,23 @@ agy_redact_credentials() {
           END { if (inblk) print "[REDACTED: the rest of this review was removed: it quoted the start of a private key with no END line]" }
         ' "$f" && printf x)" || return 1
       else
+        # The trailing group's backreference number is counted from the `(`s in the core. That is
+        # exact only for plain groups, and sed has \1-\9 only: a pattern with an escaped `\(`, a
+        # `(` inside a bracket expression, or too many groups is refused (the post fails closed)
+        # rather than redacted with a wrong backreference.
         groups="${core//[^(]/}"; n=$(( 2 + ${#groups} ))
+        if (( n > 9 )) || [[ $core == *'\('* ]] || [[ $core =~ \[[^]]*\( ]]; then
+          echo "agy_redact_credentials: the ${kind} pattern needs a backreference sed cannot express" >&2
+          return 1
+        fi
+        # Skip a pattern that cannot match (exit 1) instead of rewriting the file for nothing; any
+        # other grep status (a bad pattern) falls through to sed, so redaction never fails open.
+        # (`|| rc=$?`, not a bare grep: the caller runs under set -e.)
+        rc=0; grep -qE -e "$core" -- "$f" 2>/dev/null || rc=$?
+        [ "$rc" -eq 1 ] && continue
         buf="$(sed -E "s#${lead:-()}${core}${trail:-()}#\\1[REDACTED: ${kind}]\\${n}#g" "$f" && printf x)" || return 1
       fi
-      printf '%s' "${buf%x}" > "$f"
+      printf '%s' "${buf%x}" > "$f" || return 1   # a failed rewrite must stop the post, not pass a truncated file
     done < <(agy_credential_patterns)
     : "$pass"
   done
@@ -283,7 +317,10 @@ for _v in TMPDIR RUNNER_TEMP; do
   esac
 done
 unset _v _abs
-AGY_MODEL="${AGY_MODEL:-}"                 # empty = agy's configured default (Gemini 3.x Pro)
+# Default to an explicit model rather than agy's per-host configured one, which changes under the
+# job without notice (the maintainer's host defaulted to Gemini 4 Argon, removed 2026-11-30).
+# Set AGY_MODEL to override; an empty value (AGY_MODEL="") falls back to agy's configured default.
+AGY_MODEL="${AGY_MODEL-gemini-4-neon}"
 AGY_EFFORT="${AGY_EFFORT:-high}"           # low|medium|high
 # Base timeout for a normal review. Scaled up for a large diff further down -- see
 # `scale_timeout_for_diff`. Set AGY_PRINT_TIMEOUT explicitly to pin it and skip the scaling.
@@ -550,23 +587,27 @@ cleanup() {
       [ -n "$f" ] && doomed+=("$f")
     done
   fi
-  [ ${#doomed[@]} -gt 0 ] && rm -f -- "${doomed[@]}"
-  # agy's private working directory (see `agy_sandbox` below). It is this run's own `mktemp -d`,
-  # outside the checkout, so removing it whole cannot touch anything else. Kept on dry run (it holds
-  # the handed-off diff that dry run exists to expose).
-  if [ -n "${agy_sandbox:-}" ] && [ -d "$agy_sandbox" ] \
-     && { [ -z "$keep_set" ] || [ -z "${agy_diff_file:-}" ]; }; then
-    rm -rf -- "$agy_sandbox"   # an inline dry run has nothing in it to keep
-  fi
   # `|| true`: under set -e a failed kill (the proxy already exited) would otherwise end this trap
-  # before the jail home and runtime dirs below are removed.
+  # before anything below is removed. They are stopped FIRST, so a removal that fails (a
+  # non-writable leftover on a hand run) can never leave a proxy running.
   [ -n "${agy_proxy_pid:-}" ] && { kill "$agy_proxy_pid" 2>/dev/null || true; }
   [ -n "${agy_egress_pid:-}" ] && { kill "$agy_egress_pid" 2>/dev/null || true; }
   # Reap them before their runtime dir goes, so no in-flight log write races the removal.
   [ -n "${agy_proxy_pid:-}" ] && { wait "$agy_proxy_pid" 2>/dev/null || true; }
   [ -n "${agy_egress_pid:-}" ] && { wait "$agy_egress_pid" 2>/dev/null || true; }
-  [ -n "${agy_jail_home:-}" ] && [ -d "$agy_jail_home" ] && rm -rf -- "$agy_jail_home"
-  [ -n "${agy_jail_rt:-}" ] && [ -d "$agy_jail_rt" ] && rm -rf -- "$agy_jail_rt"
+  [ ${#doomed[@]} -gt 0 ] && { rm -f -- "${doomed[@]}" || true; }
+  # agy's private working directory (see `agy_sandbox` below). It is this run's own `mktemp -d`,
+  # outside the checkout, so removing it whole cannot touch anything else. Kept on dry run (it holds
+  # the handed-off diff that dry run exists to expose).
+  if [ -n "${agy_sandbox:-}" ] && [ -d "$agy_sandbox" ] \
+     && { [ -z "$keep_set" ] || [ -z "${agy_diff_file:-}" ]; }; then
+    rm -rf -- "$agy_sandbox" || true   # an inline dry run has nothing in it to keep
+  fi
+  [ -n "${agy_jail_home:-}" ] && [ -d "$agy_jail_home" ] && { rm -rf -- "$agy_jail_home" || true; }
+  # An early exit skips the normal-path egress summary: keep the denied list before the runtime
+  # dir (which holds it) is removed. A no-op when the normal path already recorded it.
+  agy_flush_denied >/dev/null 2>&1 || true
+  [ -n "${agy_jail_rt:-}" ] && [ -d "$agy_jail_rt" ] && { rm -rf -- "$agy_jail_rt" || true; }
   if [ -n "${agy_refs_created:-}" ] && [ -n "${PR:-}" ]; then
     # Hooks and fsmonitor disabled: these git calls run after agy, with the job token in the
     # environment, so they must not execute anything a compromised checkout could have planted.
@@ -1510,7 +1551,10 @@ async def handle(cr, cw):
         return
     # Bytes sent behind the CONNECT, before its 200, would sit in the reader's buffer and be read
     # after start_tls as if they were decrypted application data. No real client does this.
-    if getattr(cr, "_buffer", b""):
+    # `_buffer` is a CPython StreamReader internal: if it ever disappears, refuse rather than
+    # assume nothing was pipelined (fail closed).
+    pending = getattr(cr, "_buffer", None)
+    if pending is None or pending:
         log("DENY-PIPELINED", host)
         await refuse(cw, b"HTTP/1.1 400 Bad Request")
         return
@@ -1738,6 +1782,8 @@ if [ "$AGY_ISOLATION" = bwrap ]; then
     --ro-bind /usr /usr "${_toplevel[@]}"
     --ro-bind /etc /etc --proc /proc --dev /dev --tmpfs /tmp
     --tmpfs /home --bind "$agy_jail_home" "$HOME"
+    # Only the resolved agy file itself is bound: agy ships as one self-contained executable. A
+    # launcher that needs sibling files would need its directory bound instead.
     --ro-bind "$(readlink -f "$AGY_BIN")" "$AGY_BIN"
     --ro-bind "$here/_agy_print.sh" "$here/_agy_print.sh"
     --ro-bind "$prompt_file" "$prompt_file"
@@ -1882,11 +1928,10 @@ unset _pp
 # Denied names go ONLY to a host-private log (mode 600, beside agy's own state), so a new host
 # that an agy update starts using can be found and added to AGY_EGRESS_ALLOW.
 if [ -s "${agy_jail_rt:-}/egress-denied.txt" ]; then
-  _dl="${AGY_EGRESS_DENIED_LOG:-$HOME/.gemini/antigravity-cli/agy-egress-denied.log}"
-  if agy_record_denied "$agy_jail_rt/egress-denied.txt" "$_dl" "${REPO:-?}#${PR:-?}"; then
+  if _dl="$(agy_flush_denied)"; then
     log "egress: denied host names (if any are needed, add them to AGY_EGRESS_ALLOW) are in $_dl on the runner host"
   else
-    log "egress: could not write the private denied-host log $_dl"
+    log "egress: could not write the private denied-host log"
   fi
   unset _dl
 fi

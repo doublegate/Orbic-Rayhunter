@@ -22,38 +22,41 @@ submodule, and this project adds a patch series, host tooling, device configurat
 engineering notes and documentation on top. Generic improvements are written to be submitted
 back to EFForg/rayhunter.
 
-> Status: **v1.7.0 -- API authentication.** This release adds optional HTTP Basic Auth for the
-> Rayhunter daemon API and web UI (`[api_auth]`, T-OR-081), off by default: when a password is set
-> it is required on every API and static-UI route, with an `Origin`-based CSRF check on
-> state-changing requests. The section is config-file-only (never settable via the unauthenticated
-> config API, so an attacker cannot enable auth and lock out the owner); `orx` authenticates from
-> `ORX_API_PASSWORD_FILE`/`ORX_API_PASSWORD` (never argv). It builds on v1.6.0's security hardening
-> (`orx harden`, `docs/STOCK-HARDENING.md`, the NAND-grounded `docs/SECURITY-MODEL.md`), v1.5.0's
-> UI/UX, the IMSI-catcher detector suite, storage retention, and daemon supervision. The reproducible
-> build is **installed and verified on the real ORB400L_V1.2.0_BVZRT** (v1.7.0 installed 2026-12-06,
-> on-device daemon SHA-256 matches the released asset, config preserved; 33 patches, stripped
-> release; see [PROJECT-STATUS.md](PROJECT-STATUS.md)).
-> The full `orx` tooling (doctor, backup, verify, install, uninstall, pull-logs, check, purge,
-> rescue, alert, status, and `orx harden`) is backup-gated. **v1.8.0** adds the host data pipeline
-> -- `orx pull-logs` archive index, `orx reanalyze`, and a SCAT cross-decode check; see
-> [docs/HOST-PIPELINE.md](docs/HOST-PIPELINE.md). (Identifier scrubbing / share bundles are deferred
-> to a follow-up aligned with the T-OR-145 decoder.) **v1.9.0** makes `orx install` keep the stock
-> `misc-daemon` and insert a minimal boot hook instead of overwriting it (written only when it
-> matches the hash of the hook already boot-verified on this firmware), and documents the
-> firmware-level findings: boot-image signatures are enforced and stock recovery cannot repair the
-> root filesystem, so firmware writes stay spare-only until the EDL restore path is proven (see
+> Status: **latest release v1.9.0; v1.10.0 in progress.** The reproducible build runs on the real
+> `ORB400L_V1.2.0_BVZRT`; which build is installed right now, and its verification, is recorded only
+> in [PROJECT-STATUS.md](PROJECT-STATUS.md). Release by release:
+> **v1.6.0** security hardening (`orx harden`, [docs/STOCK-HARDENING.md](docs/STOCK-HARDENING.md),
+> the NAND-grounded [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md)); **v1.7.0** optional HTTP
+> Basic Auth for the daemon API and web UI (`[api_auth]`, T-OR-081), off by default, with an
+> `Origin`-based CSRF check on state-changing requests. The section is config-file-only (never
+> settable via the config API, so an attacker cannot enable auth and lock out the owner); `orx`
+> authenticates from `ORX_API_PASSWORD_FILE`/`ORX_API_PASSWORD` (never argv). **v1.8.0** adds the
+> host data pipeline -- `orx pull-logs` archive index, `orx reanalyze`, and a SCAT cross-decode
+> check; see [docs/HOST-PIPELINE.md](docs/HOST-PIPELINE.md) (identifier scrubbing / share bundles
+> are deferred to a follow-up aligned with the T-OR-145 decoder). **v1.9.0** makes `orx install`
+> keep the stock `misc-daemon` and insert a minimal boot hook instead of overwriting it (written
+> only when it matches the hash of the hook already boot-verified on this firmware), and documents
+> the firmware-level findings: boot-image signatures are enforced and stock recovery cannot repair
+> the root filesystem, so firmware writes stay spare-only until the EDL restore path is proven (see
 > [docs/FIRMWARE-MODIFICATION.md](docs/FIRMWARE-MODIFICATION.md)). It also fixes the on-device
 > display covering the stock button menu in the full-screen `ui_level` modes. **v1.10.0 (in
 > progress)** adds three on-device display modes (falling-glyph rain, a live status card, and a
-> three-page technical status the device button pages through), an Auto / Light / Dark theme
-> for the web UI, and seven more detectors on by default. Carried forward: signed release artifacts
-> (T-OR-085) and a Bearer-token auth alternative (T-OR-125).
+> three-page technical status the device button pages through), an Auto / Light / Dark theme for
+> the web UI, seven more detectors on by default, and an optional stock-UI takeover. It also
+> clears the review backlog of every earlier PR (T-OR-193): fail-closed fixes across the `orx`
+> tool, the device scripts and the daemon patches, and dated errata for the research notes.
+> The `orx` tooling covers doctor, backup, verify, install, uninstall, pull-logs, check, purge,
+> rescue, alert, status, harden and reanalyze. The commands that **write to the device** are gated:
+> `install`, `uninstall` and `harden --apply` on a verified backup, `purge --apply` on a verified
+> pull (or an explicit `--force`), `alert set --apply` on a config snapshot; the rest are
+> read-only. Carried forward: signed release artifacts (T-OR-085) and a Bearer-token auth
+> alternative (T-OR-125).
 
 ## Support matrix
 
 | Device | Firmware | Upstream pin | Status |
 |---|---|---|---|
-| Orbic Speed RC400L (Verizon), Qualcomm MDM9207 | `ORB400L_V1.2.0_BVZRT` | v0.13.0 | in development |
+| Orbic Speed RC400L (Verizon), Qualcomm MDM9207 | `ORB400L_V1.2.0_BVZRT` | v0.13.0 | supported since v1.0.0 (installed and verified on hardware; see [PROJECT-STATUS.md](PROJECT-STATUS.md)) |
 
 Other firmware builds and other Rayhunter-supported devices are out of scope for the v1.x baseline.
 
@@ -162,7 +165,7 @@ Details, ticket IDs and exit criteria: [ROADMAP.md](ROADMAP.md).
 | `upstream/` | EFForg/rayhunter submodule, pinned to `v0.13.0`; never edited |
 | `patches/` | `series` plus `NNNN-*.patch` files tagged `[UPSTREAM]` or `[LOCAL]` |
 | `crates/orx-cli/` | the `orx` host tool |
-| `scripts/` | `apply-patches.sh`, `build.sh`, `sync-upstream.sh`, `gen-assets.sh` |
+| `scripts/` | build: `apply-patches.sh`, `build.sh`, `sync-upstream.sh`, `gen-assets.sh`; device (read-only, gated): `orbic-open-shell.py`, `orbic-shell.py`, `orbic-backup.py`, `orbic-ui-read.py`, `orbic-ota-block.py`, `recon/*.cmds`; analysis: `soak.py`, `calib-run.sh`, `calib-snapshot.py`, `scat-crosscheck.sh`; the vendored PR reviewer `agy-review*.sh` |
 | `device/` | on-device configuration (`config/config.orbic.toml`) |
 | `re/` | reverse-engineering notes (no firmware binaries) |
 | `backups/` | local-only device backups (gitignored) |
@@ -179,7 +182,7 @@ Details, ticket IDs and exit criteria: [ROADMAP.md](ROADMAP.md).
 | Device facts (measured vs TBD) | [docs/DEVICE-PROFILE.md](docs/DEVICE-PROFILE.md) |
 | Backup, recovery, install | [docs/BACKUP-AND-RECOVERY.md](docs/BACKUP-AND-RECOVERY.md), [docs/INSTALL.md](docs/INSTALL.md) |
 | Configuration and analyzers | [docs/CONFIGURATION.md](docs/CONFIGURATION.md), [docs/ANALYZERS.md](docs/ANALYZERS.md) |
-| Host data pipeline (pull/reanalyze/scrub/bundle) | [docs/HOST-PIPELINE.md](docs/HOST-PIPELINE.md) |
+| Host data pipeline (pull/reanalyze; scrub/bundle deferred to T-OR-145) | [docs/HOST-PIPELINE.md](docs/HOST-PIPELINE.md) |
 | Build, patches, CI, testing, performance | [docs/BUILD.md](docs/BUILD.md), [docs/PATCH-POLICY.md](docs/PATCH-POLICY.md), [docs/CI.md](docs/CI.md), [docs/TESTING.md](docs/TESTING.md), [docs/PERFORMANCE.md](docs/PERFORMANCE.md) |
 | Security model, RE method, releases | [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md), [docs/RE-METHODOLOGY.md](docs/RE-METHODOLOGY.md), [docs/RELEASE-PROCESS.md](docs/RELEASE-PROCESS.md) |
 | Research corpus | [ref-docs/](ref-docs/) (upstream, install, hardware, firmware, DIAG/QMDL, detection literature, legal) |

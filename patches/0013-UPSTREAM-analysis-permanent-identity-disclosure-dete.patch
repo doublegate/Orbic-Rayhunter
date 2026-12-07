@@ -1,7 +1,8 @@
-From 40f2a0b418364197adf99b141143f18ec96c66ed Mon Sep 17 00:00:00 2001
+From 5bb092b9e5858e477d8e526a6d1ed92ec8041010 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 01:26:04 -0500
-Subject: [PATCH] [UPSTREAM] analysis: permanent-identity disclosure detector (T-OR-054)
+Subject: [PATCH] [UPSTREAM] analysis: permanent-identity disclosure detector
+ (T-OR-054)
 
 Upstream's imsi_requested analyzer watches the request side (the network
 asking for an identity, and the stateful request-without-auth sequence).
@@ -30,13 +31,13 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Signed-off-by: DoubleGate <parobek@gmail.com>
 ---
  lib/src/analysis/analyzer.rs            |  42 ++++-
- lib/src/analysis/identity_disclosure.rs | 221 ++++++++++++++++++++++++
+ lib/src/analysis/identity_disclosure.rs | 237 ++++++++++++++++++++++++
  lib/src/analysis/mod.rs                 |   1 +
- 3 files changed, 259 insertions(+), 5 deletions(-)
+ 3 files changed, 275 insertions(+), 5 deletions(-)
  create mode 100644 lib/src/analysis/identity_disclosure.rs
 
 diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
-index db87e20..ad4b0c4 100644
+index 14aed86..4e8b202 100644
 --- a/lib/src/analysis/analyzer.rs
 +++ b/lib/src/analysis/analyzer.rs
 @@ -13,11 +13,12 @@ use crate::util::RuntimeMetadata;
@@ -65,7 +66,7 @@ index db87e20..ad4b0c4 100644
  }
  
  impl Default for AnalyzerConfig {
-@@ -61,6 +63,9 @@ impl Default for AnalyzerConfig {
+@@ -63,6 +65,9 @@ impl Default for AnalyzerConfig {
              // Off by default: EIA0 is legitimate for an unauthenticated emergency
              // call, so it needs per-network false-positive calibration.
              null_integrity: false,
@@ -75,7 +76,7 @@ index db87e20..ad4b0c4 100644
          }
      }
  }
-@@ -414,6 +419,10 @@ impl Harness {
+@@ -416,6 +421,10 @@ impl Harness {
              harness.add_analyzer(Box::new(NullIntegrityAnalyzer))
          }
  
@@ -86,7 +87,7 @@ index db87e20..ad4b0c4 100644
          if analyzer_config.diagnostic_analyzer {
              harness.add_analyzer(Box::new(DiagnosticAnalyzer {}));
          }
-@@ -614,6 +623,7 @@ mod tests {
+@@ -616,6 +625,7 @@ mod tests {
          assert!(!config.nas_reject_identity);
          assert!(!config.auth_failure);
          assert!(!config.null_integrity);
@@ -94,7 +95,7 @@ index db87e20..ad4b0c4 100644
          // A config that sets an existing key keeps the rest at their defaults.
          let config: AnalyzerConfig =
              serde_json::from_value(json!({ "imsi_requested": true })).unwrap();
-@@ -621,6 +631,7 @@ mod tests {
+@@ -623,6 +633,7 @@ mod tests {
          assert!(!config.nas_reject_identity);
          assert!(!config.auth_failure);
          assert!(!config.null_integrity);
@@ -102,7 +103,7 @@ index db87e20..ad4b0c4 100644
      }
  
      #[test]
-@@ -685,6 +696,27 @@ mod tests {
+@@ -687,6 +698,27 @@ mod tests {
          }));
      }
  
@@ -132,12 +133,12 @@ index db87e20..ad4b0c4 100644
          let row: AnalysisRow = serde_json::from_value(json!({
 diff --git a/lib/src/analysis/identity_disclosure.rs b/lib/src/analysis/identity_disclosure.rs
 new file mode 100644
-index 0000000..c5aba7d
+index 0000000..e899b86
 --- /dev/null
 +++ b/lib/src/analysis/identity_disclosure.rs
-@@ -0,0 +1,221 @@
-+//! Flags the UE disclosing a permanent subscriber or device identity in the
-+//! clear over NAS -- the other half of an IMSI-catcher's identification step.
+@@ -0,0 +1,237 @@
++//! Flags the UE disclosing a permanent subscriber or device identity over NAS
++//! -- the other half of an IMSI-catcher's identification step.
 +//!
 +//! Upstream's `imsi_requested` analyzer watches the *request* side (the network
 +//! sending an `Identity Request`, and the stateful request-without-auth
@@ -153,8 +154,10 @@ index 0000000..c5aba7d
 +//!   `imsi_requested` analyzer judges the home-network/no-authentication
 +//!   context that raises it to an attack signal.
 +//! - `Identity Response` carrying an **IMEI/IMEISV**: the permanent *device*
-+//!   identity. A network has almost no legitimate need to pull the IMEI through
-+//!   the NAS identity procedure, so this is a stronger signal (High).
++//!   identity. A network normally obtains the IMEISV in the Security Mode
++//!   procedure instead, so pulling it through the NAS identity procedure is a
++//!   stronger signal (High) -- but some networks do request it there for an
++//!   equipment-identity (EIR) check, which is a High false positive.
 +//! - `Attach Request` whose EPS mobile identity is an **IMSI** rather than a
 +//!   GUTI: the UE attached with its permanent identity. This is what a CSS
 +//!   forces by rejecting an attach with an identity-wiping cause (see
@@ -162,15 +165,17 @@ index 0000000..c5aba7d
 +//!   legitimately, so it is Low on its own.
 +//!
 +//! Stateless: keys on the message and the identity *type* only. It never reads
-+//! the identity digits -- per docs/ANALYZERS.md the decoded IMSI/IMEI value
-+//! must never reach an `Event`, so the messages name the identity type alone.
++//! the identity digits -- the decoded IMSI/IMEI value must never reach an
++//! `Event`, so the messages name the identity type alone.
 +//! Off by default pending per-network calibration: a UE with no stored GUTI
 +//! discloses its IMSI on a genuine first attach, and an inactive/unprovisioned
 +//! SIM (which cannot complete authentication) can be made to re-disclose it.
 +//!
 +//! Scope: operates on the plain/decrypted NAS the Rayhunter DIAG pipeline
 +//! delivers, matching `NASMessage::EMMMessage` directly, like the other NAS
-+//! analyzers here.
++//! analyzers here. That log also carries messages sent after the Security Mode
++//! procedure, so a flagged disclosure was not necessarily sent in the clear
++//! over the air. A Detach Request carrying the IMSI is not covered.
 +
 +use std::borrow::Cow;
 +
@@ -264,7 +269,8 @@ index 0000000..c5aba7d
 +    // added by `id_response`). Synthetic test identities only (test PLMN 001/01).
 +    const IMSI: &str = "0910101032547698"; // type 001, 15 digits
 +    const IMEISV: &str = "3355140216325406f1"; // 24.008 type 011, IMEISV
-+    const GUTI_IE: &str = "f600f11080010112345678"; // type 110, must not flag
++    const IMEI: &str = "4a09512430325781"; // 24.008 type 010, IMEI
++    const TMSI: &str = "f4deadbeef"; // 24.008 type 100, temporary: must not flag
 +
 +    // Fully synthetic Attach Request bodies (after the 07/41 header), built with
 +    // only the mandatory IEs -- EPS mobile identity, UE network capability
@@ -285,7 +291,7 @@ index 0000000..c5aba7d
 +    /// An Identity Response (0x56) whose mobile identity is the LV `value`.
 +    fn id_response(value_hex: &str) -> Vec<(usize, Event)> {
 +        let v = hex(value_hex);
-+        let mut body = vec![v.len() as u8];
++        let mut body = vec![u8::try_from(v.len()).expect("LV value fits one length octet")];
 +        body.extend_from_slice(&v);
 +        let mut analyzer = IdentityDisclosureAnalyzer;
 +        collect_events(
@@ -321,9 +327,20 @@ index 0000000..c5aba7d
 +    }
 +
 +    #[test]
-+    fn identity_response_guti_is_ignored() {
-+        // A temporary identity in an Identity Response is not a disclosure.
-+        assert!(id_response(GUTI_IE).is_empty());
++    fn identity_response_imei_is_high() {
++        let events = id_response(IMEI);
++        assert_eq!(events.len(), 1);
++        assert_eq!(events[0].1.event_type, EventType::High);
++        assert!(events[0].1.message.contains("IMEI"));
++        assert!(!events[0].1.message.contains("490154203237518"));
++    }
++
++    #[test]
++    fn identity_response_tmsi_is_ignored() {
++        // A temporary identity in an Identity Response is not a disclosure. (A
++        // GUTI is a TS 24.301 EPS identity; the Identity Response carries a
++        // TS 24.008 mobile identity, whose temporary type is the TMSI.)
++        assert!(id_response(TMSI).is_empty());
 +    }
 +
 +    #[test]

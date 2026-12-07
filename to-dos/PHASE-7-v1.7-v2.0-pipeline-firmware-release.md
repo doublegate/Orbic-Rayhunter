@@ -1,4 +1,4 @@
-# Phase 7: Host pipeline, firmware level, soak, release (v1.8.0..v2.0.0)
+# Phase 7: API auth, host pipeline, firmware level, soak, release (v1.7.0..v2.0.0)
 
 Goal: a host-side data pipeline for captures, the aggressive firmware-level tier (only with a
 verified backup and a documented reversal for every write), a rebase onto current upstream with a
@@ -14,7 +14,7 @@ verified backup and a documented reversal for every write), a rebase onto curren
       hash + size, report presence, report-format version, analyzer set, alert tally). **Done**
       (`crates/orx-cli/src/archive.rs`; auto-refreshes after `pull-logs`).
 - [x] T-OR-090: batch re-analysis with `rayhunter-check` from our patched build -- `orx reanalyze`
-      (`src/reanalyze.rs`; one invocation per QMDL to keep per-recording reports, then refresh the
+      (`crates/orx-cli/src/reanalyze.rs`; one invocation per QMDL to keep per-recording reports, then refresh the
       index). **Done.**
 - [ ] T-OR-091: `orx scrub` -- remove IMSI/IMEI/IMEISV/ICCID/TMSI from a capture. **DEFERRED out of
       v1.8.0 to a dedicated follow-up aligned with T-OR-145 (v2.4.0).** A prototype byte-matching
@@ -193,6 +193,15 @@ Added to v1.10.0 during the sprint (user requests and v1.9.0 review follow-ups):
       (patch 0034); boot-hook gate warns once; CLI tests for `--allow-unverified-hook`;
       `[api_auth]` `.bak` cleanup documented
 - [x] Measured display-mode CPU cost (docs/PERFORMANCE.md)
+- [ ] T-OR-193: review-backlog remediation (all open bot findings on PRs #1-#66, one PR stacked
+      on #66): scripts and CI hardening, orx-cli fail-closed fixes, daemon/lib patch fixes,
+      docs/roadmap reconciliation with dated ref-docs errata, reviewer re-sync; comments on every
+      original PR
+- [ ] T-OR-195: post-convergence hardening deferred from the PR #67 review's last round (none
+      blocking): config read via the tightened descriptor, no log rotation over a running
+      supervisor, portable permission check, staging-file reuse, stricter header/argument checks
+- [ ] Re-run the 72 h soak (T-OR-102) on the merged build: the takeover hardening of review
+      rounds 3-5 changed the firmware the 2026-12-06 soak was testing
 
 Acceptance criteria: soak with no daemon exit, no storage exhaustion, hotspot reachable
 throughout; restore rehearsal passes.

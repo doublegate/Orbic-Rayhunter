@@ -1,8 +1,8 @@
-From 9290e1f9f42794baa2f1c83472c134febf2bfd51 Mon Sep 17 00:00:00 2001
+From de7293fb6e84b9210408f7cdfe9180c3a17928bb Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 6 Dec 2026 17:44:34 -0500
-Subject: [PATCH] [UPSTREAM] display: yield the screen to the device UI
- after a button press (T-OR-172)
+Subject: [PATCH] [UPSTREAM] display: yield the screen to the device UI after a
+ button press (T-OR-172)
 
 The framebuffer UI repaints every REFRESH_RATE (1 s). In the full-screen
 modes (EFF logo, demo GIF, high visibility, flag) each repaint covers the
@@ -55,7 +55,7 @@ index 0d12bbb..ed3a3da 100644
  base64 = "0.22"
  subtle = "2"
 diff --git a/daemon/src/display/generic_framebuffer.rs b/daemon/src/display/generic_framebuffer.rs
-index 9fcfb4f..d17ba0a 100644
+index 0a1a79a..4a0477b 100644
 --- a/daemon/src/display/generic_framebuffer.rs
 +++ b/daemon/src/display/generic_framebuffer.rs
 @@ -1,7 +1,10 @@
@@ -257,7 +257,7 @@ index 9fcfb4f..d17ba0a 100644
  #[derive(Copy, Clone)]
  pub struct Dimensions {
      pub height: u32,
-@@ -184,6 +366,12 @@ pub fn update_ui(
+@@ -187,6 +369,12 @@ pub fn update_ui(
      let colorblind_mode = config.colorblind_mode;
      let mut display_style = display_style_from_state(DisplayState::Recording, colorblind_mode);
  
@@ -270,7 +270,7 @@ index 9fcfb4f..d17ba0a 100644
      task_tracker.spawn(async move {
          // this feels wrong, is there a more rusty way to do this?
          let mut img: Option<&[u8]> = None;
-@@ -209,33 +397,129 @@ pub fn update_ui(
+@@ -212,33 +400,129 @@ pub fn update_ui(
              }
              match ui_update_rx.try_recv() {
                  Ok(state) => {
@@ -412,7 +412,7 @@ index 9fcfb4f..d17ba0a 100644
 +    fn input_event_layout_follows_the_kernel_long_width() {
 +        // struct input_event = struct timeval (two longs) + u16 type + u16 code + i32 value.
 +        // The RC400L's 32-bit daemon receives 16-byte events with `type` at offset 8.
-+        let long = std::mem::size_of::<usize>();
++        let long = std::mem::size_of::<std::ffi::c_long>();
 +        assert_eq!(INPUT_EVENT_TYPE_OFFSET, 2 * long);
 +        assert_eq!(INPUT_EVENT_SIZE, 2 * long + 8);
 +        if long == 4 {

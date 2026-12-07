@@ -1,4 +1,4 @@
-From f0c0b3bde1adf7136efee265b94fc25af6009dfb Mon Sep 17 00:00:00 2001
+From ae598aedf824de2312031f8f9475f1d2fa8afd4d Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 04:53:40 -0500
 Subject: [PATCH] [UPSTREAM] analysis: cell identity consistency detector
@@ -30,14 +30,14 @@ two different cellIdentities (quiet), and the same cellIdentity under two PLMNs
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- lib/src/analysis/analyzer.rs         |  31 ++-
- lib/src/analysis/cell_consistency.rs | 357 +++++++++++++++++++++++++++
+ lib/src/analysis/analyzer.rs         |  33 ++-
+ lib/src/analysis/cell_consistency.rs | 372 +++++++++++++++++++++++++++
  lib/src/analysis/mod.rs              |   1 +
- 3 files changed, 388 insertions(+), 1 deletion(-)
+ 3 files changed, 405 insertions(+), 1 deletion(-)
  create mode 100644 lib/src/analysis/cell_consistency.rs
 
 diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
-index dfffd00..e79709c 100644
+index 220d3f7..e63126d 100644
 --- a/lib/src/analysis/analyzer.rs
 +++ b/lib/src/analysis/analyzer.rs
 @@ -11,7 +11,7 @@ use crate::gsmtap::{GsmtapHeader, GsmtapMessage, GsmtapType, parser as gsmtap_pa
@@ -57,15 +57,17 @@ index dfffd00..e79709c 100644
  }
  
  impl Default for AnalyzerConfig {
-@@ -82,6 +83,7 @@ impl Default for AnalyzerConfig {
+@@ -84,6 +85,9 @@ impl Default for AnalyzerConfig {
              // emergency call, so it needs per-network calibration and
              // emergency-case suppression.
              rrc_null_integrity: false,
++            // Off by default: a cell's identity can legitimately change (network
++            // re-planning, MOCN sharing), so it needs per-network calibration.
 +            cell_consistency: false,
          }
      }
  }
-@@ -474,6 +476,10 @@ impl Harness {
+@@ -476,6 +480,10 @@ impl Harness {
              harness.add_analyzer(Box::new(RrcNullIntegrityAnalyzer))
          }
  
@@ -76,7 +78,7 @@ index dfffd00..e79709c 100644
          if analyzer_config.diagnostic_analyzer {
              harness.add_analyzer(Box::new(DiagnosticAnalyzer {}));
          }
-@@ -712,6 +718,7 @@ mod tests {
+@@ -715,6 +723,7 @@ mod tests {
          assert!(!config.rat_downgrade);
          assert!(!config.imsi_paging);
          assert!(!config.rrc_null_integrity);
@@ -84,7 +86,7 @@ index dfffd00..e79709c 100644
          // A config that sets an existing key keeps the rest at their defaults.
          let config: AnalyzerConfig =
              serde_json::from_value(json!({ "imsi_requested": true })).unwrap();
-@@ -723,6 +730,7 @@ mod tests {
+@@ -726,6 +735,7 @@ mod tests {
          assert!(!config.rat_downgrade);
          assert!(!config.imsi_paging);
          assert!(!config.rrc_null_integrity);
@@ -92,7 +94,7 @@ index dfffd00..e79709c 100644
      }
  
      #[test]
-@@ -871,6 +879,27 @@ mod tests {
+@@ -874,6 +884,27 @@ mod tests {
          }));
      }
  
@@ -122,10 +124,10 @@ index dfffd00..e79709c 100644
          let row: AnalysisRow = serde_json::from_value(json!({
 diff --git a/lib/src/analysis/cell_consistency.rs b/lib/src/analysis/cell_consistency.rs
 new file mode 100644
-index 0000000..02e8d2a
+index 0000000..9911420
 --- /dev/null
 +++ b/lib/src/analysis/cell_consistency.rs
-@@ -0,0 +1,357 @@
+@@ -0,0 +1,372 @@
 +//! Flags an E-UTRAN cell that advertises the same cell identity (ECGI) with two
 +//! different tracking area codes within one recording.
 +//!
@@ -134,7 +136,7 @@ index 0000000..02e8d2a
 +//! legitimate cell's ECGI, or rotates the TAC to evade correlation, advertises
 +//! the same ECGI under two TACs in one recording. This corroborates the NAS/RRC
 +//! detectors on the same cell rather than standing alone, so it is Low and off
-+//! by default pending T-OR-061 calibration.
++//! by default pending on-device calibration.
 +//!
 +//! The cell key is the full ECGI -- primary PLMN (MCC+MNC) plus the 28-bit
 +//! `cellIdentity` -- because `cellIdentity` is only unique within a PLMN, so two
@@ -147,7 +149,7 @@ index 0000000..02e8d2a
 +//! bounded map so a long recording or a SIB1 flood of untrusted broadcast
 +//! identities cannot exhaust memory on the device.
 +//!
-+//! Limitations (tracked under T-OR-118):
++//! Limitations:
 +//! - Correlating the ECGI with the serving PCI (an ML1 measurement) is deferred:
 +//!   a serving measurement cannot be reliably attributed to a cell across
 +//!   idle-mode reselection without the per-SIB1 PCI or calibrated hysteresis.
@@ -180,8 +182,9 @@ index 0000000..02e8d2a
 +
 +/// A cell's global identity, as a small `Copy` key (no per-SIB1 heap churn).
 +/// MCC is 3 digits; MNC is 2 or 3, so `mnc_len` keeps `01` distinct from `001`.
-+/// Never logged.
-+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
++/// Never logged, so `Debug` exists only for test assertions.
++#[derive(Clone, Copy, PartialEq, Eq, Hash)]
++#[cfg_attr(test, derive(Debug))]
 +struct Ecgi {
 +    mcc: [u8; 3],
 +    mnc: [u8; 3],
@@ -294,16 +297,11 @@ index 0000000..02e8d2a
 +        };
 +        let cari = &sib1.cell_access_related_info;
 +        // Fold the big-endian bit strings into integers (ECI 28 bits, TAC 16).
-+        let eci = cari
-+            .cell_identity
-+            .0
-+            .iter()
-+            .fold(0u32, |acc, b| (acc << 1) | (*b as u32));
-+        let tac = cari
-+            .tracking_area_code
-+            .0
-+            .iter()
-+            .fold(0u16, |acc, b| (acc << 1) | u16::from(*b));
++        // A wrong length is malformed broadcast: skip rather than fold it into
++        // a key that could collide with a real cell.
++        let eci = fold_bits(cari.cell_identity.0.iter().map(|b| *b), 28)?;
++        let tac =
++            u16::try_from(fold_bits(cari.tracking_area_code.0.iter().map(|b| *b), 16)?).ok()?;
 +        let ecgi = Ecgi::new(&cari.plmn_identity_list.0.first()?.plmn_identity, eci)?;
 +
 +        match self.cells.get(&ecgi) {
@@ -331,10 +329,26 @@ index 0000000..02e8d2a
 +    }
 +}
 +
++/// Fold a big-endian bit string of exactly `len` bits (at most 32) into an
++/// integer, or `None` if it has any other length.
++fn fold_bits(bits: impl ExactSizeIterator<Item = bool>, len: usize) -> Option<u32> {
++    (bits.len() == len && len <= 32).then(|| bits.fold(0u32, |acc, b| (acc << 1) | u32::from(b)))
++}
++
 +#[cfg(test)]
 +mod tests {
 +    use super::*;
 +    use crate::analysis::test_util::{bcch_dl_sch, hex, packet_time};
++
++    #[test]
++    fn fold_bits_requires_the_exact_length() {
++        let bits = |v: &[u8]| v.iter().map(|&b| b == 1).collect::<Vec<bool>>();
++        assert_eq!(fold_bits(bits(&[1, 0, 1, 1]).into_iter(), 4), Some(0b1011));
++        assert_eq!(fold_bits(bits(&[1, 0, 1]).into_iter(), 4), None);
++        assert_eq!(fold_bits(bits(&[1, 0, 1, 1, 0]).into_iter(), 4), None);
++        assert_eq!(fold_bits(vec![true; 28].into_iter(), 28), Some(0x0FFF_FFFF));
++        assert_eq!(fold_bits(vec![true; 33].into_iter(), 33), None);
++    }
 +
 +    // SIB1 PDUs encoded with the reference Python pycrate (TS 36.331) and decoded
 +    // through telcom_parser. cellIdentity A=0x0ABCDEF, B=0x1234567; TAC 1 / 2;
@@ -360,8 +374,11 @@ index 0000000..02e8d2a
 +        let ev = run(&mut a, A_PLMN1_TAC2, 1).expect("mismatch fires");
 +        assert_eq!(ev.event_type, EventType::Low);
 +        assert!(ev.message.contains("tracking area"));
-+        // Does not leak identifiers.
-+        assert!(!ev.message.contains("0001") && !ev.message.contains("0002"));
++        // Does not leak identifiers: neither TAC nor the cell identity
++        // (0x0ABCDEF = 11259375), in hex or decimal, nor the PLMN.
++        for leaked in ["0001", "0002", "abcdef", "ABCDEF", "11259375", "001"] {
++            assert!(!ev.message.contains(leaked), "{leaked} in {}", ev.message);
++        }
 +        // Fires once: a repeated mismatched SIB1 is quiet.
 +        assert!(run(&mut a, A_PLMN1_TAC2, 2).is_none());
 +        assert!(run(&mut a, A_PLMN1_TAC1, 3).is_none());

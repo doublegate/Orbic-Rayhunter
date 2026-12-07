@@ -1,4 +1,4 @@
-From bc327139a8a817417cb4748171a9608cf17796b3 Mon Sep 17 00:00:00 2001
+From 9470d710415f73415631e9ce315bbb3f9adbdc03 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Thu, 26 Nov 2026 02:43:01 -0500
 Subject: [PATCH] [UPSTREAM] analysis: NAS Reject (identity-forcing cause)
@@ -36,11 +36,11 @@ wiring the analyzer only when enabled.
 Signed-off-by: DoubleGate <parobek@gmail.com>
 ---
  dist/config.toml.in            |   5 +
- lib/src/analysis/analyzer.rs   |  48 +++++++-
+ lib/src/analysis/analyzer.rs   |  48 ++++++-
  lib/src/analysis/mod.rs        |   1 +
- lib/src/analysis/nas_reject.rs | 204 +++++++++++++++++++++++++++++++++
- lib/src/analysis/test_util.rs  |  10 ++
- 5 files changed, 266 insertions(+), 2 deletions(-)
+ lib/src/analysis/nas_reject.rs | 239 +++++++++++++++++++++++++++++++++
+ lib/src/analysis/test_util.rs  |  11 ++
+ 5 files changed, 302 insertions(+), 2 deletions(-)
  create mode 100644 lib/src/analysis/nas_reject.rs
 
 diff --git a/dist/config.toml.in b/dist/config.toml.in
@@ -157,15 +157,19 @@ index 9a5d10f..87445a0 100644
  pub mod priority_2g_downgrade;
 diff --git a/lib/src/analysis/nas_reject.rs b/lib/src/analysis/nas_reject.rs
 new file mode 100644
-index 0000000..c8fa88d
+index 0000000..1bbdc27
 --- /dev/null
 +++ b/lib/src/analysis/nas_reject.rs
-@@ -0,0 +1,204 @@
+@@ -0,0 +1,239 @@
 +//! Flags a NAS Reject (Attach, Tracking Area Update or Service Reject) carrying
 +//! EMM cause #9 "UE identity cannot be derived by the network" or #10
-+//! "implicitly detached". Cause #9 tells the UE to delete its GUTI and re-attach
-+//! with its IMSI; a false base station that cannot authenticate the UE (it has
-+//! no access to the subscriber's home keys) uses it to force IMSI exposure. The
++//! "implicitly detached". In a Tracking Area Update or Service Reject, cause #9
++//! tells the UE to delete its GUTI and re-attach with its IMSI (TS 24.301
++//! 5.5.3.2.5 / 5.6.1.5); a false base station that cannot authenticate the UE
++//! (it has no access to the subscriber's home keys) uses it to force IMSI
++//! exposure. #9 is not one of the causes specified for an Attach Reject, which
++//! the UE then handles as an abnormal case; it is still flagged there, as a
++//! network does not normally send it. The
 +//! Devilray study (Oh et al., 2026) found #9 the most reliable single-cell
 +//! IMSI-catching cause across six COTS UEs, and reported that detectors keying
 +//! identity exposure only on an explicit Identity Request (as the Identity
@@ -177,13 +181,12 @@ index 0000000..c8fa88d
 +//! This analyzer keys on the reject cause alone. It deliberately does NOT claim
 +//! the reject was integrity-unprotected, nor that an IMSI re-attach followed:
 +//! the NAS security-header type is not preserved through the decrypted-NAS log
-+//! this sees, and the EPS mobile identity in a following Attach Request is not
-+//! decoded by the NAS parser (its generated identity struct is empty). So a
++//! this sees, and it does not correlate the identity in a following Attach
++//! Request. So a
 +//! genuine but uncommon #9/#10 -- an MME restart, a GUTI/MME-pool mismatch, or
 +//! an idle-timer implicit detach -- is a false positive. It is therefore off by
 +//! default and its severity is calibrated against live traffic before use.
-+//! Confirming the unprotected-and-followed-by-IMSI case is future work that
-+//! needs those two parser capabilities.
++//! Confirming the unprotected-and-followed-by-IMSI case is future work.
 +
 +use std::borrow::Cow;
 +
@@ -197,10 +200,10 @@ index 0000000..c8fa88d
 +use super::analyzer::{Analyzer, Event, EventType};
 +use super::information_element::{InformationElement, LteInformationElement};
 +
-+/// Classify one reject's EMM cause into (severity, human-readable cause), or
-+/// `None` for a cause this detector does not flag. #9 is the active
-+/// identity-forcing cause (Medium); #10 is the same mechanism but much more
-+/// often benign (Low). All other causes are left to the diagnostic analyzer.
++/// Classify one reject's EMM cause into (severity, alert wording), or `None`
++/// for a cause this detector does not flag. #9 is the active identity-forcing
++/// cause (Medium); #10 only forces a re-attach and is much more often benign
++/// (Low), so it is not labelled identity-forcing. All other causes are left to the diagnostic analyzer.
 +/// The three reject messages each have their own generated cause enum with
 +/// identical variant names, so one macro serves all three.
 +macro_rules! classify_cause {
@@ -208,9 +211,12 @@ index 0000000..c8fa88d
 +        match $cause {
 +            $enum::UEIdentityCannotBeDerivedByTheNetwork => Some((
 +                EventType::Medium,
-+                "#9 (UE identity cannot be derived by the network)",
++                "identity-forcing EMM cause #9 (UE identity cannot be derived by the network)",
 +            )),
-+            $enum::ImplicitlyDetached => Some((EventType::Low, "#10 (implicitly detached)")),
++            $enum::ImplicitlyDetached => Some((
++                EventType::Low,
++                "EMM cause #10 (implicitly detached; forces a re-attach)",
++            )),
 +            _ => None,
 +        }
 +    };
@@ -225,7 +231,7 @@ index 0000000..c8fa88d
 +        // sinks); the mechanism, severities and caveats are in get_description().
 +        Some(Event {
 +            event_type: severity,
-+            message: format!("{reject} with identity-forcing EMM cause {cause}"),
++            message: format!("{reject} with {cause}"),
 +        })
 +    }
 +}
@@ -350,26 +356,55 @@ index 0000000..c8fa88d
 +
 +    #[test]
 +    fn the_matched_cause_is_named_in_the_message() {
-+        // Alerts must be actionable: #9 and #10 produce distinct messages.
-+        assert!(
++        // Alerts must be actionable and accurate: #9 and #10 produce distinct
++        // messages, and only #9 is called identity-forcing.
++        assert_eq!(
 +            one(ATTACH_REJECT, CAUSE_UE_IDENTITY_CANNOT_BE_DERIVED)[0]
 +                .1
-+                .message
-+                .contains("#9")
++                .message,
++            "Attach Reject with identity-forcing EMM cause #9 \
++             (UE identity cannot be derived by the network)"
 +        );
-+        assert!(
-+            one(ATTACH_REJECT, CAUSE_IMPLICITLY_DETACHED)[0]
++        assert_eq!(
++            one(TAU_REJECT, CAUSE_IMPLICITLY_DETACHED)[0].1.message,
++            "Tracking Area Update Reject with EMM cause #10 \
++             (implicitly detached; forces a re-attach)"
++        );
++        assert_eq!(
++            one(SERVICE_REJECT, CAUSE_UE_IDENTITY_CANNOT_BE_DERIVED)[0]
 +                .1
-+                .message
-+                .contains("#10")
++                .message,
++            "Service Reject with identity-forcing EMM cause #9 \
++             (UE identity cannot be derived by the network)"
 +        );
++    }
++
++    #[test]
++    fn a_reject_with_an_optional_t3346_ie_still_classifies() {
++        // EMM cause #9 followed by the optional T3346 value IE (IEI 0x5F,
++        // length 1, GPRS timer 2 value): the optional IE must not stop the
++        // cause from being read.
++        for message_type in [TAU_REJECT, SERVICE_REJECT] {
++            let events = collect_events(
++                &mut NasRejectAnalyzer,
++                &[(
++                    emm_message(
++                        message_type,
++                        &[CAUSE_UE_IDENTITY_CANNOT_BE_DERIVED, 0x5f, 0x01, 0x21],
++                    ),
++                    packet_time(0),
++                )],
++            );
++            assert_eq!(events.len(), 1, "msg {message_type}");
++            assert_eq!(events[0].1.event_type, EventType::Medium);
++        }
 +    }
 +}
 diff --git a/lib/src/analysis/test_util.rs b/lib/src/analysis/test_util.rs
-index bb4efc2..b772fa2 100644
+index e48f6c9..60d3159 100644
 --- a/lib/src/analysis/test_util.rs
 +++ b/lib/src/analysis/test_util.rs
-@@ -30,6 +30,16 @@ pub(crate) fn nas_plain(payload: &[u8]) -> InformationElement {
+@@ -42,6 +42,17 @@ pub(crate) fn nas_plain(payload: &[u8]) -> InformationElement {
      .expect("valid synthetic NAS information element")
  }
  
@@ -378,7 +413,8 @@ index bb4efc2..b772fa2 100644
 +/// type, then the message `body`. Lets a test construct, e.g., an Attach Reject
 +/// (`emm_message(68, &[cause])`) without hand-rolling the NAS header each time.
 +pub(crate) fn emm_message(message_type: u8, body: &[u8]) -> InformationElement {
-+    let mut payload = vec![0x07, message_type];
++    let mut payload = Vec::with_capacity(2 + body.len());
++    payload.extend_from_slice(&[0x07, message_type]);
 +    payload.extend_from_slice(body);
 +    nas_plain(&payload)
 +}

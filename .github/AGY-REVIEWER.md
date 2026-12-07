@@ -257,9 +257,11 @@ yours to accept:
   `scripts/agy-review.sh`, which asks the permissions API for the commenter and
   fails closed; the script also re-checks that the PR is not from a fork, because
   the `issue_comment` payload has no head-repo field for the `if:` to gate on.
-- **First-install bootstrap:** as shipped, on a repository whose default branch
-  has no reviewer yet, the workflow runs the PR head's scripts once, only for a
-  same-repo branch whose author has write access *at run time*. Remove the
+- **First-install bootstrap (the template's workflow only):** as shipped in the
+  template, on a repository whose default branch has no reviewer yet, the
+  workflow runs the PR head's scripts once, only for a same-repo branch whose
+  author has write access *at run time*. A vendored copy without those steps
+  never runs the PR branch's scripts, for any author. Remove the
   bootstrap steps once the reviewer is on the default branch (they also trip
   CodeQL's `actions/untrusted-checkout`); most repositories carrying this
   reviewer have done so. Without them, a PR opened while the default branch has
@@ -370,8 +372,8 @@ disable fork workflows there or gate them the same way.
 <!-- markdownlint-disable MD013 -->
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `AGY_MODEL` | *(agy default)* | e.g. `gemini-3-pro`; run `agy models` to see IDs |
-| `AGY_EFFORT` | `high` | reasoning effort: `low` / `medium` / `high` |
+| `AGY_MODEL` | `gemini-4-neon` | model ID; run `agy models` to see IDs. Pinned because agy's configured default is per-host and changes silently (Gemini 4 Argon, a common default, is removed 2026-11-30). Set to the empty string to use agy's default |
+| `AGY_EFFORT` | `high` | reasoning effort: `low` / `medium` / `high` (`xhigh` on Neon and Hydrogen only; exceeds this job's timeouts) |
 | `AGY_PRINT_TIMEOUT` | `10m` | base wait for a single `agy --print`; raised for a large diff (next row). Setting it pins it and turns the raise off. Was `5m`: mid-size inlined diffs at `high` effort timed out at that base |
 | `AGY_TIMEOUT_SECONDS_PER_MIB` | `900` | extra seconds per MiB of diff. A diff handed over as a file costs agy 6-8 minutes almost whatever its size, so this is deliberately steep (240 left a 426 KB diff at 397 s, too little) |
 | `AGY_PRINT_TIMEOUT_MAX_SECONDS` | `1800` (workflow: `900`) | ceiling on one attempt after the raise |

@@ -1,4 +1,4 @@
-From 7679bcb92a913a05ce60f439ae0a74fc399548bd Mon Sep 17 00:00:00 2001
+From 614179e1316eedef8d47a9c8fb5e4a3a28ac6053 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 13:18:14 -0500
 Subject: [PATCH] [UPSTREAM] daemon: configurable HTTP bind address (T-OR-082)
@@ -10,28 +10,32 @@ AP gateway 192.168.1.1, or 127.0.0.1 for local-only. An unparsable value
 falls back to 0.0.0.0 with a warning rather than failing to start. serde
 default keeps existing config.toml files loading.
 ---
- daemon/src/config.rs | 18 ++++++++++++++++++
- daemon/src/main.rs   | 10 +++++++++-
- 2 files changed, 27 insertions(+), 1 deletion(-)
+ daemon/src/config.rs |  22 +++++
+ daemon/src/main.rs   | 188 ++++++++++++++++++++++++++++++++++++++++++-
+ 2 files changed, 206 insertions(+), 4 deletions(-)
 
 diff --git a/daemon/src/config.rs b/daemon/src/config.rs
-index 045f2ed..cb8959a 100644
+index 81ecc0a..10b1c4e 100644
 --- a/daemon/src/config.rs
 +++ b/daemon/src/config.rs
-@@ -92,6 +92,12 @@ pub struct Config {
+@@ -92,6 +92,16 @@ pub struct Config {
      pub qmdl_store_path: String,
      /// Listening port
      pub port: u16,
 +    /// IP address the HTTP API/UI binds to. Defaults to `0.0.0.0` (all
 +    /// interfaces, upstream behavior). Set to a specific interface IP (e.g. the
-+    /// AP gateway `192.168.1.1`) to keep the API off other interfaces, or
-+    /// `127.0.0.1` to expose it only locally. An unparsable value falls back to
-+    /// `0.0.0.0` with a warning rather than failing to start.
++    /// AP gateway `192.168.1.1`) to accept only connections addressed to that
++    /// IP, or `127.0.0.1` to expose it only locally. Linux uses the weak host
++    /// model, so a packet for that IP arriving on another interface is still
++    /// accepted unless the firewall or routing drops it; this narrows exposure
++    /// but is not an interface filter. Surrounding whitespace is ignored; an
++    /// unparsable value is logged as an error and falls back to `0.0.0.0` so
++    /// the daemon keeps starting and recording.
 +    pub bind_address: String,
      /// Debug mode
      pub debug_mode: bool,
      /// Internal device name
-@@ -212,6 +218,7 @@ impl Default for Config {
+@@ -212,6 +222,7 @@ impl Default for Config {
          Config {
              qmdl_store_path: "/data/rayhunter/qmdl".to_string(),
              port: 8080,
@@ -39,7 +43,7 @@ index 045f2ed..cb8959a 100644
              debug_mode: false,
              device: Device::Orbic,
              ui_level: UiLevel::Subtle,
-@@ -388,6 +395,17 @@ mod tests {
+@@ -394,6 +405,17 @@ mod tests {
          );
      }
  
@@ -58,26 +62,225 @@ index 045f2ed..cb8959a 100644
      fn config_without_capture_profile_loads_and_defaults_to_full() {
          // Backwards compatibility: an existing on-device config.toml predates
 diff --git a/daemon/src/main.rs b/daemon/src/main.rs
-index ee185f7..c7124f7 100644
+index ee185f7..498937c 100644
 --- a/daemon/src/main.rs
 +++ b/daemon/src/main.rs
-@@ -99,7 +99,15 @@ async fn run_server(
+@@ -90,6 +90,21 @@ fn get_router() -> AppRouter {
+         .route("/{*path}", get(serve_static))
+ }
+ 
++/// Parse `bind_address`, ignoring surrounding whitespace. An unparsable value
++/// is logged and falls back to `0.0.0.0` (all interfaces, the upstream
++/// default) so a config typo never stops the daemon from starting and
++/// recording. This covers only an unparsable string: a valid address that
++/// cannot be bound is retried as configured, never widened (`bind_with_retry`).
++fn resolve_bind_ip(raw: &str) -> std::net::IpAddr {
++    raw.trim().parse().unwrap_or_else(|_| {
++        error!(
++            "invalid bind_address {raw:?} in config.toml; falling back to 0.0.0.0 \
++             (ALL interfaces). Fix the value to restrict the API to one address."
++        );
++        std::net::IpAddr::from([0, 0, 0, 0])
++    })
++}
++
+ // Runs the axum server, taking all the elements needed to build up our
+ // ServerState and a oneshot Receiver that'll fire when it's time to shutdown
+ // (i.e. user hit ctrl+c)
+@@ -99,19 +114,94 @@ async fn run_server(
      shutdown_token: CancellationToken,
  ) -> JoinHandle<()> {
      info!("spinning up server");
 -    let addr = SocketAddr::from(([0, 0, 0, 0], state.config.port));
-+    let ip: std::net::IpAddr = state.config.bind_address.parse().unwrap_or_else(|_| {
-+        warn!(
-+            "invalid bind_address {:?}, falling back to 0.0.0.0",
-+            state.config.bind_address
-+        );
-+        std::net::IpAddr::from([0, 0, 0, 0])
-+    });
+-    let listener = TcpListener::bind(&addr).await.unwrap();
++    let ip = resolve_bind_ip(&state.config.bind_address);
 +    let addr = SocketAddr::new(ip, state.config.port);
 +    info!("binding HTTP server to {addr}");
-     let listener = TcpListener::bind(&addr).await.unwrap();
      let app = get_router().with_state(state);
  
++    // Bind inside the task: recording is already running, and a bind failure
++    // must only cost the web UI, never stop the daemon (see bind_with_retry).
+     task_tracker.spawn(async move {
++        let Some(listener) = bind_with_retry(
++            addr,
++            TcpListener::bind,
++            BIND_RETRY_INITIAL,
++            BIND_RETRY_MAX,
++            &shutdown_token,
++        )
++        .await
++        else {
++            return;
++        };
+         info!("The orca is hunting for stingrays...");
+-        axum::serve(listener, app)
++        if let Err(err) = axum::serve(listener, app)
+             .with_graceful_shutdown(shutdown_token.cancelled_owned())
+             .await
+-            .unwrap();
++        {
++            error!("HTTP server failed: {err}");
++        }
+     })
+ }
+ 
++/// Backoff between attempts to bind the configured address: 2 s, doubling to
++/// at most 30 s.
++const BIND_RETRY_INITIAL: std::time::Duration = std::time::Duration::from_secs(2);
++const BIND_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(30);
++
++/// The delay after `delay`: doubled, capped at `max`.
++fn next_bind_delay(delay: std::time::Duration, max: std::time::Duration) -> std::time::Duration {
++    delay.saturating_mul(2).min(max)
++}
++
++/// Bind the HTTP listener to the CONFIGURED address, retrying with capped
++/// backoff until it succeeds or shutdown is requested (then `None`).
++///
++/// This is deliberately different from `resolve_bind_ip`'s fallback: an
++/// UNPARSABLE `bind_address` string is a config error, logged, and served on
++/// the default 0.0.0.0. A VALID address that cannot be bound (e.g. its
++/// interface is not up yet on a cold boot, EADDRNOTAVAIL) is retried as-is and
++/// never widened to other interfaces: the operator restricted the API to that
++/// address, so the web UI/API is simply unavailable until the bind succeeds.
++/// Recording does not depend on this (it runs in its own tasks).
++async fn bind_with_retry<T, F, Fut>(
++    addr: SocketAddr,
++    mut bind: F,
++    initial: std::time::Duration,
++    max: std::time::Duration,
++    shutdown: &CancellationToken,
++) -> Option<T>
++where
++    F: FnMut(SocketAddr) -> Fut,
++    Fut: std::future::Future<Output = std::io::Result<T>>,
++{
++    let mut delay = initial;
++    let mut attempt: u64 = 0;
++    loop {
++        attempt += 1;
++        match bind(addr).await {
++            Ok(listener) => {
++                if attempt > 1 {
++                    info!("bound HTTP server to {addr} after {attempt} attempts");
++                }
++                return Some(listener);
++            }
++            Err(err) if attempt == 1 => error!(
++                "cannot bind HTTP server to {addr}: {err}; the web UI/API is unavailable \
++                 until it binds (retrying in {delay:?})"
++            ),
++            Err(err) => warn!(
++                "cannot bind HTTP server to {addr} (attempt {attempt}): {err}; \
++                 retrying in {delay:?}"
++            ),
++        }
++        select! {
++            _ = shutdown.cancelled() => return None,
++            _ = tokio::time::sleep(delay) => {}
++        }
++        delay = next_bind_delay(delay, max);
++    }
++}
++
+ // Loads a RecordingStore if one exists, and if not, only create one if we're
+ // not in debug mode. If we fail to parse the manifest AND we're not in debug
+ // mode, try to recover the manifest from the existing QMDL files
+@@ -386,4 +476,94 @@ mod test {
+         // assert that creating the router does not panic from invalid route patterns.
+         let _ = get_router();
+     }
++
++    #[test]
++    fn bind_address_is_trimmed() {
++        assert_eq!(
++            resolve_bind_ip(" 127.0.0.1\n"),
++            std::net::IpAddr::from([127, 0, 0, 1])
++        );
++        assert_eq!(
++            resolve_bind_ip("\t::1 "),
++            "::1".parse::<std::net::IpAddr>().unwrap()
++        );
++    }
++
++    #[test]
++    fn invalid_bind_address_falls_back_to_all_interfaces() {
++        // The daemon must keep starting (and recording) on a bad value.
++        for bad in ["", "localhost", "192.168.1.300", "1.2.3.4:80"] {
++            assert_eq!(
++                resolve_bind_ip(bad),
++                std::net::IpAddr::from([0, 0, 0, 0]),
++                "{bad:?}"
++            );
++        }
++    }
++
++    #[test]
++    fn bind_backoff_doubles_to_the_cap() {
++        let max = std::time::Duration::from_secs(30);
++        let mut d = std::time::Duration::from_secs(2);
++        let mut seen = vec![d.as_secs()];
++        for _ in 0..6 {
++            d = next_bind_delay(d, max);
++            seen.push(d.as_secs());
++        }
++        assert_eq!(seen, [2, 4, 8, 16, 30, 30, 30]);
++    }
++
++    #[tokio::test]
++    async fn bind_retries_the_same_address_until_it_binds() {
++        // Like a configured address whose interface is not up yet on a cold
++        // boot: the first binds fail, then it succeeds. Every attempt must be
++        // for the configured address -- never a wider fallback.
++        let addr: SocketAddr = "192.0.2.1:8080".parse().unwrap();
++        let token = CancellationToken::new();
++        let mut tried = Vec::new();
++        let got = bind_with_retry(
++            addr,
++            |a| {
++                tried.push(a);
++                let n = tried.len();
++                async move {
++                    if n < 4 {
++                        Err(std::io::Error::from(std::io::ErrorKind::AddrNotAvailable))
++                    } else {
++                        Ok(n)
++                    }
++                }
++            },
++            std::time::Duration::from_millis(1),
++            std::time::Duration::from_millis(4),
++            &token,
++        )
++        .await;
++        assert_eq!(got, Some(4));
++        assert!(tried.iter().all(|a| *a == addr), "{tried:?}");
++    }
++
++    #[tokio::test]
++    async fn bind_retry_stops_on_shutdown() {
++        let addr: SocketAddr = "192.0.2.1:8080".parse().unwrap();
++        let token = CancellationToken::new();
++        let canceller = token.clone();
++        tokio::spawn(async move {
++            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
++            canceller.cancel();
++        });
++        let res: Option<()> = tokio::time::timeout(
++            std::time::Duration::from_secs(5),
++            bind_with_retry(
++                addr,
++                |_| async { Err(std::io::Error::from(std::io::ErrorKind::AddrNotAvailable)) },
++                std::time::Duration::from_millis(1),
++                std::time::Duration::from_secs(60),
++                &token,
++            ),
++        )
++        .await
++        .expect("a shutdown must end the retry loop");
++        assert!(res.is_none());
++    }
+ }
 -- 
 2.56.1
 

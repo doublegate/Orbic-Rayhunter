@@ -8,7 +8,7 @@
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -43,13 +43,172 @@ pub fn basic_auth_value(username: &str, password: &str) -> String {
 /// cannot leak the Rayhunter password to it. orx always reaches the daemon on
 /// that port.
 pub(crate) fn auth_header_line(addr: SocketAddr) -> String {
-    if addr.port() != crate::probe::RAYHUNTER_PORT {
-        return String::new();
-    }
-    match API_AUTH.get() {
-        Some(Some(v)) => format!("Authorization: {v}\r\n"),
+    auth_header_line_for(addr, API_AUTH.get().and_then(|a| a.as_deref()))
+}
+
+/// Pure core of [`auth_header_line`]: the header line for `auth`, or empty when
+/// there is no credential or `addr` is not the daemon port. Tests use this
+/// instead of mutating the process-wide, write-once credential.
+fn auth_header_line_for(addr: SocketAddr, auth: Option<&str>) -> String {
+    match auth {
+        Some(v) if addr.port() == crate::probe::RAYHUNTER_PORT => {
+            format!("Authorization: {v}\r\n")
+        }
         _ => String::new(),
     }
+}
+
+/// A request target is spliced verbatim into the request line, so it must be an
+/// origin-form path of visible ASCII only: no space, CR, LF or other control
+/// byte that could end the request line early or inject a header.
+fn check_request_path(path: &str) -> Result<(), String> {
+    if path.starts_with('/') && path.bytes().all(|b| b.is_ascii_graphic()) {
+        Ok(())
+    } else {
+        Err(format!(
+            "refusing unsafe HTTP request path {:?}",
+            path.chars().take(80).collect::<String>()
+        ))
+    }
+}
+
+/// Parse an HTTP/1.x status line (`HTTP/1.1 200 OK`) into its code. Anything
+/// that is not an HTTP/1 response is an error rather than a guessed status.
+fn parse_status_line(head: &str) -> Result<u16, String> {
+    let line = head.lines().next().unwrap_or("");
+    let mut parts = line.split_whitespace();
+    match (parts.next(), parts.next()) {
+        (Some(v), Some(code))
+            if v.starts_with("HTTP/1.")
+                && code.len() == 3
+                && code.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            code.parse::<u16>()
+                .map_err(|_| "malformed HTTP status line".to_string())
+        }
+        _ => Err("malformed HTTP status line".to_string()),
+    }
+}
+
+/// A decimal length field: digits only (`u64::from_str` would also take `+5`).
+fn parse_decimal(s: &str) -> Option<u64> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    s.parse().ok()
+}
+
+/// Read once from `stream` with the time left before `deadline`, retrying an
+/// interrupted read (EINTR is not a transfer failure).
+fn read_until_deadline(
+    stream: &mut TcpStream,
+    buf: &mut [u8],
+    deadline: Instant,
+    what: &str,
+) -> Result<usize, String> {
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(format!("read: deadline exceeded in {what}"));
+        }
+        stream
+            .set_read_timeout(Some(remaining))
+            .map_err(|e| format!("set read timeout: {e}"))?;
+        match stream.read(buf) {
+            Ok(n) => return Ok(n),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(format!("read {what}: {e}")),
+        }
+    }
+}
+
+/// Write all of `data` before `deadline` (the write timeout is the time left,
+/// not a fresh full timeout per call), retrying an interrupted write. Each
+/// partial write re-arms SO_SNDTIMEO with only the time still left, so a peer
+/// that drains slowly cannot stretch the transfer past `deadline` (`write_all`
+/// would give every underlying `send` the full original timeout).
+fn write_until_deadline(
+    stream: &mut TcpStream,
+    data: &[u8],
+    deadline: Instant,
+    what: &str,
+) -> Result<(), String> {
+    let mut off = 0;
+    while off < data.len() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(format!("write: deadline exceeded in {what}"));
+        }
+        stream
+            .set_write_timeout(Some(remaining))
+            .map_err(|e| format!("set write timeout: {e}"))?;
+        match stream.write(&data[off..]) {
+            Ok(0) => return Err(format!("write {what}: connection closed")),
+            Ok(n) => off += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(format!("write {what}: {e}")),
+        }
+    }
+    Ok(())
+}
+
+/// Read the response header block. Returns (header bytes incl. the blank line,
+/// any body bytes that arrived in the same reads).
+fn read_head(stream: &mut TcpStream, deadline: Instant) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let mut head = Vec::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = read_until_deadline(stream, &mut buf, deadline, "headers")?;
+        if n == 0 {
+            return Err("connection closed before headers completed".into());
+        }
+        head.extend_from_slice(&buf[..n]);
+        if let Some(pos) = find_sub(&head, b"\r\n\r\n") {
+            let body = head.split_off(pos + 4);
+            return Ok((head, body));
+        }
+        if head.len() > 64 * 1024 {
+            return Err("HTTP headers too large".into());
+        }
+    }
+}
+
+/// Body framing from a response header block. Fails closed on a malformed or
+/// conflicting `Content-Length`, an unsupported transfer/content coding, and on
+/// a response that carries BOTH `Transfer-Encoding` and `Content-Length` (RFC
+/// 9112 6.3: ambiguous framing is a smuggling vector, not something to guess).
+fn body_framing(head_str: &str) -> Result<(bool, Option<u64>), String> {
+    let mut content_length: Option<u64> = None;
+    let mut chunked = false;
+    for line in head_str.lines().skip(1) {
+        let Some((k, val)) = line.split_once(':') else {
+            continue;
+        };
+        let key = k.trim().to_ascii_lowercase();
+        let val = val.trim();
+        match key.as_str() {
+            "transfer-encoding" if val.eq_ignore_ascii_case("chunked") => chunked = true,
+            "transfer-encoding" if !val.is_empty() => {
+                return Err(format!("unsupported transfer-encoding: {val:?}"));
+            }
+            "content-encoding" if !val.is_empty() && !val.eq_ignore_ascii_case("identity") => {
+                return Err(format!("unsupported content-encoding: {val:?}"));
+            }
+            "content-length" => {
+                let len =
+                    parse_decimal(val).ok_or_else(|| format!("invalid Content-Length: {val:?}"))?;
+                if content_length.is_some_and(|prev| prev != len) {
+                    return Err("conflicting Content-Length headers".into());
+                }
+                content_length = Some(len);
+            }
+            _ => {}
+        }
+    }
+    if chunked && content_length.is_some() {
+        return Err("response has both Transfer-Encoding and Content-Length".into());
+    }
+    Ok((chunked, content_length))
 }
 
 /// Minimal standard-alphabet (RFC 4648) base64 encoder with padding. Encoding
@@ -118,6 +277,11 @@ impl std::fmt::Display for PullError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             PullError::NotFound => write!(f, "HTTP 404 (not found)"),
+            PullError::Http(401) => write!(
+                f,
+                "HTTP 401 (unauthorized: the daemon's [api_auth] is enabled -- set \
+                 ORX_API_PASSWORD_FILE (and ORX_API_USER if not admin))"
+            ),
             PullError::Http(s) => write!(f, "HTTP {s}"),
             PullError::Other(m) => write!(f, "{m}"),
         }
@@ -169,73 +333,44 @@ fn post_impl(
     timeout: Duration,
 ) -> Result<u16, PullError> {
     const MAX_DRAIN: u64 = 64 * 1024;
+    check_request_path(path)?;
     let deadline = Instant::now() + timeout;
     let mut stream =
         TcpStream::connect_timeout(&addr, timeout).map_err(|e| format!("connect: {e}"))?;
-    stream.set_write_timeout(Some(timeout)).ok();
     let ct = content_type
         .map(|c| format!("Content-Type: {c}\r\n"))
         .unwrap_or_default();
     let req = post_request_head(path, addr, &ct, &auth_header_line(addr), body.len());
-    stream
-        .write_all(req.as_bytes())
-        .map_err(|e| format!("write: {e}"))?;
+    write_until_deadline(&mut stream, req.as_bytes(), deadline, "request")?;
     if !body.is_empty() {
-        stream
-            .write_all(body)
-            .map_err(|e| format!("write body: {e}"))?;
+        write_until_deadline(&mut stream, body, deadline, "body")?;
     }
 
-    let mut head = Vec::new();
-    let mut buf = [0u8; 8192];
     // Decode ONLY the header block as text: body bytes may share the same read()
     // and need not be UTF-8 (and a multi-byte char could straddle the boundary).
-    let hdr_end = loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err("read: deadline exceeded in headers".into());
-        }
-        stream.set_read_timeout(Some(remaining)).ok();
-        match stream.read(&mut buf) {
-            Ok(0) => return Err("connection closed before headers completed".into()),
-            Ok(n) => {
-                head.extend_from_slice(&buf[..n]);
-                if let Some(pos) = find_sub(&head, b"\r\n\r\n") {
-                    break pos + 4;
-                }
-                if head.len() > 64 * 1024 {
-                    return Err("HTTP headers too large".into());
-                }
-            }
-            Err(e) => return Err(format!("read: {e}").into()),
-        }
-    };
-    let head_str =
-        std::str::from_utf8(&head[..hdr_end]).map_err(|_| "non-UTF-8 HTTP headers".to_string())?;
-    let status = head_str
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|c| c.parse::<u16>().ok())
-        .ok_or_else(|| PullError::Other("malformed HTTP status line".to_string()))?;
+    let (head, early_body) = read_head(&mut stream, deadline)?;
+    let head_str = std::str::from_utf8(&head).map_err(|_| "non-UTF-8 HTTP headers".to_string())?;
+    let status = parse_status_line(head_str)?;
     if status == 404 {
         return Err(PullError::NotFound);
     }
     if !(200..300).contains(&status) {
         return Err(PullError::Http(status));
     }
-    // Drain the (small) body so the peer closes cleanly; bounded and timed.
-    let mut drained = 0u64;
-    while drained < MAX_DRAIN {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            break;
-        }
-        stream.set_read_timeout(Some(remaining)).ok();
-        match stream.read(&mut buf) {
-            Ok(0) => break,
+    // Drain the (small) body so the peer closes cleanly; bounded and timed. A
+    // Content-Length bounds the drain exactly, so a server that keeps the
+    // connection open despite `Connection: close` does not stall us until the
+    // deadline. Drain errors are not the action's failure: the status is final.
+    let limit = body_framing(head_str)
+        .ok()
+        .and_then(|(_, cl)| cl)
+        .map_or(MAX_DRAIN, |cl| cl.min(MAX_DRAIN));
+    let mut drained = early_body.len() as u64;
+    let mut buf = [0u8; 8192];
+    while drained < limit {
+        match read_until_deadline(&mut stream, &mut buf, deadline, "body") {
+            Ok(0) | Err(_) => break,
             Ok(n) => drained += n as u64,
-            Err(_) => break,
         }
     }
     Ok(status)
@@ -243,9 +378,13 @@ fn post_impl(
 
 /// Recording names are device-supplied; only allow a safe, path- and URL-clean
 /// token so a crafted manifest cannot traverse directories or inject a request.
+/// A leading `.` (a hidden file) or `-` (read as an option by shell tools run
+/// over the pulled directory) is refused too; device names are timestamps.
 pub fn safe_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 128
+        && !name.starts_with('.')
+        && !name.starts_with('-')
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
@@ -264,7 +403,8 @@ pub fn http_get_string(
 ) -> Result<String, String> {
     let mut buf = Vec::new();
     let n = http_get_to(addr, path, &mut buf, max as u64, timeout).map_err(|e| e.to_string())?;
-    String::from_utf8(buf[..n as usize].to_vec()).map_err(|_| "response is not UTF-8".to_string())
+    buf.truncate(n as usize);
+    String::from_utf8(buf).map_err(|_| "response is not UTF-8".to_string())
 }
 
 /// GET `path`, streaming the response body into `sink` (never buffering it all),
@@ -277,51 +417,20 @@ pub fn http_get_to(
     max: u64,
     timeout: Duration,
 ) -> Result<u64, PullError> {
+    check_request_path(path)?;
     let deadline = Instant::now() + timeout;
     let mut stream =
         TcpStream::connect_timeout(&addr, timeout).map_err(|e| format!("connect: {e}"))?;
-    stream.set_write_timeout(Some(timeout)).ok();
     // HTTP/1.1 so the daemon frames a streamed body with chunked encoding (an
     // explicit 0-chunk terminator we can use to detect truncation), rather than
     // HTTP/1.0 close-delimited, where a mid-transfer close looks like a clean EOF.
     let req = get_request_head(path, addr, &auth_header_line(addr));
-    stream
-        .write_all(req.as_bytes())
-        .map_err(|e| format!("write: {e}"))?;
+    write_until_deadline(&mut stream, req.as_bytes(), deadline, "request")?;
 
     // Read until we have the full header block, then stream the body.
-    let mut head = Vec::new();
-    let mut buf = [0u8; 8192];
-    let body_start: Vec<u8> = loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err("read: deadline exceeded in headers".into());
-        }
-        stream.set_read_timeout(Some(remaining)).ok();
-        match stream.read(&mut buf) {
-            Ok(0) => return Err("connection closed before headers completed".into()),
-            Ok(n) => {
-                head.extend_from_slice(&buf[..n]);
-                if let Some(pos) = find_sub(&head, b"\r\n\r\n") {
-                    let header_end = pos + 4;
-                    let body = head[header_end..].to_vec();
-                    head.truncate(header_end);
-                    break body;
-                }
-                if head.len() > 64 * 1024 {
-                    return Err("HTTP headers too large".into());
-                }
-            }
-            Err(e) => return Err(format!("read: {e}").into()),
-        }
-    };
+    let (head, body_start) = read_head(&mut stream, deadline)?;
     let head_str = std::str::from_utf8(&head).map_err(|_| "non-UTF-8 HTTP headers".to_string())?;
-    let status = head_str
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|c| c.parse::<u16>().ok())
-        .ok_or_else(|| "malformed HTTP status line".to_string())?;
+    let status = parse_status_line(head_str)?;
     // Require exactly 200: 204 (no content) and 206 (partial) would otherwise
     // save an empty/partial file and record it as a complete download. A genuine
     // 404 is reported as NotFound so a best-effort caller can treat it as absent.
@@ -331,36 +440,9 @@ pub fn http_get_to(
     if status != 200 {
         return Err(PullError::Http(status));
     }
-    // Determine the body framing. Fail closed on an invalid/conflicting
-    // Content-Length or a content-encoding we would write verbatim.
-    let mut content_length: Option<u64> = None;
-    let mut chunked = false;
-    for line in head_str.lines().skip(1) {
-        let Some((k, val)) = line.split_once(':') else {
-            continue;
-        };
-        let key = k.trim().to_ascii_lowercase();
-        let val = val.trim();
-        match key.as_str() {
-            "transfer-encoding" if val.eq_ignore_ascii_case("chunked") => chunked = true,
-            "transfer-encoding" if !val.is_empty() => {
-                return Err(format!("unsupported transfer-encoding: {val:?}").into());
-            }
-            "content-encoding" if !val.is_empty() && !val.eq_ignore_ascii_case("identity") => {
-                return Err(format!("unsupported content-encoding: {val:?}").into());
-            }
-            "content-length" => {
-                let len = val
-                    .parse::<u64>()
-                    .map_err(|_| format!("invalid Content-Length: {val:?}"))?;
-                if content_length.is_some_and(|prev| prev != len) {
-                    return Err("conflicting Content-Length headers".into());
-                }
-                content_length = Some(len);
-            }
-            _ => {}
-        }
-    }
+    // Determine the body framing (fails closed on invalid/ambiguous framing or
+    // a content-encoding we would write verbatim).
+    let (chunked, content_length) = body_framing(head_str)?;
 
     if chunked {
         return read_chunked_body(&mut stream, body_start, sink, max, deadline)
@@ -374,6 +456,11 @@ pub fn http_get_to(
                     cannot verify a complete transfer"
             .into());
     };
+    // Refuse an oversized body up front rather than streaming `max` bytes of it.
+    if expected > max {
+        return Err(format!("response of {expected} bytes exceeds the {max}-byte cap").into());
+    }
+    let mut buf = [0u8; 8192];
     let mut written = 0u64;
     let mut emit = |data: &[u8], written: &mut u64| -> Result<(), String> {
         *written += data.len() as u64;
@@ -384,15 +471,9 @@ pub fn http_get_to(
     };
     emit(&body_start, &mut written)?;
     while written < expected {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err("read: deadline exceeded in body".into());
-        }
-        stream.set_read_timeout(Some(remaining)).ok();
-        match stream.read(&mut buf) {
-            Ok(0) => return Err(format!("truncated: got {written} of {expected} bytes").into()),
-            Ok(n) => emit(&buf[..n], &mut written)?,
-            Err(e) => return Err(format!("read body: {e}").into()),
+        match read_until_deadline(&mut stream, &mut buf, deadline, "body")? {
+            0 => return Err(format!("truncated: got {written} of {expected} bytes").into()),
+            n => emit(&buf[..n], &mut written)?,
         }
     }
     if written != expected {
@@ -416,18 +497,12 @@ fn read_chunked_body(
     let mut written = 0u64;
     // Read one more socket chunk into `buf`; Err if the peer closes early.
     let mut fill = |stream: &mut TcpStream, buf: &mut Vec<u8>| -> Result<(), String> {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err("read: deadline exceeded in chunked body".to_string());
-        }
-        stream.set_read_timeout(Some(remaining)).ok();
-        match stream.read(&mut rbuf) {
-            Ok(0) => Err("truncated: connection closed mid-chunk".to_string()),
-            Ok(n) => {
+        match read_until_deadline(stream, &mut rbuf, deadline, "chunked body")? {
+            0 => Err("truncated: connection closed mid-chunk".to_string()),
+            n => {
                 buf.extend_from_slice(&rbuf[..n]);
                 Ok(())
             }
-            Err(e) => Err(format!("read chunk: {e}")),
         }
     };
     loop {
@@ -450,10 +525,38 @@ fn read_chunked_body(
         let hex = std::str::from_utf8(hex)
             .map_err(|_| "bad chunk size".to_string())?
             .trim();
-        let size = u64::from_str_radix(hex, 16).map_err(|_| format!("bad chunk size {hex:?}"))?;
+        // Hex digits only: `from_str_radix` would also accept a leading `+`.
+        let size = Some(hex)
+            .filter(|h| !h.is_empty() && h.len() <= 16 && h.bytes().all(|b| b.is_ascii_hexdigit()))
+            .and_then(|h| u64::from_str_radix(h, 16).ok())
+            .ok_or_else(|| format!("bad chunk size {hex:?}"))?;
         buf.drain(..line_end + 2);
         if size == 0 {
-            return Ok(written); // final chunk seen -> complete
+            // Last chunk: consume the (normally empty) trailer section up to its
+            // terminating blank line, so the message is complete, not just begun.
+            // Bounded in TOTAL, not per line: endless short trailer lines must not
+            // run until the deadline.
+            const MAX_TRAILER: usize = 64 * 1024;
+            let mut trailer = 0usize;
+            loop {
+                let end = loop {
+                    if let Some(p) = find_sub(&buf, b"\r\n") {
+                        break p;
+                    }
+                    if trailer + buf.len() > MAX_TRAILER {
+                        return Err("chunked trailer too long".to_string());
+                    }
+                    fill(stream, &mut buf)?;
+                };
+                trailer += end + 2;
+                if trailer > MAX_TRAILER {
+                    return Err("chunked trailer too long".to_string());
+                }
+                buf.drain(..end + 2);
+                if end == 0 {
+                    return Ok(written); // blank line: message complete
+                }
+            }
         }
         // Stream `size` data bytes, reading more as needed.
         let mut need = size;
@@ -547,9 +650,11 @@ fn parse_manifest(body: &str) -> Result<Vec<Recording>, String> {
     Ok(out)
 }
 
-/// Download `path` to `dest` atomically: stream to `<dest>.part`, then rename on
-/// a complete transfer; remove the temp on failure (so a partial file is never
-/// left as `dest`). Returns the number of bytes written.
+/// Download `path` to `dest` atomically: stream to a unique per-run temp beside
+/// it ([`create_temp_beside`]: two concurrent `pull-logs` runs on one directory
+/// never share or delete each other's temp), then rename on a complete
+/// transfer; remove the temp on any failure (so a partial file is never left as
+/// `dest`). Returns the number of bytes written.
 fn download_to(
     addr: SocketAddr,
     path: &str,
@@ -557,21 +662,22 @@ fn download_to(
     max: u64,
     timeout: Duration,
 ) -> Result<u64, PullError> {
-    let tmp = Path::new(&format!("{}.part", dest.display())).to_path_buf();
-    let mut f =
-        std::fs::File::create(&tmp).map_err(|e| format!("create {}: {e}", tmp.display()))?;
-    match http_get_to(addr, path, &mut f, max, timeout) {
-        Ok(n) => {
-            drop(f);
-            std::fs::rename(&tmp, dest).map_err(|e| format!("rename {}: {e}", tmp.display()))?;
-            Ok(n)
-        }
-        Err(e) => {
-            drop(f);
-            let _ = std::fs::remove_file(&tmp);
-            Err(e)
-        }
+    // Captures hold subscriber identifiers (IMSI/IMEI): the temp is created
+    // fresh, O_EXCL, mode 0600.
+    let (tmp, mut f) = create_temp_beside(dest)?;
+    let result = http_get_to(addr, path, &mut f, max, timeout).and_then(|n| {
+        f.sync_all()
+            .map_err(|e| PullError::Other(format!("sync {}: {e}", tmp.display())))?;
+        drop(f);
+        std::fs::rename(&tmp, dest)
+            .map_err(|e| PullError::Other(format!("rename {}: {e}", tmp.display())))?;
+        Ok(n)
+    });
+    if result.is_err() {
+        // Never leave a partial capture behind, including after a failed rename.
+        let _ = std::fs::remove_file(&tmp);
     }
+    result
 }
 
 /// sha256 of a local file, hashed incrementally in 64 KiB chunks (never loading
@@ -614,7 +720,16 @@ pub fn pull_logs_at(
 ) -> Result<PullOutcome, String> {
     const MAX_MANIFEST: usize = 4 * 1024 * 1024;
     const MAX_QMDL: u64 = 512 * 1024 * 1024;
-    std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    // Any directory this creates is 0700: the captures inside hold subscriber
+    // identifiers. (An existing directory keeps the permissions its owner chose.)
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .map_err(|e| format!("create {}: {e}", dir.display()))?;
+    }
 
     let body = http_get_string(addr, "/api/qmdl-manifest", MAX_MANIFEST, timeout)
         .map_err(|e| format!("fetch manifest: {e}"))?;
@@ -634,6 +749,11 @@ pub fn pull_logs_at(
     };
     let mut manifest_lines = Vec::new();
     let mut new_state: Vec<(String, u64)> = Vec::new();
+    // Files written by THIS run; everything else in `dir` is re-checked against
+    // the previous manifest below rather than blindly re-hashed into it.
+    let mut fresh: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let manifest_path = dir.join("PULL-MANIFEST.txt");
+    let prior_manifest = read_pull_manifest(&manifest_path)?;
     for r in &recordings {
         let qmdl = dir.join(format!("{}.qmdl", r.name));
         let nd = dir.join(format!("{}.ndjson", r.name));
@@ -643,17 +763,20 @@ pub fn pull_logs_at(
         let unchanged = r.completed
             && r.qmdl_size.is_some()
             && prior.get(r.name.as_str()).copied() == r.qmdl_size
-            && qmdl.is_file();
+            && is_regular_file(&qmdl);
         if unchanged {
             outcome.skipped += 1;
             // Re-fetch the analysis report only if it's missing (a prior transient
             // failure, or a live->completed transition left it absent/stale).
-            if !nd.is_file() {
+            if !is_regular_file(&nd) {
                 // Re-fetch a missing report. A genuine 404 means it does not exist
                 // yet (fine); any other failure (5xx, timeout, truncation, I/O)
                 // must fail closed rather than be silently swallowed.
                 match download_to(addr, &nd_path, &nd, MAX_QMDL, timeout) {
-                    Ok(nb) => outcome.bytes += nb,
+                    Ok(nb) => {
+                        outcome.bytes += nb;
+                        fresh.insert(format!("{}.ndjson", r.name));
+                    }
                     Err(PullError::NotFound) => {}
                     Err(e) => return Err(format!("fetch {}.ndjson: {e}", r.name)),
                 }
@@ -669,21 +792,26 @@ pub fn pull_logs_at(
             .map_err(|e| format!("download {}.qmdl: {e}", r.name))?;
             outcome.pulled += 1;
             outcome.bytes += nq;
+            fresh.insert(format!("{}.qmdl", r.name));
             // Analysis report (NDJSON): a genuine 404 means it does not exist yet
             // (drop any stale local copy, not an error); any other failure must
             // fail closed so a transient error is never reported as success.
             match download_to(addr, &nd_path, &nd, MAX_QMDL, timeout) {
-                Ok(nb) => outcome.bytes += nb,
+                Ok(nb) => {
+                    outcome.bytes += nb;
+                    fresh.insert(format!("{}.ndjson", r.name));
+                }
                 Err(PullError::NotFound) => {
                     let _ = std::fs::remove_file(&nd);
                 }
                 Err(e) => return Err(format!("fetch {}.ndjson: {e}", r.name)),
             }
         }
-        // Record skippable state ONLY for a completed recording that is fully
-        // present (QMDL + NDJSON) at a known size, so the live recording -- and
-        // any whose NDJSON is still missing -- is re-pulled next run.
-        if let (true, Some(sz)) = (r.completed && qmdl.is_file() && nd.is_file(), r.qmdl_size) {
+        // Record skippable state for a completed recording whose QMDL is present
+        // at a known size, so the live recording is re-pulled next run. A missing
+        // NDJSON does not force the (large) QMDL to be downloaded again: the skip
+        // branch above re-tries just the report.
+        if let (true, Some(sz)) = (r.completed && is_regular_file(&qmdl), r.qmdl_size) {
             new_state.push((r.name.clone(), sz));
         }
     }
@@ -693,17 +821,52 @@ pub fn pull_logs_at(
     for entry in std::fs::read_dir(dir).map_err(|e| format!("read {}: {e}", dir.display()))? {
         let path = entry.map_err(|e| format!("read dir entry: {e}"))?.path();
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if path.is_file() && (name.ends_with(".qmdl") || name.ends_with(".ndjson")) {
-            manifest_lines.push(format!("{}  {name}", file_sha256(&path)?));
+        let capture_name = name.ends_with(".qmdl") || name.ends_with(".ndjson");
+        // Never hash THROUGH a symlink into the manifest `purge --pulled`
+        // trusts: a capture-named symlink fails closed (as `orx verify` does).
+        if capture_name
+            && std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink())
+        {
+            return Err(format!(
+                "{} is a symlink; refusing to record it in the pull manifest",
+                path.display()
+            ));
+        }
+        if capture_name && is_regular_file(&path) {
+            let sha = file_sha256(&path)?;
+            // A file this run did not download keeps its recorded hash only if it
+            // still matches: a local copy that changed since it was pulled
+            // (corruption, tampering) must not be re-blessed with a fresh hash,
+            // since `orx purge --pulled` trusts this manifest before deleting
+            // the device copy.
+            if !fresh.contains(name)
+                && let Some(prev) = prior_manifest.get(name)
+                && !prev.eq_ignore_ascii_case(&sha)
+            {
+                return Err(format!(
+                    "{name} no longer matches its PULL-MANIFEST.txt hash (changed since it \
+                     was pulled); refusing to re-record it -- inspect or remove the file"
+                ));
+            }
+            manifest_lines.push(format!("{sha}  {name}"));
         }
     }
-    manifest_lines.sort();
-    let manifest = format!(
-        "# orx pull-logs manifest\n# {} file(s) held locally\n{}\n",
-        manifest_lines.len(),
-        manifest_lines.join("\n")
+    // By file name (each line is `<sha256>  <name>`), not by digest, so the
+    // manifest reads in the same order as the directory.
+    manifest_lines.sort_by(|a, b| {
+        a.split_once("  ")
+            .map(|x| x.1)
+            .cmp(&b.split_once("  ").map(|x| x.1))
+    });
+    let mut manifest = format!(
+        "# orx pull-logs manifest\n# {} file(s) held locally\n",
+        manifest_lines.len()
     );
-    write_atomic(&dir.join("PULL-MANIFEST.txt"), manifest.as_bytes())?;
+    for l in &manifest_lines {
+        manifest.push_str(l);
+        manifest.push('\n');
+    }
+    write_atomic(&manifest_path, manifest.as_bytes())?;
     let state_text: String = new_state
         .iter()
         .map(|(n, s)| format!("{n}\t{s}\n"))
@@ -712,35 +875,103 @@ pub fn pull_logs_at(
     Ok(outcome)
 }
 
-/// Write `data` to `path` atomically (temp in the same dir, then rename), so a
-/// crash or ENOSPC never leaves a truncated manifest/state file.
-pub fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
+/// True only for a regular file reached WITHOUT following a final symlink
+/// (`Path::is_file` follows one, so a planted link in a pull directory would
+/// otherwise be hashed or trusted as the capture it points at).
+pub(crate) fn is_regular_file(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file())
+}
+
+/// Create a fresh, unique temp file beside `path` for an atomic replace: pid +
+/// a process-local counter + a clock nonce in the name, so repeated or
+/// concurrent writers (two `pull-logs` runs on one directory) and a shared dir
+/// never collide; created with O_EXCL (never follows or clobbers a planted
+/// symlink, fails closed if the name is pre-created; a collision is retried
+/// under a new name) and mode 0600 (the data may be sensitive -- captures hold
+/// IMSI/IMEI, a config snapshot a private topic URL).
+/// Create `<dir>/<stem>.<ext>` exclusively (`O_CREAT|O_EXCL`, mode 0600), write
+/// `body` and fsync it. A record file is never overwritten -- an earlier one may be
+/// the only copy of an older state -- so on a name collision a pid + attempt suffix
+/// is added and the create retried. A failed write removes our own partial file
+/// rather than leave a truncated record behind. Used for config snapshots and the
+/// harden undo record.
+pub(crate) fn create_exclusive(
+    dir: &Path,
+    stem: &str,
+    ext: &str,
+    body: &[u8],
+) -> Result<PathBuf, String> {
     use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    for attempt in 0u32..16 {
+        let name = if attempt == 0 {
+            format!("{stem}.{ext}")
+        } else {
+            format!("{stem}-{}-{attempt}.{ext}", std::process::id())
+        };
+        let path = dir.join(name);
+        let mut f = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("cannot create {}: {e}", path.display())),
+        };
+        if let Err(e) = f.write_all(body).and_then(|()| f.sync_all()) {
+            let _ = std::fs::remove_file(&path);
+            return Err(format!("cannot write {}: {e}", path.display()));
+        }
+        return Ok(path);
+    }
+    Err(format!(
+        "could not pick an unused name for {stem}.{ext} in {}",
+        dir.display()
+    ))
+}
+
+pub(crate) fn create_temp_beside(path: &Path) -> Result<(PathBuf, std::fs::File), String> {
     use std::os::unix::fs::OpenOptionsExt;
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-    // Unique temp beside the target (pid + a process-local counter + a clock
-    // nonce, so repeated/concurrent writes and a shared dir never collide),
-    // created fresh with O_EXCL (never follows or clobbers a planted symlink, and
-    // fails closed if the name is pre-created) and mode 0600 (the data may be
-    // sensitive -- e.g. a config snapshot with a private topic URL).
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("out");
     // Cap the embedded name (on a char boundary) so the temp filename stays well
     // under NAME_MAX (255 bytes) even for a long target name.
     let short: String = name.chars().take(48).collect();
-    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or(0);
-    let tmp = path.with_file_name(format!(".{short}.{}.{seq}.{nonce}.tmp", std::process::id()));
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)
-        .map_err(|e| format!("create {}: {e}", tmp.display()))?;
+    let mut last_err = None;
+    for _ in 0..8 {
+        let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0);
+        let tmp = path.with_file_name(format!(".{short}.{}.{seq}.{nonce}.tmp", std::process::id()));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)
+        {
+            Ok(f) => return Ok((tmp, f)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => last_err = Some(e),
+            Err(e) => return Err(format!("create {}: {e}", tmp.display())),
+        }
+    }
+    Err(format!(
+        "create temp beside {}: {}",
+        path.display(),
+        last_err.map_or_else(|| "no attempt".to_string(), |e| e.to_string())
+    ))
+}
+
+/// Write `data` to `path` atomically (temp in the same dir, then rename), so a
+/// crash or ENOSPC never leaves a truncated manifest/state file.
+pub fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let (tmp, mut f) = create_temp_beside(path)?;
 
     // Write + fsync (propagate flush/ENOSPC errors: renaming an incompletely
     // written file would defeat the crash-safety guarantee), then CLOSE the
@@ -764,21 +995,147 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
     result
 }
 
-/// Read `name<TAB>qmdl_size_bytes` lines into a map (missing/garbled -> empty).
-fn read_pull_state(path: &Path) -> std::collections::BTreeMap<String, u64> {
-    let mut map = std::collections::BTreeMap::new();
-    if let Ok(text) = std::fs::read_to_string(path) {
-        for line in text.lines() {
-            let Some((name, size)) = line.split_once('\t') else {
-                continue;
-            };
-            let Ok(n) = size.trim().parse::<u64>() else {
-                continue;
-            };
-            map.insert(name.to_string(), n);
+/// After `orx reanalyze` replaced some reports in a pulled directory, record their new
+/// hashes in its `PULL-MANIFEST.txt`, so the next `pull-logs` and `purge --pulled` verify
+/// the current files instead of refusing a report that was deliberately rewritten. Only
+/// names the manifest already lists are updated; every other line (comments included) is
+/// kept byte for byte, and the file is rewritten atomically at mode 0600 (as pull-logs
+/// writes it). No manifest: nothing to do.
+/// Returns how many entries were updated.
+pub fn refresh_pull_manifest(dir: &Path, names: &[String]) -> Result<usize, String> {
+    let path = dir.join("PULL-MANIFEST.txt");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(format!("read {}: {e}", path.display())),
+    };
+    // The existing manifest must be well formed (strict grammar, no duplicates)
+    // before anything is rewritten: a corrupt line is an error, not copied through.
+    parse_pull_manifest(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut updated = 0;
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        // The same (trimmed) grammar the loaders use, so an indented entry is
+        // recognised here exactly as `parse_pull_manifest` recognised it above.
+        let trimmed = line.trim();
+        if !trimmed.starts_with('#')
+            && let Some((_, name)) = parse_manifest_line(trimmed)
+            && names.iter().any(|n| n == name)
+        {
+            let sha = file_sha256(&dir.join(name))?;
+            out.push_str(&format!("{sha}  {name}\n"));
+            updated += 1;
+        } else {
+            out.push_str(line);
+            out.push('\n');
         }
     }
-    map
+    if updated == 0 {
+        return Ok(0);
+    }
+    // The same writer pull-logs uses for this file: a unique O_EXCL temp at mode
+    // 0600, fsynced, then renamed into place.
+    write_atomic(&path, out.as_bytes())?;
+    Ok(updated)
+}
+
+/// Read a previous `PULL-MANIFEST.txt` (`<sha256>  <name>` lines) into a map. A
+/// missing file is an empty map (first pull); an unreadable one is an error,
+/// since the hashes are what the next run verifies untouched files against.
+fn read_pull_manifest(path: &Path) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
+        Err(e) => return Err(format!("read {}: {e}", path.display())),
+    };
+    parse_pull_manifest(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Parse a whole `PULL-MANIFEST.txt` into `name -> sha256`. The ONE loader both
+/// pull-logs and `orx purge --pulled` use, so they cannot disagree on a line:
+/// each line is trimmed, blank and `#` lines are skipped, and anything else must
+/// match [`parse_manifest_line`]. Fails closed on a malformed line or a
+/// DUPLICATE name (last-wins would let a later line silently replace the hash
+/// an earlier one pinned).
+pub(crate) fn parse_pull_manifest(
+    text: &str,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let mut map = std::collections::BTreeMap::new();
+    for (i, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        // A corrupted line must not silently exempt a file from the hash check.
+        let Some((sha, name)) = parse_manifest_line(line) else {
+            return Err(format!(
+                "line {} is malformed (expected `<sha256>  <name>`): {:?}",
+                i + 1,
+                crate::check::san(&line.chars().take(80).collect::<String>())
+            ));
+        };
+        if map.insert(name.to_string(), sha.to_string()).is_some() {
+            return Err(format!(
+                "line {} repeats the entry {:?}",
+                i + 1,
+                crate::check::san(name)
+            ));
+        }
+    }
+    Ok(map)
+}
+
+/// Parse a whole `.orx-pull-state` (`name<TAB>qmdl_size_bytes` lines) into a
+/// map, with the same line trimming as [`parse_pull_manifest`]. Strict: a
+/// malformed line or a duplicate name is an error (it is the authority for
+/// `orx purge --pulled`'s irreversible delete).
+pub(crate) fn parse_pull_state(
+    text: &str,
+) -> Result<std::collections::BTreeMap<String, u64>, String> {
+    let mut map = std::collections::BTreeMap::new();
+    for (i, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let parsed = line.split_once('\t').and_then(|(n, s)| {
+            let (n, s) = (n.trim(), s.trim());
+            (!n.is_empty() && !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+                .then(|| s.parse::<u64>().ok().map(|sz| (n, sz)))
+                .flatten()
+        });
+        let Some((name, size)) = parsed else {
+            return Err(format!("line {} is malformed", i + 1));
+        };
+        if map.insert(name.to_string(), size).is_some() {
+            return Err(format!(
+                "line {} repeats the entry {:?}",
+                i + 1,
+                crate::check::san(name)
+            ));
+        }
+    }
+    Ok(map)
+}
+
+/// One `PULL-MANIFEST.txt` entry, `<64 hex sha256>  <name>`, as `(sha, name)` with the
+/// name trimmed; `None` for anything else. Shared by pull-logs and `purge --pulled`
+/// so both enforce one grammar. Comment and blank lines are the caller's to skip.
+pub fn parse_manifest_line(line: &str) -> Option<(&str, &str)> {
+    let (sha, name) = line.split_once("  ")?;
+    let name = name.trim();
+    (sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()) && !name.is_empty())
+        .then_some((sha, name))
+}
+
+/// Read the prior pull state for skip decisions. Missing, unreadable or invalid
+/// (a malformed line or a duplicate name) -> empty: the safe direction here is
+/// to re-download, never to skip on state that cannot be trusted.
+fn read_pull_state(path: &Path) -> std::collections::BTreeMap<String, u64> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| parse_pull_state(&t).ok())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -835,21 +1192,26 @@ mod tests {
 
     #[test]
     fn auth_header_line_is_scoped_to_the_daemon_port() {
-        // Installs the process-wide credential (write-once; this is the only
-        // test that sets it). The header must go only to the daemon port.
-        set_api_auth(Some("Basic dXNlcjpwYXNz".to_string()));
+        // Exercises the pure core, so no test mutates the process-wide,
+        // write-once credential (which would leak into every other test's
+        // requests). The header must go only to the daemon port.
+        let auth = Some("Basic dXNlcjpwYXNz");
         let daemon: SocketAddr = format!("127.0.0.1:{}", crate::probe::RAYHUNTER_PORT)
             .parse()
             .unwrap();
         let stock_ui: SocketAddr = "127.0.0.1:80".parse().unwrap();
         let transfer: SocketAddr = "127.0.0.1:8081".parse().unwrap();
-        assert!(auth_header_line(daemon).contains("Authorization: Basic dXNlcjpwYXNz"));
         assert_eq!(
-            auth_header_line(stock_ui),
+            auth_header_line_for(daemon, auth),
+            "Authorization: Basic dXNlcjpwYXNz\r\n"
+        );
+        assert_eq!(
+            auth_header_line_for(stock_ui, auth),
             "",
             "must never send the daemon credential to the stock UI port"
         );
-        assert_eq!(auth_header_line(transfer), "");
+        assert_eq!(auth_header_line_for(transfer, auth), "");
+        assert_eq!(auth_header_line_for(daemon, None), "");
     }
 
     #[test]
@@ -861,6 +1223,108 @@ mod tests {
         assert!(!safe_name("a/b"));
         assert!(!safe_name("../etc"));
         assert!(!safe_name("a b"));
+        assert!(!safe_name(".hidden"));
+        assert!(!safe_name("-rf"));
+    }
+
+    #[test]
+    fn request_path_status_line_and_length_are_strict() {
+        assert!(check_request_path("/api/qmdl/1795").is_ok());
+        assert!(check_request_path("/api/x\r\nX-Evil: 1").is_err());
+        assert!(check_request_path("/a b").is_err());
+        assert!(check_request_path("api/x").is_err());
+        assert_eq!(parse_status_line("HTTP/1.1 200 OK\r\n"), Ok(200));
+        assert_eq!(parse_status_line("HTTP/1.0 404 Not Found"), Ok(404));
+        assert!(parse_status_line("ICY 200 OK").is_err());
+        assert!(parse_status_line("HTTP/1.1 2000 OK").is_err());
+        assert!(parse_status_line("HTTP/1.1 +20 OK").is_err());
+        assert_eq!(parse_decimal("42"), Some(42));
+        assert_eq!(parse_decimal("+42"), None);
+        assert_eq!(parse_decimal(""), None);
+    }
+
+    #[test]
+    fn framing_rejects_ambiguous_and_signed_lengths() {
+        assert!(body_framing("HTTP/1.1 200 OK\r\nContent-Length: +5\r\n").is_err());
+        assert!(
+            body_framing("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n")
+                .is_err()
+        );
+        assert_eq!(
+            body_framing("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n"),
+            Ok((false, Some(5)))
+        );
+    }
+
+    #[test]
+    fn http_get_to_refuses_oversized_content_length_up_front() {
+        let addr = serve_raw("HTTP/1.1 200 OK\r\nContent-Length: 999999\r\n\r\nabc");
+        let mut buf = Vec::new();
+        let err = http_get_to(addr, "/x", &mut buf, 1024, Duration::from_secs(2))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("exceeds"), "got: {err}");
+        assert!(buf.is_empty(), "nothing is written before the refusal");
+    }
+
+    #[test]
+    fn http_get_to_rejects_signed_chunk_size_and_needs_the_final_crlf() {
+        let addr = serve_raw(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n+3\r\nabc\r\n0\r\n\r\n",
+        );
+        let mut buf = Vec::new();
+        assert!(http_get_to(addr, "/x", &mut buf, 1 << 20, Duration::from_secs(2)).is_err());
+        // A trailer header is consumed up to the blank line.
+        let addr = serve_raw(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\nX-T: 1\r\n\r\n",
+        );
+        let mut buf = Vec::new();
+        assert_eq!(
+            http_get_to(addr, "/x", &mut buf, 1 << 20, Duration::from_secs(2)).unwrap(),
+            3
+        );
+        // The last chunk without its terminating blank line is incomplete.
+        let addr =
+            serve_raw("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n");
+        let mut buf = Vec::new();
+        assert!(http_get_to(addr, "/x", &mut buf, 1 << 20, Duration::from_secs(2)).is_err());
+    }
+
+    #[test]
+    fn http_post_drains_by_content_length_without_waiting_for_close() {
+        // The server answers but keeps the connection open; the drain must stop
+        // at Content-Length instead of waiting out the (long) deadline.
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = l.accept() {
+                let mut req = [0u8; 1024];
+                let _ = s.read(&mut req);
+                let _ = s.write_all(b"HTTP/1.1 202 Accepted\r\nContent-Length: 2\r\n\r\nok");
+                let _ = rx.recv(); // hold the socket open until the test ends
+            }
+        });
+        let t0 = Instant::now();
+        assert_eq!(
+            http_post(addr, "/api/x", Duration::from_secs(20)).unwrap(),
+            202
+        );
+        assert!(
+            t0.elapsed() < Duration::from_secs(5),
+            "drain waited for close"
+        );
+        let _ = tx.send(());
+    }
+
+    #[test]
+    fn a_401_explains_how_to_authenticate() {
+        assert!(
+            PullError::Http(401)
+                .to_string()
+                .contains("ORX_API_PASSWORD_FILE")
+        );
+        assert_eq!(PullError::Http(500).to_string(), "HTTP 500");
     }
 
     #[test]
@@ -1071,6 +1535,250 @@ mod tests {
         let o2 = pull_logs_at(addr, &dir, Duration::from_secs(3)).unwrap();
         assert_eq!(o2.skipped, 1, "completed 1795 should be skipped");
         assert_eq!(o2.pulled, 1, "live 1796 is always re-pulled");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pull_logs_is_private_skips_on_ndjson_404_and_detects_local_changes() {
+        use std::os::unix::fs::PermissionsExt;
+        let manifest = r#"{"entries":[{"name":"1795","qmdl_size_bytes":5}]}"#;
+        // No analysis-report route: the NDJSON is a genuine 404 every run.
+        let routes = vec![
+            ("/api/qmdl-manifest", manifest),
+            ("/api/qmdl/1795", "AAAAA"),
+        ];
+        // Run 1: manifest + qmdl + ndjson(404) = 3. Run 2: manifest + ndjson(404)
+        // = 2 (the QMDL is NOT re-downloaded). Run 3: manifest + ndjson = 2.
+        let addr = serve(7, routes);
+        let parent = tmp();
+        let dir = parent.join("captures");
+
+        let o1 = pull_logs_at(addr, &dir, Duration::from_secs(3)).unwrap();
+        assert_eq!(o1.pulled, 1);
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir), 0o700, "a created capture dir is private");
+        assert_eq!(mode(&dir.join("1795.qmdl")), 0o600, "captures are private");
+        assert!(!dir.join("1795.ndjson").exists());
+        assert!(!dir.join("1795.qmdl.part").exists());
+
+        let o2 = pull_logs_at(addr, &dir, Duration::from_secs(3)).unwrap();
+        assert_eq!(
+            (o2.pulled, o2.skipped),
+            (0, 1),
+            "a missing report alone skips the QMDL"
+        );
+
+        // A pulled file that changed locally is not silently re-hashed.
+        std::fs::write(dir.join("1795.qmdl"), b"XXXXX").unwrap();
+        let err = pull_logs_at(addr, &dir, Duration::from_secs(3))
+            .err()
+            .expect("a locally changed capture must fail the pull");
+        assert!(err.contains("no longer matches"), "got: {err}");
+        let text = std::fs::read_to_string(dir.join("PULL-MANIFEST.txt")).unwrap();
+        assert!(
+            !text.contains("\n\n"),
+            "no blank line in the manifest: {text:?}"
+        );
+        let _ = std::fs::remove_dir_all(&parent);
+    }
+
+    #[test]
+    fn read_pull_manifest_skips_comments_and_blank_lines() {
+        let dir = tmp();
+        let p = dir.join("PULL-MANIFEST.txt");
+        assert!(read_pull_manifest(&p).unwrap().is_empty());
+        let (a, d) = ("a".repeat(64), "d".repeat(64));
+        std::fs::write(&p, format!("# header\n\n{a}  1.qmdl\n  \n{d}  1.ndjson\n")).unwrap();
+        let m = read_pull_manifest(&p).unwrap();
+        assert_eq!(m.len(), 2);
+        assert_eq!(m.get("1.qmdl"), Some(&a));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pull_metadata_loaders_refuse_duplicates_and_trim_alike() {
+        let (a, b) = ("a".repeat(64), "b".repeat(64));
+        let err = parse_pull_manifest(&format!("{a}  1.qmdl\n{b}  1.qmdl\n")).unwrap_err();
+        assert!(err.contains("line 2 repeats"), "{err}");
+        // Leading/trailing whitespace and an indented comment parse the same way
+        // in both loaders (purge used to reject what pull-logs accepted).
+        let m = parse_pull_manifest(&format!("  # c\n  {a}  1.qmdl  \n")).unwrap();
+        assert_eq!(m.get("1.qmdl"), Some(&a));
+        let s = parse_pull_state("  # c\n  1795\t100  \n").unwrap();
+        assert_eq!(s.get("1795"), Some(&100));
+        let err = parse_pull_state("1795\t1\n1795\t100\n").unwrap_err();
+        assert!(err.contains("line 2 repeats"), "{err}");
+        assert!(parse_pull_state("1795\t+1\n").is_err());
+        // pull-logs treats untrustworthy state as "nothing pulled" (re-download).
+        let dir = tmp();
+        let p = dir.join(".orx-pull-state");
+        std::fs::write(&p, "1795\t1\n1795\t100\n").unwrap();
+        assert!(read_pull_state(&p).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_until_deadline_bounds_the_whole_transfer() {
+        use std::net::TcpListener;
+        // A peer that drains slowly but steadily: every `send` makes partial
+        // progress, so a per-syscall timeout would never fire. The deadline must.
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop2 = std::sync::Arc::clone(&stop);
+        let peer = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut buf = [0u8; 16 * 1024];
+            while !stop2.load(Ordering::Relaxed) {
+                if matches!(s.read(&mut buf), Ok(0) | Err(_)) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let mut c = TcpStream::connect(addr).unwrap();
+        // Far more than loopback buffers plus 400 ms of draining (~3 MB/s).
+        let data = vec![0u8; 64 * 1024 * 1024];
+        let start = Instant::now();
+        let err = write_until_deadline(&mut c, &data, start + Duration::from_millis(400), "t")
+            .unwrap_err();
+        let took = start.elapsed();
+        stop.store(true, Ordering::Relaxed);
+        drop(c);
+        peer.join().unwrap();
+        assert!(took < Duration::from_secs(3), "took {took:?}: {err}");
+    }
+
+    #[test]
+    fn concurrent_downloads_use_distinct_temps() {
+        let dir = tmp();
+        let dest = dir.join("1795.qmdl");
+        let (p1, f1) = create_temp_beside(&dest).unwrap();
+        let (p2, f2) = create_temp_beside(&dest).unwrap();
+        assert_ne!(p1, p2);
+        drop((f1, f2));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pull_manifest_refuses_a_symlinked_capture() {
+        let dir = tmp();
+        let target = dir.join("real.bin");
+        std::fs::write(&target, b"x").unwrap();
+        std::os::unix::fs::symlink(&target, dir.join("9.qmdl")).unwrap();
+        assert!(!is_regular_file(&dir.join("9.qmdl")));
+        assert!(is_regular_file(&target));
+        let addr = serve(
+            1,
+            vec![(
+                "/api/qmdl-manifest",
+                r#"{"entries":[],"current_entry":null}"#,
+            )],
+        );
+        let err = pull_logs_at(addr, &dir, Duration::from_secs(2))
+            .err()
+            .unwrap();
+        assert!(err.contains("is a symlink"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manifest_line_grammar_is_shared_with_purge() {
+        let sha = "0123456789abcdef".repeat(4);
+        assert_eq!(
+            parse_manifest_line(&format!("{sha}  x.qmdl")),
+            Some((sha.as_str(), "x.qmdl"))
+        );
+        assert_eq!(parse_manifest_line("abc  x.qmdl"), None, "short digest");
+        assert_eq!(
+            parse_manifest_line(&format!("{}  x", "g".repeat(64))),
+            None,
+            "non-hex"
+        );
+        assert_eq!(parse_manifest_line(&format!("{sha}  ")), None, "empty name");
+        assert_eq!(
+            parse_manifest_line(&format!("{sha} x.qmdl")),
+            None,
+            "one space"
+        );
+    }
+
+    #[test]
+    fn read_pull_manifest_fails_closed_on_a_malformed_line() {
+        let dir = tmp();
+        let p = dir.join("PULL-MANIFEST.txt");
+        let a = "a".repeat(64);
+        std::fs::write(
+            &p,
+            format!("# header\n{a}  1.qmdl\ngarbage-without-separator\n"),
+        )
+        .unwrap();
+        assert!(
+            read_pull_manifest(&p)
+                .unwrap_err()
+                .contains("line 3 is malformed")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn refresh_pull_manifest_updates_only_listed_reports() {
+        let dir = tmp();
+        let p = dir.join("PULL-MANIFEST.txt");
+        std::fs::write(dir.join("1.qmdl"), b"q").unwrap();
+        std::fs::write(dir.join("1.ndjson"), b"new report").unwrap();
+        std::fs::write(dir.join("2.ndjson"), b"other").unwrap();
+        let (oldq, oldn) = ("a".repeat(64), "b".repeat(64));
+        let before = format!("# orx pull-logs manifest\n{oldq}  1.qmdl\n{oldn}  1.ndjson\n");
+        std::fs::write(&p, &before).unwrap();
+        // 2.ndjson is not listed, so it is not added.
+        let n = refresh_pull_manifest(&dir, &["1.ndjson".into(), "2.ndjson".into()]).unwrap();
+        assert_eq!(n, 1);
+        let after = std::fs::read_to_string(&p).unwrap();
+        let sha = file_sha256(&dir.join("1.ndjson")).unwrap();
+        assert_eq!(
+            after,
+            format!("# orx pull-logs manifest\n{oldq}  1.qmdl\n{sha}  1.ndjson\n")
+        );
+        // An indented entry (which the loaders accept, trimmed) is refreshed too,
+        // not silently left with its stale digest.
+        std::fs::write(&p, format!("  {oldn}  1.ndjson  \n")).unwrap();
+        assert_eq!(
+            refresh_pull_manifest(&dir, &["1.ndjson".into()]).unwrap(),
+            1
+        );
+        assert_eq!(
+            std::fs::read_to_string(&p).unwrap(),
+            format!("{sha}  1.ndjson\n")
+        );
+        // A malformed or duplicated existing manifest is refused, not copied through.
+        for bad in [
+            format!("{oldq}  1.qmdl\ngarbage\n"),
+            format!("{oldq}  1.ndjson\n{oldn}  1.ndjson\n"),
+        ] {
+            std::fs::write(&p, &bad).unwrap();
+            assert!(
+                refresh_pull_manifest(&dir, &["1.ndjson".into()]).is_err(),
+                "{bad:?}"
+            );
+            assert_eq!(std::fs::read_to_string(&p).unwrap(), bad, "left untouched");
+        }
+        // Rewritten at mode 0600 and no temp file is left beside it.
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let leftovers = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .count();
+        assert_eq!(leftovers, 0);
+        // No manifest at all: nothing to do.
+        std::fs::remove_file(&p).unwrap();
+        assert_eq!(
+            refresh_pull_manifest(&dir, &["1.ndjson".into()]).unwrap(),
+            0
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -19,13 +19,21 @@ The no-licensed-TX invariant is preserved by **containing all emission** and ope
 basis**:
 
 1. The **entire radiating setup** (SDR + the opened/tapped UE) sits inside a **certified RF-isolation
-   enclosure**; a conducted tap, if used, is optional equipment protection *inside* the enclosure,
-   never a substitute for it.
-2. The emission is authorized on a lawful basis -- an **FCC Part 5 experimental license / STA**, or an
-   **accredited RF test facility** -- and the in-situ leakage is verified below an absolute ceiling.
-   A bare "closed-system, no-license" argument is **not** asserted here, and FCC Part 15 §15.209 is
-   **not** a safe harbor for intentional cellular-band transmission.
-3. The lab eNB uses **test PLMN 001/01** + a test-SIM allowlist (identity controls, **not**
+   enclosure** qualified at **every band the rig uses** (the target LTE bands, plus the uplink and
+   downlink bands of any optional 2G/3G equipment, which stays out of scope until authorization and
+   containment cover those bands); a conducted tap, if used, is optional equipment protection
+   *inside* the enclosure, never a substitute for it.
+2. The emission is authorized on a **documented lawful basis** -- for example an **FCC Part 5
+   experimental license / STA** -- covering both the qualification measurement and routine lab
+   operation, reviewed by an RF/regulatory specialist. An **accredited RF test facility** may host
+   the measurement, but accreditation is not an authorization to transmit, and a leakage figure below
+   an emission limit bounds leakage without authorizing transmission. A bare "closed-system,
+   no-license" argument is **not** asserted here, and FCC Part 15 §15.209 is **not** a safe harbor
+   for intentional cellular-band transmission.
+3. **Ordering:** documented authority and a specialist-approved procedure come first; then the
+   in-situ leakage is verified below an absolute ceiling; routine lab operation stays blocked until
+   that containment check passes, and containment is reassessed whenever the approved setup changes.
+4. The lab eNB uses **test PLMN 001/01** + a test-SIM allowlist (identity controls, **not**
    containment).
 
 **T-OR-155 resolves the exact enclosure spec, the in-situ measurement method, the numeric ceiling, and
@@ -37,8 +45,9 @@ depends on the chosen hardware and legal path).
 
 - **Honest:** states the safety invariant and the hard prerequisite (certified enclosure + lawful
   basis + verified in-situ leakage) without asserting a specific, possibly-wrong RF/legal method.
-- **Harder:** a real prerequisite before any active RF -- a certified enclosure and a license or
-  accredited facility, established in T-OR-155.
+- **Harder:** a real prerequisite before any active RF -- a certified enclosure and a documented
+  authorization to transmit (an accredited facility can host the measurement but is not that
+  authorization), established in T-OR-155.
 - **Given up:** the earlier attempts to specify the method in the plan (conducted-only, paper/passive
   S21 sufficiency, Part 15 safe harbor) -- all unsound or premature.
 

@@ -1,4 +1,4 @@
-From 7ef3704007eaf91dd5dfafebf3343bd68ce29972 Mon Sep 17 00:00:00 2001
+From 890074371f3219864f66150df6936fb8eac3bb7e Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 03:22:21 -0500
 Subject: [PATCH] [UPSTREAM] analysis: RRC null integrity (EIA0) detector
@@ -32,12 +32,12 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  lib/src/analysis/analyzer.rs           |  34 +++-
  lib/src/analysis/mod.rs                |   1 +
- lib/src/analysis/rrc_null_integrity.rs | 213 +++++++++++++++++++++++++
- 3 files changed, 247 insertions(+), 1 deletion(-)
+ lib/src/analysis/rrc_null_integrity.rs | 241 +++++++++++++++++++++++++
+ 3 files changed, 275 insertions(+), 1 deletion(-)
  create mode 100644 lib/src/analysis/rrc_null_integrity.rs
 
 diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
-index 0e6371a..547f936 100644
+index d61cc4d..317061c 100644
 --- a/lib/src/analysis/analyzer.rs
 +++ b/lib/src/analysis/analyzer.rs
 @@ -19,7 +19,7 @@ use super::{
@@ -57,7 +57,7 @@ index 0e6371a..547f936 100644
  }
  
  impl Default for AnalyzerConfig {
-@@ -76,6 +77,10 @@ impl Default for AnalyzerConfig {
+@@ -78,6 +79,10 @@ impl Default for AnalyzerConfig {
              // Off by default: paging by IMSI is a strong signal but needs
              // per-network false-positive calibration before enabling.
              imsi_paging: false,
@@ -68,8 +68,8 @@ index 0e6371a..547f936 100644
          }
      }
  }
-@@ -441,6 +446,10 @@ impl Harness {
-             harness.add_analyzer(Box::new(ImsiPagingAnalyzer))
+@@ -443,6 +448,10 @@ impl Harness {
+             harness.add_analyzer(Box::new(ImsiPagingAnalyzer::new()))
          }
  
 +        if analyzer_config.rrc_null_integrity {
@@ -79,7 +79,7 @@ index 0e6371a..547f936 100644
          if analyzer_config.diagnostic_analyzer {
              harness.add_analyzer(Box::new(DiagnosticAnalyzer {}));
          }
-@@ -644,6 +653,7 @@ mod tests {
+@@ -646,6 +655,7 @@ mod tests {
          assert!(!config.identity_disclosure);
          assert!(!config.rat_downgrade);
          assert!(!config.imsi_paging);
@@ -87,7 +87,7 @@ index 0e6371a..547f936 100644
          // A config that sets an existing key keeps the rest at their defaults.
          let config: AnalyzerConfig =
              serde_json::from_value(json!({ "imsi_requested": true })).unwrap();
-@@ -654,6 +664,7 @@ mod tests {
+@@ -656,6 +666,7 @@ mod tests {
          assert!(!config.identity_disclosure);
          assert!(!config.rat_downgrade);
          assert!(!config.imsi_paging);
@@ -95,7 +95,7 @@ index 0e6371a..547f936 100644
      }
  
      #[test]
-@@ -781,6 +792,27 @@ mod tests {
+@@ -783,6 +794,27 @@ mod tests {
          }));
      }
  
@@ -137,10 +137,10 @@ index 1cf848c..67145de 100644
  pub(crate) mod test_util;
 diff --git a/lib/src/analysis/rrc_null_integrity.rs b/lib/src/analysis/rrc_null_integrity.rs
 new file mode 100644
-index 0000000..90a5e8d
+index 0000000..7c35b4e
 --- /dev/null
 +++ b/lib/src/analysis/rrc_null_integrity.rs
-@@ -0,0 +1,213 @@
+@@ -0,0 +1,241 @@
 +//! Flags an RRC configuration that selects the null integrity algorithm (EIA0)
 +//! for access-stratum signalling.
 +//!
@@ -257,6 +257,8 @@ index 0000000..90a5e8d
 +                    return None;
 +                };
 +                let (algo, source) = match &r8.security_config_ho.as_ref()?.handover_type {
++                    // Absent for intra-LTE: the UE keeps its current algorithms,
++                    // which the earlier Security Mode Command already chose.
 +                    SecurityConfigHOHandoverType::IntraLTE(intra) => (
 +                        intra.security_algorithm_config.as_ref()?,
 +                        "RRC intra-LTE handover reconfiguration",
@@ -291,6 +293,9 @@ index 0000000..90a5e8d
 +    // SecurityModeCommand: integrityProtAlgorithm = eia0 / eia2.
 +    const SMC_EIA0: &str = "300000";
 +    const SMC_EIA2: &str = "300020";
++    // SecurityModeCommand with a real cipher but null integrity: eea2 + eia0
++    // (cipheringAlgorithm is the 4 bits before integrityProtAlgorithm).
++    const SMC_EEA2_EIA0: &str = "300200";
 +    // RRCConnectionReconfiguration with securityConfigHO selecting EIA0:
 +    // intra-LTE and inter-RAT handover; plus an intra-LTE EIA2 and a reconfig
 +    // with no securityConfigHO (both benign).
@@ -299,7 +304,10 @@ index 0000000..90a5e8d
 +    const RECONF_HO_INTRA_EIA2: &str = "20011020";
 +    const RECONF_HO_INTER_EIA2: &str = "20012040000000000000";
 +    const RECONF_NO_HO: &str = "200000";
-+    // A benign DL-DCCH DLInformationTransfer (the T-OR-112 real vector).
++    // Intra-LTE securityConfigHO WITHOUT the optional securityAlgorithmConfig
++    // (the handover keeps the current algorithms): nothing to judge.
++    const RECONF_HO_INTRA_NO_ALGO: &str = "200100";
++    // A benign DL-DCCH DLInformationTransfer (the test_util golden vector).
 +    const BENIGN_DLDCCH: &str = "0a00183a2040074408";
 +
 +    fn run(v: &str) -> Vec<(usize, Event)> {
@@ -314,6 +322,26 @@ index 0000000..90a5e8d
 +        assert_eq!(events[0].1.event_type, EventType::High);
 +        assert!(events[0].1.message.contains("EIA0"));
 +        assert!(events[0].1.message.contains("Security Mode Command"));
++    }
++
++    #[test]
++    fn eia0_with_a_real_cipher_is_still_high() {
++        // Null integrity is the signal even when ciphering is a real algorithm
++        // (a combination TS 33.401 never permits, not even for emergency).
++        let ie = dl_dcch(&hex(SMC_EEA2_EIA0));
++        let decoded = format!("{ie:?}");
++        assert!(decoded.contains("SecurityModeCommand"), "{decoded}");
++        let events = run(SMC_EEA2_EIA0);
++        assert_eq!(events.len(), 1, "{decoded}");
++        assert_eq!(events[0].1.event_type, EventType::High);
++    }
++
++    #[test]
++    fn intra_lte_handover_without_algorithm_config_is_ignored() {
++        let ie = dl_dcch(&hex(RECONF_HO_INTRA_NO_ALGO));
++        let decoded = format!("{ie:?}");
++        assert!(decoded.contains("IntraLTE"), "{decoded}");
++        assert!(run(RECONF_HO_INTRA_NO_ALGO).is_empty(), "{decoded}");
 +    }
 +
 +    #[test]

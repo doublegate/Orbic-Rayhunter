@@ -67,6 +67,9 @@ jobs:
             scripts:
               - 'scripts/**'
               - 'tests/**'
+              # a submodule bump must re-run orbic-open-shell's payload-drift check
+              - 'upstream'
+              - '.gitmodules'
               - '.github/workflows/antigravity-review.yml'
               - '.github/workflows/ci.yml'
             build:
@@ -137,10 +140,15 @@ jobs:
       # checks the reviewer workflow's timeout budget against the script's lock wait.
       - name: Antigravity reviewer self-test
         run: bash scripts/agy-review-selftest.sh
-      # The host Python tools (orbic-ui-read, orbic-shell, orbic-backup) carry their
-      # own offline self-tests -- the read-only command classifier, the password
-      # encoding against upstream vectors, the backup command template and sizing,
-      # and identifier redaction. ruff is pinned so a new release cannot redden
+      # Every host Python tool under scripts/ carries its own offline self-test
+      # (no device, no network): the read-only command classifier and recon
+      # lists (orbic-shell), the password encoding against upstream vectors and
+      # identifier redaction (orbic-ui-read), the injection payload against the
+      # upstream source (orbic-open-shell; --require-upstream makes a missing
+      # submodule fail instead of skip), the backup command template, transfer
+      # framing and pass verdicts (orbic-backup), the OTA block plan
+      # (orbic-ota-block), the soak verdict (soak) and the calibration report
+      # parser (calib-snapshot). ruff is pinned so a new release cannot redden
       # unchanged code (see the workspace Dependency-PR notes).
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -153,10 +161,11 @@ jobs:
           ruff format --check scripts/*.py
           python scripts/orbic-ui-read.py --selftest
           python scripts/orbic-shell.py --selftest
-          python scripts/orbic-open-shell.py --selftest
+          python scripts/orbic-open-shell.py --selftest --require-upstream
           python scripts/orbic-backup.py --selftest
           python scripts/orbic-ota-block.py --selftest
           python scripts/soak.py --selftest
+          python scripts/calib-snapshot.py --selftest
 
   patched-upstream:
     name: patch series + armv7 daemon build

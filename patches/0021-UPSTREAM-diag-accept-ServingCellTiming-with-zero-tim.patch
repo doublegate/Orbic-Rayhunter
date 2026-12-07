@@ -1,8 +1,8 @@
-From d7aa9bdaa6481e662e7af80d43ef0f67a79a2705 Mon Sep 17 00:00:00 2001
+From 55c6b701fa4f4463c59c9f2fed83ec88ba7c0ef7 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 09:20:41 -0500
-Subject: [PATCH 21/23] [UPSTREAM] diag: accept ServingCellTiming with zero
- timing records (T-OR-120)
+Subject: [PATCH] [UPSTREAM] diag: accept ServingCellTiming with zero timing
+ records (T-OR-120)
 
 The ServingCellTiming log (0xB114) parser asserted num_records in 1..=20,
 hard-failing on every log with no timing-adjustment records. The Orbic
@@ -20,7 +20,7 @@ masking a layout mismatch.
  2 files changed, 44 insertions(+), 1 deletion(-)
 
 diff --git a/lib/src/diag/diaglog/ll1.rs b/lib/src/diag/diaglog/ll1.rs
-index b2931a7..d9eca80 100644
+index b2931a7..808a90e 100644
 --- a/lib/src/diag/diaglog/ll1.rs
 +++ b/lib/src/diag/diaglog/ll1.rs
 @@ -5,7 +5,12 @@ use deku::prelude::*;
@@ -33,7 +33,7 @@ index b2931a7..d9eca80 100644
 +    // num_records == 0 and an empty adjustment list in idle/camped states.
 +    // Asserting 1..=20 made the parser hard-fail on every such log, which on
 +    // that modem is the overwhelming majority of 0xB114 messages.
-+    #[deku(bits = 5, assert = "(0..=20).contains(num_records)")]
++    #[deku(bits = 5, assert = "*num_records <= 20")]
      pub num_records: u8,
      #[deku(bits = 4, assert = "*starting_sub_fn <= 9")]
      pub starting_sub_fn: u8,

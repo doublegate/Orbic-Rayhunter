@@ -1,4 +1,4 @@
-From b10514375b0d6dbd5ef795f1230c91e82181ab6c Mon Sep 17 00:00:00 2001
+From 07c536317504dc3d29d3f3ee30462414097f8c29 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 12:11:59 -0500
 Subject: [PATCH] [LOCAL] dist: supervise the daemon with capped-backoff
@@ -17,14 +17,14 @@ works cleanly. Paths and the backoff are RH_* env overrides so
 tests/supervise-respawn.sh can exercise the shipped logic with a fake
 daemon (restart, give-up-after-cap, and clean-exit cases).
 ---
- dist/scripts/rayhunter_daemon | 78 +++++++++++++++++++++++++++++++++--
- 1 file changed, 75 insertions(+), 3 deletions(-)
+ dist/scripts/rayhunter_daemon | 229 ++++++++++++++++++++++++++++++++--
+ 1 file changed, 222 insertions(+), 7 deletions(-)
 
 diff --git a/dist/scripts/rayhunter_daemon b/dist/scripts/rayhunter_daemon
-index 4520d86..2d8f7d8 100644
+index 4520d86..b8baf19 100644
 --- a/dist/scripts/rayhunter_daemon
 +++ b/dist/scripts/rayhunter_daemon
-@@ -2,19 +2,30 @@
+@@ -2,29 +2,244 @@
  
  set -e
  
@@ -33,8 +33,44 @@ index 4520d86..2d8f7d8 100644
 +: "${RH_DAEMON:=/data/rayhunter/rayhunter-daemon}"
 +: "${RH_CONFIG:=/data/rayhunter/config.toml}"
 +: "${RH_LOG:=/data/rayhunter/rayhunter.log}"
++: "${RH_PIDFILE:=/tmp/rayhunter.pid}"
 +: "${RH_BACKOFF:=2}"
++: "${RH_MAX_DELAY:=60}"
 +: "${RH_MAX_FAILS:=5}"
++: "${RH_HEALTHY_SECS:=60}"
++: "${RH_STOP_TIMEOUT:=8}"
++: "${RH_LOG_MAX_BYTES:=10485760}"
++
++# start-stop-daemon -b changes to / before it runs the supervisor, so the
++# supervisor must be started by an absolute path (and via sh, so the script
++# need not be executable).
++case "$0" in
++/*) self="$0" ;;
++*) self="$(pwd)/$0" ;;
++esac
++
++# Set `supervisor` to the PID in $RH_PIDFILE if that process is still a
++# rayhunter supervisor (its command line contains __supervise). Otherwise the
++# pidfile is stale -- the supervisor was SIGKILLed or OOM-killed, skipping its
++# EXIT trap, and the PID may since belong to an unrelated process -- so remove
++# it and leave `supervisor` empty: a stale pidfile must never be signalled, nor
++# block a start.
++check_pidfile() {
++    supervisor=$(cat "$RH_PIDFILE" 2>/dev/null || true)
++    case $supervisor in
++    '' | *[!0-9]*) supervisor= ;;
++    esac
++    if [ -n "$supervisor" ]; then
++        # /proc/<pid>/cmdline is NUL-separated.
++        cmdline=$(tr '\0' ' ' 2>/dev/null <"/proc/$supervisor/cmdline" || true)
++        case $cmdline in
++        *__supervise*) return 0 ;;
++        esac
++        supervisor=
++    fi
++    rm -f "$RH_PIDFILE"
++    return 0
++}
 +
  case "$1" in
  start)
@@ -49,25 +85,63 @@ index 4520d86..2d8f7d8 100644
      fi
      # Below line may be replaced by the installer with device-specific startup commands, such as mounting the SD card.
      #RAYHUNTER-PRESTART
+-    start-stop-daemon -S -b --make-pidfile --pidfile /tmp/rayhunter.pid \
+-    --startas /bin/sh -- -c "RUST_LOG=info exec /data/rayhunter/rayhunter-daemon /data/rayhunter/config.toml > /data/rayhunter/rayhunter.log 2>&1"
 +    # Run the daemon under a supervisor (this script's __supervise mode) so a
 +    # crash is auto-restarted with capped backoff instead of silently stopping
 +    # recording until the next reboot -- upstream ships no supervision (T-OR-074).
-     start-stop-daemon -S -b --make-pidfile --pidfile /tmp/rayhunter.pid \
--    --startas /bin/sh -- -c "RUST_LOG=info exec /data/rayhunter/rayhunter-daemon /data/rayhunter/config.toml > /data/rayhunter/rayhunter.log 2>&1"
-+        --startas "$0" -- __supervise
++    # A stale pidfile (see check_pidfile) must not make the start refuse.
++    check_pidfile
++    start-stop-daemon -S -b --make-pidfile --pidfile "$RH_PIDFILE" \
++        --startas /bin/sh -- "$self" __supervise
      echo "done"
      ;;
    stop)
-@@ -26,6 +37,67 @@ start)
-     $0 stop
-     $0 start
+     echo -n "Stopping rayhunter: "
+-    start-stop-daemon -K -p /tmp/rayhunter.pid
++    # Signal only a live supervisor: a stale pidfile is removed instead, so a
++    # reused PID is never signalled.
++    check_pidfile
++    if [ -n "$supervisor" ]; then
++        # The supervisor may exit between the check and -K; under set -e a
++        # failed -K must not end the stop before the steps below.
++        start-stop-daemon -K -p "$RH_PIDFILE" || true
++    fi
++    # -K only sends the signal. Wait (up to 10 s) for the supervisor to exit: it exits
++    # only once the daemon has, so a restart never overlaps two daemons.
++    waited=0
++    while [ -n "$supervisor" ] && kill -0 "$supervisor" 2>/dev/null && [ "$waited" -lt 10 ]; do
++        sleep 1
++        waited=$((waited + 1))
++    done
++    # Still running after the wait: the daemon may still be running too. Fail the
++    # stop, so `restart` (set -e) never runs `start`, which would find the live
++    # pidfile, spawn nothing and return 0 -- and once the old supervisor exits,
++    # its EXIT trap removes the pidfile and the device is left unmonitored.
++    if [ -n "$supervisor" ] && kill -0 "$supervisor" 2>/dev/null; then
++        echo "failed"
++        echo "rayhunter: supervisor $supervisor still running after ${waited}s" >&2
++        exit 1
++    fi
+     echo "done"
      ;;
+   restart)
+-    $0 stop
+-    $0 start
++    # Via sh, like the supervisor above, so restart works when the script is
++    # not executable.
++    /bin/sh -- "$self" stop
++    /bin/sh -- "$self" start
++    ;;
 +  __supervise)
 +    # Internal: supervise the daemon. Restart on a non-zero exit with quadratic
-+    # backoff (RH_BACKOFF * n^2 seconds); reset the failure count after a run of
-+    # >= 60 s (a healthy run, not a crash loop); give up after RH_MAX_FAILS rapid
-+    # failures. A clean exit (0) or a TERM/INT (stop) ends supervision. The
-+    # pidfile tracks this supervisor; the trap forwards the stop to the daemon.
++    # backoff (RH_BACKOFF * n^2 seconds, at most RH_MAX_DELAY); a crash after a
++    # run of >= RH_HEALTHY_SECS (a healthy run, not a crash loop) counts as the
++    # first failure again; give up after RH_MAX_FAILS consecutive rapid failures.
++    # A clean exit (0) or a TERM/INT (stop) ends supervision. The pidfile tracks
++    # this supervisor; the trap forwards the stop to the daemon, and the
++    # supervisor exits only once the daemon has (escalating to KILL after
++    # RH_STOP_TIMEOUT seconds), so a restart can never overlap two daemons.
 +    #
 +    # The supervisor handles its own non-zero exits, so turn off errexit here.
 +    set +e
@@ -79,35 +153,111 @@ index 4520d86..2d8f7d8 100644
 +    stopping=0
 +    child=
 +    trap 'stopping=1; if [ -n "$child" ]; then kill "$child" 2>/dev/null; fi' TERM INT
++    # Remove the pidfile on the way out if it is still ours, so a stale pid can
++    # never be reused to block or misdirect a later start/stop.
++    trap 'if [ "$(cat "$RH_PIDFILE" 2>/dev/null)" = "$$" ]; then rm -f "$RH_PIDFILE"; fi' EXIT
++    # Wait for the signalled child to exit; KILL it if it outlives the timeout.
++    reap_child() {
++        # Never arm the watchdog for a PID that no longer exists: once reaped,
++        # it may be reused by an unrelated process. (An exited but unreaped
++        # child is a zombie that still holds its PID, so it passes this check.)
++        if [ -z "$child" ] || ! kill -0 "$child" 2>/dev/null; then
++            child=
++            return 0
++        fi
++        # The watchdog runs its sleep in the background and kills it when it is
++        # itself stopped, so a clean stop does not leave a stray sleep behind
++        # for RH_STOP_TIMEOUT seconds.
++        (
++            sleeper=
++            trap 'if [ -n "$sleeper" ]; then kill "$sleeper" 2>/dev/null; fi; exit 0' TERM
++            sleep "$RH_STOP_TIMEOUT" &
++            sleeper=$!
++            if wait "$sleeper"; then
++                kill -KILL "$child" 2>/dev/null
++            fi
++        ) >/dev/null 2>&1 &
++        watchdog=$!
++        # A further TERM/INT (a second stop) runs the trap, which makes `wait`
++        # return early although the daemon is still shutting down. Keep waiting
++        # until it is really gone, so the supervisor never exits (and a restart
++        # never starts a second daemon) while the first still runs.
++        while :; do
++            wait "$child" 2>/dev/null
++            rc=$?
++            # 127: not (or no longer) a child of this shell -- it was reaped
++            # already, and the PID may now be an unrelated process. Stop at once
++            # (and disarm the watchdog below) rather than spin on `kill -0`.
++            if [ "$rc" -eq 127 ]; then
++                break
++            fi
++            # Above 128 with the PID still present: a trap interrupted the wait
++            # while the daemon shuts down, so wait again. Otherwise it exited.
++            if [ "$rc" -gt 128 ] && kill -0 "$child" 2>/dev/null; then
++                continue
++            fi
++            break
++        done
++        # The child has been reaped (or was never ours): forget its PID at once,
++        # so a TERM arriving now cannot signal a PID that may be reused.
++        child=
++        kill "$watchdog" 2>/dev/null
++        wait "$watchdog" 2>/dev/null
++    }
 +    fails=0
 +    while :; do
++        # The daemon only appends; bound the log across a long crash loop.
++        # A failed `wc` (log vanished or unreadable) counts as size 0 rather
++        # than an arithmetic error that would end the supervisor.
++        size=$(wc -c 2>/dev/null <"$RH_LOG") || size=0
++        size=${size#"${size%%[! ]*}"}
++        case $size in
++            '' | *[!0-9]*) size=0 ;;
++        esac
++        if [ "$size" -gt "$RH_LOG_MAX_BYTES" ]; then
++            mv -f "$RH_LOG" "$RH_LOG.1"
++        fi
 +        start=$(cut -d. -f1 /proc/uptime)
 +        RUST_LOG=info "$RH_DAEMON" "$RH_CONFIG" >>"$RH_LOG" 2>&1 &
 +        child=$!
 +        if [ "$stopping" -eq 1 ]; then
 +            kill "$child" 2>/dev/null
++            reap_child
 +            exit 0
 +        fi
-+        code=0
 +        wait "$child"
 +        code=$?
++        # The daemon has been reaped unless the trap interrupted the wait: up to
++        # 128 is its own exit status, and above 128 with no stop pending it was
++        # killed by a signal (the trap, which sets `stopping`, did not run).
++        # Forget its PID at once -- a later stop must never signal a PID that
++        # may already belong to an unrelated process.
++        if [ "$code" -le 128 ] || [ "$stopping" -eq 0 ]; then
++            child=
++        fi
 +        if [ "$stopping" -eq 1 ]; then
++            # wait returned because the trap ran: the daemon has been sent TERM
++            # but may still be shutting down. Wait for it before exiting.
++            reap_child
 +            exit 0
 +        fi
 +        if [ "$code" -eq 0 ]; then
 +            break
 +        fi
 +        ran=$(($(cut -d. -f1 /proc/uptime) - start))
-+        if [ "$ran" -ge 60 ]; then
-+            fails=0
++        if [ "$ran" -ge "$RH_HEALTHY_SECS" ]; then
++            fails=1
 +        else
 +            fails=$((fails + 1))
 +        fi
 +        if [ "$fails" -ge "$RH_MAX_FAILS" ]; then
-+            echo "rayhunter: daemon exited $code; $RH_MAX_FAILS rapid restarts, giving up" >>"$RH_LOG"
++            echo "rayhunter: daemon exited $code; $fails consecutive rapid failures, giving up" >>"$RH_LOG"
 +            exit 1
 +        fi
 +        delay=$((fails * fails * RH_BACKOFF))
++        if [ "$delay" -gt "$RH_MAX_DELAY" ]; then
++            delay=$RH_MAX_DELAY
++        fi
 +        echo "rayhunter: daemon exited $code after ${ran}s; restart #$fails in ${delay}s" >>"$RH_LOG"
 +        # Interruptible backoff: run sleep in the background and wait on it, so a
 +        # stop during the wait is handled at once rather than after the full delay.
@@ -118,14 +268,14 @@ index 4520d86..2d8f7d8 100644
 +            exit 0
 +        fi
 +        wait "$child"
++        child=
 +        if [ "$stopping" -eq 1 ]; then
 +            exit 0
 +        fi
 +    done
-+    ;;
+     ;;
    *)
      echo "Usage rayhunter_daemon { start | stop | restart }" >&2
-     exit 1
 -- 
 2.56.1
 

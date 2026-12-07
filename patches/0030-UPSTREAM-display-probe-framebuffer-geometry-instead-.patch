@@ -1,4 +1,4 @@
-From 7f503265306b46c7e66fca26d7e6b03aa2f3e759 Mon Sep 17 00:00:00 2001
+From 5a03ca0f252e3e1a91b8226fa06172603c04cb79 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 13:48:28 -0500
 Subject: [PATCH] [UPSTREAM] display: probe framebuffer geometry instead of
@@ -13,18 +13,22 @@ returns 128x128 (confirmed on-device: fb_st7735s), so no behavior change
 there -- it is robustness/correctness for other panels. parse_virtual_size
 is unit-tested (valid + malformed/zero cases).
 ---
- daemon/src/display/orbic.rs | 85 ++++++++++++++++++++++++++++++++++---
- 1 file changed, 80 insertions(+), 5 deletions(-)
+ daemon/src/display/orbic.rs | 227 +++++++++++++++++++++++++++++++++++-
+ 1 file changed, 222 insertions(+), 5 deletions(-)
 
 diff --git a/daemon/src/display/orbic.rs b/daemon/src/display/orbic.rs
-index 215938b..2f7e12e 100644
+index 215938b..a73d1b3 100644
 --- a/daemon/src/display/orbic.rs
 +++ b/daemon/src/display/orbic.rs
-@@ -8,6 +8,34 @@ use tokio_util::sync::CancellationToken;
+@@ -8,6 +8,88 @@ use tokio_util::sync::CancellationToken;
  use tokio_util::task::TaskTracker;
  
  const FB_PATH: &str = "/dev/fb0";
 +const FB_VIRTUAL_SIZE: &str = "/sys/class/graphics/fb0/virtual_size";
++const FB_MODE: &str = "/sys/class/graphics/fb0/mode";
++const FB_MODES: &str = "/sys/class/graphics/fb0/modes";
++const FB_BITS_PER_PIXEL: &str = "/sys/class/graphics/fb0/bits_per_pixel";
++const FB_STRIDE: &str = "/sys/class/graphics/fb0/stride";
 +/// Panel default for the Orbic RC400L (ST7735S), used when the probe fails.
 +const DEFAULT_DIMENSIONS: Dimensions = Dimensions {
 +    width: 128,
@@ -38,8 +42,7 @@ index 215938b..2f7e12e 100644
 +/// caps that at ~1M pixels (~3 MB) and keeps the multiply well inside
 +/// `u32`/`usize`. A larger value (up to the generous 4096 first tried in
 +/// review) would still risk an OOM abort on the 256 MB MDM9207, so a bogus or
-+/// corrupted reading falls back to [`DEFAULT_DIMENSIONS`] instead (T-OR-080
-+/// review).
++/// corrupted reading falls back to [`DEFAULT_DIMENSIONS`] instead.
 +const MAX_DIMENSION: u32 = 1024;
 +
 +/// Parse a sysfs `virtual_size` value ("<width>,<height>") into Dimensions.
@@ -47,15 +50,66 @@ index 215938b..2f7e12e 100644
 +/// fall back to [`DEFAULT_DIMENSIONS`].
 +fn parse_virtual_size(s: &str) -> Option<Dimensions> {
 +    let (w, h) = s.trim().split_once(',')?;
-+    let width: u32 = w.trim().parse().ok()?;
-+    let height: u32 = h.trim().parse().ok()?;
++    parse_dimensions(w, h)
++}
++
++/// Parse the first entry of a sysfs `modes` value (e.g. "U:128x128p-0") into
++/// the VISIBLE resolution, which can be smaller than the virtual (panning)
++/// size. Same validation as [`parse_virtual_size`].
++fn parse_mode(s: &str) -> Option<Dimensions> {
++    let mode = s.lines().next()?.trim();
++    let (_, geometry) = mode.split_once(':')?;
++    let geometry = geometry
++        .split(|c: char| !c.is_ascii_digit() && c != 'x')
++        .next()?;
++    let (w, h) = geometry.split_once('x')?;
++    parse_dimensions(w, h)
++}
++
++fn parse_dimensions(w: &str, h: &str) -> Option<Dimensions> {
++    // Digits only: `u32::from_str` would also accept a leading '+'.
++    let number = |s: &str| {
++        let s = s.trim();
++        (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
++            .then(|| s.parse::<u32>().ok())
++            .flatten()
++    };
++    let width = number(w)?;
++    let height = number(h)?;
 +    let in_range = |v: u32| (1..=MAX_DIMENSION).contains(&v);
 +    (in_range(width) && in_range(height)).then_some(Dimensions { width, height })
++}
++
++/// Resolve the panel geometry from the sysfs `mode`, `modes` and
++/// `virtual_size` values (any may be unreadable): the ACTIVE mode (`mode`)
++/// wins, then the first listed mode (`modes`, which need not be the active one
++/// when a driver lists several), then the virtual size, and the ST7735S
++/// default is the last resort, with a warning.
++fn probe_dimensions(
++    mode: Option<&str>,
++    modes: Option<&str>,
++    virtual_size: Option<&str>,
++) -> Dimensions {
++    if let Some(d) = mode.and_then(parse_mode) {
++        return d;
++    }
++    if let Some(d) = modes.and_then(parse_mode) {
++        return d;
++    }
++    if let Some(d) = virtual_size.and_then(parse_virtual_size) {
++        return d;
++    }
++    log::warn!(
++        "could not read the framebuffer geometry from sysfs; assuming {}x{}",
++        DEFAULT_DIMENSIONS.width,
++        DEFAULT_DIMENSIONS.height
++    );
++    DEFAULT_DIMENSIONS
 +}
  
  #[derive(Copy, Clone, Default)]
  struct Framebuffer;
-@@ -15,11 +43,23 @@ struct Framebuffer;
+@@ -15,11 +97,44 @@ struct Framebuffer;
  #[async_trait]
  impl GenericFramebuffer for Framebuffer {
      fn dimensions(&self) -> Dimensions {
@@ -66,7 +120,7 @@ index 215938b..2f7e12e 100644
 -        }
 +        // Probe the panel geometry from sysfs rather than assuming 128x128, so
 +        // the UI is correct on a unit with a different display; fall back to the
-+        // ST7735S default if sysfs is unreadable or malformed (T-OR-080).
++        // ST7735S default if sysfs is unreadable or malformed.
 +        //
 +        // Panel geometry is fixed for the life of the process, and this trait
 +        // method is called several times per redraw from the async UI loop, so
@@ -75,16 +129,37 @@ index 215938b..2f7e12e 100644
 +        // frame even if a later read were to fail transiently.
 +        static DIMENSIONS: std::sync::OnceLock<Dimensions> = std::sync::OnceLock::new();
 +        *DIMENSIONS.get_or_init(|| {
-+            std::fs::read_to_string(FB_VIRTUAL_SIZE)
-+                .ok()
-+                .as_deref()
-+                .and_then(parse_virtual_size)
-+                .unwrap_or(DEFAULT_DIMENSIONS)
++            let read = |p| std::fs::read_to_string(p).ok();
++            // write_buffer emits packed RGB565 rows with no padding; say so if
++            // the panel reports anything else, as the image would be garbled.
++            if let Some(bpp) = read(FB_BITS_PER_PIXEL)
++                && bpp.trim() != "16"
++            {
++                log::warn!(
++                    "framebuffer reports {} bits per pixel; RGB565 assumed",
++                    bpp.trim()
++                );
++            }
++            let dims = probe_dimensions(
++                read(FB_MODE).as_deref(),
++                read(FB_MODES).as_deref(),
++                read(FB_VIRTUAL_SIZE).as_deref(),
++            );
++            if let Some(stride) = read(FB_STRIDE)
++                && stride.trim() != (dims.width * 2).to_string()
++            {
++                log::warn!(
++                    "framebuffer stride {} is not {} (width * 2); rows may be misaligned",
++                    stride.trim(),
++                    dims.width * 2
++                );
++            }
++            dims
 +        })
      }
  
      async fn write_buffer(&mut self, buffer: Vec<(u8, u8, u8)>) {
-@@ -49,3 +89,38 @@ pub fn update_ui(
+@@ -49,3 +164,105 @@ pub fn update_ui(
          ui_update_rx,
      )
  }
@@ -95,6 +170,73 @@ index 215938b..2f7e12e 100644
 +
 +    fn wh(s: &str) -> Option<(u32, u32)> {
 +        parse_virtual_size(s).map(|d| (d.width, d.height))
++    }
++
++    #[test]
++    fn parse_dimensions_rejects_signs_and_spacing_inside_numbers() {
++        for bad in ["+128,128", "128,+128", "-1,128", "1 28,128", "0x80,128"] {
++            assert_eq!(wh(bad), None, "{bad:?} should be rejected");
++        }
++    }
++
++    #[test]
++    fn parse_mode_reads_the_visible_resolution() {
++        let mode = |s| parse_mode(s).map(|d| (d.width, d.height));
++        // The value measured on the RC400L.
++        assert_eq!(mode("U:128x128p-0\n"), Some((128, 128)));
++        // Only the first (current) mode is used.
++        assert_eq!(mode("U:240x320p-60\nU:128x128p-0\n"), Some((240, 320)));
++        for bad in [
++            "",
++            "128x128",
++            "U:",
++            "U:128p-0",
++            "U:0x128p-0",
++            "U:+1x128p-0",
++            "U:2000x128p-0",
++        ] {
++            assert_eq!(mode(bad), None, "{bad:?} should not parse");
++        }
++    }
++
++    #[test]
++    fn probe_dimensions_prefers_mode_then_virtual_size_then_default() {
++        let dims = |m, v| {
++            let d = probe_dimensions(None, m, v);
++            (d.width, d.height)
++        };
++        // Visible mode wins over a larger virtual (panning) size.
++        assert_eq!(dims(Some("U:128x128p-0"), Some("128,256")), (128, 128));
++        assert_eq!(dims(None, Some("160,128")), (160, 128));
++        assert_eq!(dims(Some("garbage"), Some("160,128")), (160, 128));
++        assert_eq!(dims(None, None), (128, 128));
++        assert_eq!(dims(Some("U:9999x9999p-0"), Some("+1,1")), (128, 128));
++    }
++
++    #[test]
++    fn probe_dimensions_reads_the_active_mode_first() {
++        // Fixtures shaped like the sysfs files: `mode` holds the active mode,
++        // `modes` lists every mode (the first need not be the active one).
++        let mode = "U:128x128p-0\n";
++        let modes = "U:240x320p-60\nU:128x128p-0\n";
++        let virtual_size = "128,256\n";
++        let dims = |a, b, c| {
++            let d = probe_dimensions(a, b, c);
++            (d.width, d.height)
++        };
++        // 1. The active mode wins over modes line 1 and the virtual size.
++        assert_eq!(
++            dims(Some(mode), Some(modes), Some(virtual_size)),
++            (128, 128)
++        );
++        // 2. Without (or with an unparsable) `mode`: modes line 1.
++        assert_eq!(dims(None, Some(modes), Some(virtual_size)), (240, 320));
++        assert_eq!(dims(Some(""), Some(modes), Some(virtual_size)), (240, 320));
++        // 3. Then the virtual size.
++        assert_eq!(dims(Some("U:"), Some("x"), Some(virtual_size)), (128, 256));
++        // 4. Then the default.
++        assert_eq!(dims(None, None, None), (128, 128));
++        assert_eq!(dims(Some("U:0x0p-0"), Some(""), Some("0,0")), (128, 128));
 +    }
 +
 +    #[test]
