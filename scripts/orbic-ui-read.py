@@ -113,6 +113,8 @@ def _key_is_sensitive(key: str) -> bool:
 
 
 PASSWORD_FILE_ENV = "ORBIC_PASSWORD_FILE"
+# A password file larger than this is refused rather than silently truncated.
+PASSWORD_FILE_MAX = 4096
 # The project's established operator location (docs/INSTALL.md,
 # docs/BACKUP-AND-RECOVERY.md), overridable per user with $ORBIC_PASSWORD_FILE or
 # per run with --password-file.
@@ -214,6 +216,17 @@ def _selftest_boundaries() -> int:
         check(refused(good), "password file: group/world-readable refused")
         check(refused(Path(td) / "missing"), "password file: missing -> clean error")
         check(refused(Path(td)), "password file: a directory is refused")
+        fifo = Path(td) / "fifo"
+        os.mkfifo(fifo, 0o600)
+        check(refused(fifo), "password file: a FIFO is refused without blocking")
+        big = Path(td) / "big"
+        big.write_bytes(b"x" * (PASSWORD_FILE_MAX + 1))
+        big.chmod(0o600)
+        check(refused(big), "password file: oversized is refused, not truncated")
+        latin = Path(td) / "latin"
+        latin.write_bytes(b"caf\xe9\n")
+        latin.chmod(0o600)
+        check(refused(latin), "password file: invalid UTF-8 is refused")
         empty = Path(td) / "empty"
         empty.write_bytes(b"")
         empty.chmod(0o600)
@@ -341,7 +354,9 @@ def read_password(path: Path) -> str:
         # A symlink is followed on purpose (pointing the default path at an
         # existing secrets file is a supported setup); the checks below apply to
         # the file actually opened.
-        fd = os.open(path, os.O_RDONLY)
+        # O_NONBLOCK: a FIFO at this path must not hang the open before fstat
+        # can refuse it (a regular file's reads are unaffected by the flag).
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     except OSError as e:
         raise SystemExit(
             f"cannot open password file {path}: {e.strerror} "
@@ -358,10 +373,17 @@ def read_password(path: Path) -> str:
             raise SystemExit(
                 f"refusing {path}: mode {mode:o} lets others read it (chmod 600)"
             )
-        raw = os.read(fd, 4096)
+        # One byte over the limit tells an oversized file from an exact fit.
+        raw = os.read(fd, PASSWORD_FILE_MAX + 1)
     finally:
         os.close(fd)
-    password = raw.decode("utf-8", "replace").splitlines()[0] if raw else ""
+    if len(raw) > PASSWORD_FILE_MAX:
+        raise SystemExit(f"refusing {path}: larger than {PASSWORD_FILE_MAX} bytes")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise SystemExit(f"refusing {path}: not valid UTF-8") from None
+    password = text.splitlines()[0] if text else ""
     if not password:
         raise SystemExit(f"{path} is empty")
     return password

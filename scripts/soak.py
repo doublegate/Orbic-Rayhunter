@@ -88,6 +88,8 @@ class Sample:
     hour: float
     api_ok: bool = False
     qmdl_bytes: int | None = None
+    # Name of the current recording, so growth is only compared within one recording.
+    entry: str | None = None
     disk_free_bytes: int | None = None
     battery: int | None = None
     pid: int | None = None
@@ -265,6 +267,8 @@ def sample_api(ip: str, s: Sample, auth: str | None) -> None:
     s.battery = int_or_none(obj(stats.get("battery_status")).get("level"))
     current = obj(manifest.get("current_entry"))
     s.qmdl_bytes = int_or_none(current.get("qmdl_size_bytes"))
+    name = current.get("name")
+    s.entry = name if isinstance(name, str) else None
     if not current:
         s.notes.append(NOTE_NOT_RECORDING)
 
@@ -404,13 +408,24 @@ def verdict(samples: list[Sample], min_free_mb: float, use_shell: bool) -> list[
     ]
     if any(s.qmdl_bytes is None for s in recording):
         problems.append("recording size could not be read in at least one sample")
-    sizes = [s.qmdl_bytes for s in recording if s.qmdl_bytes is not None]
+    # Growth is judged within each run of consecutive samples on the SAME recording:
+    # a new (smaller) recording started without a daemon restart is not a stall.
+    segments: list[list[int]] = []
+    prev_entry: object = object()
+    for s in recording:
+        if s.qmdl_bytes is None:
+            continue
+        if s.entry != prev_entry:
+            segments.append([])
+            prev_entry = s.entry
+        segments[-1].append(s.qmdl_bytes)
     if not any_note(NOTE_RESTART):
-        if len(sizes) >= 2 and sizes[-1] <= sizes[0]:
+        if any(len(seg) >= 2 and seg[-1] <= seg[0] for seg in segments):
             problems.append("the recording did not grow during the soak")
         elif any(
-            sizes[i + STALL_SAMPLES - 1] <= sizes[i]
-            for i in range(len(sizes) - STALL_SAMPLES + 1)
+            seg[i + STALL_SAMPLES - 1] <= seg[i]
+            for seg in segments
+            for i in range(len(seg) - STALL_SAMPLES + 1)
         ):
             problems.append(
                 f"the recording stopped growing for {STALL_SAMPLES} consecutive samples"
@@ -506,6 +521,9 @@ def _selftest_interrupts() -> None:
     import types
 
     g = globals()
+    # Whatever SIGTERM handler the caller (a test harness, a service manager) had:
+    # run() must restore exactly that, not necessarily SIG_DFL.
+    sigterm_before = signal.getsignal(signal.SIGTERM)
     saved = {
         k: g[k] for k in ("sample_api", "sample_shell", "close_shell", "subprocess")
     }
@@ -571,7 +589,7 @@ def _selftest_interrupts() -> None:
                 assert NOTE_OPEN_SHELL in (Path(td) / "soak.csv").read_text()
                 assert (Path(td) / "soak.md").exists()
         # run() restores the previous SIGTERM handler.
-        assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
+        assert signal.getsignal(signal.SIGTERM) is sigterm_before
     finally:
         g.update(saved)
 
@@ -687,6 +705,17 @@ def selftest() -> int:
         f"the recording stopped growing for {STALL_SAMPLES} consecutive samples"
     ]
     assert verdict([rec(0, 0), rec(1, 100), rec(2, 100), rec(3, 200)], 32, False) == []
+    # A new, smaller recording started without a daemon restart (a rollover) is not a
+    # stall: growth is compared only within the same recording.
+    a1, a2 = rec(0, 0), rec(1, 900)
+    b1, b2 = rec(2, 10), rec(3, 400)
+    a1.entry = a2.entry = "100"
+    b1.entry = b2.entry = "200"
+    assert verdict([a1, a2, b1, b2], 32, False) == []
+    b2.qmdl_bytes = 10  # the new recording itself stops growing
+    assert verdict([a1, a2, b1, b2], 32, False) == [
+        "the recording did not grow during the soak"
+    ]
     # An interrupted (partial) sample counts only for a shell left open.
     cut = Sample(hour=1, partial=True, notes=[NOTE_OPEN_SHELL, "interrupted"])
     assert verdict([ok, cut], 32, True) == [PROBLEM_OPEN_SHELL]

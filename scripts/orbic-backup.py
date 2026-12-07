@@ -414,10 +414,14 @@ def backup_all(
             more = (
                 f" (+{len(changed) - 10} more)" if changed and len(changed) > 10 else ""
             )
-            note = (
-                f"  (live fs, passes differ, both readable -- allowed; "
-                f"{len(changed or [])} member(s) changed: {shown}{more})"
+            # The passes can differ only in tar metadata (mtimes) with identical
+            # member contents: then say so instead of an empty list after a colon.
+            what = (
+                f"{len(changed)} member(s) changed: {shown}{more}"
+                if changed
+                else "member contents identical; only tar metadata differs"
             )
+            note = f"  (live fs, passes differ, both readable -- allowed; {what})"
         elif ok:
             note = ""
         elif not pass1_ok:
