@@ -182,7 +182,18 @@ match; any difference is explained in the T-OR-026 record.
 
 ## Results: soak
 
-Filled by T-OR-102 (72 h continuous recording, hourly samples of every runtime metric).
+Filled by T-OR-102 (72 h continuous recording, hourly samples of every runtime metric), using
+`scripts/soak.py`:
+
+```sh
+scripts/soak.py --hours 72 --out backups/<date>-soak     # writes soak.csv as it goes, soak.md at the end
+```
+
+Each sample reads the daemon API (reachability, current recording, free space, battery) and, in a
+short root-shell window that is closed again within seconds, the daemon's PID, CPU share over the
+interval, RSS and `MemAvailable`. The run ends with PASS only if the API answered every sample, the
+daemon never restarted (PID unchanged) and free space never fell below `--min-free-mb` (32 MiB).
+`--no-shell` samples the API only.
 
 | Hour | CPU | RSS | Free RAM | `/data` free | Battery bucket | Notes |
 |---|---|---|---|---|---|---|
