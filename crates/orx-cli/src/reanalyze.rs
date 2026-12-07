@@ -124,8 +124,15 @@ where
             .and_then(|n| n.strip_suffix(".qmdl"))
             .ok_or_else(|| format!("bad qmdl name: {}", qmdl.display()))?;
         let out = dir.join(format!("{stem}.ndjson"));
-        let part = dir.join(format!("{stem}.ndjson.part"));
-        let _ = std::fs::remove_file(&part);
+        // A unique per-run staging file (O_EXCL, 0600), so concurrent runs against
+        // the same directory never share or clobber one another's staging path.
+        let part = match crate::pull::create_temp_beside(&out) {
+            Ok((p, _)) => p,
+            Err(e) => {
+                cleanup(&staged);
+                return Err(format!("reanalyze {}: {e}", qmdl.display()));
+            }
+        };
         if let Err(e) = run(qmdl, &part) {
             cleanup(&staged);
             let _ = std::fs::remove_file(&part);
@@ -283,6 +290,15 @@ pub fn checker_json_to_ndjson(text: &str) -> Result<String, String> {
                 .ok_or_else(|| "rayhunter-check analyzer entry has no name".to_string())
         })
         .collect::<Result<_, _>>()?;
+    // Positional mapping is only unambiguous if each name appears once.
+    for (i, n) in names.iter().enumerate() {
+        if names[..i].contains(n) {
+            return Err(format!(
+                "rayhunter-check metadata repeats the analyzer name {}",
+                crate::check::san(n)
+            ));
+        }
+    }
     let mut out = metadata.to_json();
     out.push('\n');
     for report in reports {
@@ -379,6 +395,14 @@ pub fn reanalyze(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// No staging file (unique `.<name>.<pid>.<seq>.<nonce>.tmp`) is left in `dir`.
+    fn no_temps_left(dir: &Path) -> bool {
+        std::fs::read_dir(dir).unwrap().all(|e| {
+            let n = e.unwrap().file_name();
+            !n.to_string_lossy().ends_with(".tmp")
+        })
+    }
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     const META: &str = r#"{"analyzers":[{"name":"A","description":"d","version":5}],"rayhunter":{"rayhunter_version":"0.13.0"},"report_version":3}"#;
@@ -461,8 +485,8 @@ mod tests {
         // Existing reports untouched, and no staged .part left behind.
         assert_eq!(std::fs::read(dir.join("a.ndjson")).unwrap(), b"old-a");
         assert_eq!(std::fs::read(dir.join("b.ndjson")).unwrap(), b"old-b");
-        assert!(!dir.join("a.ndjson.part").exists());
-        assert!(!dir.join("b.ndjson.part").exists());
+        assert!(no_temps_left(&dir));
+        assert!(no_temps_left(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -526,6 +550,17 @@ mod tests {
         assert!(checker_json_to_ndjson(&unknown).is_err());
         let unnamed = CHECKER_OUTPUT.replacen("\"analyzer\":\"Null Cipher\",", "", 1);
         assert!(checker_json_to_ndjson(&unnamed).is_err());
+        let dup = CHECKER_OUTPUT.replacen(
+            "{\"name\":\"Null Cipher\"",
+            "{\"name\":\"IMSI Requested\"",
+            1,
+        );
+        assert!(dup != CHECKER_OUTPUT, "fixture edit applied");
+        assert!(
+            checker_json_to_ndjson(&dup)
+                .unwrap_err()
+                .contains("repeats")
+        );
     }
 
     #[test]
@@ -585,10 +620,7 @@ mod tests {
         };
         let err = reanalyze_with(&dir, run).unwrap_err();
         assert!(err.contains("1 of 2"), "got: {err}");
-        assert!(
-            !dir.join("b.ndjson.part").exists(),
-            "uncommitted part removed"
-        );
+        assert!(no_temps_left(&dir), "uncommitted part removed");
         assert!(dir.join("a.ndjson").is_file());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -628,7 +660,7 @@ mod tests {
         let err = reanalyze_with(&dir, run).unwrap_err();
         assert!(err.contains("no report was replaced"), "got: {err}");
         assert!(!err.contains("PULL-MANIFEST"), "got: {err}");
-        assert!(!dir.join("a.ndjson.part").exists());
+        assert!(no_temps_left(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

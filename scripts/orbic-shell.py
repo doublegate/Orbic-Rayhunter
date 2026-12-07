@@ -201,10 +201,13 @@ def _raw_flash_path(tok: str) -> bool:
     comps = [c for c in norm.split("/") if c]
     if any(c == "dev" or c.startswith("mtd") for c in comps) and norm != "/proc/mtd":
         return True
-    if comps[:1] == ["proc"] and any(
-        c in ("root", "cwd", "fd", "map_files") for c in comps[1:]
-    ):
-        return True
+    # `proc` anywhere, not just first: an option glued to the path
+    # (`--file=/proc/1/fd/3`) puts the option text in front of it.
+    for i, c in enumerate(comps):
+        if c == "proc" and any(
+            d in ("root", "cwd", "fd", "map_files") for d in comps[i + 1 :]
+        ):
+            return True
     return bool(_GLOB.search(tok)) and not norm.startswith("/sys/")
 
 
@@ -563,6 +566,10 @@ def selftest() -> int:
         r"grep x / \| ls -r",
         r"cat /proc/mtd \; ls",
         r"cat /proc/mtd \< /dev/mtd0",
+        # An option glued to a /proc indirection path is still an indirection.
+        "grep --file=/proc/1/fd/3 /etc/hosts",
+        "grep -f/proc/1/fd/3 /etc/hosts",
+        "grep --file=/proc/self/root/etc/shadow x",
         "grep -Ri x /etc",
         "grep --recursive x /",
         "diff -r /etc /data",
@@ -688,7 +695,12 @@ def main(argv: list[str]) -> int:
             # (scrollback and session logs are not 0600).
             target = args.out_dir / f"{n:03d}-{slug(command)}.txt"
             print(f"== [{status}] {command} -> {target}")
-            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            # O_NOFOLLOW: a symlink planted in --out-dir is refused (ELOOP), never
+            # followed to truncate and re-chmod its target. A re-run still
+            # overwrites its own earlier transcript (O_TRUNC).
+            fd = os.open(
+                target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600
+            )
             os.fchmod(fd, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(header + f"\n# exit={status}\n")

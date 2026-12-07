@@ -106,11 +106,19 @@ if [ -d "$cap" ] && [ -n "$(find "$cap" -type f \( -name '*.pcap' -o -name '*.pc
     exit 2
 fi
 # Captures hold device identifiers: everything from here on is created private
-# (umask first, so no new directory is ever briefly world-readable), and an
-# existing capture directory is tightened too.
+# (umask first, so no new directory is ever briefly world-readable). Only a
+# directory this script creates is chmod'ed; an existing one (possibly shared, or
+# a parent the operator pointed at) keeps its permissions, with a warning when
+# they are wider than owner-only.
 umask 077
-mkdir -p "$cap"
-chmod 700 "$cap"
+if [ -d "$cap" ]; then
+    if [ -n "$(find "$cap" -maxdepth 0 -perm /077 -print 2>/dev/null)" ]; then
+        echo "warning: '$cap' is readable by group/others; the report written there is private (0600), but the captures beside it are not." >&2
+    fi
+else
+    mkdir -p "$cap"
+    chmod 700 "$cap"
+fi
 
 report="$cap/calib-report.json"
 # A report left by an earlier (or interrupted) run must never be scored.

@@ -423,12 +423,16 @@ def verdict(samples: list[Sample], min_free_mb: float, use_shell: bool) -> list[
         # "Did not grow" needs evidence: the only recording, or one sampled at least
         # STALL_SAMPLES times. A short earlier recording with one flat interval before a
         # rollover is the tolerated single flat interval, not a failure.
+        measurable = [seg for seg in segments if len(seg) >= 2]
         if any(
             len(seg) >= 2
             and seg[-1] <= seg[0]
             and (len(segments) == 1 or len(seg) >= STALL_SAMPLES)
             for seg in segments
-        ):
+        ) or (measurable and not any(seg[-1] > seg[0] for seg in measurable)):
+            # The second clause: recordings that roll over every couple of samples
+            # each escape the per-segment test, but if NONE of them ever grew, the
+            # writer was stalled for the whole soak.
             problems.append("the recording did not grow during the soak")
         elif any(
             seg[i + STALL_SAMPLES - 1] <= seg[i]
@@ -730,6 +734,15 @@ def selftest() -> int:
     assert verdict([a1, a2, b1, b2, b3], 32, False) == [
         "the recording did not grow during the soak"
     ]
+    # Recordings that roll over every two samples and NEVER grow: each segment is too
+    # short for the per-segment test, but the whole soak saw no growth -- a failure.
+    flat = [rec(h, 100) for h in range(4)]
+    for s, e in zip(flat, ("1", "1", "2", "2")):
+        s.entry = e
+    assert verdict(flat, 32, False) == ["the recording did not grow during the soak"]
+    # Same rollover pattern with growth in one segment: tolerated.
+    flat[1].qmdl_bytes = 300
+    assert verdict(flat, 32, False) == []
     # An interrupted (partial) sample counts only for a shell left open.
     cut = Sample(hour=1, partial=True, notes=[NOTE_OPEN_SHELL, "interrupted"])
     assert verdict([ok, cut], 32, True) == [PROBLEM_OPEN_SHELL]

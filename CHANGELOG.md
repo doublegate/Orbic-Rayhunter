@@ -86,7 +86,8 @@
     1 MiB, and a failed `reanalyze` commit leaves the index consistent with the disk. `reanalyze`
     gains `--config`, and its index now counts the checker's alerts (it always recorded zero);
     its rewritten reports use the daemon's positional layout (each alert in its analyzer's
-    slot, so the web UI attributes it correctly), and an oversized checker report is refused.
+    slot, so the web UI attributes it correctly; a repeated analyzer name is refused), an
+    oversized checker report is refused, and each run stages into its own unique temp file.
     A flag value may not start with `-` (`--to -h` no longer creates a directory `-h`), and a
     value flag that swallows another option is a usage error even with `--help`.
     `harden` checks its gate before any device traffic, exits 1 on a failed probe or a failed
@@ -100,7 +101,12 @@
   - **Host scripts:** `orbic-backup.py` creates its archive and manifest temp files with
     unique names, exclusively and without following symlinks; `orbic-ui-read.py` requires
     HTTP 200 as well as retcode 0 for a login; `scat-crosscheck.sh` checks for `python3`
-    up front and counts packets without buffering the whole decode.
+    up front and counts packets without buffering the whole decode; `orbic-shell.py` refuses a
+    `/proc/<pid>/{fd,root,cwd}` path even behind an option (`--file=...`) and never follows a
+    symlink when writing a transcript; `calib-run.sh` no longer chmods an existing capture
+    directory (it warns if it is group/world-readable); `soak.py` fails a soak in which no
+    recording ever grew, even when every recording rolled over after two samples. A
+    `PULL-MANIFEST.txt` entry with leading spaces is refreshed by `reanalyze` like any other.
   - **soak.py:** an interrupted sample still fails the run if the `:24` shell could not be
     confirmed closed; a recording that stops growing for 3 consecutive samples fails the run;
     SIGTERM and SIGHUP are handled like Ctrl-C.

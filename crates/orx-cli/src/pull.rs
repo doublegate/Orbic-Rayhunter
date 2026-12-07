@@ -932,7 +932,7 @@ pub(crate) fn create_exclusive(
     ))
 }
 
-fn create_temp_beside(path: &Path) -> Result<(PathBuf, std::fs::File), String> {
+pub(crate) fn create_temp_beside(path: &Path) -> Result<(PathBuf, std::fs::File), String> {
     use std::os::unix::fs::OpenOptionsExt;
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -1015,11 +1015,13 @@ pub fn refresh_pull_manifest(dir: &Path, names: &[String]) -> Result<usize, Stri
     let mut updated = 0;
     let mut out = String::with_capacity(text.len());
     for line in text.lines() {
-        if !line.trim_start().starts_with('#')
-            && let Some((_, name)) = line.split_once("  ")
-            && names.iter().any(|n| n == name.trim())
+        // The same (trimmed) grammar the loaders use, so an indented entry is
+        // recognised here exactly as `parse_pull_manifest` recognised it above.
+        let trimmed = line.trim();
+        if !trimmed.starts_with('#')
+            && let Some((_, name)) = parse_manifest_line(trimmed)
+            && names.iter().any(|n| n == name)
         {
-            let name = name.trim();
             let sha = file_sha256(&dir.join(name))?;
             out.push_str(&format!("{sha}  {name}\n"));
             updated += 1;
@@ -1737,6 +1739,17 @@ mod tests {
         assert_eq!(
             after,
             format!("# orx pull-logs manifest\n{oldq}  1.qmdl\n{sha}  1.ndjson\n")
+        );
+        // An indented entry (which the loaders accept, trimmed) is refreshed too,
+        // not silently left with its stale digest.
+        std::fs::write(&p, format!("  {oldn}  1.ndjson  \n")).unwrap();
+        assert_eq!(
+            refresh_pull_manifest(&dir, &["1.ndjson".into()]).unwrap(),
+            1
+        );
+        assert_eq!(
+            std::fs::read_to_string(&p).unwrap(),
+            format!("{sha}  1.ndjson\n")
         );
         // A malformed or duplicated existing manifest is refused, not copied through.
         for bad in [
