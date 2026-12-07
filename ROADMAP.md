@@ -405,7 +405,7 @@ the long-pending T-OR-058 / T-OR-117 / T-OR-118.
 | T-OR-133 | Anomalous-propagation / RSRP fingerprint feature (impossible power, post-reselection dominance); corroborating-weight only | [UPSTREAM] | open |
 | T-OR-134 | SIB/MIB distribution monitor (learn per-operator SIB1/SIB2 fields; harden SIB6/7 + incomplete-SIB) | [UPSTREAM] | open |
 | T-OR-135 | RACH timing-advance outlier (0xB167/0xB168/0xB062 -> `report_measurement`) -- realizes T-OR-117 (upstream #756) | [UPSTREAM] | open |
-| T-OR-136 | Paging anomaly + pre-security measurement/UEInformationRequest-solicitation flags | [UPSTREAM] | open |
+| T-OR-136 | Paging anomaly + pre-security measurement/UEInformationRequest-solicitation flags, including upstream's LPP location-information heuristic (issue #1072 / PR #1184) | [UPSTREAM] | open |
 | T-OR-137 | Detector-targeted DIAG capture profiles (forensic/rach/measurement) enabling 0xB0C1/0xB0C2/0xB0EA/0xB0EB/0xB061/**0xB062**/0xB167/0xB168 (0xB062 is consumed by T-OR-135); config-only (low-risk), gated on the read-only diagchar-contention check T-OR-099 (v1.9.0). The capture-profile enablement is a prerequisite for the Sprint 9.2 heuristics that consume these codes (T-OR-130/135) -- enable the profile first | [UPSTREAM] device | open |
 | T-OR-171 | **Pre- vs post-security reject-cause gating** (the v2.2.0 completion of T-OR-128, deferred from v2.1.0): classify a reject as protected vs plain by **pairing** the downlink security-protected code `0xB0EA` (enabled by T-OR-137) with its decrypted companion `0xB0EC` -- a `0xB0EC` reject paired with a `0xB0EA` frame is protected (for a ciphered `SHT=2` frame the cause is readable only in that companion), an unpaired one is plain, and the companion never also raises a plain-reject alert (no longer guessing from SHT, which misclassifies on 0xB0EC). `0xB0EB` is uplink and cannot carry an EMM reject. Gate/weight the reject-cause alerts on that classification | [UPSTREAM] | open |
 
@@ -444,7 +444,7 @@ Every device write is gated on a verified full backup (T-OR-017) and must be rev
 
 | ID | Ticket | Tag | Status |
 |---|---|---|---|
-| T-OR-147 | **Prove an EDL write-restore path on a spare unit**: induce a boot failure, then restore via ECC-regenerating firehose `program` (default mode, payload-only input) + cold-boot from the non-booting state; non-destructive scratch write first; `ubireader`->`ubiupdatevol` for UBI volumes. No full erase. This ticket's own writes are the controlled proof on a spare; **once proven it GATES the production raw-partition/boot/kernel write-class tickets (T-OR-153 etc.) everywhere incl. v1.9.0**. NV/EFS2 writes stay out of scope regardless. Populates `docs/FIRMWARE-MODIFICATION.md` | doc device | open |
+| T-OR-147 | **Prove an EDL write-restore path on a spare unit**: induce a boot failure, then restore via ECC-regenerating firehose `program` (default mode, payload-only input) + cold-boot from the non-booting state; non-destructive scratch write first (`ubireader`->`ubiupdatevol` is the UBI-volume restore path, but an on-device `ubiupdatevol` does NOT satisfy this gate, which needs the raw-partition EDL write + cold boot). No full erase. This ticket's own writes are the controlled proof on a spare; **once proven it GATES the production raw-partition/boot/kernel write-class tickets (T-OR-153 etc.) everywhere incl. v1.9.0**. NV/EFS2 writes stay out of scope regardless. Populates `docs/FIRMWARE-MODIFICATION.md` | doc device | open |
 | T-OR-148 | Deeper `diagchar` driver RE (beyond the read-only contention check, which is T-OR-099 in v1.9.0); optional, only if a capture profile needs more than the stock client exposes | doc | open |
 | T-OR-149 | Extend the T-OR-095 boot hook (done, v1.9.0, ORB400L only) to other firmware builds, each boot-verified on a spare and added to the hook SHA gate (backup-gated). Net-new scope only; T-OR-095 is not re-done | [LOCAL] | open |
 | T-OR-150 | The active-SIM part of OTA suppression that T-OR-096 (done, v1.9.0) could not test: reboot-persistent suppression held over an extended period with an active SIM | device | open |
@@ -474,10 +474,10 @@ Goal: multi-unit coverage and the power-user surface.
 
 | ID | Ticket | Tag | Status |
 |---|---|---|---|
-| T-OR-160 | Fleet aggregation endpoint (merge multi-unit observations into one cell-DB/map) + pluggable alert sinks (MQTT/Matrix/syslog/email) -- realizes T-OR-048/050. Host-side collector (not on-device); loopback by default, **TLS required off-loopback**; durable retry queue; external sinks get a coarsened summary only | host | open |
+| T-OR-160 | Fleet aggregation endpoint (merge multi-unit observations into one cell-DB/map) + pluggable alert sinks (MQTT/Matrix/syslog/email) -- realizes T-OR-048/050. Host-side collector (not on-device); loopback by default, **TLS required off-loopback**; durable retry queue on the host (not the device daemon); GPS to the collector only coarsened; external sinks get a coarsened summary only, no GPS | host | open |
 | T-OR-161 | Finder / foxhunt "proximity mode" after an alert (RSRP-trend, receive-only; upstream #736) | host | open |
 | T-OR-162 | Plain-language per-heuristic explanations (compile-enforced) + fail-visible harness (from fork `holdTheDoorHoid`) + per-analyzer UI descriptions -- realizes T-OR-077 | [UPSTREAM] | open |
-| T-OR-163 | Bulk recording retention/rotation/download (upstream #1202/#1205), i18n/old-browser (#903/#1198), UI detection levels / custom PNGs (#914), full Wi-Fi disable (#880) | [UPSTREAM] | open |
+| T-OR-163 | Bulk recording retention/rotation/download (upstream #1202/#1205), i18n/old-browser (#903/#1198), UI detection levels / custom PNGs (#914), full Wi-Fi disable (#880; a device write: opt-in, backup-gated, reversible over USB with tether + ADB confirmed reachable, reconciled with T-OR-151's keep-the-hotspot rule) | [UPSTREAM] device | open |
 | T-OR-164 | Plugin architecture for heuristics (upstream #990) -- if the refactor warrants | [UPSTREAM] | open |
 
 ## v3.0.0 Upstream convergence, soak, release
@@ -487,7 +487,7 @@ Goal: converge with upstream, submit the generic heuristics, soak with an active
 | ID | Ticket | Tag | Status |
 |---|---|---|---|
 | T-OR-165 | Rebase the series onto the latest upstream tag; adopt merged upstream (wifi-heuristics harness, GUI installer); drop `[UPSTREAM]` patches merged upstream | [UPSTREAM] | open |
-| T-OR-166 | Submit the generic heuristics (Marlin family, cell-ID, TA, SIB-dist, scoring) as PRs to EFF -- human's step per the AI policy | [UPSTREAM] | open |
+| T-OR-166 | Submit the generic heuristics (Marlin family, cell-ID, TA, SIB-dist, scoring) as PRs to EFF -- human's step per the AI policy; each only after its T-OR-167 live-carrier FP baseline (and T-OR-157 lab TP rate) is recorded | [UPSTREAM] | open |
 | T-OR-167 | Extended multi-day soak with an active SIM; PERFORMANCE.md | host | open |
 | T-OR-168 | Final security audit + threat-model refresh (5G/SUCI/overshadow blind-spot honesty) + signed release artifacts (realizes T-OR-085) | doc | open |
 | T-OR-169 | Release v3.0.0 (full ceremony; gitleaks over full history) | host | open |

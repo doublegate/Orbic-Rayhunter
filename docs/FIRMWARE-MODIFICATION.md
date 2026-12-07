@@ -142,10 +142,12 @@ the EFS/RF-calibration partitions and permanently brick even a spare. All writes
 per-partition. **Writable targets are limited to the `boot` (kernel/ramdisk) partition** (plus the
 **verified-unused, backed-up `scrub` partition on a spare during T-OR-147's scratch rehearsal only** --
 not a production target); **`aboot`, `mibib`, `sbl`, `tz`, `rpm`, EFS and the RF-calibration partitions
-are never written** by the routine flow (`tz`/`rpm`/`sbl` are secure-boot-chain critical, and **`aboot`
-implements the EDL/recovery-entry path** -- corrupting it removes the very recovery route the restore
-depends on). An `aboot` write, if ever needed, is a separate explicitly-gated exercise, not part of
-this tier. The UBI `system`/rootfs partition is **not** a modification target either; the only write
+are never written** by the routine flow (`tz`/`rpm`/`sbl` are secure-boot-chain critical; `sbl` (with the boot ROM) owns the EDL/Sahara entry the restore depends
+on, and **`aboot`** (LK) owns fastboot, stock-recovery entry and kernel boot -- corrupting either
+removes a recovery route). An `aboot` write, if ever needed, is a separate explicitly-gated exercise,
+not part of this tier. The UBI `system`/rootfs partition is **not** a partition-level (EDL)
+modification target either (file-level rootfs/init edits are the Medium tier above); the only
+partition-level write
 to it contemplated anywhere is a **recovery** restore -- stock recovery was ruled out (T-OR-170,
 v1.9.0), which leaves the v2.5.0 T-OR-147-gated EDL write of a **UBI-aware `ubinize` image** (never a raw
 partition image, which would corrupt the UBI erase counters / BBT). An on-device `ubiupdatevol` of a
