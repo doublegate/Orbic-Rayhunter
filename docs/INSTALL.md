@@ -186,8 +186,10 @@ With `--apply` it, in order:
    the transfer, then `chmod` and `mv` into place -- so a dropped connection never leaves a
    half-written or non-executable file, and `mv`-over-a-running-binary avoids `ETXTBSY`):
    - `dist/rayhunter-daemon` -> `/data/rayhunter/rayhunter-daemon` (0755);
-   - our hardened `config.toml` (from `device/config/config.orbic.toml` by default, override with
-     `--config <path>`; `device = "orbic"` is enforced) -> `/data/rayhunter/config.toml` (**0600**,
+   - our hardened `config.toml` (from `device/config/config.orbic.toml` by default, **relative to the
+     current directory**; override with `--config <path>`; `device = "orbic"` is enforced; it
+     replaces the device's `config.toml`, so carry device-side settings such as `ntfy_url` into it
+     first) -> `/data/rayhunter/config.toml` (**0600**,
      owner-only, since it holds secrets -- T-OR-087; the daemon also re-tightens it to 0600 on load).
      Values and reasons: [CONFIGURATION.md](CONFIGURATION.md). **This overwrites the device's
      existing `config.toml`** (unlike upstream's installer, which writes it only if absent), so
@@ -256,8 +258,8 @@ orx status [--ip <addr>]
 It reads the daemon API and prints the running version, the current recording (size and the number
 of warnings on it), the enabled detectors and `capture_profile`, the retention caps, storage and
 battery -- a quick "what is it doing right now" view. It does not probe ports and does not judge
-health (use `orx check` for that), but it exits `1` when it cannot build the snapshot (for example
-the daemon API is unreachable or returns an error), `0` otherwise.
+health (use `orx check` for that), but it exits `1` when it cannot build the snapshot (the daemon API
+is unreachable, returns an error, or answers with something it cannot parse), `0` otherwise.
 
 Checks it does NOT cover yet (manual equivalents in parentheses) -- these need the `:24` root shell,
 which is not reboot-persistent:
@@ -366,7 +368,9 @@ and reminds you to pull them first. To delete, add `--apply` with a safety gate:
 present in that `orx pull-logs` directory (SHA-256 matched against its `PULL-MANIFEST.txt`, and its
 `.orx-pull-state` recording the pull at the recording's current size, so a recording pulled while
 it was still active, or whose size changed since, is skipped), or `--force` to delete without
-keeping a local copy. A `--pulled` directory missing either file is a hard error. `--apply` on its
+keeping a local copy. A `--pulled` directory missing either file, or whose `.orx-pull-state` or
+`PULL-MANIFEST.txt` has a malformed line, is refused; a `<name>.ndjson` listed in the manifest must
+also match its hash. `--apply` on its
 own is refused; it always needs exactly one of `--pulled <dir>` or `--force`.
 
 Captures hold real identifiers (IMSI/IMEI/ICCID), so pull anything you want to keep with
@@ -383,8 +387,10 @@ orx rescue [--ip <addr>]   # T-OR-041 (v1.0.6), read-only
 
 When the daemon's `:8080` API is unresponsive (for example `/data` filled up), `orx rescue` works
 over the `:24` root shell instead. It is **read-only**: it reports free space on `/data` and the
-stored recordings (oldest first, with sizes), and fails closed if `/data` is not mounted or the
-store is missing. It does not delete anything.
+stored recordings (oldest first, with sizes; any other entries in the store are summarized as
+"N other entries not shown"), and fails closed if `/data` is not mounted, the store is missing, or
+any component of the store path is a symlink (checked with `readlink -f`). It does not delete
+anything (deletion is T-OR-189).
 
 The `:24` root shell is not reboot-persistent. Re-open it before using `orx rescue`. The
 secret-safe way reads the password from a mode-600 file, never argv (default

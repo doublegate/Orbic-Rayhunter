@@ -26,10 +26,12 @@ report-format version, the analyzer set (name + deployed version), and an alert 
 The index is recomputed from the files on disk, so it never drifts, and it is additive (an entry
 survives even after the recording is purged off the device).
 
-## `orx reanalyze --dir <archive> [--check-bin <path>]` (T-OR-090)
+## `orx reanalyze --dir <archive> [--check-bin <path>] [--config <toml>]` (T-OR-090)
 
 Re-scores the archive with **our patched `rayhunter-check`** (the newer/extra detectors), rather than
-whatever analyzer set the device was running. It invokes `rayhunter-check` once per QMDL (the binary
+whatever analyzer set the device was running. `--config <toml>` is passed through to
+`rayhunter-check` and selects analyzers as a device `config.toml` does (its `[analyzers]` table);
+without it the check tool's defaults apply. It invokes `rayhunter-check` once per QMDL (the binary
 writes one combined report per run, so per-recording invocation preserves the `<name>.ndjson`
 convention), then refreshes the archive index.
 

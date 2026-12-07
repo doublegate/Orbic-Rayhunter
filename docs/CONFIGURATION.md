@@ -123,7 +123,9 @@ Re-add it after any install until install preserves an existing config (T-OR-173
   whose first line is the password; **preferred** -- an inline `ORX_API_PASSWORD=...` can enter shell
   history and an env var is readable via `/proc/<pid>/environ` by the same user) or
   `ORX_API_PASSWORD`, plus `ORX_API_USER` to override the `admin` default. The file read fails closed
-  (unreadable/empty/oversized/non-regular -> error, never silent unauthenticated). `pull-logs`,
+  (unreadable/empty/oversized/non-regular -> error, never silent unauthenticated), and so does a set
+  but unusable `ORX_API_PASSWORD` or `ORX_API_USER` (not valid UTF-8, or whitespace-only): an error,
+  not a silent fall back to no authentication. `pull-logs`,
   `doctor`/`check`/`status`, `alert` and `purge` then authenticate; the credential is read only for
   those commands, so `--help` and the offline commands never touch it.
 - **Recovery (no reflash).** If you are ever locked out, clear the password on the device by
@@ -231,7 +233,8 @@ touching the device. To restore a snapshot, POST it back unchanged (this restart
 
 ```sh
 curl -sS -X POST -H 'Content-Type: application/json' \
-  --data-binary @orx-config-before-<addr>-<epoch>.json http://<addr>:8080/api/config
+  --data-binary @orx-config-before-<addr>-<epoch>.json http://192.168.1.1:8080/api/config
+# (use your device address in place of 192.168.1.1 if --ip was used)
 # with [api_auth] set, add  -u <username>  (curl then prompts for the password; keep it out of argv)
 ```
 
