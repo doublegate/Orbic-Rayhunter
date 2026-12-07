@@ -1,4 +1,4 @@
-From 552fcc914e8e90a54428a16c5b8747a62572b53c Mon Sep 17 00:00:00 2001
+From cee809ccd39bfa37c27c01fab887d5d4720475c7 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 09:20:56 -0500
 Subject: [PATCH] [UPSTREAM] analysis: demote bare SIB8/CDMA2000 advert to

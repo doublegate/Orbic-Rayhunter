@@ -1,4 +1,4 @@
-From 19c20e9404275c7201d4f4fef5060dbca4d41ba3 Mon Sep 17 00:00:00 2001
+From 07c536317504dc3d29d3f3ee30462414097f8c29 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 12:11:59 -0500
 Subject: [PATCH] [LOCAL] dist: supervise the daemon with capped-backoff
@@ -17,14 +17,14 @@ works cleanly. Paths and the backoff are RH_* env overrides so
 tests/supervise-respawn.sh can exercise the shipped logic with a fake
 daemon (restart, give-up-after-cap, and clean-exit cases).
 ---
- dist/scripts/rayhunter_daemon | 217 ++++++++++++++++++++++++++++++++--
- 1 file changed, 210 insertions(+), 7 deletions(-)
+ dist/scripts/rayhunter_daemon | 229 ++++++++++++++++++++++++++++++++--
+ 1 file changed, 222 insertions(+), 7 deletions(-)
 
 diff --git a/dist/scripts/rayhunter_daemon b/dist/scripts/rayhunter_daemon
-index 4520d86..603a112 100644
+index 4520d86..b8baf19 100644
 --- a/dist/scripts/rayhunter_daemon
 +++ b/dist/scripts/rayhunter_daemon
-@@ -2,29 +2,232 @@
+@@ -2,29 +2,244 @@
  
  set -e
  
@@ -114,6 +114,15 @@ index 4520d86..603a112 100644
 +        sleep 1
 +        waited=$((waited + 1))
 +    done
++    # Still running after the wait: the daemon may still be running too. Fail the
++    # stop, so `restart` (set -e) never runs `start`, which would find the live
++    # pidfile, spawn nothing and return 0 -- and once the old supervisor exits,
++    # its EXIT trap removes the pidfile and the device is left unmonitored.
++    if [ -n "$supervisor" ] && kill -0 "$supervisor" 2>/dev/null; then
++        echo "failed"
++        echo "rayhunter: supervisor $supervisor still running after ${waited}s" >&2
++        exit 1
++    fi
      echo "done"
      ;;
    restart)
@@ -189,9 +198,11 @@ index 4520d86..603a112 100644
 +            fi
 +            break
 +        done
++        # The child has been reaped (or was never ours): forget its PID at once,
++        # so a TERM arriving now cannot signal a PID that may be reused.
++        child=
 +        kill "$watchdog" 2>/dev/null
 +        wait "$watchdog" 2>/dev/null
-+        child=
 +    }
 +    fails=0
 +    while :; do
@@ -216,10 +227,12 @@ index 4520d86..603a112 100644
 +        fi
 +        wait "$child"
 +        code=$?
-+        # Up to 128 is the daemon's own exit status: it has been reaped, so
-+        # forget its PID at once -- a later stop must never signal a PID that
++        # The daemon has been reaped unless the trap interrupted the wait: up to
++        # 128 is its own exit status, and above 128 with no stop pending it was
++        # killed by a signal (the trap, which sets `stopping`, did not run).
++        # Forget its PID at once -- a later stop must never signal a PID that
 +        # may already belong to an unrelated process.
-+        if [ "$code" -le 128 ]; then
++        if [ "$code" -le 128 ] || [ "$stopping" -eq 0 ]; then
 +            child=
 +        fi
 +        if [ "$stopping" -eq 1 ]; then
@@ -228,7 +241,6 @@ index 4520d86..603a112 100644
 +            reap_child
 +            exit 0
 +        fi
-+        child=
 +        if [ "$code" -eq 0 ]; then
 +            break
 +        fi

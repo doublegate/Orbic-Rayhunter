@@ -1,4 +1,4 @@
-From ede1eeeb36aef9b9add12a1c1f7d96f5792667b2 Mon Sep 17 00:00:00 2001
+From 4e7f2ca2ec1fbee7aa9b6cf37c2038e282b8acc4 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Wed, 25 Nov 2026 23:11:33 -0500
 Subject: [PATCH] [UPSTREAM] notifications: optional Authorization header for

@@ -1,4 +1,4 @@
-From 07ab021545f2f806851894e455b11650d20c010c Mon Sep 17 00:00:00 2001
+From 1b3d7ca9ff6c9ecd16237e795dea54da622e4b67 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 05:34:54 -0500
 Subject: [PATCH] [UPSTREAM] check: recording-level permanent-identity-exposure
@@ -28,11 +28,11 @@ count); seeding and an Informational-severity case are covered.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- check/src/main.rs | 495 ++++++++++++++++++++++++++++++++++++----------
- 1 file changed, 388 insertions(+), 107 deletions(-)
+ check/src/main.rs | 498 ++++++++++++++++++++++++++++++++++++----------
+ 1 file changed, 391 insertions(+), 107 deletions(-)
 
 diff --git a/check/src/main.rs b/check/src/main.rs
-index df759fc..1726a93 100644
+index df759fc..96a533d 100644
 --- a/check/src/main.rs
 +++ b/check/src/main.rs
 @@ -10,7 +10,10 @@ use rayhunter::{
@@ -63,7 +63,7 @@ index df759fc..1726a93 100644
  #[derive(Debug, Default, Serialize, Deserialize, PartialEq)]
  struct Report {
      skipped_reasons: HashMap<String, u32>,
-@@ -64,6 +76,16 @@ struct Report {
+@@ -64,6 +76,19 @@ struct Report {
      total_messages: u32,
      warnings: u32,
      skipped: u32,
@@ -74,13 +74,16 @@ index df759fc..1726a93 100644
 +    /// active -- do not read `is_empty()` as "no exposure". The count sums
 +    /// analyzer events and is NOT deduplicated per identity exchange (a suspicious
 +    /// Identity Request + Response increments both the IMSI-requested and
-+    /// identity-disclosure analyzers).
++    /// identity-disclosure analyzers). The IMSI-paging count is a lower bound:
++    /// that analyzer counts repeats within its window onto its next report, and
++    /// repeats in a recording's final window are never reported (the analyzer
++    /// trait has no end-of-recording hook).
 +    #[serde(default)]
 +    identity_exposure: BTreeMap<String, u32>,
      file_path: String,
  }
  
-@@ -75,6 +97,18 @@ impl Report {
+@@ -75,6 +100,18 @@ impl Report {
          }
      }
  
@@ -99,7 +102,7 @@ index df759fc..1726a93 100644
      fn process_row(&mut self, row: AnalysisRow, analyzer_names: &[String]) {
          self.total_messages += 1;
          if let Some(reason) = row.skipped_message_reason {
-@@ -103,6 +137,9 @@ impl Report {
+@@ -103,6 +140,9 @@ impl Report {
                      self.warnings += 1;
                  }
              }
@@ -109,7 +112,7 @@ index df759fc..1726a93 100644
              self.events.push(EventWithTimestamp {
                  timestamp,
                  analyzer,
-@@ -122,112 +159,29 @@ impl Report {
+@@ -122,112 +162,29 @@ impl Report {
              "{}: {} messages analyzed, {} warnings, {} messages skipped",
              self.file_path, self.total_messages, self.warnings, self.skipped
          );
@@ -245,7 +248,7 @@ index df759fc..1726a93 100644
      }
  }
  
-@@ -364,6 +318,7 @@ async fn analyze_pcap(
+@@ -364,6 +321,7 @@ async fn analyze_pcap(
          .await
          .expect("failed to read PCAP file");
      let mut report = Report::new(pcap_path);
@@ -253,7 +256,7 @@ index df759fc..1726a93 100644
      while let Some(Ok(block)) = pcap_reader.next_block().await {
          let row = match block {
              Block::EnhancedPacket(packet) => harness.analyze_pcap_packet(packet),
-@@ -396,6 +351,7 @@ async fn analyze_qmdl(
+@@ -396,6 +354,7 @@ async fn analyze_qmdl(
          .await
          .expect("failed to open QmdlReader");
      let mut report = Report::new(qmdl_path);
@@ -261,7 +264,7 @@ index df759fc..1726a93 100644
      while let Some(maybe_message) = qmdl_reader
          .get_next_message()
          .await
-@@ -539,3 +495,328 @@ async fn main() {
+@@ -539,3 +498,328 @@ async fn main() {
              .expect("failed to finish writing to JSON file");
      }
  }

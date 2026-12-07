@@ -1,4 +1,4 @@
-From 32562208794b22337e2be5c2034ed269becd1849 Mon Sep 17 00:00:00 2001
+From c2aa81be62e4093e980da97624865a2ee3d375ef Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Thu, 26 Nov 2026 04:12:59 -0500
 Subject: [PATCH] [UPSTREAM] analysis: null integrity (EIA0) detector

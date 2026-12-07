@@ -74,6 +74,25 @@ runs=$(wc -l <"$count")
 [ "$runs" -eq 3 ] || fail "expected 3 daemon runs before giving up, got $runs"
 grep -q "3 consecutive rapid failures, giving up" "$log" || fail "expected a 'giving up' log line"
 
+# 1b. A daemon killed by a signal (status above 128, no stop pending) counts
+#     as a crash: it is restarted, and the supervisor gives up as in 1 rather
+#     than treating the status as an interrupted wait for a stop.
+sigfake="$work/sig-daemon"
+cat >"$sigfake" <<'EOF'
+#!/bin/sh
+echo run >>"$FAKE_COUNT"
+kill -KILL $$
+EOF
+chmod +x "$sigfake"
+: >"$count"
+: >"$log"
+rc=0
+RH_DAEMON="$sigfake" RH_CONFIG=/dev/null RH_LOG="$log" RH_PIDFILE="$pidfile" \
+    FAKE_COUNT="$count" RH_BACKOFF=0 RH_MAX_FAILS=2 sh "$init" __supervise 2>/dev/null || rc=$?
+[ "$rc" -ne 0 ] || fail "signal-killed daemon: supervisor should give up non-zero (got $rc)"
+[ "$(wc -l <"$count")" -eq 2 ] || fail "signal-killed daemon must be restarted once, got $(wc -l <"$count") runs"
+grep -q "daemon exited 137" "$log" || fail "expected the signal exit status 137 in the log"
+
 # 2. A daemon that exits cleanly (0) is not restarted, and the supervisor
 #    removes its own pidfile on the way out.
 : >"$count"
@@ -358,18 +377,40 @@ wait "$unrelated" 2>/dev/null || true
 grep -q -- "^-S .*__supervise" "$ssd_args" || fail "start with a stale pidfile did not start: $(cat "$ssd_args")"
 
 # 13. A supervisor that outlives stop's 10 s wait (the daemon may still hold
-#     the input grab): stop warns and does not resume the stock UI.
+#     the input grab): stop warns, does not resume the stock UI, and fails, so
+#     a caller can tell the daemon may still be running.
 sh -c 'trap "" TERM; while :; do sleep 0.1; done' rayhunter_daemon __supervise &
 stuck=$!
 echo "$stuck" >"$work/stuck.pid"
 errs="$work/stop.err"
 rc=0
-PATH="$work/bin:$PATH" SSD_ARGS="$ssd_args" SSD_KILL=1 RH_PIDFILE="$work/stuck.pid" \
-    sh "$init" stop >/dev/null 2>"$errs" || rc=$?
+out=$(PATH="$work/bin:$PATH" SSD_ARGS="$ssd_args" SSD_KILL=1 RH_PIDFILE="$work/stuck.pid" \
+    sh "$init" stop 2>"$errs") || rc=$?
 kill -KILL "$stuck" 2>/dev/null || true
 wait "$stuck" 2>/dev/null || true
-[ "$rc" -eq 0 ] || fail "stop with a stuck supervisor must exit 0 (got $rc)"
+[ "$rc" -ne 0 ] || fail "stop with a stuck supervisor must exit non-zero"
+case "$out" in *done*) fail "stop with a stuck supervisor must not report done: $out" ;; esac
 grep -q "still running after 10s; not resuming the stock UI" "$errs" \
     || fail "stop must warn instead of resuming the stock UI: $(cat "$errs")"
 
-echo "PASS: supervisor give-up, clean exit, capped backoff, healthy reset, stop waits/kills, second stop waits, no stray watchdog, unreadable log, stop during backoff, stop/start/restart entry points"
+# 13b. restart with such a stuck supervisor fails closed: the failed stop ends
+#      it (set -e) before `start`, which would otherwise find the live pidfile,
+#      spawn nothing and return 0, leaving the device unmonitored once the old
+#      supervisor exits and its EXIT trap removes the pidfile.
+sh -c 'trap "" TERM; while :; do sleep 0.1; done' rayhunter_daemon __supervise &
+stuck=$!
+echo "$stuck" >"$work/stuck.pid"
+: >"$ssd_args"
+rc=0
+(cd "$work" && PATH="$work/bin:$PATH" SSD_ARGS="$ssd_args" SSD_KILL=1 RH_LOG="$log" \
+    RH_PIDFILE="$work/stuck.pid" sh ./rayhunter_daemon restart >/dev/null 2>&1) || rc=$?
+kill -KILL "$stuck" 2>/dev/null || true
+wait "$stuck" 2>/dev/null || true
+[ "$rc" -ne 0 ] || fail "restart with a stuck supervisor must exit non-zero"
+grep -q -- "^-K -p $work/stuck.pid" "$ssd_args" \
+    || fail "restart with a stuck supervisor did not try to stop it: $(cat "$ssd_args")"
+if grep -q -- "^-S " "$ssd_args"; then
+    fail "restart must not start after a failed stop: $(cat "$ssd_args")"
+fi
+
+echo "PASS: supervisor give-up, signal crash, clean exit, capped backoff, healthy reset, stop waits/kills, second stop waits, no stray watchdog, unreadable log, stop during backoff, stop/start/restart entry points, stuck-stop fails closed"

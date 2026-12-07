@@ -1,4 +1,4 @@
-From ec9b3a7239ce9c5d4bea10ceef7d9d5dbf76a3c4 Mon Sep 17 00:00:00 2001
+From 6e4f7cbb2f1c769055d5599ac3e1b69a5edfe004 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 6 Dec 2026 18:30:34 -0500
 Subject: [PATCH] [UPSTREAM] display: live status screens and glyph rain
@@ -134,7 +134,7 @@ index bf5d341..023e33e 100644
      match tokio::fs::read_to_string(path)
          .await
 diff --git a/daemon/src/config.rs b/daemon/src/config.rs
-index c395cf9..bf66e9f 100644
+index 38a09b7..2a5dfa2 100644
 --- a/daemon/src/config.rs
 +++ b/daemon/src/config.rs
 @@ -25,6 +25,12 @@ pub enum UiLevel {

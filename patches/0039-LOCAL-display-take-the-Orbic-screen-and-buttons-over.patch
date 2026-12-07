@@ -1,4 +1,4 @@
-From eb75e2a6159dcbe61c384d9a82d9bb9e93eb7186 Mon Sep 17 00:00:00 2001
+From df1826a42948e63e7246ce1fce172919331e7a21 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 6 Dec 2026 21:02:41 -0500
 Subject: [PATCH] [LOCAL] display: take the Orbic screen and buttons over from
@@ -48,7 +48,7 @@ sleeps after 30 s and wakes on OK, and power-off takes two OK holds.
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Signed-off-by: DoubleGate <parobek@gmail.com>
 ---
- daemon/src/config.rs                          |   6 +
+ daemon/src/config.rs                          |   7 +
  daemon/src/display/generic_framebuffer.rs     | 611 +++++++++++++++++-
  daemon/src/display/mod.rs                     |   1 +
  daemon/src/display/screens.rs                 |  17 +-
@@ -56,11 +56,11 @@ Signed-off-by: DoubleGate <parobek@gmail.com>
  .../web/src/lib/components/ConfigForm.svelte  |   6 +
  daemon/web/src/lib/utils.svelte.ts            |   1 +
  dist/scripts/rayhunter_daemon                 |  43 +-
- 8 files changed, 1216 insertions(+), 34 deletions(-)
+ 8 files changed, 1216 insertions(+), 35 deletions(-)
  create mode 100644 daemon/src/display/stock_ui.rs
 
 diff --git a/daemon/src/config.rs b/daemon/src/config.rs
-index bf66e9f..9c0d90c 100644
+index 2a5dfa2..442bc49 100644
 --- a/daemon/src/config.rs
 +++ b/daemon/src/config.rs
 @@ -121,6 +121,11 @@ pub struct Config {
@@ -83,6 +83,14 @@ index bf66e9f..9c0d90c 100644
              analyzers: AnalyzerConfig::default(),
              capture_profile: CaptureProfile::default(),
              ntfy_url: None,
+@@ -774,6 +780,7 @@ mod tests {
+         "ui_level",
+         "colorblind_mode",
+         "key_input_mode",
++        "stock_ui_takeover",
+         "ntfy_url",
+         "ntfy_headers",
+         "gotify_url",
 diff --git a/daemon/src/display/generic_framebuffer.rs b/daemon/src/display/generic_framebuffer.rs
 index 30e302e..4c38aca 100644
 --- a/daemon/src/display/generic_framebuffer.rs
@@ -1519,7 +1527,7 @@ index b6d2c76..113509e 100644
      ntfy_url: string | null;
      ntfy_headers: boolean;
 diff --git a/dist/scripts/rayhunter_daemon b/dist/scripts/rayhunter_daemon
-index 603a112..4001038 100644
+index b8baf19..8a3d088 100644
 --- a/dist/scripts/rayhunter_daemon
 +++ b/dist/scripts/rayhunter_daemon
 @@ -23,6 +23,35 @@ case "$0" in
@@ -1558,23 +1566,25 @@ index 603a112..4001038 100644
  # Set `supervisor` to the PID in $RH_PIDFILE if that process is still a
  # rayhunter supervisor (its command line contains __supervise). Otherwise the
  # pidfile is stale -- the supervisor was SIGKILLed or OOM-killed, skipping its
-@@ -83,6 +112,15 @@ start)
-         sleep 1
-         waited=$((waited + 1))
-     done
-+    # The daemon releases its input grab on the way out, so after the wait above the
-+    # stock UI is resumed only once the grab is gone. If the supervisor is still
-+    # running after the wait, the daemon may still hold the grab: leave the stock
-+    # UI alone (the supervisor's EXIT trap resumes it when it does exit).
-+    if [ -n "$supervisor" ] && kill -0 "$supervisor" 2>/dev/null; then
+@@ -87,11 +116,16 @@ start)
+     # stop, so `restart` (set -e) never runs `start`, which would find the live
+     # pidfile, spawn nothing and return 0 -- and once the old supervisor exits,
+     # its EXIT trap removes the pidfile and the device is left unmonitored.
++    # The daemon may also still hold the input grab, so leave the stock UI alone
++    # (the supervisor's EXIT trap resumes it when it does exit).
+     if [ -n "$supervisor" ] && kill -0 "$supervisor" 2>/dev/null; then
+         echo "failed"
+-        echo "rayhunter: supervisor $supervisor still running after ${waited}s" >&2
 +        echo "rayhunter: supervisor $supervisor still running after ${waited}s; not resuming the stock UI" >&2
-+    else
-+        resume_stock_ui
-+    fi
+         exit 1
+     fi
++    # The daemon releases its input grab on the way out, so the stock UI is
++    # resumed only now that the supervisor (and so the daemon) is gone.
++    resume_stock_ui
      echo "done"
      ;;
    restart)
-@@ -113,7 +151,9 @@ start)
+@@ -122,7 +156,9 @@ start)
      trap 'stopping=1; if [ -n "$child" ]; then kill "$child" 2>/dev/null; fi' TERM INT
      # Remove the pidfile on the way out if it is still ours, so a stale pid can
      # never be reused to block or misdirect a later start/stop.
@@ -1585,10 +1595,12 @@ index 603a112..4001038 100644
      # Wait for the signalled child to exit; KILL it if it outlives the timeout.
      reap_child() {
          # Never arm the watchdog for a PID that no longer exists: once reaped,
-@@ -196,6 +236,7 @@ start)
+@@ -208,6 +244,9 @@ start)
+             reap_child
              exit 0
          fi
-         child=
++        # The daemon has exited: resume the stock UI now rather than only from
++        # the EXIT trap, so it is not left frozen across the backoff sleep.
 +        resume_stock_ui
          if [ "$code" -eq 0 ]; then
              break

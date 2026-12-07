@@ -1,4 +1,4 @@
-From 703a7788f4dfe57d4625378f0a72df9b0144a8da Mon Sep 17 00:00:00 2001
+From 614179e1316eedef8d47a9c8fb5e4a3a28ac6053 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 13:18:14 -0500
 Subject: [PATCH] [UPSTREAM] daemon: configurable HTTP bind address (T-OR-082)

@@ -1,4 +1,4 @@
-From 2eaf38a41416e0e16b645f931d7e32e12322f175 Mon Sep 17 00:00:00 2001
+From 92162f68008b7e0824cc2dbff1d13d151a40191d Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 10:45:10 -0500
 Subject: [PATCH] [UPSTREAM] daemon: on-device recording retention (T-OR-065)
@@ -32,10 +32,10 @@ current protection, the analysis-file-warning protection, the can't-meet-cap
 case, age eviction, and the caps-disabled no-op.
 ---
  daemon/src/config.rs     |  10 +
- daemon/src/diag.rs       | 128 +++++++++-
+ daemon/src/diag.rs       | 128 ++++++++-
  daemon/src/main.rs       |   2 +
- daemon/src/qmdl_store.rs | 533 +++++++++++++++++++++++++++++++++++++++
- 4 files changed, 666 insertions(+), 7 deletions(-)
+ daemon/src/qmdl_store.rs | 577 +++++++++++++++++++++++++++++++++++++++
+ 4 files changed, 710 insertions(+), 7 deletions(-)
 
 diff --git a/daemon/src/config.rs b/daemon/src/config.rs
 index b554179..81ecc0a 100644
@@ -285,10 +285,10 @@ index 8eca177..ee185f7 100644
              gps_fixed_coords,
              config.capture_profile,
 diff --git a/daemon/src/qmdl_store.rs b/daemon/src/qmdl_store.rs
-index d33c82f..d3500e0 100644
+index d33c82f..3b7e084 100644
 --- a/daemon/src/qmdl_store.rs
 +++ b/daemon/src/qmdl_store.rs
-@@ -125,6 +125,74 @@ pub struct ManifestEntry {
+@@ -125,6 +125,93 @@ pub struct ManifestEntry {
      pub gps_mode: Option<GpsMode>,
      #[serde(default)]
      pub compressed: bool,
@@ -318,27 +318,46 @@ index d33c82f..d3500e0 100644
 +/// a blank or whitespace-only line is not a warning. The file
 +/// is streamed line by line rather than read whole, so a long recording's
 +/// analysis does not have to fit in the device's memory at once; a read error
-+/// part-way (including invalid UTF-8) also fails closed.
++/// part-way (including invalid UTF-8) also fails closed. A single line is
++/// buffered up to `MAX_ANALYSIS_LINE_BYTES` (excluding its newline): a longer
++/// one (e.g. a corrupt file with no newline) is not read further and fails
++/// closed, so it cannot make the daemon buffer an unbounded line.
 +async fn analysis_file_has_warning(path: &Path) -> bool {
-+    use tokio::io::{AsyncBufReadExt, BufReader};
++    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 +    let file = match tokio::fs::File::open(path).await {
 +        Ok(file) => file,
 +        Err(e) if e.kind() == ErrorKind::NotFound => return false,
 +        Err(_) => return true,
 +    };
-+    let mut lines = BufReader::new(file).lines();
++    let mut reader = BufReader::new(file);
++    let mut buf = Vec::new();
 +    loop {
-+        match lines.next_line().await {
-+            Ok(Some(line)) => {
-+                if analysis_line_has_warning(&line) {
-+                    return true;
-+                }
-+            }
-+            Ok(None) => return false,
++        buf.clear();
++        // One byte over the cap tells an over-long line from one that fits.
++        let read = (&mut reader)
++            .take(MAX_ANALYSIS_LINE_BYTES as u64 + 1)
++            .read_until(b'\n', &mut buf)
++            .await;
++        let n = match read {
++            Ok(0) => return false,
++            Ok(n) => n,
 +            Err(_) => return true,
++        };
++        if n > MAX_ANALYSIS_LINE_BYTES && buf.last() != Some(&b'\n') {
++            return true;
++        }
++        let Ok(line) = std::str::from_utf8(&buf) else {
++            return true;
++        };
++        if analysis_line_has_warning(line) {
++            return true;
 +        }
 +    }
 +}
++
++/// Longest analysis NDJSON line `analysis_file_has_warning` buffers (1 MiB,
++/// like the host archive reader's report-line cap). Real rows are a few KB.
++const MAX_ANALYSIS_LINE_BYTES: usize = 1024 * 1024;
 +
 +fn analysis_line_has_warning(line: &str) -> bool {
 +    fn has_warning(value: &serde_json::Value) -> bool {
@@ -363,7 +382,7 @@ index d33c82f..d3500e0 100644
  }
  
  impl ManifestEntry {
-@@ -143,6 +211,7 @@ impl ManifestEntry {
+@@ -143,6 +230,7 @@ impl ManifestEntry {
              upload_time: None,
              gps_mode: Some(gps_mode),
              compressed: true,
@@ -371,7 +390,7 @@ index d33c82f..d3500e0 100644
          }
      }
  
-@@ -272,6 +341,9 @@ impl RecordingStore {
+@@ -272,6 +360,9 @@ impl RecordingStore {
                  stop_reason: None,
                  upload_time: None,
                  gps_mode: None,
@@ -381,7 +400,7 @@ index d33c82f..d3500e0 100644
              });
          }
  
-@@ -493,6 +565,220 @@ impl RecordingStore {
+@@ -493,6 +584,220 @@ impl RecordingStore {
          }
      }
  
@@ -602,7 +621,7 @@ index d33c82f..d3500e0 100644
      pub async fn delete_entry(&mut self, name: &str) -> Result<(), RecordingStoreError> {
          let entry_to_delete_idx = self
              .manifest
-@@ -725,4 +1011,251 @@ mod tests {
+@@ -725,4 +1030,276 @@ mod tests {
              .unwrap();
          assert_eq!(store.get_next_unuploaded_entry(TimeDelta::seconds(3)), None);
      }
@@ -803,6 +822,31 @@ index d33c82f..d3500e0 100644
 +        assert!(analysis_file_has_warning(&path).await);
 +        // Unreadable content (invalid UTF-8) fails closed.
 +        tokio::fs::write(&path, b"{\"events\":[]}\n\xff\xfe\n")
++            .await
++            .unwrap();
++        assert!(analysis_file_has_warning(&path).await);
++    }
++
++    #[tokio::test]
++    async fn analysis_file_line_length_is_bounded() {
++        let dir = make_temp_dir();
++        let path = dir.path().join("a.ndjson");
++        // An Informational row padded to exactly the cap (newline excluded) is
++        // still read and parsed: no warning.
++        let head = "{\"events\":[{\"event_type\":\"Informational\",\"message\":\"";
++        let tail = "\"}]}";
++        let pad = MAX_ANALYSIS_LINE_BYTES - head.len() - tail.len();
++        let fits = format!("{head}{}{tail}\n", "x".repeat(pad));
++        assert_eq!(fits.len(), MAX_ANALYSIS_LINE_BYTES + 1);
++        tokio::fs::write(&path, fits.repeat(2)).await.unwrap();
++        assert!(!analysis_file_has_warning(&path).await);
++        // One byte longer is over the cap and fails closed, although the row
++        // itself is Informational.
++        let over = format!("{head}{}{tail}\n", "x".repeat(pad + 1));
++        tokio::fs::write(&path, &over).await.unwrap();
++        assert!(analysis_file_has_warning(&path).await);
++        // A newline-free corrupt file far larger than the cap fails closed.
++        tokio::fs::write(&path, vec![b' '; 3 * MAX_ANALYSIS_LINE_BYTES])
 +            .await
 +            .unwrap();
 +        assert!(analysis_file_has_warning(&path).await);
