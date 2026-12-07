@@ -292,14 +292,32 @@ fn report_stats(r: &mut CheckReport, stats: &Json) -> bool {
 pub(crate) fn san(s: &str) -> String {
     // Invisible format characters (BiDi overrides, zero-width) are dropped too:
     // they can reorder or hide what the line shows.
-    let is_format = |c: char| {
-        matches!(c, '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
-    };
     s.chars()
-        .filter(|&c| !c.is_control() && !is_format(c))
+        .filter(|&c| !c.is_control() && !is_invisible_format(c))
         .take(120)
         .collect()
+}
+
+/// The ONE list of invisible or reordering characters that every printer and
+/// validator of untrusted text refuses or drops (they are not
+/// `char::is_control`): soft hyphen, the BiDi marks/embeddings/overrides/
+/// isolates (U+061C, U+200E/F, U+202A..E, U+2066..9), zero-width and invisible
+/// operators (U+180E, U+200B..D, U+2060..5), the line/paragraph separators
+/// (U+2028/9, which some terminals and log viewers render as a line break), and
+/// the BOM/ZWNBSP. Shared so the call sites cannot drift apart.
+pub fn is_invisible_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{FEFF}'
+    )
 }
 
 fn report_recording(r: &mut CheckReport, manifest: &Json) {

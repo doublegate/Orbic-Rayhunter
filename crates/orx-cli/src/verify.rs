@@ -42,7 +42,7 @@ pub fn parse_manifest(text: &str) -> Result<Vec<ManifestEntry>, String> {
         // override in a tampered manifest could spoof `orx verify` output.
         if ln
             .chars()
-            .any(|c| c != '\t' && (c.is_control() || is_bidi_control(c)))
+            .any(|c| c != '\t' && (c.is_control() || crate::check::is_invisible_format(c)))
         {
             return Err(format!(
                 "manifest line {}: contains a control or BiDi character",
@@ -132,16 +132,6 @@ pub fn parse_manifest(text: &str) -> Result<Vec<ManifestEntry>, String> {
         });
     }
     Ok(out)
-}
-
-/// Unicode bidirectional formatting characters (LRM/RLM/ALM, the embedding and
-/// override controls, and the isolates). They are not `char::is_control` (they
-/// are category Cf), but they reorder how a terminal renders the line around them.
-fn is_bidi_control(c: char) -> bool {
-    matches!(
-        c,
-        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
-    )
 }
 
 /// A bounded excerpt of untrusted manifest text for an error message, so a
@@ -479,6 +469,11 @@ mod tests {
         // A right-to-left override reorders what the terminal shows.
         assert!(err("/ ubifs size=1 \u{202e}ko").contains("control or BiDi"));
         assert!(err("/ ubifs \u{2066}x ok").contains("control or BiDi"));
+        // The shared invisible-character list also covers zero-width, soft
+        // hyphen and the line separator.
+        assert!(err("/ ubifs \u{200b}x ok").contains("control or BiDi"));
+        assert!(err("/ ubifs \u{ad}x ok").contains("control or BiDi"));
+        assert!(err("/ ubifs \u{2028}x ok").contains("control or BiDi"));
         // Comment lines are echoed nowhere, but are refused too (fail closed).
         assert!(err("# \u{1b}[2J\n/ ubifs size=1 ok").contains("line 1"));
         // A tab is ordinary field whitespace.

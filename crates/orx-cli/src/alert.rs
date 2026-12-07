@@ -88,12 +88,36 @@ fn ntfy_url_of(v: &Json) -> Result<Option<String>, String> {
 
 /// An ntfy URL for display: the query and fragment are replaced, since they can
 /// carry an access token (ntfy accepts `?auth=<token>`). Scheme, host and path
-/// are kept so the operator can still recognise the target.
+/// are kept so the operator can still recognise the target. Embedded userinfo
+/// (`user:pass@` or `:pass@` before the host) is replaced too: `set` refuses to
+/// write such a URL, but one configured through the web UI or by hand is shown
+/// by `status`/`test`/`set` and must not print the credential.
 pub fn redact_url(url: &str) -> String {
-    match url.find(['?', '#']) {
-        Some(i) => format!("{}?(redacted)", &url[..i]),
-        None => url.to_string(),
+    let (scheme, rest) = match url.find("://") {
+        Some(i) => url.split_at(i + 3),
+        None => ("", url),
+    };
+    // The query/fragment go first: everything from the first '?' or '#' on.
+    let (pre, redacted_tail) = match rest.find(['?', '#']) {
+        Some(i) => (&rest[..i], true),
+        None => (rest, false),
+    };
+    // The authority ends at the first '/'; userinfo is everything up to its
+    // LAST '@' (an unencoded '@' in a password must not leave the remainder
+    // visible). A '\' deliberately does NOT end it: WHATWG would read it as a
+    // path delimiter but RFC 3986 parsers would not, and over-redacting is the
+    // safe side of that differential.
+    let auth_end = pre.find('/').unwrap_or(pre.len());
+    let (authority, path) = pre.split_at(auth_end);
+    let host = match authority.rfind('@') {
+        Some(at) => format!("(redacted)@{}", &authority[at + 1..]),
+        None => authority.to_string(),
+    };
+    let mut out = format!("{scheme}{host}{path}");
+    if redacted_tail {
+        out.push_str("?(redacted)");
     }
+    out
 }
 
 /// Ask the daemon to send a test notification to its configured `ntfy_url`.
@@ -119,7 +143,9 @@ pub fn test_at(addr: SocketAddr, timeout: Duration) -> Result<(), String> {
             Ok(s) => Err(format!(
                 "the daemon refused the test notification (HTTP 400) although ntfy_url is set \
                  ({}); check the daemon log",
-                redact_url(s.ntfy_url.as_deref().unwrap_or(""))
+                // Device-supplied: redact the secrets, then strip control and
+                // invisible characters before it reaches the terminal.
+                crate::check::san(&redact_url(s.ntfy_url.as_deref().unwrap_or("")))
             )),
             Err(e) => Err(format!(
                 "the daemon refused the test notification (HTTP 400), and the config could not \
@@ -172,10 +198,7 @@ pub fn validate_ntfy_url(url: &str) -> Result<(), String> {
     // format character that renders invisibly (BiDi overrides, zero-width) is
     // refused: what the operator sees must be what the daemon gets.
     if url.chars().any(|c| {
-        c.is_control()
-            || c.is_whitespace()
-            || c == '\\'
-            || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+        c.is_control() || c.is_whitespace() || c == '\\' || crate::check::is_invisible_format(c)
     }) {
         // Reject '\' outright: WHATWG treats it as a path delimiter but RFC 3986
         // does not, and non-WHATWG proxies/log consumers may parse it
@@ -376,21 +399,7 @@ fn write_config_snapshot(
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
-    // Sub-second stamp, and never reuse an existing name: `write_atomic` renames
-    // over its target, and an earlier snapshot may be the only copy of an older
-    // config.
-    let path = dir.join(format!(
-        "orx-config-before-{label}-{}.{:09}.json",
-        now.as_secs(),
-        now.subsec_nanos()
-    ));
-    if std::fs::symlink_metadata(&path).is_ok() {
-        return Err(format!(
-            "config snapshot {} already exists; refusing to overwrite it",
-            path.display()
-        ));
-    }
-    pull::write_atomic(&path, body)?;
+    let path = create_snapshot_file(dir, &label, now, body)?;
     let back =
         std::fs::read(&path).map_err(|e| format!("re-read backup {}: {e}", path.display()))?;
     if back != body {
@@ -401,6 +410,54 @@ fn write_config_snapshot(
     }
     let sha = pull::file_sha256(&path)?;
     Ok((path, sha))
+}
+
+/// Create the snapshot file exclusively (`O_CREAT|O_EXCL`, mode 0600) and fsync
+/// it. Never reuse an existing name: an earlier snapshot may be the only copy of
+/// an older config, and a check-then-rename would race a concurrent writer. On a
+/// name collision a fresh nonce is appended and the create retried.
+fn create_snapshot_file(
+    dir: &Path,
+    label: &str,
+    now: Duration,
+    body: &[u8],
+) -> Result<PathBuf, String> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let stem = format!(
+        "orx-config-before-{label}-{}.{:09}",
+        now.as_secs(),
+        now.subsec_nanos()
+    );
+    for attempt in 0u32..16 {
+        let name = if attempt == 0 {
+            format!("{stem}.json")
+        } else {
+            format!("{stem}-{}-{attempt}.json", std::process::id())
+        };
+        let path = dir.join(name);
+        let mut f = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+        {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("cannot create {}: {e}", path.display())),
+        };
+        if let Err(e) = f.write_all(body).and_then(|()| f.sync_all()) {
+            // Remove our own partial file (we created it, so it is not someone
+            // else's snapshot) rather than leave a truncated "undo" behind.
+            let _ = std::fs::remove_file(&path);
+            return Err(format!("cannot write {}: {e}", path.display()));
+        }
+        return Ok(path);
+    }
+    Err(format!(
+        "could not pick an unused config snapshot name in {}",
+        dir.display()
+    ))
 }
 
 #[cfg(test)]
@@ -479,6 +536,26 @@ mod tests {
         let (addr, _) = serve(r#"{"ntfy_url":null}"#, 400);
         let err = test_at(addr, Duration::from_secs(2)).unwrap_err();
         assert!(err.contains("no ntfy_url"), "got: {err}");
+    }
+
+    #[test]
+    fn test_400_error_redacts_and_sanitizes_the_device_url() {
+        // A hostile/odd device URL: userinfo, a query token, an ANSI escape and
+        // a BiDi override. The error must carry none of them.
+        let (addr, _) = serve(
+            "{\"ntfy_url\":\"https://u:sekrit@h\\u001b[31m/t\\u202e?auth=tok\"}",
+            400,
+        );
+        let err = test_at(addr, Duration::from_secs(2)).unwrap_err();
+        assert!(err.contains("(redacted)@h"), "got: {err}");
+        assert!(
+            !err.contains("sekrit") && !err.contains("tok"),
+            "got: {err}"
+        );
+        assert!(
+            !err.contains('\u{1b}') && !err.contains('\u{202e}'),
+            "got: {err}"
+        );
     }
 
     /// A representative config body: integers, nested objects, a null
@@ -844,6 +921,72 @@ mod tests {
             "https://ntfy.sh/topic?(redacted)"
         );
         assert_eq!(redact_url("https://h/t#frag"), "https://h/t?(redacted)");
+    }
+
+    #[test]
+    fn snapshot_create_never_overwrites_and_retries_on_collision() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "orx-alert-snap-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = Duration::new(1_700_000_000, 5);
+        let first = create_snapshot_file(&dir, "lbl", now, b"old").unwrap();
+        // Same clock reading again: the existing snapshot must survive and the
+        // new one land under a fresh name.
+        let second = create_snapshot_file(&dir, "lbl", now, b"new").unwrap();
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read(&first).unwrap(), b"old");
+        assert_eq!(std::fs::read(&second).unwrap(), b"new");
+        let mode = std::fs::metadata(&second).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        // A symlink planted at the first name is not followed or replaced.
+        let third_dir = dir.join("sub");
+        std::fs::create_dir_all(&third_dir).unwrap();
+        let target = dir.join("victim");
+        std::fs::write(&target, b"keep").unwrap();
+        let planted = third_dir.join("orx-config-before-lbl-1700000000.000000005.json");
+        std::os::unix::fs::symlink(&target, &planted).unwrap();
+        let p = create_snapshot_file(&third_dir, "lbl", now, b"x").unwrap();
+        assert_ne!(p, planted);
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn redact_url_hides_userinfo() {
+        assert_eq!(
+            redact_url("https://user:pass@ntfy.sh/topic"),
+            "https://(redacted)@ntfy.sh/topic"
+        );
+        // Password-only userinfo.
+        assert_eq!(
+            redact_url("https://:pass@ntfy.sh:8443/topic"),
+            "https://(redacted)@ntfy.sh:8443/topic"
+        );
+        // An unencoded '@' inside the password: nothing of it may remain.
+        assert_eq!(
+            redact_url("http://u:p@ss@h/t?auth=x"),
+            "http://(redacted)@h/t?(redacted)"
+        );
+        // IPv6 hosts keep their brackets and port, with or without userinfo.
+        assert_eq!(redact_url("http://[::1]:8080/t"), "http://[::1]:8080/t");
+        assert_eq!(
+            redact_url("http://u:p@[fe80::1]:80/t"),
+            "http://(redacted)@[fe80::1]:80/t"
+        );
+        // No scheme at all.
+        assert_eq!(redact_url("u:p@host/t"), "(redacted)@host/t");
+        assert_eq!(redact_url("host/t"), "host/t");
+        // An '@' in the path or query is not userinfo.
+        assert_eq!(redact_url("https://h/a@b"), "https://h/a@b");
+        assert_eq!(redact_url("https://h/t?x=a@b"), "https://h/t?(redacted)");
+        // A backslash does not end the authority (over-redact on the
+        // WHATWG/RFC 3986 differential).
+        assert_eq!(redact_url("https://h\\u:p@x/t"), "https://(redacted)@x/t");
     }
 
     #[test]

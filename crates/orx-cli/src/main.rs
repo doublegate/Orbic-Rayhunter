@@ -304,11 +304,9 @@ fn cmd_verify(dir: &Path) -> ExitCode {
 /// truncation is never silent.
 fn san_device(s: &str) -> String {
     const MAX: usize = 200;
-    let is_format = |c: char| {
-        matches!(c, '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
-    };
-    let mut clean = s.chars().filter(|&c| !c.is_control() && !is_format(c));
+    let mut clean = s
+        .chars()
+        .filter(|&c| !c.is_control() && !check::is_invisible_format(c));
     let mut out: String = clean.by_ref().take(MAX).collect();
     if clean.next().is_some() {
         out.push_str("...");
