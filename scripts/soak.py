@@ -59,7 +59,6 @@ NOTE_OPEN_SHELL = ":24 left open"
 class Sample:
     hour: float
     api_ok: bool = False
-    entry: str = ""
     qmdl_bytes: int | None = None
     disk_free_bytes: int | None = None
     battery: int | None = None
@@ -108,7 +107,8 @@ def cpu_percent(prev_ticks: int, ticks: int, seconds: float) -> float | None:
 def valid_ip(ip: str) -> str:
     """argparse type: an IP address literal, nothing else (it is used in URLs and sockets)."""
     try:
-        return str(ipaddress.ip_address(ip))
+        # IPv4 only: the URL below is built without IPv6 brackets, and the unit is IPv4.
+        return str(ipaddress.IPv4Address(ip))
     except ValueError as e:
         raise argparse.ArgumentTypeError(f"not an IP address: {ip!r}") from e
 
@@ -203,7 +203,6 @@ def sample_api(ip: str, s: Sample, auth: str | None) -> None:
     s.disk_free_bytes = int_or_none(obj(stats.get("disk_stats")).get("available_bytes"))
     s.battery = int_or_none(obj(stats.get("battery_status")).get("level"))
     current = obj(manifest.get("current_entry"))
-    s.entry = str(current.get("name", ""))
     s.qmdl_bytes = int_or_none(current.get("qmdl_size_bytes"))
     if not current:
         s.notes.append(NOTE_NOT_RECORDING)
@@ -230,6 +229,8 @@ def sample_shell(ip: str, s: Sample) -> None:
         s.cpu_read_at = time.monotonic()
         s.rss_kb = parse_status_rss_kb(shell(ip, f"cat /proc/{pid}/status"))
         s.mem_available_kb = parse_meminfo_available_kb(shell(ip, "cat /proc/meminfo"))
+        if s.rss_kb is None or s.mem_available_kb is None:
+            s.notes.append(f"{NOTE_SHELL}: RSS or MemAvailable missing")
     except (OSError, ValueError, IndexError, subprocess.TimeoutExpired) as e:
         s.notes.append(f"{NOTE_SHELL}: {type(e).__name__}")
     finally:
@@ -308,6 +309,8 @@ def verdict(samples: list[Sample], min_free_mb: float, use_shell: bool) -> list[
         problems.append("not recording in at least one sample")
     if any_note(NOTE_RESTART):
         problems.append("daemon restarted during the soak")
+    if any(s.api_ok and s.disk_free_bytes is None for s in samples):
+        problems.append("free space could not be read in at least one sample")
     if any(
         s.disk_free_bytes is not None and s.disk_free_bytes / 2**20 < min_free_mb
         for s in samples
@@ -330,30 +333,43 @@ def run(args: argparse.Namespace) -> int:
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     csv_path = out / "soak.csv"
+    if csv_path.exists():
+        # One run per directory: appending would restart the Hour column mid-file.
+        print(f"error: {csv_path} exists; use a new --out directory", file=sys.stderr)
+        return 2
     samples: list[Sample] = []
     last_daemon: Sample | None = None
     start = time.monotonic()
     count = sample_count(args.hours, args.interval)
-    with csv_path.open("a", newline="") as f:
-        writer = csv.writer(f)
-        if f.tell() == 0:
+    aborted = None
+    try:
+        with csv_path.open("x", newline="") as f:
+            writer = csv.writer(f)
             writer.writerow(HEADER)
-        for i in range(count):
-            if i:
-                time.sleep(max(0.0, start + i * args.interval - time.monotonic()))
-            s = Sample(hour=(time.monotonic() - start) / 3600)
-            sample_api(args.ip, s, auth)
-            if not args.no_shell:
-                sample_shell(args.ip, s)
-                compare(s, last_daemon)
-                if s.pid is not None:
-                    last_daemon = s
-            samples.append(s)
-            writer.writerow(row(s))
-            f.flush()
-            print(" | ".join(row(s)), flush=True)
+            for i in range(count):
+                if i:
+                    time.sleep(max(0.0, start + i * args.interval - time.monotonic()))
+                s = Sample(hour=(time.monotonic() - start) / 3600)
+                sample_api(args.ip, s, auth)
+                if not args.no_shell:
+                    sample_shell(args.ip, s)
+                    compare(s, last_daemon)
+                    if s.pid is not None:
+                        last_daemon = s
+                samples.append(s)
+                writer.writerow(row(s))
+                f.flush()
+                print(" | ".join(row(s)), flush=True)
+                if NOTE_OPEN_SHELL in s.notes:
+                    # Never keep sampling with an unauthenticated root shell exposed.
+                    aborted = "stopped early: the :24 root shell could not be confirmed closed"
+                    break
+    except KeyboardInterrupt:
+        aborted = "interrupted"
     (out / "soak.md").write_text(markdown(samples))
     problems = verdict(samples, args.min_free_mb, not args.no_shell)
+    if aborted:
+        problems.insert(0, aborted)
     print("PASS" if not problems else "FAIL: " + "; ".join(problems))
     return 0 if not problems else 1
 
@@ -379,7 +395,7 @@ def selftest() -> int:
     )
     # IP literals only.
     assert valid_ip("192.168.1.1") == "192.168.1.1"
-    for bad in ("192.168.1.1/x", "host:8080", "a b"):
+    for bad in ("192.168.1.1/x", "host:8080", "a b", "::1"):
         try:
             valid_ip(bad)
         except argparse.ArgumentTypeError:
@@ -399,7 +415,14 @@ def selftest() -> int:
     # Restart detection compares with the last sample that read the daemon, even across a
     # sample whose shell failed.
     a = Sample(hour=0, api_ok=True, pid=5, cpu_ticks=0, cpu_read_at=0.0)
-    b = Sample(hour=2, api_ok=True, pid=6, cpu_ticks=10, cpu_read_at=7200.0)
+    b = Sample(
+        hour=2,
+        api_ok=True,
+        disk_free_bytes=180 * 2**20,
+        pid=6,
+        cpu_ticks=10,
+        cpu_read_at=7200.0,
+    )
     compare(b, a)
     assert any(n.startswith(NOTE_RESTART) for n in b.notes)
     c = Sample(hour=1, api_ok=True, pid=5, cpu_ticks=3600, cpu_read_at=3600.0)
@@ -415,14 +438,25 @@ def selftest() -> int:
     assert verdict([Sample(hour=0, notes=[f"{NOTE_API}: URLError"])], 32, False)[
         0
     ].startswith("daemon API unreachable")
-    paused = Sample(hour=0, api_ok=True, notes=[NOTE_NOT_RECORDING])
+    free = 180 * 2**20
+    unread_disk = Sample(hour=0, api_ok=True, pid=5)
+    assert verdict([unread_disk], 32, False) == [
+        "free space could not be read in at least one sample"
+    ]
+    paused = Sample(
+        hour=0, api_ok=True, disk_free_bytes=free, notes=[NOTE_NOT_RECORDING]
+    )
     assert verdict([paused], 32, False) == ["not recording in at least one sample"]
-    shell_failed = Sample(hour=0, api_ok=True, notes=[f"{NOTE_SHELL}: OSError"])
+    shell_failed = Sample(
+        hour=0, api_ok=True, disk_free_bytes=free, notes=[f"{NOTE_SHELL}: OSError"]
+    )
     assert verdict([shell_failed], 32, True) == [
         "daemon figures could not be read in at least one sample"
     ]
     assert verdict([shell_failed], 32, False) == []
-    left_open = Sample(hour=0, api_ok=True, notes=[NOTE_OPEN_SHELL])
+    left_open = Sample(
+        hour=0, api_ok=True, disk_free_bytes=free, notes=[NOTE_OPEN_SHELL]
+    )
     assert verdict([left_open], 32, False) == [
         "the :24 root shell could not be confirmed closed"
     ]
@@ -459,7 +493,7 @@ def main() -> int:
     ap.add_argument(
         "--out", help="output directory (keep it under backups/, gitignored)"
     )
-    ap.add_argument("--min-free-mb", type=float, default=32.0)
+    ap.add_argument("--min-free-mb", type=positive, default=32.0)
     ap.add_argument("--no-shell", action="store_true", help="API only: no CPU/RSS/RAM")
     args = ap.parse_args()
     if args.selftest:
