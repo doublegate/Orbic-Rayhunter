@@ -197,6 +197,9 @@ Added to v1.10.0 during the sprint (user requests and v1.9.0 review follow-ups):
       on #66): scripts and CI hardening, orx-cli fail-closed fixes, daemon/lib patch fixes,
       docs/roadmap reconciliation with dated ref-docs errata, reviewer re-sync; comments on every
       original PR
+- [ ] T-OR-195: post-convergence hardening deferred from the PR #67 review's last round (none
+      blocking): config read via the tightened descriptor, no log rotation over a running
+      supervisor, portable permission check, staging-file reuse, stricter header/argument checks
 - [ ] Re-run the 72 h soak (T-OR-102) on the merged build: the takeover hardening of review
       rounds 3-5 changed the firmware the 2026-12-06 soak was testing
 

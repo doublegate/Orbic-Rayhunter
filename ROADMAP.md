@@ -44,7 +44,7 @@ v0.13.0 (`upstream/`, commit cd462a1).
 | v1.7.0 | API authentication (carried-forward security) | 7 | T-OR-081, T-OR-125 |
 | v1.8.0 | Host data pipeline (read/catalog/verify) | 7 | T-OR-089, T-OR-090, T-OR-093 (T-OR-091/092 deferred to T-OR-145) |
 | v1.9.0 | Firmware-level work (aggressive tier) | 7 | T-OR-094 .. T-OR-099, T-OR-170 |
-| v1.10.0 | Upstream sync and 72 h soak; display modes and stock-UI takeover; review backlog | 7 | T-OR-100 .. T-OR-103, T-OR-176 .. T-OR-186, T-OR-193 |
+| v1.10.0 | Upstream sync and 72 h soak; display modes and stock-UI takeover; review backlog | 7 | T-OR-100 .. T-OR-103, T-OR-176 .. T-OR-186, T-OR-193, T-OR-195 |
 | v2.0.0 | Stable release | 7 | T-OR-104 .. T-OR-105 |
 | v2.1.0 | Detection depth I: reject-cause / bidding-down + structural enablers | 8 | T-OR-126 .. T-OR-129 |
 | v2.2.0 | Detection depth II: signal / cell-identity / measurement | 9 | T-OR-130 .. T-OR-137, T-OR-171 |
@@ -365,6 +365,7 @@ in [docs/FIRMWARE-MODIFICATION.md](docs/FIRMWARE-MODIFICATION.md).
 | T-OR-185 | Web UI Auto / Light / Dark theme toggle. **Done (patch 0037)** | [UPSTREAM] | done |
 | T-OR-186 | `stock_ui_takeover`: grab the stock screen program's buttons, pause it, own the backlight; Menu hands its menu back for 8 s, a 2 s OK hold hands over for power-off (patch 0039). **Done (v1.10.0):** verified on hardware (menu, 30 s sleep/wake, power-off on the second hold); on in the Orbic template | [LOCAL] | done |
 | T-OR-193 | Review-backlog remediation: every still-open finding from the Antigravity, Codex, CodeRabbit and Copilot reviews of PRs #1-#66 (about 500 audited items plus PR #66 rounds 3-5) fixed with tests or answered with evidence, in one PR stacked on #66; reviewer-template fixes re-synced; tickets T-OR-187..192 minted for the deferrals. Each original PR carries a comment pointing at the fix. Minted 2026-12-07 | host / [UPSTREAM] / [LOCAL] / doc | in progress |
+| T-OR-195 | Post-convergence hardening from PR #67 review round 7 (no blocking issues; deferred so the backlog PR could merge): read `config.toml` through the same `O_NOFOLLOW\|O_NONBLOCK` descriptor that `tighten_secret_file` chmods (patch 0029); skip log rotation in `start)` when a supervisor is already running (0027); portable permission check in `calib-run.sh` (python `st_mode & 0o077`, not GNU `find -perm /077`); `reanalyze` reuses its staging file instead of unlink-and-recreate; `scat-crosscheck.sh` relies on `pipefail` and validates `total_messages` as a non-bool int; `wants_help` per-subcommand value flags and empty values; `pull` rejects empty or repeated `Transfer-Encoding`; nits: clear `last_event` on a mid-boot takeover (0039), the watchdog-sleeper TERM window (0027), the `orx purge` synopsis in INSTALL.md. Minted 2026-12-07 | host / [LOCAL] / [UPSTREAM] / doc | open |
 
 Exit criteria: soak completes with no daemon exit, no storage exhaustion, hotspot reachable
 throughout.

@@ -151,8 +151,9 @@
     then `fb0/modes`, then `virtual_size`.
   - **Reviewer:** the vendored Antigravity reviewer is re-synced (denied egress kept on an
     early exit; fail-closed proxy and redaction guards).
-  - **Docs:** seven dated errata supplements in `ref-docs/`; tickets T-OR-187..194 minted (187
-    re-mints a duplicate T-OR-044; 193 is this backlog; 194 the EDL UBI-rootfs recovery drill).
+  - **Docs:** seven dated errata supplements in `ref-docs/`; tickets T-OR-187..195 minted (187
+    re-mints a duplicate T-OR-044; 193 is this backlog; 194 the EDL UBI-rootfs recovery drill;
+    195 the non-blocking hardening deferred from the backlog PR's last review round).
 
 ### Changed
 
