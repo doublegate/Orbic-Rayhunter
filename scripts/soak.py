@@ -35,6 +35,7 @@ import ipaddress
 import json
 import math
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -46,6 +47,9 @@ from pathlib import Path
 CLK_TCK = 100  # Linux USER_HZ on the RC400L kernel
 SCRIPTS = Path(__file__).resolve().parent
 SHELL_PORT = 24
+# One shell command's total time and output budget (the reads are a few KiB).
+SHELL_DEADLINE = 30.0
+SHELL_MAX_OUTPUT = 1 << 20
 
 # Notes that make a sample a failure for the verdict.
 NOTE_API = "API failed"
@@ -95,7 +99,10 @@ def parse_meminfo_available_kb(meminfo: str) -> int | None:
 def parse_pid(text: str) -> int | None:
     """The first token of `pidof`/`ps` output, only if it is a plain decimal PID."""
     token = text.split()[0] if text.split() else ""
-    return int(token) if token.isdigit() and 0 < int(token) < 4_194_304 else None
+    # isascii(): str.isdigit() also accepts e.g. superscript digits, which int() rejects.
+    if not (token.isascii() and token.isdigit()):
+        return None
+    return int(token) if 0 < int(token) < 4_194_304 else None
 
 
 def cpu_percent(prev_ticks: int, ticks: int, seconds: float) -> float | None:
@@ -134,8 +141,12 @@ def auth_header(env: dict[str, str]) -> str | None:
 def get_json(ip: str, path: str, auth: str | None) -> dict:
     req = urllib.request.Request(f"http://{ip}:8080{path}")
     if auth:
-        req.add_header("Authorization", auth)
-    with urllib.request.urlopen(req, timeout=15) as r:
+        # Unredirected: a 3xx never carries the credential to another location.
+        req.add_unredirected_header("Authorization", auth)
+    # No proxy: the unit is on a direct USB link, and an ambient HTTP_PROXY would
+    # otherwise receive the Basic credential.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(req, timeout=15) as r:
         data = json.load(r)
     if not isinstance(data, dict):
         raise TypeError(f"{path}: expected a JSON object")
@@ -154,14 +165,23 @@ def int_or_none(value: object) -> int | None:
 def shell(ip: str, cmd: str) -> str:
     """Run one read-only command on the :24 shell and return its output."""
     marker = "__SOAK_END__"
+    # Bounded in total time and size, not just per recv: a device that keeps trickling
+    # output can neither hang the sampler nor grow `out` without limit.
+    deadline = time.monotonic() + SHELL_DEADLINE
     with socket.create_connection((ip, SHELL_PORT), timeout=10) as s:
         s.sendall(f"{cmd}; echo {marker}\n".encode())
         out = b""
         while marker.encode() not in out:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(f"shell output not complete in {SHELL_DEADLINE} s")
+            s.settimeout(remaining)
             chunk = s.recv(65536)
             if not chunk:
                 break
             out += chunk
+            if len(out) > SHELL_MAX_OUTPUT:
+                raise OSError(f"shell output over {SHELL_MAX_OUTPUT} bytes")
     return out.decode(errors="replace").replace(marker, "").strip()
 
 
@@ -174,7 +194,19 @@ def shell_port_open(ip: str) -> bool:
 
 
 def close_shell(ip: str) -> bool:
-    """Kill the :24 `nc` listener; True only once the port is verified closed."""
+    """Kill the :24 `nc` listener; True only once the port is verified closed.
+
+    Ctrl-C is ignored while this runs, so a second interrupt cannot abort the close and
+    leave the root shell listening.
+    """
+    previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    try:
+        return _close_shell(ip)
+    finally:
+        signal.signal(signal.SIGINT, previous)
+
+
+def _close_shell(ip: str) -> bool:
     if not shell_port_open(ip):
         return True
     for line in shell(ip, "ps").splitlines():
@@ -320,6 +352,17 @@ def verdict(samples: list[Sample], min_free_mb: float, use_shell: bool) -> list[
         problems.append("daemon figures could not be read in at least one sample")
     if any_note(NOTE_OPEN_SHELL):
         problems.append("the :24 root shell could not be confirmed closed")
+    # A stalled DIAG writer keeps the API up and an entry open, but the file stops growing.
+    recording = [
+        s
+        for s in samples
+        if s.api_ok and not any(n == NOTE_NOT_RECORDING for n in s.notes)
+    ]
+    if any(s.qmdl_bytes is None for s in recording):
+        problems.append("recording size could not be read in at least one sample")
+    sizes = [s.qmdl_bytes for s in recording if s.qmdl_bytes is not None]
+    if not any_note(NOTE_RESTART) and len(sizes) >= 2 and sizes[-1] <= sizes[0]:
+        problems.append("the recording did not grow during the soak")
     return problems
 
 
@@ -392,6 +435,7 @@ def selftest() -> int:
         parse_pid("12;reboot") is None
         and parse_pid("") is None
         and parse_pid("0") is None
+        and parse_pid("²") is None  # a superscript digit: isdigit() but not int()
     )
     # IP literals only.
     assert valid_ip("192.168.1.1") == "192.168.1.1"
@@ -419,6 +463,7 @@ def selftest() -> int:
         hour=2,
         api_ok=True,
         disk_free_bytes=180 * 2**20,
+        qmdl_bytes=1,
         pid=6,
         cpu_ticks=10,
         cpu_read_at=7200.0,
@@ -429,7 +474,7 @@ def selftest() -> int:
     compare(c, a)
     assert c.cpu_pct == 1.0 and not c.notes
     # Verdict fails closed.
-    ok = Sample(hour=0, api_ok=True, disk_free_bytes=180 * 2**20, pid=5)
+    ok = Sample(hour=0, api_ok=True, disk_free_bytes=180 * 2**20, qmdl_bytes=1, pid=5)
     assert verdict([ok], 32, True) == []
     assert verdict([], 32, True) == ["no samples taken"]
     assert verdict([ok, b], 32, True) == ["daemon restarted during the soak"]
@@ -439,7 +484,7 @@ def selftest() -> int:
         0
     ].startswith("daemon API unreachable")
     free = 180 * 2**20
-    unread_disk = Sample(hour=0, api_ok=True, pid=5)
+    unread_disk = Sample(hour=0, api_ok=True, qmdl_bytes=1, pid=5)
     assert verdict([unread_disk], 32, False) == [
         "free space could not be read in at least one sample"
     ]
@@ -448,17 +493,33 @@ def selftest() -> int:
     )
     assert verdict([paused], 32, False) == ["not recording in at least one sample"]
     shell_failed = Sample(
-        hour=0, api_ok=True, disk_free_bytes=free, notes=[f"{NOTE_SHELL}: OSError"]
+        hour=0,
+        api_ok=True,
+        disk_free_bytes=free,
+        qmdl_bytes=1,
+        notes=[f"{NOTE_SHELL}: OSError"],
     )
     assert verdict([shell_failed], 32, True) == [
         "daemon figures could not be read in at least one sample"
     ]
     assert verdict([shell_failed], 32, False) == []
     left_open = Sample(
-        hour=0, api_ok=True, disk_free_bytes=free, notes=[NOTE_OPEN_SHELL]
+        hour=0, api_ok=True, disk_free_bytes=free, qmdl_bytes=1, notes=[NOTE_OPEN_SHELL]
     )
     assert verdict([left_open], 32, False) == [
         "the :24 root shell could not be confirmed closed"
+    ]
+
+    # The recording must be readable and must grow (a stalled DIAG writer fails).
+    def rec(hour: int, size: int | None) -> Sample:
+        return Sample(hour=hour, api_ok=True, disk_free_bytes=free, qmdl_bytes=size)
+
+    assert verdict([rec(0, 0), rec(1, 200_000)], 32, False) == []
+    assert verdict([rec(0, 500), rec(1, 500)], 32, False) == [
+        "the recording did not grow during the soak"
+    ]
+    assert verdict([rec(0, 0), rec(1, None)], 32, False) == [
+        "recording size could not be read in at least one sample"
     ]
     # The run lasts at least the requested duration.
     assert sample_count(72, 3600) == 73

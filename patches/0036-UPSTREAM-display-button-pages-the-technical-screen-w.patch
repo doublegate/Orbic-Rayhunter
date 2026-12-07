@@ -1,4 +1,4 @@
-From 4492bbfd09c034d90bd406b72f249684803ba05d Mon Sep 17 00:00:00 2001
+From 09d143853c63665d261080ef78607636388a9368 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 6 Dec 2026 18:48:21 -0500
 Subject: [PATCH] [UPSTREAM] display: button pages the technical screen; wake
@@ -55,10 +55,10 @@ Signed-off-by: DoubleGate <parobek@gmail.com>
 ---
  daemon/src/diag.rs                        |  10 +-
  daemon/src/display/generic_framebuffer.rs | 308 ++++++++++++++++++----
- daemon/src/display/screens.rs             | 280 +++++++++++++++-----
+ daemon/src/display/screens.rs             | 282 +++++++++++++++-----
  daemon/src/key_input.rs                   |  19 ++
  daemon/src/live_status.rs                 | 128 +++++++--
- 5 files changed, 608 insertions(+), 137 deletions(-)
+ 5 files changed, 609 insertions(+), 138 deletions(-)
 
 diff --git a/daemon/src/diag.rs b/daemon/src/diag.rs
 index 9e46428..4120f2c 100644
@@ -550,7 +550,7 @@ index ff4fffe..5004ed7 100644
      #[test]
      fn proximity_sensors_are_not_buttons() {
 diff --git a/daemon/src/display/screens.rs b/daemon/src/display/screens.rs
-index ec0bda7..f198e97 100644
+index ec0bda7..43d223b 100644
 --- a/daemon/src/display/screens.rs
 +++ b/daemon/src/display/screens.rs
 @@ -55,14 +55,20 @@ pub async fn poll_sys(device: &rayhunter::Device, qmdl_path: &str) -> SysInfo {
@@ -640,7 +640,7 @@ index ec0bda7..f198e97 100644
  fn wrap(text: &str, width: usize) -> Vec<String> {
      let width = width.max(1);
      let mut lines = Vec::new();
-@@ -213,9 +254,9 @@ fn chars_from(canvas: &Canvas, x: u32) -> usize {
+@@ -213,17 +254,17 @@ fn chars_from(canvas: &Canvas, x: u32) -> usize {
  fn header(canvas: &mut Canvas, title: &str, right: &str, accent: Rgb) {
      let w = canvas.width;
      canvas.fill_rect(0, 0, w, HEADER_H - 1, BAND);
@@ -652,11 +652,12 @@ index ec0bda7..f198e97 100644
  }
  
  /// Page dots for the header's right side: the current page filled, others outlined.
-@@ -223,7 +264,7 @@ fn page_dots(canvas: &mut Canvas, page: usize, pages: usize, accent: Rgb) {
+ fn page_dots(canvas: &mut Canvas, page: usize, pages: usize, accent: Rgb) {
      let size = 4;
      let gap = 3;
-     let total = pages as u32 * (size + gap) - gap;
+-    let total = pages as u32 * (size + gap) - gap;
 -    let x0 = canvas.width - MARGIN - total;
++    let total = (pages as u32 * (size + gap)).saturating_sub(gap);
 +    let x0 = canvas.width.saturating_sub(MARGIN + total);
      for i in 0..pages as u32 {
          let x = x0 + i * (size + gap);

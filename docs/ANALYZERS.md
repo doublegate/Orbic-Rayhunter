@@ -142,8 +142,9 @@ release is part of T-OR-061.
 ## Field calibration (T-OR-061)
 
 New detectors ship off by default (`device/config/config.orbic.toml`) and are enabled only after
-their false-positive rate is measured on real carrier traffic. **v1.10.0:** on that evidence seven
-are now on in our template (`nas_reject_identity`, `auth_failure`, `null_integrity`,
+their false-positive rate is measured on real carrier traffic. **v1.10.0:** seven are now on in
+our template, on the evidence below where it exists and, for three of them, on the anomaly of the
+trigger message alone (`nas_reject_identity`, `auth_failure`, `null_integrity`,
 `rrc_null_integrity`, `imsi_paging`, `rat_downgrade`, `cell_consistency`): 0 warnings across all
 25 recordings on this unit with every detector forced on. Zero hits is a baseline only where the
 trigger traffic exists: the recordings carry SIB, paging and RRC/NAS reject traffic, so

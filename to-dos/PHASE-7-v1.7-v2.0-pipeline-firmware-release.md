@@ -182,6 +182,10 @@ Added to v1.10.0 during the sprint (user requests and v1.9.0 review follow-ups):
       and re-read system data every 2 s; H:MM:SS times; 10 fps rain
 - [x] Web UI Auto / Light / Dark theme, patch 0037 (verified in a browser against the unit)
 - [x] T-OR-182: stop polling `/api/gps` while GPS is disabled, patch 0038
+- [x] T-OR-186: Orbic stock-UI takeover (`stock_ui_takeover`, patch 0039): grab `qt_daemon`'s
+      inputs, pause it, own the backlight, 8 s Menu handover; blinking `HH:MM` clock; verified
+      on hardware; hardened after review (every input grabbed or no takeover, exact-PID
+      resume, ordinary button handling when the takeover cannot start or ends)
 - [x] T-OR-180: seven detectors on by default in the shipped config (0 warnings across all 25
       recordings with every detector on; four have a measured false-positive baseline, while
       auth_failure, null_integrity and rrc_null_integrity have none yet: inactive SIM)
