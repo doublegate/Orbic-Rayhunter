@@ -1,24 +1,24 @@
 #!/bin/bash
 # Tests the daemon supervisor in dist/scripts/rayhunter_daemon (T-OR-074):
-# its __supervise mode must restart a crashing daemon with capped backoff and
-# give up after RH_MAX_FAILS rapid failures, and must stop immediately on a
-# clean exit. Runs the real init script with a fake daemon via the RH_* env
-# overrides, so it exercises the shipped supervision logic, not a copy.
+# its __supervise mode must restart a crashing daemon with capped quadratic
+# backoff, give up after RH_MAX_FAILS consecutive rapid failures, stop on a
+# clean exit, and on a stop wait for the daemon to exit before it does. Also
+# covers the start/stop entry points. Runs the real init script with a fake
+# daemon (and a fake start-stop-daemon) via the RH_* env overrides, so it
+# exercises the shipped logic, not a copy.
 set -euo pipefail
 
-# The patched init script lives in the staged tree after scripts/apply-patches.sh;
-# fall back to the submodule copy so the test runs pre-stage too.
+# The patched init script lives in the staged tree after scripts/apply-patches.sh.
+# upstream/ is never patched in place, so there is no fallback to it.
 here="$(cd "$(dirname "$0")/.." && pwd)"
-init=""
-for c in "$here/build/rayhunter/dist/scripts/rayhunter_daemon" \
-    "$here/upstream/dist/scripts/rayhunter_daemon"; do
-    if [ -f "$c" ] && grep -q '__supervise' "$c"; then
-        init="$c"
-        break
+init="$here/build/rayhunter/dist/scripts/rayhunter_daemon"
+if [ ! -f "$init" ] || ! grep -q '__supervise' "$init"; then
+    # In CI a missing staged tree is a failure, never a silent pass.
+    if [ -n "${CI:-}" ] || [ "${1:-}" = "--require" ]; then
+        echo "FAIL: no patched rayhunter_daemon with __supervise at $init" >&2
+        exit 1
     fi
-done
-if [ -z "$init" ]; then
-    echo "SKIP: no patched rayhunter_daemon with __supervise found (apply patches first)" >&2
+    echo "SKIP: no patched rayhunter_daemon with __supervise found (run scripts/apply-patches.sh)" >&2
     exit 0
 fi
 
@@ -26,74 +26,188 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 log="$work/rayhunter.log"
 count="$work/count"
-
-# A fake daemon that records each invocation and exits with $FAKE_CODE.
-fake="$work/fake-daemon"
-cat >"$fake" <<'EOF'
-#!/bin/sh
-echo run >>"$FAKE_COUNT"
-exit "${FAKE_CODE:-1}"
-EOF
-chmod +x "$fake"
-
-run_supervise() {
-    # Run the real __supervise case with overridden paths; no real sleeps.
-    RH_DAEMON="$fake" RH_CONFIG="/dev/null" RH_LOG="$log" \
-        RH_BACKOFF=0 RH_MAX_FAILS="$1" FAKE_COUNT="$count" FAKE_CODE="$2" \
-        sh "$init" __supervise
-}
+pidfile="$work/rayhunter.pid"
 
 fail() {
     echo "FAIL: $1" >&2
     exit 1
 }
 
-# 1. A daemon that always crashes (exit 1) is restarted, then the supervisor
-#    gives up after RH_MAX_FAILS rapid failures and exits non-zero.
+# Wait up to ~3 s for pid $1 to exit; succeed if it did.
+gone_within() {
+    local _
+    for _ in $(seq 1 30); do
+        kill -0 "$1" 2>/dev/null || return 0
+        sleep 0.1
+    done
+    return 1
+}
+
+# A fake daemon that records each invocation. It exits with $FAKE_CODE, or,
+# when FAKE_OK_AFTER=N, crashes on the first N-1 runs and exits 0 on run N.
+fake="$work/fake-daemon"
+cat >"$fake" <<'EOF'
+#!/bin/sh
+echo run >>"$FAKE_COUNT"
+sleep "${FAKE_DELAY:-0}"
+if [ -n "${FAKE_OK_AFTER:-}" ]; then
+    [ "$(wc -l <"$FAKE_COUNT")" -ge "$FAKE_OK_AFTER" ] && exit 0
+    exit 1
+fi
+exit "${FAKE_CODE:-1}"
+EOF
+chmod +x "$fake"
+
+supervise() {
+    RH_DAEMON="$fake" RH_CONFIG=/dev/null RH_LOG="$log" RH_PIDFILE="$pidfile" \
+        FAKE_COUNT="$count" sh "$init" __supervise
+}
+
+# 1. A daemon that always crashes is restarted, then the supervisor gives up
+#    after RH_MAX_FAILS consecutive rapid failures and exits non-zero.
 : >"$count"
+: >"$log"
 rc=0
-run_supervise 3 1 || rc=$?
+RH_BACKOFF=0 RH_MAX_FAILS=3 FAKE_CODE=1 supervise || rc=$?
 runs=$(wc -l <"$count")
 [ "$rc" -ne 0 ] || fail "supervisor should exit non-zero after giving up (got $rc)"
 [ "$runs" -eq 3 ] || fail "expected 3 daemon runs before giving up, got $runs"
-grep -q "giving up" "$log" || fail "expected a 'giving up' log line"
+grep -q "3 consecutive rapid failures, giving up" "$log" || fail "expected a 'giving up' log line"
 
-# 2. A daemon that exits cleanly (0) is not restarted.
+# 2. A daemon that exits cleanly (0) is not restarted, and the supervisor
+#    removes its own pidfile on the way out.
 : >"$count"
 : >"$log"
 rc=0
-run_supervise 5 0 || rc=$?
+RH_BACKOFF=0 RH_MAX_FAILS=5 FAKE_CODE=0 FAKE_DELAY=0.5 RH_DAEMON="$fake" RH_CONFIG=/dev/null \
+    RH_LOG="$log" RH_PIDFILE="$pidfile" FAKE_COUNT="$count" sh "$init" __supervise &
+sup=$!
+echo "$sup" >"$pidfile"
+wait "$sup" || rc=$?
 runs=$(wc -l <"$count")
 [ "$rc" -eq 0 ] || fail "supervisor should exit 0 on a clean daemon exit (got $rc)"
 [ "$runs" -eq 1 ] || fail "a clean exit must not be restarted, got $runs runs"
-! grep -q "giving up" "$log" || fail "clean exit must not log 'giving up'"
+if grep -q "giving up" "$log"; then fail "clean exit must not log 'giving up'"; fi
+[ ! -e "$pidfile" ] || fail "supervisor left its pidfile behind"
 
-# 3. A stop (TERM) while the daemon is running exits promptly and takes the
-#    daemon with it -- no orphan, no waiting out a backoff.
+# 3. The backoff is quadratic (RH_BACKOFF * n^2) and capped at RH_MAX_DELAY:
+#    with RH_BACKOFF=1 and RH_MAX_DELAY=2 the delays are 1 s then 2 s (not 4 s).
+: >"$count"
 : >"$log"
-longfake="$work/long-daemon"
-cat >"$longfake" <<'EOF'
+rc=0
+RH_BACKOFF=1 RH_MAX_DELAY=2 RH_MAX_FAILS=3 FAKE_CODE=1 supervise || rc=$?
+grep -q "restart #1 in 1s" "$log" || fail "expected a 1 s first backoff"
+grep -q "restart #2 in 2s" "$log" || fail "expected the second backoff capped at 2 s"
+
+# 4. A crash after a healthy run counts as the first failure again (backoff
+#    #1, not #0 and not a step towards giving up). RH_HEALTHY_SECS=0 makes every
+#    run healthy: three crashes then a clean exit must not give up at 2 fails.
+: >"$count"
+: >"$log"
+rc=0
+RH_BACKOFF=0 RH_MAX_FAILS=2 RH_HEALTHY_SECS=0 FAKE_OK_AFTER=4 supervise || rc=$?
+runs=$(wc -l <"$count")
+[ "$rc" -eq 0 ] || fail "healthy-run reset: expected exit 0, got $rc"
+[ "$runs" -eq 4 ] || fail "healthy-run reset: expected 4 runs, got $runs"
+[ "$(grep -c "restart #1 in" "$log")" -eq 3 ] || fail "each post-healthy crash must be restart #1"
+if grep -q "restart #0" "$log"; then fail "logged a meaningless 'restart #0'"; fi
+
+# 5. A stop (TERM) while the daemon is running waits for the daemon, which may
+#    take a while to shut down, before the supervisor exits -- so a restart
+#    can never overlap two daemons -- and the daemon is not orphaned.
+slowfake="$work/slow-daemon"
+cat >"$slowfake" <<'EOF'
 #!/bin/sh
 echo "$$" >"$DPID"
-exec sleep 100
+trap 'sleep 1; echo stopped >>"$DSTOPPED"; exit 0' TERM
+while :; do sleep 0.1; done
 EOF
-chmod +x "$longfake"
+chmod +x "$slowfake"
 dpid_file="$work/dpid"
-RH_DAEMON="$longfake" RH_CONFIG="/dev/null" RH_LOG="$log" \
-    RH_BACKOFF=0 RH_MAX_FAILS=5 DPID="$dpid_file" \
+stopped="$work/stopped"
+: >"$log"
+rm -f "$stopped"
+RH_DAEMON="$slowfake" RH_CONFIG=/dev/null RH_LOG="$log" RH_PIDFILE="$pidfile" \
+    RH_BACKOFF=0 RH_MAX_FAILS=5 DPID="$dpid_file" DSTOPPED="$stopped" \
     sh "$init" __supervise &
 sup=$!
-# wait for the daemon child to come up (its pid file appears), then stop.
-for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$dpid_file" ] && break; sleep 0.3; done
+for _ in $(seq 1 30); do [ -s "$dpid_file" ] && break; sleep 0.1; done
 [ -s "$dpid_file" ] || fail "fake daemon never started under the supervisor"
 dpid=$(cat "$dpid_file")
 kill -TERM "$sup"
-# supervisor must exit within a couple of seconds (interruptible, no backoff wait).
-gone=0
-for _ in 1 2 3 4 5 6 7 8; do kill -0 "$sup" 2>/dev/null || { gone=1; break; }; sleep 0.3; done
-[ "$gone" -eq 1 ] || { kill "$sup" 2>/dev/null; fail "supervisor did not exit promptly on TERM"; }
+gone_within "$sup" || { kill "$sup" 2>/dev/null; fail "supervisor did not exit after TERM"; }
 wait "$sup" 2>/dev/null || true
-# the daemon child must have been killed, not orphaned.
-kill -0 "$dpid" 2>/dev/null && { kill "$dpid" 2>/dev/null; fail "daemon $dpid orphaned after stop"; }
+[ -s "$stopped" ] || fail "supervisor exited before the daemon finished shutting down"
+if kill -0 "$dpid" 2>/dev/null; then
+    kill "$dpid" 2>/dev/null
+    fail "daemon $dpid orphaned after stop"
+fi
 
-echo "PASS: supervise-respawn ($init)"
+# 6. A daemon that ignores TERM is killed after RH_STOP_TIMEOUT.
+stubborn="$work/stubborn-daemon"
+cat >"$stubborn" <<'EOF'
+#!/bin/sh
+echo "$$" >"$DPID"
+trap '' TERM
+while :; do sleep 0.1; done
+EOF
+chmod +x "$stubborn"
+rm -f "$dpid_file"
+RH_DAEMON="$stubborn" RH_CONFIG=/dev/null RH_LOG="$log" RH_PIDFILE="$pidfile" \
+    RH_BACKOFF=0 RH_MAX_FAILS=5 RH_STOP_TIMEOUT=1 DPID="$dpid_file" \
+    sh "$init" __supervise &
+sup=$!
+for _ in $(seq 1 30); do [ -s "$dpid_file" ] && break; sleep 0.1; done
+[ -s "$dpid_file" ] || fail "stubborn daemon never started"
+dpid=$(cat "$dpid_file")
+kill -TERM "$sup"
+gone_within "$sup" || { kill -KILL "$sup" "$dpid" 2>/dev/null; fail "supervisor hung on a daemon ignoring TERM"; }
+wait "$sup" 2>/dev/null || true
+if kill -0 "$dpid" 2>/dev/null; then
+    kill -KILL "$dpid" 2>/dev/null
+    fail "daemon ignoring TERM was not killed after RH_STOP_TIMEOUT"
+fi
+
+# 7. A stop during a long backoff sleep is handled at once, not after it.
+: >"$count"
+: >"$log"
+RH_DAEMON="$fake" RH_CONFIG=/dev/null RH_LOG="$log" RH_PIDFILE="$pidfile" \
+    RH_BACKOFF=30 RH_MAX_FAILS=5 FAKE_COUNT="$count" FAKE_CODE=1 \
+    sh "$init" __supervise &
+sup=$!
+for _ in $(seq 1 30); do grep -q "restart #1 in 30s" "$log" && break; sleep 0.1; done
+grep -q "restart #1 in 30s" "$log" || fail "supervisor never entered the backoff"
+kill -TERM "$sup"
+gone_within "$sup" || { kill -KILL "$sup" 2>/dev/null; fail "stop waited out the backoff sleep"; }
+wait "$sup" 2>/dev/null || true
+[ "$(wc -l <"$count")" -eq 1 ] || fail "daemon restarted after a stop during backoff"
+
+# The start/stop entry points call start-stop-daemon; replace it with a stub
+# that records its arguments and fails like a missing/stale pidfile would.
+mkdir -p "$work/bin"
+cat >"$work/bin/start-stop-daemon" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >>"$SSD_ARGS"
+exit "${SSD_CODE:-0}"
+EOF
+chmod +x "$work/bin/start-stop-daemon"
+ssd_args="$work/ssd-args"
+
+# 8. stop with a missing or stale pidfile still completes (the stock-UI resume
+#    must run) and exits 0, even though start-stop-daemon -K fails.
+rc=0
+out=$(PATH="$work/bin:$PATH" SSD_ARGS="$ssd_args" SSD_CODE=1 \
+    RH_PIDFILE="$work/missing.pid" sh "$init" stop) || rc=$?
+[ "$rc" -eq 0 ] || fail "stop must exit 0 when start-stop-daemon -K fails (got $rc)"
+case "$out" in *done*) ;; *) fail "stop did not run to completion: $out" ;; esac
+
+# 9. start launches the supervisor by an absolute path through sh, even when
+#    the script is invoked by a relative path (start-stop-daemon -b chdirs to /).
+: >"$ssd_args"
+cp "$init" "$work/rayhunter_daemon"
+(cd "$work" && PATH="$work/bin:$PATH" SSD_ARGS="$ssd_args" RH_LOG="$log" \
+    RH_PIDFILE="$pidfile" sh ./rayhunter_daemon start >/dev/null)
+grep -q -- "--startas /bin/sh -- $work/./rayhunter_daemon __supervise" "$ssd_args" \
+    || fail "start must use an absolute script path: $(cat "$ssd_args")"
+
+echo "PASS: supervisor give-up, clean exit, capped backoff, healthy reset, stop waits/kills, stop during backoff, stop/start entry points"
