@@ -936,7 +936,7 @@ fn cmd_harden(ip: &str, apply: bool, backup_dir: Option<&Path>) -> ExitCode {
         }
     };
     // Every local refusal happens BEFORE the device is contacted, so a bad
-    // invocation fails fast with no :24 traffic (and no 120 s probe timeouts).
+    // invocation fails fast with no :24 traffic (and no 30 s probe timeouts).
     let backup_dir = if apply {
         let Some(d) = backup_dir else {
             eprintln!(
@@ -962,7 +962,10 @@ fn cmd_harden(ip: &str, apply: bool, backup_dir: Option<&Path>) -> ExitCode {
     } else {
         None
     };
-    let mut shell = transport::TcpShell::new(addr, Duration::from_secs(120));
+    // 30 s, as `orx rescue` uses: every harden step is a single quick shell
+    // builtin/`ls`/`netstat`/`chmod` (see harden::*_PROBE / REMEDIATE_CMD), so
+    // nothing needs longer, and a dead :24 shell is reported in 30 s, not 120 s.
+    let mut shell = transport::TcpShell::new(addr, Duration::from_secs(30));
 
     // Exit non-zero unless every item is Ok (fail closed on Warn and Fail).
     let all_ok = |r: &[(check::Level, String)]| r.iter().all(|(l, _)| *l == check::Level::Ok);
@@ -982,14 +985,15 @@ fn cmd_harden(ip: &str, apply: bool, backup_dir: Option<&Path>) -> ExitCode {
                 eprintln!(
                     "error: cannot capture pre-remediation state ({e}); aborting before any write"
                 );
-                return ExitCode::from(2);
+                // A runtime failure, not a usage error: exit 1 (2 is for usage).
+                return ExitCode::from(1);
             }
         };
         let snap = match harden::write_undo_record(backup_dir, &pre) {
             Ok(p) => p,
             Err(e) => {
                 eprintln!("error: cannot write the undo snapshot: {e}; aborting before any write");
-                return ExitCode::from(2);
+                return ExitCode::from(1);
             }
         };
         println!("\nundo snapshot: {}", snap.display());
@@ -1706,6 +1710,29 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn args(a: &[&str]) -> Vec<String> {
+        a.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn wants_help_only_for_known_commands_and_not_as_a_flag_value() {
+        // Known command, help anywhere among its arguments.
+        assert!(wants_help(&args(&["status", "--help"])));
+        assert!(wants_help(&args(&["status", "-h"])));
+        assert!(wants_help(&args(&["verify", "--dir", "d", "--help"])));
+        assert!(wants_help(&args(&["harden", "--apply", "-h"])));
+        // Unknown command or none: falls through to the usage error (exit 2).
+        assert!(!wants_help(&args(&["frobnicate", "--help"])));
+        assert!(!wants_help(&args(&[])));
+        assert!(!wants_help(&args(&["--help"])));
+        // The value of a value flag is not a help request; option parsing then
+        // rejects the option-like value (exit 2).
+        assert!(!wants_help(&args(&["status", "--ip", "-h"])));
+        assert!(!wants_help(&args(&["verify", "--dir", "--help"])));
+        // No help flag at all.
+        assert!(!wants_help(&args(&["status", "--ip", "1.2.3.4"])));
+    }
 
     /// A unique temp path (std-only; orx-cli has no dev-dependencies).
     fn tmp_path(tag: &str) -> std::path::PathBuf {
