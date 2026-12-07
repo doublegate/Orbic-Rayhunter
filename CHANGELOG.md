@@ -75,10 +75,18 @@
     `$PATH`.
   - **orx:** `<cmd> --help` exits 0; a flag value may not be another option, empty or
     repeated. Pulled captures are mode 600 in a 700 directory, and `pull-logs` refuses a
-    previously pulled file that changed locally. ntfy tokens in a URL query are redacted in
-    output, and an unchanged `alert set --apply` no longer restarts the daemon. `reanalyze`
+    previously pulled file that changed locally. The `alert` commands hide credentials in an
+    `ntfy_url` (userinfo, query and fragment) and sanitise device text in their errors; config
+    snapshots are created exclusively (0600, fsync) and never overwritten; an unchanged
+    `alert set --apply` no longer restarts the daemon. Concurrent `pull-logs` runs no longer
+    collide (unique hidden temp files), an HTTP body must finish sending within the overall
+    timeout, and `purge --pulled` refuses duplicate entries in either pull file and a
+    symlinked capture. `check` warns on an implausible disk percentage or an unreadable battery
+    level, and `status` shows "battery: unknown". The archive index refuses a report line over
+    1 MiB, and a failed `reanalyze` commit leaves the index consistent with the disk. `reanalyze`
     gains `--config`, and its index now counts the checker's alerts (it always recorded zero).
-    `harden` checks its gate before any device traffic and exits 1 on a failed probe;
+    `harden` checks its gate before any device traffic, exits 1 on a failed probe or a failed
+    pre-state capture/undo record, and uses a 30 s shell timeout;
     `doctor --json` gains an `ota` object. `install` refuses a shebang-only init script, stages
     device files under `umask 077`, and reports a reboot only when the link actually drops.
     `status` exits 1 on an unreachable or unparsable daemon. A set but unusable
@@ -94,17 +102,24 @@
     redacts every secret and reduces `ntfy_url`/`gotify_url`/`webdav.url` to their origin. The web/API Origin check fails closed
     on a repeated or non-UTF-8 Origin, a non-`http://` scheme or a missing/duplicate Host.
     Config mistakes never stop recording: an unparsable `bind_address` logs an error and falls
-    back to all interfaces; a retention cap too large to represent is disabled with a warning.
+    back to all interfaces; a valid one that cannot be bound yet at boot is retried in the
+    background and never widened (the web UI waits, recording does not); a retention cap too
+    large to represent is disabled with a warning. `ntfy_auth` is dropped whenever `ntfy_url`
+    is blank, and URLs are compared normalised; `config.toml` is tightened through its open
+    descriptor (`O_NOFOLLOW`, fchmod).
     Retention prunes before the low-space check, continues past a failed delete (a recording
     whose files could not be deleted stays listed and is retried on the next pass), writes the
     manifest once per prune (rolled back if that write fails) and scans reports line by line
     instead of loading them whole; a report line that cannot be parsed counts as a warning, so
     a recording with a corrupt analysis file is never auto-deleted. The init script's supervisor now waits for the daemon on
     stop (KILL after 8 s), including through a second stop signal, caps its backoff, rotates an
-    oversized log and removes its pidfile; `stop` waits for it and always resumes the stock UI,
-    and `restart` (like `start`) runs through `/bin/sh`, so it works on a non-executable copy.
+    oversized log and removes its pidfile; `stop` waits for it and resumes the stock UI (not
+    while a stuck supervisor may still hold the input grab), `start`/`stop` ignore and remove a
+    stale pidfile instead of signalling an unrelated process, and `restart` (like `start`) runs
+    through `/bin/sh`, so it works on a non-executable copy.
     `tests/supervise-respawn.sh` fails in CI instead of skipping. WebDAV settings are redacted
-    in `Debug` output too, and an `Origin: http://` with no host is rejected.
+    in `Debug` output too, an `Origin: http://` with no host is rejected, an explicit `:80` is
+    ignored when comparing Origin and Host, and an empty or whitespace password means no auth.
   - **rayhunter-check:** a `.pcap` named explicitly is analysed even when a `.qmdl` of the same
     name sits beside it (only a directory walk skips such duplicates); `--config` errors give
     only a category with line and column, never the offending line.
