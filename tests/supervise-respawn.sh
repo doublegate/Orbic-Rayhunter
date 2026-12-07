@@ -3,7 +3,7 @@
 # its __supervise mode must restart a crashing daemon with capped quadratic
 # backoff, give up after RH_MAX_FAILS consecutive rapid failures, stop on a
 # clean exit, and on a stop wait for the daemon to exit before it does. Also
-# covers the start/stop entry points. Runs the real init script with a fake
+# covers the start/stop/restart entry points. Runs the real init script with a fake
 # daemon (and a fake start-stop-daemon) via the RH_* env overrides, so it
 # exercises the shipped logic, not a copy.
 set -euo pipefail
@@ -292,4 +292,19 @@ cp "$init" "$work/rayhunter_daemon"
 grep -q -- "--startas /bin/sh -- $work/./rayhunter_daemon __supervise" "$ssd_args" \
     || fail "start must use an absolute script path: $(cat "$ssd_args")"
 
-echo "PASS: supervisor give-up, clean exit, capped backoff, healthy reset, stop waits/kills, second stop waits, no stray watchdog, unreadable log, stop during backoff, stop/start entry points"
+# 10. restart runs stop then start through sh, so it works when the script is
+#     not executable (the installed copy need not carry the x bit).
+: >"$ssd_args"
+chmod 0644 "$work/rayhunter_daemon"
+rc=0
+(cd "$work" && PATH="$work/bin:$PATH" SSD_ARGS="$ssd_args" RH_LOG="$log" \
+    RH_PIDFILE="$work/missing.pid" sh ./rayhunter_daemon restart >/dev/null) || rc=$?
+[ "$rc" -eq 0 ] || fail "restart of a non-executable script must exit 0 (got $rc)"
+grep -q -- "^-K -p $work/missing.pid" "$ssd_args" \
+    || fail "restart did not stop: $(cat "$ssd_args")"
+grep -q -- "--startas /bin/sh -- $work/./rayhunter_daemon __supervise" "$ssd_args" \
+    || fail "restart did not start the supervisor: $(cat "$ssd_args")"
+[ "$(grep -c . "$ssd_args")" -eq 2 ] || fail "restart must stop once then start once: $(cat "$ssd_args")"
+[ "$(grep -n -- '-K' "$ssd_args" | cut -d: -f1)" = 1 ] || fail "restart must stop before it starts"
+
+echo "PASS: supervisor give-up, clean exit, capped backoff, healthy reset, stop waits/kills, second stop waits, no stray watchdog, unreadable log, stop during backoff, stop/start/restart entry points"
