@@ -15,7 +15,7 @@ the generic heuristics, soak with an active SIM, and ship **v3.0.0**. Tickets T-
       (SECURITY-MODEL). Fulfilling **T-OR-050 requires a persistent retry queue that survives backhaul
       loss AND a restart of the host-side collector/forwarder** (durable, not in-memory) -- include it,
       not just the sinks (T-OR-048). The queue lives **on the host** with the collector (mode-0600
-      files under the gitignored `/data/` working tree, size-bounded with oldest-first drop), not in
+      files under the repository's gitignored `data/` working tree, size-bounded with oldest-first drop), not in
       the on-device daemon, so it adds no NAND wear or `/data` pressure on the device. The on-device
       daemon's own notifications keep their existing in-memory retry.
       **Privacy:** fleet upload + external sinks are new OUTBOUND paths, opt-in. Scrubbing removes

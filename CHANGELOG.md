@@ -76,7 +76,8 @@
   - **orx:** `<cmd> --help` exits 0; a flag value may not be another option, empty or
     repeated. Pulled captures are mode 600 in a 700 directory, and `pull-logs` refuses a
     previously pulled file that changed locally. The `alert` commands hide credentials in an
-    `ntfy_url` (userinfo, query and fragment) and sanitise device text in their errors; config
+    `ntfy_url` (userinfo, query and fragment; a `://` later in a schemeless URL is not taken for
+    a scheme) and sanitise device text in their errors; config
     snapshots are created exclusively (0600, fsync) and never overwritten; an unchanged
     `alert set --apply` no longer restarts the daemon. Concurrent `pull-logs` runs no longer
     collide (unique hidden temp files), an HTTP body must finish sending within the overall
@@ -103,10 +104,13 @@
     HTTP 200 as well as retcode 0 for a login; `scat-crosscheck.sh` checks for `python3`
     up front and counts packets without buffering the whole decode; `orbic-shell.py` refuses a
     `/proc/<pid>/{fd,root,cwd}` or `/dev` path even behind an option (`--file=...`, `-fdev/...`),
-    relative ones included (the shell's cwd is `/`), and never follows a
+    relative ones and clustered short options included (the shell's cwd is `/`), refuses
+    abbreviated recursion options (`--rec`, `-d rec`), `/proc/kmsg`/`kcore`/`mem`, and a glob
+    containing `..`, and never follows a
     symlink when writing a transcript; `calib-run.sh` no longer chmods an existing capture
     directory (it warns if it is group/world-readable); `soak.py` fails a soak in which no
-    recording ever grew, even when every recording rolled over after two samples. A
+    recording ever grew, even when every recording rolled over after two samples, and does not
+    pass a soak in which every sample landed on a different recording. A
     `PULL-MANIFEST.txt` entry with leading spaces is refreshed by `reanalyze` like any other.
   - **soak.py:** an interrupted sample still fails the run if the `:24` shell could not be
     confirmed closed; a recording that stops growing for 3 consecutive samples fails the run;

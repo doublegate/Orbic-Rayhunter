@@ -193,7 +193,7 @@ Added to v1.10.0 during the sprint (user requests and v1.9.0 review follow-ups):
       (patch 0034); boot-hook gate warns once; CLI tests for `--allow-unverified-hook`;
       `[api_auth]` `.bak` cleanup documented
 - [x] Measured display-mode CPU cost (docs/PERFORMANCE.md)
-- [ ] T-OR-193: review-backlog remediation (all open bot findings on PRs #1-#66, one PR stacked
+- [x] T-OR-193: review-backlog remediation (all open bot findings on PRs #1-#66, one PR stacked
       on #66): scripts and CI hardening, orx-cli fail-closed fixes, daemon/lib patch fixes,
       docs/roadmap reconciliation with dated ref-docs errata, reviewer re-sync; comments on every
       original PR

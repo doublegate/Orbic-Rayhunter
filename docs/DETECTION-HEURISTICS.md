@@ -48,8 +48,8 @@ The shipped v1.2.x suite -- which analyzers exist, their exact names, and each o
 on/off state** -- is specified authoritatively in [ANALYZERS.md](ANALYZERS.md); it is not duplicated
 here to avoid drift. In brief: the upstream-inherited detectors (`imsi_requested`, 2G-downgrade,
 null-cipher, incomplete-SIB) are **on by default**; the project's added NAS/RRC detectors
-(`nas_reject_identity`, `auth_failure`, `null_integrity`/`rrc_null_integrity`, `rat_downgrade`,
-`cell_consistency` T-OR-059) are **off in the daemon's code defaults** pending true-positive
+(`nas_reject_identity`, `auth_failure`, `null_integrity`/`rrc_null_integrity`, `imsi_paging`,
+`rat_downgrade`, `cell_consistency` T-OR-059) are **off in the daemon's code defaults** pending true-positive
 calibration (T-OR-061/157), but **on in the project's Orbic template since v1.10.0** (T-OR-180, see
 above), and several are `[SIM-cal]` (need an active SIM / lab CSS to calibrate). `identity_exposure` (T-OR-060)
 is an **informational per-connection summary**, not an off-by-default alerting detector. See
