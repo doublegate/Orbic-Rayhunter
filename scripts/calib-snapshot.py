@@ -24,7 +24,10 @@ Usage:
     scripts/calib-snapshot.py <check-report.json>
     scripts/calib-snapshot.py --selftest
 
-Exit: 0 clean, 1 detector firings present, 2 no coverage / mismatch / malformed.
+Exit: 0 clean (every tracked detector covered, no firings), 1 detector firings
+present, 2 no or PARTIAL coverage / mismatch / malformed. Report text is printed
+with control characters escaped, and at most 20 sample lines per list are shown
+with a "+N more" count for the rest.
 """
 
 from __future__ import annotations
@@ -33,8 +36,9 @@ import argparse
 import json
 import sys
 from pathlib import Path
+from typing import TypeGuard
 
-# metadata.analyzers name -> short key (the three v1.2.0 detectors under
+# metadata.analyzers name -> short key (the v1.2.0+ detectors under
 # calibration). Attribution is by these exact names, which the check report
 # copies from each analyzer's get_name().
 DETECTOR_NAMES = {
@@ -47,7 +51,7 @@ DETECTOR_NAMES = {
     "RRC null integrity (EIA0)": "rrc_null_integrity",
     "Cell identity consistency": "cell_consistency",
 }
-KEY_FROM_NAME = {v: k for k, v in DETECTOR_NAMES.items()}
+NAME_FROM_KEY = {v: k for k, v in DETECTOR_NAMES.items()}
 DET_KEYS = (
     "nas_reject_identity",
     "auth_failure",
@@ -61,6 +65,20 @@ DET_KEYS = (
 
 WARN_SEVERITIES = {"Low", "Medium", "High"}
 VALID_SEVERITIES = WARN_SEVERITIES | {"Informational"}
+# Sample lines kept for display; the rest are counted, never silently dropped.
+MAX_SAMPLES = 20
+
+
+def _count(value: object) -> TypeGuard[int]:
+    """A JSON count: a non-negative int (bool is an int subclass, so excluded)."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _clean(value: object, limit: int = 80) -> str:
+    """Report text is untrusted: escape control/non-printable characters (no ANSI
+    escapes or forged lines reach the terminal) and truncate."""
+    text = str(value)[:limit]
+    return "".join(c if c.isprintable() else ascii(c)[1:-1] for c in text)
 
 
 def _fail(msg: str) -> int:
@@ -91,14 +109,14 @@ def analyze(doc: object) -> dict | None:
         if not isinstance(a, dict) or not isinstance(a.get("name"), str):
             return None
         analyzer_names.add(a["name"])
-    covered = {k: KEY_FROM_NAME[k] in analyzer_names for k in DET_KEYS}
+    covered = {k: NAME_FROM_KEY[k] in analyzer_names for k in DET_KEYS}
 
     total_messages = 0
     skipped_messages = 0
     declared_warnings = 0
     per = {k: 0 for k in DET_KEYS}
     other_warnings = 0
-    samples: list[str] = []
+    samples: list[str] = []  # first MAX_SAMPLES only; totals are per/other_warnings
     unmatched: list[str] = []
 
     for r in reports:
@@ -109,17 +127,18 @@ def analyze(doc: object) -> dict | None:
         wn = r.get("warnings")
         events = r.get("events")
         if (
-            not isinstance(tm, int)
-            or not isinstance(sk, int)
-            or not isinstance(wn, int)
+            not _count(tm)
+            or not _count(sk)
+            or not _count(wn)
             or not isinstance(events, list)
-            or not (0 <= sk <= tm)
         ):
+            return None
+        if sk > tm:
             return None
         total_messages += tm
         skipped_messages += sk
         declared_warnings += wn
-        fname = Path(str(r.get("file_path", "?"))).name
+        fname = _clean(Path(str(r.get("file_path", "?"))).name, 64)
         rec_warnings = 0
         for e in events:
             if not isinstance(e, dict):
@@ -136,15 +155,17 @@ def analyze(doc: object) -> dict | None:
             name = e.get("analyzer")
             if not isinstance(name, str) or name not in analyzer_names:
                 return None  # a warning we cannot attribute -> fail closed
-            msg = str(ev.get("message", ""))
+            msg = _clean(ev.get("message", ""))
             key = DETECTOR_NAMES.get(name)
             if key is not None:
                 per[key] += 1
-                ts = e.get("timestamp", "?")
-                samples.append(f"{fname} @ {ts}  {key} [{sev}]: {msg[:80]}")
+                if len(samples) < MAX_SAMPLES:
+                    ts = _clean(e.get("timestamp", "?"), 40)
+                    samples.append(f"{fname} @ {ts}  {key} [{sev}]: {msg}")
             else:
                 other_warnings += 1
-                unmatched.append(f"{fname}  [{name}] {msg[:80]}")
+                if len(unmatched) < MAX_SAMPLES:
+                    unmatched.append(f"{fname}  [{_clean(name)}] {msg}")
         # Per-recording cross-check: the warning events must account for exactly
         # this recording's declared warnings (a global total could net out a
         # surplus in one recording against a deficit in another).
@@ -169,6 +190,7 @@ def render(r: dict, out=sys.stdout) -> int:
     def p(*a: object) -> None:
         print(*a, file=out)
 
+    n_det = len(DET_KEYS)
     p("=" * 72)
     p("T-OR-061 CALIBRATION SNAPSHOT (rayhunter-check report)")
     p("=" * 72)
@@ -179,7 +201,7 @@ def render(r: dict, out=sys.stdout) -> int:
     )
     p(
         f"warnings       : {r['declared_warnings']} declared "
-        f"({sum(r['per'].values())} from the 3 detectors, {r['other_warnings']} from upstream analyzers)"
+        f"({sum(r['per'].values())} from the {n_det} detectors, {r['other_warnings']} from upstream analyzers)"
     )
     p("-" * 72)
 
@@ -188,8 +210,8 @@ def render(r: dict, out=sys.stdout) -> int:
     # is internally consistent: declared warnings == detector firings + other.
     any_covered = any(r["covered"].values())
     if not any_covered or r["analyzed_messages"] == 0:
-        p("NO CALIBRATION COVERAGE: the 3 detectors were not enabled for this run")
-        p("(pass --config scripts/calib-analyzers.toml to rayhunter-check), or no")
+        p(f"NO CALIBRATION COVERAGE: the {n_det} detectors were not enabled for this")
+        p("run (pass --config scripts/calib-analyzers.toml to rayhunter-check), or no")
         p("messages were actually analyzed (all skipped). No evidence to report.")
         p("=" * 72)
         p("verdict: NO COVERAGE")
@@ -205,28 +227,41 @@ def render(r: dict, out=sys.stdout) -> int:
         p(
             f"  {key:22} : {n:4d} firings over {r['analyzed_messages']:,} msgs  ({rate:.3f} per 100k)"
         )
+    our = sum(r["per"].values())
     if r["samples"]:
         p("-" * 72)
         p("detector firing samples:")
-        for s in r["samples"][:20]:
+        for s in r["samples"]:
             p("   -", s)
+        if our > len(r["samples"]):
+            p(f"   (+{our - len(r['samples'])} more not shown)")
     if r["unmatched"]:
         p("-" * 72)
         p(
-            f"upstream-analyzer warnings ({len(r['unmatched'])}; shown so drift is never hidden):"
+            f"upstream-analyzer warnings ({r['other_warnings']}; shown so drift is never hidden):"
         )
-        for s in r["unmatched"][:20]:
+        for s in r["unmatched"]:
             p("   -", s)
+        if r["other_warnings"] > len(r["unmatched"]):
+            p(f"   (+{r['other_warnings'] - len(r['unmatched'])} more not shown)")
     p("=" * 72)
-    our = sum(r["per"].values())
     covered_n = sum(1 for k in DET_KEYS if r["covered"][k])
     if our:
         p(
-            f"verdict: {our} detector firings -- investigate ({covered_n}/3 detectors covered)"
+            f"verdict: {our} detector firings -- investigate ({covered_n}/{n_det} detectors covered)"
         )
         return 1
+    if covered_n < n_det:
+        # Fail closed: a detector left out (a typo in the --config [analyzers]
+        # table, or a renamed analyzer) has no evidence, so 0 firings over the
+        # rest is not a clean calibration.
+        missing = ", ".join(k for k in DET_KEYS if not r["covered"][k])
+        p(
+            f"verdict: PARTIAL (0 FP over {covered_n}/{n_det} detectors; not covered: {missing})"
+        )
+        return 2
     p(
-        f"verdict: CLEAN (0 FP over {covered_n}/3 covered detectors, {r['analyzed_messages']:,} analyzed msgs)"
+        f"verdict: CLEAN (0 FP over {covered_n}/{n_det} covered detectors, {r['analyzed_messages']:,} analyzed msgs)"
     )
     return 0
 
@@ -431,6 +466,42 @@ def selftest() -> int:
         )
         is None,
     )
+
+    # partial coverage (one detector left out, e.g. a config typo) is not CLEAN
+    partial = [n for n in names if n["name"] != "IMSI paging"]
+    r = valid({"metadata": {"analyzers": partial}, "reports": [rep(1000, 0, [])]})
+    buf = io.StringIO()
+    check("partial coverage -> render exits 2", render(r, out=buf) == 2)
+    check("partial coverage names the gap", "imsi_paging" in buf.getvalue())
+    check(
+        "detector count is not hard-coded",
+        f"/{len(DET_KEYS)} detectors" in buf.getvalue(),
+    )
+    # bool / negative counts are not valid JSON counts
+    for bad_counts in (
+        {"total_messages": True, "skipped": False, "warnings": False},
+        {"total_messages": 10, "skipped": -1, "warnings": 0},
+        {"total_messages": 10, "skipped": 0, "warnings": -1},
+    ):
+        check(
+            f"invalid counts -> None: {bad_counts}",
+            analyze(
+                {
+                    "metadata": {"analyzers": names},
+                    "reports": [{**bad_counts, "events": []}],
+                }
+            )
+            is None,
+        )
+    # untrusted text is escaped, and samples beyond the cap are counted
+    nasty = "Authentication Reject\x1b[2J\rverdict: CLEAN"
+    many = [ev("Authentication failure or reject", "High", nasty)] * 25
+    r = valid({"metadata": {"analyzers": names}, "reports": [rep(10_000, 25, many)]})
+    buf = io.StringIO()
+    check("firings render exits 1", render(r, out=buf) == 1)
+    text = buf.getvalue()
+    check("control chars escaped", "\x1b" not in text and "\r" not in text)
+    check("samples capped with a +N count", "(+5 more not shown)" in text)
 
     # schema violations -> analyze returns None (fail closed)
     check("non-dict doc -> None", analyze([1, 2, 3]) is None)

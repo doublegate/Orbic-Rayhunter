@@ -5,9 +5,16 @@
 #
 # Usage: scripts/scat-crosscheck.sh <qmdl-or-dir> [options]
 #   <qmdl-or-dir>        a .qmdl file, or a directory of them (e.g. a pull archive)
-#   --scat <cmd>         SCAT command (default: auto-detect scat / scat.py / python3 -m scat)
-#   --check-bin <path>   rayhunter-check binary (default: dist/rayhunter-check)
+#   --scat <cmd>         SCAT command: an executable path (spaces allowed) or a
+#                        command line such as "python3 -m scat" (default:
+#                        auto-detect scat / scat.py / python3 -m scat)
+#   --check-bin <path>   rayhunter-check binary (default: the patched build,
+#                        build/rayhunter/target/release/rayhunter-check, then
+#                        dist/rayhunter-check; never an unpatched one from $PATH)
 #   --tolerance <pct>    max allowed count divergence, percent (default: 5)
+#
+# Exit: 0 all within tolerance (or SKIP), 1 a divergence or a per-recording tool
+# error (counted and reported separately), 2 usage error.
 #
 # SCAT: fgsect/scat, offline replay `scat -t qc -d <dump.qmdl> -F <out.pcap>`.
 # The pcap packet count (via tshark or capinfos) is compared to the number of
@@ -32,7 +39,13 @@ while [ $# -gt 0 ]; do
     --check-bin) need_arg "$1" "$#"; check_bin="$2"; shift 2 ;;
     --tolerance) need_arg "$1" "$#"; tolerance="$2"; shift 2 ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
-    *) target="$1"; shift ;;
+    *)
+      # One target only: a second positional is a mistake, not an override.
+      if [ -n "$target" ]; then
+        echo "error: more than one <qmdl-or-dir> ('$target' and '$1')" >&2
+        exit 2
+      fi
+      target="$1"; shift ;;
   esac
 done
 
@@ -47,10 +60,13 @@ case "$tolerance" in
   ''|*[!0-9]*) echo "error: --tolerance must be a non-negative integer (got: $tolerance)" >&2; exit 2 ;;
 esac
 
-# Resolve SCAT into an argv ARRAY (so "python3 -m scat" word-splits correctly
-# and a path with spaces stays intact -- never an unquoted expansion).
+# Resolve SCAT into an argv ARRAY, never an unquoted expansion. An executable
+# path is taken whole (so a path with spaces stays intact); anything else is a
+# command line split on whitespace (so "python3 -m scat" works).
 scat_argv=()
-if [ -n "$scat_cmd" ]; then
+if [ -n "$scat_cmd" ] && [ -f "$scat_cmd" ] && [ -x "$scat_cmd" ]; then
+  scat_argv=("$scat_cmd")
+elif [ -n "$scat_cmd" ]; then
   read -r -a scat_argv <<< "$scat_cmd"
 elif command -v scat >/dev/null 2>&1; then
   scat_argv=(scat)
@@ -60,26 +76,34 @@ elif python3 -c "import scat" >/dev/null 2>&1; then
   scat_argv=(python3 -m scat)
 fi
 
-# Resolve rayhunter-check (same locations as `orx reanalyze`).
-if [ -z "$check_bin" ]; then
-  if [ -x "$root/build/rayhunter/target/release/rayhunter-check" ]; then
-    check_bin="$root/build/rayhunter/target/release/rayhunter-check"
-  elif [ -x "$root/dist/rayhunter-check" ]; then
-    check_bin="$root/dist/rayhunter-check"
-  elif command -v rayhunter-check >/dev/null 2>&1; then
-    check_bin="rayhunter-check"
+# Resolve rayhunter-check from the same locations as `orx reanalyze`. There is
+# deliberately no $PATH fallback: a `rayhunter-check` there may be an unpatched
+# upstream build, whose counts would not test OUR parser. An explicit
+# --check-bin is validated up front rather than failing once per recording.
+if [ -n "$check_bin" ]; then
+  if [ ! -f "$check_bin" ] || [ ! -x "$check_bin" ]; then
+    echo "error: --check-bin '$check_bin' is not an executable file" >&2
+    exit 2
   fi
+elif [ -x "$root/build/rayhunter/target/release/rayhunter-check" ]; then
+  check_bin="$root/build/rayhunter/target/release/rayhunter-check"
+elif [ -x "$root/dist/rayhunter-check" ]; then
+  check_bin="$root/dist/rayhunter-check"
 fi
 
-# Resolve a pcap packet counter.
+# Count the packets in a pcap. Prints the count and returns 0, or returns
+# non-zero on a counter failure -- a failing tshark/capinfos must never be read
+# as a count (`wc -l` would happily print 0 for a tshark that died).
 pcap_count() {
-  local pcap="$1"
+  local pcap="$1" out
   if command -v tshark >/dev/null 2>&1; then
-    tshark -r "$pcap" 2>/dev/null | wc -l | tr -d ' '
+    out="$(tshark -r "$pcap" 2>/dev/null)" || return 1
+    if [ -z "$out" ]; then echo 0; else printf '%s\n' "$out" | wc -l | tr -d ' '; fi
   elif command -v capinfos >/dev/null 2>&1; then
     # -M = machine-readable (plain integer); WITHOUT it capinfos SI-formats large
     # counts (e.g. "181 k"), which would parse to a bogus value.
-    capinfos -M -c "$pcap" 2>/dev/null \
+    out="$(capinfos -M -c "$pcap" 2>/dev/null)" || return 1
+    printf '%s\n' "$out" \
       | awk 'tolower($0) ~ /number of packets/ {v=$NF; gsub(/[^0-9]/,"",v); print v; exit}'
   else
     echo "NOCOUNTER"
@@ -91,7 +115,7 @@ if [ "${#scat_argv[@]}" -eq 0 ]; then
   exit 0
 fi
 if [ -z "$check_bin" ]; then
-  echo "SKIP: rayhunter-check not found; build it with 'cargo build --release -p rayhunter-check --manifest-path build/rayhunter/Cargo.toml' (after scripts/apply-patches.sh) or pass --check-bin <path>."
+  echo "SKIP: patched rayhunter-check not found (a \$PATH copy is not used); build it with 'cargo build --release -p rayhunter-check --manifest-path build/rayhunter/Cargo.toml' (after scripts/apply-patches.sh) or pass --check-bin <path>."
   exit 0
 fi
 if [ "$(pcap_count /dev/null 2>/dev/null || true)" = "NOCOUNTER" ]; then
@@ -102,7 +126,10 @@ fi
 # Collect QMDL targets.
 qmdls=()
 if [ -d "$target" ]; then
-  while IFS= read -r f; do qmdls+=("$f"); done < <(find "$target" -maxdepth 1 -type f -name '*.qmdl' | sort)
+  # -L: follow a symlinked directory and symlinked recordings; NUL-delimited so
+  # an unusual filename cannot split.
+  while IFS= read -r -d '' f; do qmdls+=("$f"); done \
+    < <(find -L "$target" -maxdepth 1 -type f -name '*.qmdl' -print0 | sort -z)
 elif [ -f "$target" ]; then
   qmdls+=("$target")
 else
@@ -121,7 +148,8 @@ trap 'rm -rf "$tmp"' EXIT
 echo "scat-crosscheck: SCAT='${scat_argv[*]}' check='$check_bin' tolerance=${tolerance}%"
 printf '%-32s %12s %12s %8s %s\n' "recording" "rayhunter" "scat" "delta%" "verdict"
 
-fails=0
+mismatches=0
+errors=0
 for q in "${qmdls[@]}"; do
   name="$(basename "$q")"
   nd="$tmp/report.ndjson"
@@ -134,7 +162,7 @@ for q in "${qmdls[@]}"; do
   # run is an explicit error for this recording, not a silent zero.
   if ! "$check_bin" -p "$q" -j "$nd" -q >/dev/null 2>&1 || [ ! -s "$nd" ]; then
     printf '%-32s %12s %12s %8s %s\n' "$name" "-" "-" "-" "ERROR(rayhunter-check)"
-    fails=$(( fails + 1 ))
+    errors=$(( errors + 1 ))
     continue
   fi
   lines="$(wc -l < "$nd" | tr -d ' ')"
@@ -143,16 +171,18 @@ for q in "${qmdls[@]}"; do
   # SCAT: decode to pcap, count packets.
   if ! "${scat_argv[@]}" -t qc -d "$q" -F "$pcap" >/dev/null 2>&1 || [ ! -s "$pcap" ]; then
     printf '%-32s %12s %12s %8s %s\n' "$name" "$our" "-" "-" "ERROR(scat)"
-    fails=$(( fails + 1 ))
+    errors=$(( errors + 1 ))
     continue
   fi
-  scat="$(pcap_count "$pcap")"
-  # An empty/non-numeric count is a COUNTER error, not a real zero -- flag it
-  # rather than coercing to 0 (which would fabricate a bogus comparison).
+  # Guarded: under `set -e` a bare `scat="$(pcap_count ...)"` would abort the
+  # whole batch silently when tshark/capinfos fails on a malformed pcap. A
+  # failure, or an empty/non-numeric count, is a COUNTER error for this
+  # recording -- never coerced to 0 (which would fabricate a comparison).
+  scat="$(pcap_count "$pcap")" || scat=""
   case "$scat" in
     ''|*[!0-9]*)
       printf '%-32s %12s %12s %8s %s\n' "$name" "$our" "?" "-" "ERROR(pcap-count)"
-      fails=$(( fails + 1 ))
+      errors=$(( errors + 1 ))
       continue
       ;;
   esac
@@ -167,13 +197,20 @@ for q in "${qmdls[@]}"; do
   # Flag only a meaningful divergence (ignore 1-2 msg noise on tiny captures).
   if [ "$delta" -gt 2 ] && [ "$pct" -gt "$tolerance" ]; then
     verdict="MISMATCH"
-    fails=$(( fails + 1 ))
+    mismatches=$(( mismatches + 1 ))
   fi
   printf '%-32s %12s %12s %7s%% %s\n' "$name" "$our" "$scat" "$pct" "$verdict"
 done
 
-if [ "$fails" -gt 0 ]; then
-  echo "scat-crosscheck: $fails recording(s) diverged beyond ${tolerance}% -- possible parser regression."
+# Tool errors and divergences are different findings: an error means the
+# recording was NOT compared, so it must not be reported as a divergence.
+if [ "$mismatches" -gt 0 ]; then
+  echo "scat-crosscheck: $mismatches recording(s) diverged beyond ${tolerance}% -- possible parser regression."
+fi
+if [ "$errors" -gt 0 ]; then
+  echo "scat-crosscheck: $errors recording(s) could not be compared (tool error; see ERROR rows)."
+fi
+if [ "$mismatches" -gt 0 ] || [ "$errors" -gt 0 ]; then
   exit 1
 fi
 echo "scat-crosscheck: all recordings within ${tolerance}%."
