@@ -1,4 +1,4 @@
-From d21007ae550abd0d992722082b91e830d4c2a2f9 Mon Sep 17 00:00:00 2001
+From 767f835c7918b7ce5e7900faa31c39ebca4c59d4 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 6 Dec 2026 21:02:41 -0500
 Subject: [PATCH] [LOCAL] display: take the Orbic screen and buttons over from
@@ -49,18 +49,18 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Signed-off-by: DoubleGate <parobek@gmail.com>
 ---
  daemon/src/config.rs                          |   6 +
- daemon/src/display/generic_framebuffer.rs     | 608 +++++++++++++++++-
+ daemon/src/display/generic_framebuffer.rs     | 612 +++++++++++++++++-
  daemon/src/display/mod.rs                     |   1 +
  daemon/src/display/screens.rs                 |  17 +-
  daemon/src/display/stock_ui.rs                | 565 ++++++++++++++++
  .../web/src/lib/components/ConfigForm.svelte  |   6 +
  daemon/web/src/lib/utils.svelte.ts            |   1 +
- dist/scripts/rayhunter_daemon                 |  34 +-
- 8 files changed, 1206 insertions(+), 32 deletions(-)
+ dist/scripts/rayhunter_daemon                 |  23 +
+ 8 files changed, 1198 insertions(+), 33 deletions(-)
  create mode 100644 daemon/src/display/stock_ui.rs
 
 diff --git a/daemon/src/config.rs b/daemon/src/config.rs
-index 477f591..a5a635c 100644
+index 421ed7b..0840087 100644
 --- a/daemon/src/config.rs
 +++ b/daemon/src/config.rs
 @@ -121,6 +121,11 @@ pub struct Config {
@@ -75,7 +75,7 @@ index 477f591..a5a635c 100644
      /// ntfy.sh URL
      pub ntfy_url: Option<String>,
      /// Enrich ntfy notifications with Title/Priority/Tags headers derived from
-@@ -358,6 +363,7 @@ impl Default for Config {
+@@ -381,6 +386,7 @@ impl Default for Config {
              ui_level: UiLevel::Subtle,
              colorblind_mode: false,
              key_input_mode: KeyInputMode::Disabled,
@@ -84,7 +84,7 @@ index 477f591..a5a635c 100644
              capture_profile: CaptureProfile::default(),
              ntfy_url: None,
 diff --git a/daemon/src/display/generic_framebuffer.rs b/daemon/src/display/generic_framebuffer.rs
-index 30e302e..4d6175f 100644
+index 30e302e..e468db0 100644
 --- a/daemon/src/display/generic_framebuffer.rs
 +++ b/daemon/src/display/generic_framebuffer.rs
 @@ -1,7 +1,9 @@
@@ -557,27 +557,29 @@ index 30e302e..4d6175f 100644
                  Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {}
                  Err(e) => error!("error receiving framebuffer update message: {e}"),
              }
+-
 +            // A takeover that had to be abandoned has already handed everything back; drop
 +            // it so the buttons and the screen follow the ordinary rules again.
 +            if takeover.as_ref().is_some_and(|t| t.abandoned()) {
 +                takeover = None;
 +                info!("stock_ui_takeover: ended; back to the ordinary button handling");
 +            }
-+            if let Ok(mut b) = buttons.lock() {
-+                b.takeover = takeover.is_some();
-+                b.sync_warning(warning_active, Instant::now());
-+            }
- 
              // Leave the screen to the device's own UI while its buttons are in use; the next
-             // repaint after the window restores our image with the latest state.
+-            // repaint after the window restores our image with the latest state.
 -            let (last, presses) = buttons
++            // repaint after the window restores our image with the latest state. One lock
++            // and one timestamp: publish the takeover/warning state, then read the button
++            // state against that same instant.
++            let now = Instant::now();
 +            let (last, presses, last_key, menu_code, handover) = buttons
                  .lock()
 -                .map(|b| (b.last_event, b.presses))
 -                .unwrap_or((None, 0));
 -            let yielding = should_yield(display_level, warning_active, last, Instant::now());
-+                .map(|b| {
-+                    let handover = b.takeover_handover(Instant::now());
++                .map(|mut b| {
++                    b.takeover = takeover.is_some();
++                    b.sync_warning(warning_active, now);
++                    let handover = b.takeover_handover(now);
 +                    (b.last_event, b.presses, b.last_key, b.menu_code, handover)
 +                })
 +                .unwrap_or((None, 0, None, None, false));
@@ -1518,7 +1520,7 @@ index b6d2c76..113509e 100644
      ntfy_url: string | null;
      ntfy_headers: boolean;
 diff --git a/dist/scripts/rayhunter_daemon b/dist/scripts/rayhunter_daemon
-index df42024..aaf874c 100644
+index eb97538..fe03326 100644
 --- a/dist/scripts/rayhunter_daemon
 +++ b/dist/scripts/rayhunter_daemon
 @@ -23,6 +23,24 @@ case "$0" in
@@ -1546,28 +1548,17 @@ index df42024..aaf874c 100644
  case "$1" in
  start)
      echo -n "Starting rayhunter: "
-@@ -43,7 +61,19 @@ start)
-     ;;
-   stop)
-     echo -n "Stopping rayhunter: "
--    start-stop-daemon -K -p "$RH_PIDFILE"
-+    supervisor=$(cat "$RH_PIDFILE" 2>/dev/null || true)
-+    # A missing or stale pidfile makes -K fail; that must not skip the stock-UI
-+    # resume below (this script runs under set -e).
-+    start-stop-daemon -K -p "$RH_PIDFILE" || true
-+    # -K only sends the signal. Wait (up to 10 s) for the supervisor to exit: it waits
-+    # for the daemon, which releases its input grab on the way out, so the stock UI is
-+    # resumed only after the grab is gone.
-+    waited=0
-+    while [ -n "$supervisor" ] && kill -0 "$supervisor" 2>/dev/null && [ "$waited" -lt 10 ]; do
-+        sleep 1
-+        waited=$((waited + 1))
-+    done
+@@ -54,6 +72,9 @@ start)
+         sleep 1
+         waited=$((waited + 1))
+     done
++    # The daemon releases its input grab on the way out, so after the wait above the
++    # stock UI is resumed only once the grab is gone.
 +    resume_stock_ui
      echo "done"
      ;;
    restart)
-@@ -122,9 +152,11 @@ start)
+@@ -139,9 +160,11 @@ start)
              # wait returned because the trap ran: the daemon has been sent TERM
              # but may still be shutting down. Wait for it before exiting.
              reap_child

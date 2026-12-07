@@ -1,4 +1,4 @@
-From 575fcf95d8b0737a91e3b26e988711b263d0e672 Mon Sep 17 00:00:00 2001
+From a06d8bcc6c4b638e18e1a23ab524c007818924c6 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 12:11:59 -0500
 Subject: [PATCH] [LOCAL] dist: supervise the daemon with capped-backoff
@@ -17,14 +17,14 @@ works cleanly. Paths and the backoff are RH_* env overrides so
 tests/supervise-respawn.sh can exercise the shipped logic with a fake
 daemon (restart, give-up-after-cap, and clean-exit cases).
 ---
- dist/scripts/rayhunter_daemon | 146 ++++++++++++++++++++++++++++++++--
- 1 file changed, 139 insertions(+), 7 deletions(-)
+ dist/scripts/rayhunter_daemon | 163 ++++++++++++++++++++++++++++++++--
+ 1 file changed, 156 insertions(+), 7 deletions(-)
 
 diff --git a/dist/scripts/rayhunter_daemon b/dist/scripts/rayhunter_daemon
-index 4520d86..df42024 100644
+index 4520d86..eb97538 100644
 --- a/dist/scripts/rayhunter_daemon
 +++ b/dist/scripts/rayhunter_daemon
-@@ -2,29 +2,161 @@
+@@ -2,29 +2,178 @@
  
  set -e
  
@@ -74,7 +74,17 @@ index 4520d86..df42024 100644
    stop)
      echo -n "Stopping rayhunter: "
 -    start-stop-daemon -K -p /tmp/rayhunter.pid
-+    start-stop-daemon -K -p "$RH_PIDFILE"
++    supervisor=$(cat "$RH_PIDFILE" 2>/dev/null || true)
++    # A missing or stale pidfile makes -K fail; under set -e that must not end the
++    # stop before the steps below.
++    start-stop-daemon -K -p "$RH_PIDFILE" || true
++    # -K only sends the signal. Wait (up to 10 s) for the supervisor to exit: it exits
++    # only once the daemon has, so a restart never overlaps two daemons.
++    waited=0
++    while [ -n "$supervisor" ] && kill -0 "$supervisor" 2>/dev/null && [ "$waited" -lt 10 ]; do
++        sleep 1
++        waited=$((waited + 1))
++    done
      echo "done"
      ;;
    restart)
@@ -124,8 +134,15 @@ index 4520d86..df42024 100644
 +            fi
 +        ) >/dev/null 2>&1 &
 +        watchdog=$!
-+        wait "$child" 2>/dev/null
++        # A further TERM/INT (a second stop) runs the trap, which makes `wait`
++        # return early although the daemon is still shutting down. Keep waiting
++        # until it is really gone, so the supervisor never exits (and a restart
++        # never starts a second daemon) while the first still runs.
++        while kill -0 "$child" 2>/dev/null; do
++            wait "$child" 2>/dev/null || true
++        done
 +        kill "$watchdog" 2>/dev/null
++        wait "$watchdog" 2>/dev/null
 +        child=
 +    }
 +    fails=0

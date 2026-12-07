@@ -143,6 +143,49 @@ if kill -0 "$dpid" 2>/dev/null; then
     fail "daemon $dpid orphaned after stop"
 fi
 
+# 5b. A second TERM during the stop wait (an impatient second stop) must not end
+#     the supervisor early: the trap makes `wait` return, but the supervisor
+#     keeps waiting until the (slow-exiting) daemon is really gone.
+slower="$work/slower-daemon"
+cat >"$slower" <<'EOF'
+#!/bin/sh
+echo "$$" >"$DPID"
+trap 'sleep 2; echo stopped >>"$DSTOPPED"; exit 0' TERM
+while :; do sleep 0.1; done
+EOF
+chmod +x "$slower"
+rm -f "$dpid_file" "$stopped"
+RH_DAEMON="$slower" RH_CONFIG=/dev/null RH_LOG="$log" RH_PIDFILE="$pidfile" \
+    RH_BACKOFF=0 RH_MAX_FAILS=5 RH_STOP_TIMEOUT=10 DPID="$dpid_file" \
+    DSTOPPED="$stopped" sh "$init" __supervise &
+sup=$!
+for _ in $(seq 1 30); do [ -s "$dpid_file" ] && break; sleep 0.1; done
+[ -s "$dpid_file" ] || fail "fake daemon never started (second-TERM test)"
+dpid=$(cat "$dpid_file")
+kill -TERM "$sup"
+sleep 0.5
+kill -TERM "$sup" 2>/dev/null || true
+# The supervisor is still there while the daemon finishes its 2 s shutdown...
+sleep 0.3
+if ! kill -0 "$sup" 2>/dev/null; then
+    [ -s "$stopped" ] || {
+        kill "$dpid" 2>/dev/null
+        fail "a second TERM ended the supervisor while the daemon was still running"
+    }
+fi
+# ...and exits once the daemon has.
+for _ in $(seq 1 50); do kill -0 "$sup" 2>/dev/null || break; sleep 0.1; done
+if kill -0 "$sup" 2>/dev/null; then
+    kill -KILL "$sup" "$dpid" 2>/dev/null
+    fail "supervisor did not exit after the daemon stopped (second-TERM test)"
+fi
+wait "$sup" 2>/dev/null || true
+[ -s "$stopped" ] || fail "supervisor exited before the daemon finished shutting down (second TERM)"
+if kill -0 "$dpid" 2>/dev/null; then
+    kill "$dpid" 2>/dev/null
+    fail "daemon $dpid orphaned after a second stop"
+fi
+
 # 6. A daemon that ignores TERM is killed after RH_STOP_TIMEOUT.
 stubborn="$work/stubborn-daemon"
 cat >"$stubborn" <<'EOF'
@@ -249,4 +292,4 @@ cp "$init" "$work/rayhunter_daemon"
 grep -q -- "--startas /bin/sh -- $work/./rayhunter_daemon __supervise" "$ssd_args" \
     || fail "start must use an absolute script path: $(cat "$ssd_args")"
 
-echo "PASS: supervisor give-up, clean exit, capped backoff, healthy reset, stop waits/kills, no stray watchdog, unreadable log, stop during backoff, stop/start entry points"
+echo "PASS: supervisor give-up, clean exit, capped backoff, healthy reset, stop waits/kills, second stop waits, no stray watchdog, unreadable log, stop during backoff, stop/start entry points"

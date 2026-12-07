@@ -1,4 +1,4 @@
-From ef52029d273f668814792ebe1531a389e1ad573f Mon Sep 17 00:00:00 2001
+From 3575160d73af889cdb82f0b0112d816ba18d97e8 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 13:48:28 -0500
 Subject: [PATCH] [UPSTREAM] display: probe framebuffer geometry instead of
@@ -13,18 +13,19 @@ returns 128x128 (confirmed on-device: fb_st7735s), so no behavior change
 there -- it is robustness/correctness for other panels. parse_virtual_size
 is unit-tested (valid + malformed/zero cases).
 ---
- daemon/src/display/orbic.rs | 188 +++++++++++++++++++++++++++++++++++-
- 1 file changed, 183 insertions(+), 5 deletions(-)
+ daemon/src/display/orbic.rs | 227 +++++++++++++++++++++++++++++++++++-
+ 1 file changed, 222 insertions(+), 5 deletions(-)
 
 diff --git a/daemon/src/display/orbic.rs b/daemon/src/display/orbic.rs
-index 215938b..2b6e21b 100644
+index 215938b..a73d1b3 100644
 --- a/daemon/src/display/orbic.rs
 +++ b/daemon/src/display/orbic.rs
-@@ -8,6 +8,78 @@ use tokio_util::sync::CancellationToken;
+@@ -8,6 +8,88 @@ use tokio_util::sync::CancellationToken;
  use tokio_util::task::TaskTracker;
  
  const FB_PATH: &str = "/dev/fb0";
 +const FB_VIRTUAL_SIZE: &str = "/sys/class/graphics/fb0/virtual_size";
++const FB_MODE: &str = "/sys/class/graphics/fb0/mode";
 +const FB_MODES: &str = "/sys/class/graphics/fb0/modes";
 +const FB_BITS_PER_PIXEL: &str = "/sys/class/graphics/fb0/bits_per_pixel";
 +const FB_STRIDE: &str = "/sys/class/graphics/fb0/stride";
@@ -79,10 +80,19 @@ index 215938b..2b6e21b 100644
 +    (in_range(width) && in_range(height)).then_some(Dimensions { width, height })
 +}
 +
-+/// Resolve the panel geometry from the sysfs `modes` and `virtual_size` values
-+/// (either may be unreadable): the visible mode wins, the virtual size is the
-+/// fallback, and the ST7735S default is the last resort, with a warning.
-+fn probe_dimensions(modes: Option<&str>, virtual_size: Option<&str>) -> Dimensions {
++/// Resolve the panel geometry from the sysfs `mode`, `modes` and
++/// `virtual_size` values (any may be unreadable): the ACTIVE mode (`mode`)
++/// wins, then the first listed mode (`modes`, which need not be the active one
++/// when a driver lists several), then the virtual size, and the ST7735S
++/// default is the last resort, with a warning.
++fn probe_dimensions(
++    mode: Option<&str>,
++    modes: Option<&str>,
++    virtual_size: Option<&str>,
++) -> Dimensions {
++    if let Some(d) = mode.and_then(parse_mode) {
++        return d;
++    }
 +    if let Some(d) = modes.and_then(parse_mode) {
 +        return d;
 +    }
@@ -99,7 +109,7 @@ index 215938b..2b6e21b 100644
  
  #[derive(Copy, Clone, Default)]
  struct Framebuffer;
-@@ -15,11 +87,41 @@ struct Framebuffer;
+@@ -15,11 +97,44 @@ struct Framebuffer;
  #[async_trait]
  impl GenericFramebuffer for Framebuffer {
      fn dimensions(&self) -> Dimensions {
@@ -130,8 +140,11 @@ index 215938b..2b6e21b 100644
 +                    bpp.trim()
 +                );
 +            }
-+            let dims =
-+                probe_dimensions(read(FB_MODES).as_deref(), read(FB_VIRTUAL_SIZE).as_deref());
++            let dims = probe_dimensions(
++                read(FB_MODE).as_deref(),
++                read(FB_MODES).as_deref(),
++                read(FB_VIRTUAL_SIZE).as_deref(),
++            );
 +            if let Some(stride) = read(FB_STRIDE)
 +                && stride.trim() != (dims.width * 2).to_string()
 +            {
@@ -146,7 +159,7 @@ index 215938b..2b6e21b 100644
      }
  
      async fn write_buffer(&mut self, buffer: Vec<(u8, u8, u8)>) {
-@@ -49,3 +151,79 @@ pub fn update_ui(
+@@ -49,3 +164,105 @@ pub fn update_ui(
          ui_update_rx,
      )
  }
@@ -189,7 +202,7 @@ index 215938b..2b6e21b 100644
 +    #[test]
 +    fn probe_dimensions_prefers_mode_then_virtual_size_then_default() {
 +        let dims = |m, v| {
-+            let d = probe_dimensions(m, v);
++            let d = probe_dimensions(None, m, v);
 +            (d.width, d.height)
 +        };
 +        // Visible mode wins over a larger virtual (panning) size.
@@ -198,6 +211,32 @@ index 215938b..2b6e21b 100644
 +        assert_eq!(dims(Some("garbage"), Some("160,128")), (160, 128));
 +        assert_eq!(dims(None, None), (128, 128));
 +        assert_eq!(dims(Some("U:9999x9999p-0"), Some("+1,1")), (128, 128));
++    }
++
++    #[test]
++    fn probe_dimensions_reads_the_active_mode_first() {
++        // Fixtures shaped like the sysfs files: `mode` holds the active mode,
++        // `modes` lists every mode (the first need not be the active one).
++        let mode = "U:128x128p-0\n";
++        let modes = "U:240x320p-60\nU:128x128p-0\n";
++        let virtual_size = "128,256\n";
++        let dims = |a, b, c| {
++            let d = probe_dimensions(a, b, c);
++            (d.width, d.height)
++        };
++        // 1. The active mode wins over modes line 1 and the virtual size.
++        assert_eq!(
++            dims(Some(mode), Some(modes), Some(virtual_size)),
++            (128, 128)
++        );
++        // 2. Without (or with an unparsable) `mode`: modes line 1.
++        assert_eq!(dims(None, Some(modes), Some(virtual_size)), (240, 320));
++        assert_eq!(dims(Some(""), Some(modes), Some(virtual_size)), (240, 320));
++        // 3. Then the virtual size.
++        assert_eq!(dims(Some("U:"), Some("x"), Some(virtual_size)), (128, 256));
++        // 4. Then the default.
++        assert_eq!(dims(None, None, None), (128, 128));
++        assert_eq!(dims(Some("U:0x0p-0"), Some(""), Some("0,0")), (128, 128));
 +    }
 +
 +    #[test]

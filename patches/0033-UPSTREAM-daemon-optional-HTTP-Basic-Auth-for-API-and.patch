@@ -1,4 +1,4 @@
-From ca5f6f5747c1d9d6a418ee77573156b28afc206e Mon Sep 17 00:00:00 2001
+From 98de3efda71ddff570d517c03bdc12f516ac6ffe Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 5 Dec 2026 19:38:26 -0500
 Subject: [PATCH] [UPSTREAM] daemon: optional HTTP Basic Auth for API and web
@@ -38,13 +38,13 @@ Signed-off-by: DoubleGate <parobek@gmail.com>
 ---
  Cargo.lock            |   2 +
  daemon/Cargo.toml     |   2 +
- daemon/src/auth.rs    | 356 ++++++++++++++++++++++++++++++++++++++++++
- daemon/src/config.rs  | 328 +++++++++++++++++++++++++++++++++++++-
+ daemon/src/auth.rs    | 372 +++++++++++++++++++++++++++++++++++++++++
+ daemon/src/config.rs  | 377 +++++++++++++++++++++++++++++++++++++++++-
  daemon/src/error.rs   |   5 +-
  daemon/src/main.rs    |  24 ++-
- daemon/src/server.rs  | 124 +++++++++++++++
- daemon/tests/smoke.rs | 171 +++++++++++++++++++-
- 8 files changed, 1000 insertions(+), 12 deletions(-)
+ daemon/src/server.rs  | 124 ++++++++++++++
+ daemon/tests/smoke.rs | 171 ++++++++++++++++++-
+ 8 files changed, 1064 insertions(+), 13 deletions(-)
  create mode 100644 daemon/src/auth.rs
 
 diff --git a/Cargo.lock b/Cargo.lock
@@ -82,10 +82,10 @@ index 7c0387c..0d12bbb 100644
  log = "0.4.20"
 diff --git a/daemon/src/auth.rs b/daemon/src/auth.rs
 new file mode 100644
-index 0000000..60c8540
+index 0000000..870f6f8
 --- /dev/null
 +++ b/daemon/src/auth.rs
-@@ -0,0 +1,356 @@
+@@ -0,0 +1,372 @@
 +//! HTTP Basic Auth middleware for the Rayhunter API and web UI.
 +//!
 +//! Authentication is enforced only when `config.api_auth` carries a non-empty
@@ -185,6 +185,11 @@ index 0000000..60c8540
 +    else {
 +        return true;
 +    };
++    // An empty authority (`Origin: http://`) never names this server; reject it
++    // here rather than relying on `Host` never being empty.
++    if origin_authority.is_empty() {
++        return true;
++    }
 +    let mut hosts = headers.get_all(header::HOST).iter();
 +    let host = match (hosts.next(), hosts.next()) {
 +        (Some(h), None) => h.to_str().ok(),
@@ -404,6 +409,17 @@ index 0000000..60c8540
 +        );
 +        h.insert(header::HOST, host.clone());
 +        assert!(is_cross_origin_write(&Method::POST, &h));
++        // An Origin with an empty authority is rejected outright, even against
++        // an (equally empty) Host header that it would otherwise "match".
++        for host in ["", "192.168.1.1:8080"] {
++            assert!(
++                is_cross_origin_write(
++                    &Method::POST,
++                    &hdrs(&[("origin", "http://"), ("host", host)])
++                ),
++                "empty Origin authority with Host {host:?}"
++            );
++        }
 +        // Two Origin headers, even if one matches: reject.
 +        let mut h = HeaderMap::new();
 +        h.append(
@@ -443,7 +459,7 @@ index 0000000..60c8540
 +    }
 +}
 diff --git a/daemon/src/config.rs b/daemon/src/config.rs
-index a0e0a5f..c430093 100644
+index a0e0a5f..14d41a1 100644
 --- a/daemon/src/config.rs
 +++ b/daemon/src/config.rs
 @@ -84,7 +84,10 @@ pub enum KeyInputMode {
@@ -458,7 +474,7 @@ index a0e0a5f..c430093 100644
  #[serde(default)]
  #[cfg_attr(feature = "apidocs", derive(utoipa::ToSchema))]
  pub struct Config {
-@@ -180,6 +183,77 @@ pub struct Config {
+@@ -180,10 +183,85 @@ pub struct Config {
      pub dns_servers: Option<Vec<String>>,
      /// WebDAV upload configuration. The upload worker runs whenever `webdav.url` is non-empty.
      pub webdav: WebdavConfig,
@@ -536,7 +552,16 @@ index a0e0a5f..c430093 100644
  }
  
  /// Configuration for uploading finished QMDL recordings to a WebDAV server.
-@@ -203,6 +277,56 @@ pub struct WebdavConfig {
+-#[derive(Debug, Clone, Deserialize, Serialize)]
++///
++/// `Debug` is implemented by hand (like `ApiAuthConfig`'s) to redact the
++/// password and reduce the URL to its origin, so a `{:?}` of `config.webdav`
++/// on its own never prints the credential.
++#[derive(Clone, Deserialize, Serialize)]
+ #[serde(default)]
+ #[cfg_attr(feature = "apidocs", derive(utoipa::ToSchema))]
+ pub struct WebdavConfig {
+@@ -203,6 +281,75 @@ pub struct WebdavConfig {
      pub delete_on_upload: bool,
  }
  
@@ -558,6 +583,25 @@ index a0e0a5f..c430093 100644
 +    /// `GET /api/config`. Config-file-only -- never settable via `POST
 +    /// /api/config` (see `server::set_config`).
 +    pub password: Option<String>,
++}
++
++impl std::fmt::Debug for WebdavConfig {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        let url = if self.url.is_empty() {
++            String::new()
++        } else {
++            redact_url(&self.url)
++        };
++        f.debug_struct("WebdavConfig")
++            .field("url", &url)
++            .field("username", &self.username)
++            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
++            .field("upload_timeout_secs", &self.upload_timeout_secs)
++            .field("poll_interval_secs", &self.poll_interval_secs)
++            .field("min_age_secs", &self.min_age_secs)
++            .field("delete_on_upload", &self.delete_on_upload)
++            .finish()
++    }
 +}
 +
 +impl std::fmt::Debug for ApiAuthConfig {
@@ -593,7 +637,7 @@ index a0e0a5f..c430093 100644
  impl Default for WebdavConfig {
      fn default() -> Self {
          WebdavConfig {
-@@ -252,6 +376,7 @@ impl Default for Config {
+@@ -252,6 +399,7 @@ impl Default for Config {
              wifi_enabled: false,
              dns_servers: None,
              webdav: WebdavConfig::default(),
@@ -601,7 +645,7 @@ index a0e0a5f..c430093 100644
          }
      }
  }
-@@ -327,6 +452,38 @@ async fn tighten_secret_file<P: AsRef<std::path::Path>>(path: P) {
+@@ -327,6 +475,38 @@ async fn tighten_secret_file<P: AsRef<std::path::Path>>(path: P) {
      }
  }
  
@@ -640,7 +684,7 @@ index a0e0a5f..c430093 100644
  pub async fn parse_config<P>(path: P) -> Result<Config, RayhunterError>
  where
      P: AsRef<std::path::Path>,
-@@ -336,7 +493,9 @@ where
+@@ -336,7 +516,9 @@ where
          // it to owner-only best-effort on load -- a config left world-readable
          // by an older installer does not keep leaking.
          tighten_secret_file(&path).await;
@@ -651,7 +695,7 @@ index a0e0a5f..c430093 100644
      } else {
          warn!("unable to read config file, using default config");
          Config::default()
-@@ -448,6 +607,171 @@ mod tests {
+@@ -448,6 +630,195 @@ mod tests {
          assert_eq!(cfg.bind_address, "127.0.0.1");
      }
  
@@ -706,6 +750,30 @@ index a0e0a5f..c430093 100644
 +            ..Config::default()
 +        };
 +        assert!(!format!("{full:?}").contains("super-secret-pw"));
++    }
++
++    #[test]
++    fn webdav_debug_redacts_password_and_url_path() {
++        // `config.webdav` can be formatted on its own (not only through
++        // Config's redacting Debug); neither the password nor URL userinfo or
++        // path may appear.
++        let cfg = WebdavConfig {
++            url: "https://user:urlpw@dav.example/remote.php/files/secretdir/".to_string(),
++            username: Some("alice".to_string()),
++            password: Some("webdav-secret-pw".to_string()),
++            ..WebdavConfig::default()
++        };
++        let dbg = format!("{cfg:?}");
++        for leak in ["webdav-secret-pw", "urlpw", "secretdir"] {
++            assert!(
++                !dbg.contains(leak),
++                "WebdavConfig Debug leaked {leak}: {dbg}"
++            );
++        }
++        assert!(dbg.contains("https://dav.example"), "{dbg}");
++        assert!(dbg.contains("<redacted>"), "{dbg}");
++        // An unset password stays visibly unset.
++        assert!(format!("{:?}", WebdavConfig::default()).contains("password: None"));
 +    }
 +
 +    #[tokio::test]
