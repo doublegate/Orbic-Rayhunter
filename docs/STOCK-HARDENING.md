@@ -71,7 +71,7 @@ reports a reassuring `[ok]` it could not verify.
 ### Clearing a setuid rootshell
 
 ```sh
-orx backup 192.168.1.1 backups/pre-harden         # a verified, checksummed backup first
+orx backup --out backups/pre-harden [--ip <addr>]  # a verified, checksummed backup first
 orx harden --apply --backup-dir backups/pre-harden # gates on that backup, then clears setuid
 ```
 
@@ -148,7 +148,8 @@ root filesystem backup holds the originals. To re-enable one name by hand, after
 run the status, and only for a line that reads `disabled` (the `.orx-disabled` file exists and the
 original does not), `mv <name>.orx-disabled <name>` in the root shell. The updaters live on the
 root filesystem, so if `grep ' / ' /proc/mounts` shows it `ro`, first
-`mount -o remount,rw /dev/ubi0_0 /`, and run `sync` after the moves. Never move a name that reads
+`mount -o remount,rw /dev/ubi0_0 /`, and after the moves run `sync` and put it back with
+`mount -o remount,ro /dev/ubi0_0 /` (or reboot). Never move a name that reads
 `active`: that would overwrite the live binary. Then re-run the status, and close `:24`.
 
 **Not yet verified:** behaviour under an active SIM, where the carrier can push an OMA-DM session.
