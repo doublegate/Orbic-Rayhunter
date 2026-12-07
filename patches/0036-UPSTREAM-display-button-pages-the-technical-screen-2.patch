@@ -1,0 +1,392 @@
+From 200527b446bb570203661b6d3793d04b5034d4ab Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Sun, 6 Dec 2026 18:48:21 -0500
+Subject: [PATCH] [UPSTREAM] display: button pages the technical screen; 2 s
+ refresh; 10 fps rain
+
+- Technical status (ui_level 7): a button press advances to the next page
+  at once and holds it for 30 s before auto-rotation (every 5 s) resumes.
+  This screen no longer yields to the device's menu, since the button is
+  used for paging; the other full-screen levels still yield.
+- Live status and technical screens redraw every 2 s (was 1 s) and re-read
+  battery, disk and uptime every 2 s (was 5 s); a button press wakes the
+  loop and redraws immediately.
+- Glyph rain runs at a steady 10 fps. The battery-rate 4 fps step is
+  dropped: on the Orbic RC400L the daemon uses about 2% of one core in
+  every display mode, and the battery driver reports "not plugged in"
+  even on USB, so the powered rate was never used there.
+
+Watchers count key-down events (EV_KEY value 1) separately from all key
+events and wake the display through a tokio Notify.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: DoubleGate <parobek@gmail.com>
+---
+ daemon/src/display/generic_framebuffer.rs | 157 +++++++++++++++-------
+ daemon/src/display/screens.rs             |  73 ++++++++--
+ 2 files changed, 173 insertions(+), 57 deletions(-)
+
+diff --git a/daemon/src/display/generic_framebuffer.rs b/daemon/src/display/generic_framebuffer.rs
+index ff4fffe..eb7a8d2 100644
+--- a/daemon/src/display/generic_framebuffer.rs
++++ b/daemon/src/display/generic_framebuffer.rs
+@@ -13,6 +13,7 @@ use crate::display::screens;
+ use rayhunter::analysis::analyzer::EventType;
+ 
+ use log::{error, info};
++use tokio::sync::Notify;
+ use tokio::sync::mpsc::Receiver;
+ use tokio_util::{sync::CancellationToken, task::TaskTracker};
+ 
+@@ -26,21 +27,17 @@ const REFRESH_RATE: u64 = 1000; //how often in milliseconds to refresh the displ
+ /// device's menu within a second of each press.
+ const INPUT_YIELD: Duration = Duration::from_secs(20);
+ 
+-/// How often the text screens re-read battery, disk and uptime.
+-const SYS_POLL: Duration = Duration::from_secs(5);
+-/// Rain animation rate: 10 fps on external power, 4 fps on battery (or when the power
+-/// state is unknown), where each frame's full-screen convert-and-write costs battery.
+-/// One pass of the update loop draws about one second of frames.
+-const RAIN_FPS_POWERED: u32 = 10;
+-const RAIN_FPS_BATTERY: u32 = 4;
+-
+-fn rain_fps(plugged_in: Option<bool>) -> u32 {
+-    if plugged_in == Some(true) {
+-        RAIN_FPS_POWERED
+-    } else {
+-        RAIN_FPS_BATTERY
+-    }
+-}
++/// How often the status screens redraw, and re-read battery, disk and uptime. A button
++/// press redraws at once.
++const LIVE_REFRESH: Duration = Duration::from_secs(2);
++/// Rain animation rate. One pass of the update loop draws about one second of frames.
++/// Measured on the RC400L: the daemon's CPU use is about 2% of one core in every display
++/// mode, so a steady 10 fps is used on battery too.
++const RAIN_FPS: u32 = 10;
++const _: () = assert!(
++    1000 % RAIN_FPS == 0,
++    "frame time must be whole milliseconds"
++);
+ 
+ /// Levels drawn by `screens` from the live status snapshot rather than from images.
+ fn is_live_screen(level: UiLevel) -> bool {
+@@ -66,6 +63,27 @@ fn is_key_event(event: &[u8]) -> bool {
+         ]) == EV_KEY
+ }
+ 
++/// True if `event` is a key going down (`EV_KEY` with value 1; 0 is up, 2 is auto-repeat).
++fn is_key_down(event: &[u8]) -> bool {
++    let value_at = INPUT_EVENT_TYPE_OFFSET + 4;
++    is_key_event(event)
++        && i32::from_ne_bytes([
++            event[value_at],
++            event[value_at + 1],
++            event[value_at + 2],
++            event[value_at + 3],
++        ]) == 1
++}
++
++/// Button activity shared by the input watchers and the display loop.
++#[derive(Default)]
++struct Buttons {
++    /// Time of the most recent key event of any kind (drives the yield to the stock UI).
++    last_event: Option<Instant>,
++    /// Key presses (key-down events) seen so far (drives technical-screen paging).
++    presses: u64,
++}
++
+ /// True for input devices that report key events but are not buttons a person presses:
+ /// SAR/proximity sensors (matched by "proximity", a "sar" word, or a Semtech SX93xx/SX95xx
+ /// part number; "cap touch" alone is not used, as it would also match real touchscreens).
+@@ -89,9 +107,18 @@ fn ev_caps_have_key(caps: &str) -> Option<bool> {
+ }
+ 
+ /// Whether this display level paints over the whole screen, and so needs to step aside for
+-/// the device's own menu. The subtle level only draws a 2-pixel line.
++/// the device's own menu. The subtle level only draws a 2-pixel line; the technical screen
++/// uses the button to turn its pages instead.
+ fn yields_on_buttons(level: UiLevel) -> bool {
+-    !matches!(level, UiLevel::Invisible | UiLevel::Subtle)
++    !matches!(
++        level,
++        UiLevel::Invisible | UiLevel::Subtle | UiLevel::TechStatus
++    )
++}
++
++/// Whether this level needs the input watchers: to yield, or to page.
++fn watches_buttons(level: UiLevel) -> bool {
++    yields_on_buttons(level) || level == UiLevel::TechStatus
+ }
+ 
+ /// True while the screen belongs to the device's own UI: within `INPUT_YIELD` of the last
+@@ -111,15 +138,16 @@ fn should_yield(
+     yields_on_buttons(level) && !warning_active && yielding_to_device_ui(last_key, now)
+ }
+ 
+-/// Record the time of every key event on each `/dev/input/event*` device that can report
+-/// keys. Opening an input device without an exclusive grab gives this reader its own copy of
++/// Record key activity on each `/dev/input/event*` device that can report keys: the time of
++/// the last key event, and a count of presses (waking the display loop on each). Opening an input device without an exclusive grab gives this reader its own copy of
+ /// each event, so the device's own UI still receives every press. Devices are opened
+ /// non-blocking and polled through `AsyncFd`, so cancellation is immediate and no blocking
+ /// thread is left inside `read(2)` at shutdown.
+ fn spawn_input_watchers(
+     task_tracker: &TaskTracker,
+     shutdown_token: CancellationToken,
+-    last_key: Arc<Mutex<Option<Instant>>>,
++    buttons: Arc<Mutex<Buttons>>,
++    wake: Arc<Notify>,
+ ) {
+     let entries = match std::fs::read_dir("/dev/input") {
+         Ok(entries) => entries,
+@@ -171,7 +199,8 @@ fn spawn_input_watchers(
+             }
+         };
+         let token = shutdown_token.clone();
+-        let last_key = last_key.clone();
++        let buttons = buttons.clone();
++        let wake = wake.clone();
+         task_tracker.spawn(async move {
+             // Read interest only: an input device is never written.
+             let device = match AsyncFd::with_interest(file, tokio::io::Interest::READABLE) {
+@@ -206,14 +235,15 @@ fn spawn_input_watchers(
+                     }
+                     Err(_would_block) => continue,
+                 };
+-                if buffer[..read]
+-                    .as_chunks::<INPUT_EVENT_SIZE>()
+-                    .0
+-                    .iter()
+-                    .any(|event| is_key_event(event))
+-                    && let Ok(mut last) = last_key.lock()
+-                {
+-                    *last = Some(Instant::now());
++                let events = buffer[..read].as_chunks::<INPUT_EVENT_SIZE>().0;
++                let any_key = events.iter().any(|event| is_key_event(event));
++                let presses = events.iter().filter(|event| is_key_down(*event)).count() as u64;
++                if any_key && let Ok(mut state) = buttons.lock() {
++                    state.last_event = Some(Instant::now());
++                    state.presses += presses;
++                }
++                if presses > 0 {
++                    wake.notify_one();
+                 }
+             }
+         });
+@@ -389,9 +419,15 @@ pub fn update_ui(
+     let colorblind_mode = config.colorblind_mode;
+     let mut display_style = display_style_from_state(DisplayState::Recording, colorblind_mode);
+ 
+-    let last_key: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
+-    if yields_on_buttons(display_level) {
+-        spawn_input_watchers(task_tracker, shutdown_token.clone(), last_key.clone());
++    let buttons: Arc<Mutex<Buttons>> = Arc::new(Mutex::new(Buttons::default()));
++    let wake = Arc::new(Notify::new());
++    if watches_buttons(display_level) {
++        spawn_input_watchers(
++            task_tracker,
++            shutdown_token.clone(),
++            buttons.clone(),
++            wake.clone(),
++        );
+     }
+     let mut warning_active = false;
+     let device = config.device.clone();
+@@ -406,7 +442,7 @@ pub fn update_ui(
+             .map(|d| d.as_nanos() as u64)
+             .unwrap_or(0x9E37_79B9);
+         let mut rain = screens::Rain::new(dims.width / CELL_W, dims.height / CELL_H, seed);
+-        let screens_started = Instant::now();
++        let mut pager = screens::TechPager::new(Instant::now());
+         let mut sys = screens::SysInfo::default();
+         let mut sys_polled: Option<Instant> = None;
+         // this feels wrong, is there a more rusty way to do this?
+@@ -446,11 +482,14 @@ pub fn update_ui(
+ 
+             // Leave the screen to the device's own UI while its buttons are in use; the next
+             // repaint after the window restores our image with the latest state.
+-            let last = last_key.lock().ok().and_then(|t| *t);
++            let (last, presses) = buttons
++                .lock()
++                .map(|b| (b.last_event, b.presses))
++                .unwrap_or((None, 0));
+             let yielding = should_yield(display_level, warning_active, last, Instant::now());
+             if !yielding && is_live_screen(display_level) {
+                 let now = Instant::now();
+-                if sys_polled.is_none_or(|t| now.saturating_duration_since(t) >= SYS_POLL) {
++                if sys_polled.is_none_or(|t| now.saturating_duration_since(t) >= LIVE_REFRESH) {
+                     sys = screens::poll_sys(&device, &qmdl_path).await;
+                     sys_polled = Some(now);
+                 }
+@@ -463,9 +502,8 @@ pub fn update_ui(
+                     UiLevel::Rain => {
+                         let color = screens::severity_color(live.max_severity(), colorblind_mode);
+                         // About one second of animation, then re-check state and buttons.
+-                        let fps = rain_fps(sys.plugged_in);
+-                        let frame_time = Duration::from_millis(1000 / fps as u64);
+-                        for _ in 0..fps {
++                        let frame_time = Duration::from_millis(1000 / RAIN_FPS as u64);
++                        for _ in 0..RAIN_FPS {
+                             rain.step();
+                             rain.render(
+                                 &mut Canvas {
+@@ -500,11 +538,18 @@ pub fn update_ui(
+                         &live,
+                         &sys,
+                         now,
+-                        screens::tech_page(screens_started, now),
++                        pager.update(now, presses),
+                         colorblind_mode,
+                     ),
+                 }
+                 fb.write_buffer(frame.clone()).await;
++                // Redraw every LIVE_REFRESH, or at once when a button is pressed.
++                tokio::select! {
++                    _ = tokio::time::sleep(LIVE_REFRESH) => {}
++                    _ = wake.notified() => {}
++                    _ = shutdown_token.cancelled() => {}
++                }
++                continue;
+             } else if !yielding {
+                 let mut status_bar_height = 2;
+                 match display_level {
+@@ -566,19 +611,33 @@ mod tests {
+         )); // short
+     }
+ 
++    fn key_event(value: i32) -> [u8; INPUT_EVENT_SIZE] {
++        let mut ev = event_of_type(EV_KEY);
++        let at = INPUT_EVENT_TYPE_OFFSET + 4;
++        ev[at..at + 4].copy_from_slice(&value.to_ne_bytes());
++        ev
++    }
++
+     #[test]
+-    fn rain_slows_down_unless_on_external_power() {
+-        assert_eq!(rain_fps(Some(true)), RAIN_FPS_POWERED);
+-        assert_eq!(rain_fps(Some(false)), RAIN_FPS_BATTERY);
+-        assert_eq!(
+-            rain_fps(None),
+-            RAIN_FPS_BATTERY,
+-            "unknown power state saves battery"
+-        );
++    fn counts_only_key_down_as_a_press() {
++        assert!(is_key_down(&key_event(1)));
++        assert!(!is_key_down(&key_event(0)), "key up");
++        assert!(!is_key_down(&key_event(2)), "auto-repeat");
++        let mut syn = key_event(1);
++        syn[INPUT_EVENT_TYPE_OFFSET..INPUT_EVENT_TYPE_OFFSET + 2]
++            .copy_from_slice(&0u16.to_ne_bytes());
++        assert!(!is_key_down(&syn), "not EV_KEY");
+     }
+ 
+-    // Frame times are whole milliseconds.
+-    const _: () = assert!(1000 % RAIN_FPS_POWERED == 0 && 1000 % RAIN_FPS_BATTERY == 0);
++    #[test]
++    fn technical_screen_pages_instead_of_yielding() {
++        assert!(!yields_on_buttons(UiLevel::TechStatus));
++        assert!(watches_buttons(UiLevel::TechStatus));
++        assert!(yields_on_buttons(UiLevel::Status) && watches_buttons(UiLevel::Status));
++        assert!(!watches_buttons(UiLevel::Subtle));
++        let t0 = Instant::now();
++        assert!(!should_yield(UiLevel::TechStatus, false, Some(t0), t0));
++    }
+ 
+     #[test]
+     fn proximity_sensors_are_not_buttons() {
+diff --git a/daemon/src/display/screens.rs b/daemon/src/display/screens.rs
+index ec0bda7..9bbcdfc 100644
+--- a/daemon/src/display/screens.rs
++++ b/daemon/src/display/screens.rs
+@@ -379,9 +379,49 @@ pub fn render_status(
+     }
+ }
+ 
+-/// Which technical page to show at `now`.
+-pub fn tech_page(started: Instant, now: Instant) -> usize {
+-    (now.saturating_duration_since(started).as_secs() / TECH_PAGE.as_secs()) as usize % TECH_PAGES
++/// After a button press, the technical screen stays on the chosen page this long before
++/// auto-rotation resumes.
++pub const TECH_HOLD: Duration = Duration::from_secs(30);
++
++/// Page selection for the technical screen: a button press advances one page and pauses
++/// auto-rotation for `TECH_HOLD`; otherwise pages rotate every `TECH_PAGE`.
++pub struct TechPager {
++    page: usize,
++    switched: Instant,
++    hold_until: Option<Instant>,
++    presses_seen: Option<u64>,
++}
++
++impl TechPager {
++    pub fn new(now: Instant) -> Self {
++        Self {
++            page: 0,
++            switched: now,
++            hold_until: None,
++            presses_seen: None,
++        }
++    }
++
++    /// The page to show at `now`, given the running count of button presses.
++    pub fn update(&mut self, now: Instant, presses: u64) -> usize {
++        // The first call only records the count: presses before this screen started
++        // must not turn pages.
++        let seen = *self.presses_seen.get_or_insert(presses);
++        let new_presses = presses.saturating_sub(seen);
++        self.presses_seen = Some(presses);
++        if new_presses > 0 {
++            self.page = (self.page + new_presses as usize) % TECH_PAGES;
++            self.switched = now;
++            self.hold_until = Some(now + TECH_HOLD);
++        } else if self.hold_until.is_none_or(|t| now >= t)
++            && now.saturating_duration_since(self.switched) >= TECH_PAGE
++        {
++            self.page = (self.page + 1) % TECH_PAGES;
++            self.switched = now;
++            self.hold_until = None;
++        }
++        self.page
++    }
+ }
+ 
+ /// The technical screen: page 0 the DIAG stream, page 1 the detectors, page 2 the latest
+@@ -823,12 +863,29 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn tech_pages_cycle_and_render() {
++    fn tech_pager_rotates_and_buttons_turn_pages() {
++        let t0 = Instant::now();
++        let mut pager = TechPager::new(t0);
++        // Presses counted before the screen started are ignored.
++        assert_eq!(pager.update(t0, 7), 0);
++        // Auto-rotation every TECH_PAGE.
++        assert_eq!(pager.update(t0 + TECH_PAGE, 7), 1);
++        assert_eq!(pager.update(t0 + TECH_PAGE * 2, 7), 2);
++        assert_eq!(pager.update(t0 + TECH_PAGE * 3, 7), 0);
++        // A press advances at once and holds the page.
++        let t1 = t0 + TECH_PAGE * 3 + Duration::from_secs(1);
++        assert_eq!(pager.update(t1, 8), 1);
++        assert_eq!(pager.update(t1 + TECH_PAGE * 2, 8), 1, "held after a press");
++        // Two presses between redraws advance two pages.
++        assert_eq!(pager.update(t1 + TECH_PAGE * 2, 10), 0);
++        // Once the hold expires, rotation resumes.
++        let t2 = t1 + TECH_PAGE * 2 + TECH_HOLD;
++        assert_eq!(pager.update(t2, 10), 1);
++    }
++
++    #[test]
++    fn tech_pages_render() {
+         let t0 = Instant::now();
+-        assert_eq!(tech_page(t0, t0), 0);
+-        assert_eq!(tech_page(t0, t0 + TECH_PAGE), 1);
+-        assert_eq!(tech_page(t0, t0 + TECH_PAGE * 2), 2);
+-        assert_eq!(tech_page(t0, t0 + TECH_PAGE * 3), 0);
+         let mut buf = vec![BLACK; (W * H) as usize];
+         let s = live();
+         for page in 0..TECH_PAGES {
+-- 
+2.56.1
+

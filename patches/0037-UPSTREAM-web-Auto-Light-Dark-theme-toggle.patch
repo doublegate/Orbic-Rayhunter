@@ -1,0 +1,482 @@
+From 746c4cfaccd1b10412114fe6cd65499f5775bb01 Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Sun, 6 Dec 2026 18:48:22 -0500
+Subject: [PATCH] [UPSTREAM] web: Auto / Light / Dark theme toggle
+
+A theme button in the header cycles Auto (default, follows the operating
+system's prefers-color-scheme and tracks changes), Light and Dark. The
+choice is stored per browser in localStorage ("auto" removes the key).
+The resolved theme is set as data-theme on <html>; an inline script in
+app.html applies it before first paint so the page never flashes the
+wrong theme, and the Tailwind dark: variant is bound to it with
+@custom-variant.
+
+The components use a light palette, so dark mode maps each light utility
+they use (surfaces, greys, borders, status tints, form fields) to a dark
+equivalent in app.css, in one place, rather than adding dark: classes to
+every component. color-scheme follows the theme so native controls and
+scrollbars match. Theme logic is unit-tested (colorTheme.spec.ts).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: DoubleGate <parobek@gmail.com>
+---
+ daemon/web/src/app.css                        | 165 ++++++++++++++++++
+ daemon/web/src/app.html                       |  19 +-
+ daemon/web/src/lib/colorTheme.spec.ts         |  27 +++
+ daemon/web/src/lib/colorTheme.ts              |  81 +++++++++
+ daemon/web/src/lib/components/Modal.svelte    |   7 +-
+ .../web/src/lib/components/ThemeToggle.svelte |  69 ++++++++
+ daemon/web/src/routes/+page.svelte            |   2 +
+ 7 files changed, 367 insertions(+), 3 deletions(-)
+ create mode 100644 daemon/web/src/lib/colorTheme.spec.ts
+ create mode 100644 daemon/web/src/lib/colorTheme.ts
+ create mode 100644 daemon/web/src/lib/components/ThemeToggle.svelte
+
+diff --git a/daemon/web/src/app.css b/daemon/web/src/app.css
+index 31671d3..a722822 100644
+--- a/daemon/web/src/app.css
++++ b/daemon/web/src/app.css
+@@ -18,3 +18,168 @@
+         cursor: pointer;
+     }
+ }
++
++/* ---------------------------------------------------------------------------
++ * Light / dark theme. `data-theme` on <html> is "light" or "dark", resolved
++ * from the user's Auto / Light / Dark choice (src/lib/colorTheme.ts, applied
++ * before first paint in app.html). `dark:` utilities key on it too.
++ *
++ * The components were written with a light palette, so dark mode maps each
++ * light utility they use to a dark equivalent here, in one place. These rules
++ * are unlayered, so they take precedence over Tailwind's layered utilities.
++ * Saturated button colours (blue/red/green 500-700 with white text) read well
++ * on dark and are left unchanged.
++ * ------------------------------------------------------------------------- */
++@custom-variant dark (&:where([data-theme=dark], [data-theme=dark] *));
++
++:root[data-theme='light'] {
++    color-scheme: light;
++}
++
++:root[data-theme='dark'] {
++    color-scheme: dark;
++    --rh-page: #0f1216;
++    --rh-surface: #171b21;
++    --rh-raised: #1e232b;
++    --rh-raised-2: #262c35;
++    --rh-raised-3: #313844;
++    --rh-text: #e5e7eb;
++    --rh-text-soft: #d1d5db;
++    --rh-text-muted: #9ca3af;
++    --rh-border-1: #222831;
++    --rh-border-2: #2c333d;
++    --rh-border-3: #3a424e;
++}
++
++:root[data-theme='dark'] body {
++    background-color: var(--rh-page);
++    color: var(--rh-text);
++}
++
++/* Surfaces */
++:root[data-theme='dark'] .bg-white,
++:root[data-theme='dark'] .odd\:bg-white:nth-child(odd) {
++    background-color: var(--rh-surface);
++}
++:root[data-theme='dark'] .bg-gray-100,
++:root[data-theme='dark'] .hover\:bg-gray-50:hover {
++    background-color: var(--rh-raised);
++}
++:root[data-theme='dark'] .bg-gray-200,
++:root[data-theme='dark'] .even\:bg-gray-200:nth-child(even),
++:root[data-theme='dark'] .hover\:bg-gray-200:hover {
++    background-color: var(--rh-raised-2);
++}
++:root[data-theme='dark'] .bg-gray-300 {
++    background-color: var(--rh-raised-3);
++}
++
++/* Text */
++:root[data-theme='dark'] .text-gray-800 {
++    color: var(--rh-text);
++}
++:root[data-theme='dark'] .text-gray-700 {
++    color: var(--rh-text-soft);
++}
++:root[data-theme='dark'] .text-gray-500 {
++    color: var(--rh-text-muted);
++}
++:root[data-theme='dark'] .text-blue-600 {
++    color: #60a5fa;
++}
++:root[data-theme='dark'] .text-rayhunter-blue {
++    color: #9a9af5;
++}
++:root[data-theme='dark'] .text-amber-600 {
++    color: #fbbf24;
++}
++
++/* Borders */
++:root[data-theme='dark'] .border-gray-100 {
++    border-color: var(--rh-border-1);
++}
++:root[data-theme='dark'] .border-gray-200,
++:root[data-theme='dark'] .divide-gray-200 > :not(:last-child) {
++    border-color: var(--rh-border-2);
++}
++:root[data-theme='dark'] .border-gray-300 {
++    border-color: var(--rh-border-3);
++}
++
++/* Status tints: translucent dark backgrounds, light text */
++:root[data-theme='dark'] .bg-red-100 {
++    background-color: rgb(127 29 29 / 0.45);
++}
++:root[data-theme='dark'] .bg-red-200 {
++    background-color: rgb(153 27 27 / 0.55);
++}
++:root[data-theme='dark'] .border-red-100 {
++    border-color: #5b1d1d;
++}
++:root[data-theme='dark'] .text-red-600 {
++    color: #f87171;
++}
++:root[data-theme='dark'] .text-red-700 {
++    color: #fca5a5;
++}
++:root[data-theme='dark'] .bg-green-100 {
++    background-color: rgb(20 83 45 / 0.45);
++}
++:root[data-theme='dark'] .bg-green-200 {
++    background-color: rgb(22 101 52 / 0.55);
++}
++:root[data-theme='dark'] .text-green-600 {
++    color: #4ade80;
++}
++:root[data-theme='dark'] .text-green-700 {
++    color: #86efac;
++}
++:root[data-theme='dark'] .bg-yellow-50 {
++    background-color: rgb(113 63 18 / 0.3);
++}
++:root[data-theme='dark'] .bg-yellow-100 {
++    background-color: rgb(113 63 18 / 0.45);
++}
++:root[data-theme='dark'] .bg-yellow-200,
++:root[data-theme='dark'] .hover\:bg-yellow-200:hover {
++    background-color: rgb(133 77 14 / 0.55);
++}
++:root[data-theme='dark'] .text-yellow-600 {
++    color: #facc15;
++}
++:root[data-theme='dark'] .text-yellow-700 {
++    color: #fde047;
++}
++:root[data-theme='dark'] .text-yellow-800 {
++    color: #fef08a;
++}
++:root[data-theme='dark'] .bg-sky-100 {
++    background-color: rgb(12 74 110 / 0.45);
++}
++:root[data-theme='dark'] .text-sky-700 {
++    color: #7dd3fc;
++}
++:root[data-theme='dark'] .text-sky-800 {
++    color: #bae6fd;
++}
++:root[data-theme='dark'] .text-sky-900\/80 {
++    color: rgb(224 242 254 / 0.8);
++}
++
++/* Icon strokes and fills drawn in near-black (battery outline and tip) */
++:root[data-theme='dark'] .stroke-neutral-800 {
++    stroke: var(--rh-text-muted);
++}
++:root[data-theme='dark'] .fill-neutral-800 {
++    fill: var(--rh-text-muted);
++}
++
++/* Form fields */
++:root[data-theme='dark'] .form-control,
++:root[data-theme='dark'] input,
++:root[data-theme='dark'] select,
++:root[data-theme='dark'] textarea {
++    background-color: #11151a;
++    color: var(--rh-text);
++    border-color: var(--rh-border-3);
++}
+diff --git a/daemon/web/src/app.html b/daemon/web/src/app.html
+index 646d92c..7a453ad 100644
+--- a/daemon/web/src/app.html
++++ b/daemon/web/src/app.html
+@@ -1,9 +1,26 @@
+ <!doctype html>
+-<html lang="en" data-theme="dark">
++<html lang="en">
+     <head>
+         <meta charset="utf-8" />
+         <link rel="icon" href="%sveltekit.assets%/favicon.png" />
+         <meta name="viewport" content="width=device-width, initial-scale=1" />
++        <meta name="color-scheme" content="light dark" />
++        <script>
++            // Apply the stored theme (see src/lib/colorTheme.ts) before first paint, so the
++            // page never flashes the wrong theme. Missing or invalid -> follow the system.
++            (function () {
++                var pref = 'auto';
++                try {
++                    pref = localStorage.getItem('rayhunter-theme') || 'auto';
++                } catch (e) {}
++                var dark =
++                    pref === 'dark' ||
++                    (pref !== 'light' &&
++                        !!window.matchMedia &&
++                        window.matchMedia('(prefers-color-scheme: dark)').matches);
++                document.documentElement.dataset.theme = dark ? 'dark' : 'light';
++            })();
++        </script>
+         %sveltekit.head%
+     </head>
+     <body data-sveltekit-preload-data="hover" style="width: 100%">
+diff --git a/daemon/web/src/lib/colorTheme.spec.ts b/daemon/web/src/lib/colorTheme.spec.ts
+new file mode 100644
+index 0000000..d8cb6ea
+--- /dev/null
++++ b/daemon/web/src/lib/colorTheme.spec.ts
+@@ -0,0 +1,27 @@
++import { describe, expect, it } from 'vitest';
++import { next_preference, parse_preference, preference_label, resolve_theme } from './colorTheme';
++
++describe('colorTheme', () => {
++    it('defaults anything unrecognised to auto', () => {
++        expect(parse_preference(null)).toBe('auto');
++        expect(parse_preference(undefined)).toBe('auto');
++        expect(parse_preference('')).toBe('auto');
++        expect(parse_preference('purple')).toBe('auto');
++        expect(parse_preference('light')).toBe('light');
++        expect(parse_preference('dark')).toBe('dark');
++    });
++
++    it('follows the system only in auto', () => {
++        expect(resolve_theme('auto', true)).toBe('dark');
++        expect(resolve_theme('auto', false)).toBe('light');
++        expect(resolve_theme('light', true)).toBe('light');
++        expect(resolve_theme('dark', false)).toBe('dark');
++    });
++
++    it('cycles auto, light, dark and back', () => {
++        expect(next_preference('auto')).toBe('light');
++        expect(next_preference('light')).toBe('dark');
++        expect(next_preference('dark')).toBe('auto');
++        expect(preference_label('auto')).toBe('Auto');
++    });
++});
+diff --git a/daemon/web/src/lib/colorTheme.ts b/daemon/web/src/lib/colorTheme.ts
+new file mode 100644
+index 0000000..f3ea6ce
+--- /dev/null
++++ b/daemon/web/src/lib/colorTheme.ts
+@@ -0,0 +1,81 @@
++/**
++ * Light/dark theme preference for the web UI.
++ *
++ * The preference is "auto" (follow the operating system), "light" or "dark", stored per
++ * browser in localStorage under THEME_STORAGE_KEY. The resolved theme is written to
++ * `data-theme` on <html>, which app.css and the Tailwind `dark:` variant key on. app.html
++ * applies the stored preference before first paint with the same rules, so the page does
++ * not flash the wrong theme.
++ */
++
++export type ThemePreference = 'auto' | 'light' | 'dark';
++export type ResolvedTheme = 'light' | 'dark';
++
++export const THEME_STORAGE_KEY = 'rayhunter-theme';
++const DARK_QUERY = '(prefers-color-scheme: dark)';
++
++/** Parse a stored value; anything unrecognised means "auto". */
++export function parse_preference(value: string | null | undefined): ThemePreference {
++    return value === 'light' || value === 'dark' ? value : 'auto';
++}
++
++/** The theme to show for a preference, given whether the system prefers dark. */
++export function resolve_theme(
++    preference: ThemePreference,
++    systemPrefersDark: boolean
++): ResolvedTheme {
++    if (preference === 'auto') {
++        return systemPrefersDark ? 'dark' : 'light';
++    }
++    return preference;
++}
++
++/** The toggle's cycle: auto -> light -> dark -> auto. */
++export function next_preference(preference: ThemePreference): ThemePreference {
++    return preference === 'auto' ? 'light' : preference === 'light' ? 'dark' : 'auto';
++}
++
++export function preference_label(preference: ThemePreference): string {
++    return preference === 'auto' ? 'Auto' : preference === 'light' ? 'Light' : 'Dark';
++}
++
++/** Read the stored preference; storage can be unavailable (private mode, blocked). */
++export function load_preference(): ThemePreference {
++    try {
++        return parse_preference(localStorage.getItem(THEME_STORAGE_KEY));
++    } catch {
++        return 'auto';
++    }
++}
++
++/** Store the preference; "auto" removes the key so the default stays in force. */
++export function save_preference(preference: ThemePreference): void {
++    try {
++        if (preference === 'auto') {
++            localStorage.removeItem(THEME_STORAGE_KEY);
++        } else {
++            localStorage.setItem(THEME_STORAGE_KEY, preference);
++        }
++    } catch {
++        // Not persisted; the choice still applies to this page.
++    }
++}
++
++export function system_prefers_dark(): boolean {
++    return typeof window !== 'undefined' && window.matchMedia?.(DARK_QUERY).matches === true;
++}
++
++/** Apply a preference to the document. */
++export function apply_preference(preference: ThemePreference): void {
++    document.documentElement.dataset.theme = resolve_theme(preference, system_prefers_dark());
++}
++
++/** Re-apply when the system theme changes; returns an unsubscribe function. */
++export function watch_system_theme(onChange: () => void): () => void {
++    if (typeof window === 'undefined' || !window.matchMedia) {
++        return () => {};
++    }
++    const query = window.matchMedia(DARK_QUERY);
++    query.addEventListener('change', onChange);
++    return () => query.removeEventListener('change', onChange);
++}
+diff --git a/daemon/web/src/lib/components/Modal.svelte b/daemon/web/src/lib/components/Modal.svelte
+index b5bb265..2a15372 100644
+--- a/daemon/web/src/lib/components/Modal.svelte
++++ b/daemon/web/src/lib/components/Modal.svelte
+@@ -39,7 +39,11 @@
+     >
+         <div class="flex justify-between items-center p-1">
+             <span class="text-2xl">{title}</span>
+-            <button onclick={() => (shown = false)} aria-label="close">
++            <button
++                onclick={() => (shown = false)}
++                aria-label="close"
++                class="text-[#0F1729] dark:text-gray-100"
++            >
+                 <svg
+                     xmlns="http://www.w3.org/2000/svg"
+                     aria-hidden="true"
+@@ -52,7 +56,6 @@
+                         fill-rule="evenodd"
+                         clip-rule="evenodd"
+                         d="M5.29289 5.29289C5.68342 4.90237 6.31658 4.90237 6.70711 5.29289L12 10.5858L17.2929 5.29289C17.6834 4.90237 18.3166 4.90237 18.7071 5.29289C19.0976 5.68342 19.0976 6.31658 18.7071 6.70711L13.4142 12L18.7071 17.2929C19.0976 17.6834 19.0976 18.3166 18.7071 18.7071C18.3166 19.0976 17.6834 19.0976 17.2929 18.7071L12 13.4142L6.70711 18.7071C6.31658 19.0976 5.68342 19.0976 5.29289 18.7071C4.90237 18.3166 4.90237 17.6834 5.29289 17.2929L10.5858 12L5.29289 6.70711C4.90237 6.31658 4.90237 5.68342 5.29289 5.29289Z"
+-                        fill="#0F1729"
+                     />
+                 </svg>
+             </button>
+diff --git a/daemon/web/src/lib/components/ThemeToggle.svelte b/daemon/web/src/lib/components/ThemeToggle.svelte
+new file mode 100644
+index 0000000..08ab231
+--- /dev/null
++++ b/daemon/web/src/lib/components/ThemeToggle.svelte
+@@ -0,0 +1,69 @@
++<script lang="ts">
++    import { onMount } from 'svelte';
++    import {
++        apply_preference,
++        load_preference,
++        next_preference,
++        preference_label,
++        save_preference,
++        watch_system_theme,
++        type ThemePreference,
++    } from '$lib/colorTheme';
++
++    let preference: ThemePreference = $state('auto');
++    let label = $derived(preference_label(preference));
++
++    onMount(() => {
++        preference = load_preference();
++        apply_preference(preference);
++        // In auto mode, follow the system theme when it changes.
++        return watch_system_theme(() => {
++            if (preference === 'auto') {
++                apply_preference(preference);
++            }
++        });
++    });
++
++    function cycle() {
++        preference = next_preference(preference);
++        save_preference(preference);
++        apply_preference(preference);
++    }
++</script>
++
++<button
++    onclick={cycle}
++    class="flex flex-row items-center gap-1 group"
++    aria-label={`Theme: ${label}. Activate to change.`}
++    title={`Theme: ${label} (Auto, Light, Dark)`}
++>
++    <span class="hidden text-white group-hover:text-gray-400 lg:flex">{label}</span>
++    <svg
++        class="w-6 h-6 text-white group-hover:text-gray-400"
++        aria-hidden="true"
++        xmlns="http://www.w3.org/2000/svg"
++        width="24"
++        height="24"
++        fill="none"
++        stroke="currentColor"
++        stroke-width="2"
++        stroke-linecap="round"
++        stroke-linejoin="round"
++        viewBox="0 0 24 24"
++    >
++        {#if preference === 'light'}
++            <!-- sun -->
++            <circle cx="12" cy="12" r="4" />
++            <path
++                d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"
++            />
++        {:else if preference === 'dark'}
++            <!-- moon -->
++            <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z" />
++        {:else}
++            <!-- half-filled circle: follows the system -->
++            <circle cx="12" cy="12" r="9" />
++            <path d="M12 3a9 9 0 0 1 0 18Z" fill="currentColor" />
++        {/if}
++    </svg>
++</button>
+diff --git a/daemon/web/src/routes/+page.svelte b/daemon/web/src/routes/+page.svelte
+index 5c4a6b3..6c44bd9 100644
+--- a/daemon/web/src/routes/+page.svelte
++++ b/daemon/web/src/routes/+page.svelte
+@@ -25,6 +25,7 @@
+     import Alert from '$lib/components/Alert.svelte';
+     import NavItem from '$lib/components/NavItem.svelte';
+     import NoDiagMessagesAlert from '$lib/components/NoDiagMessagesAlert.svelte';
++    import ThemeToggle from '$lib/components/ThemeToggle.svelte';
+ 
+     let manager: AnalysisManager = new AnalysisManager();
+     let loaded = $state(false);
+@@ -216,6 +217,7 @@
+                 </svg>
+             {/snippet}
+         </NavItem>
++        <ThemeToggle />
+     </div>
+ </div>
+ <div class="m-4 xl:mx-8 flex flex-col gap-4">
+-- 
+2.56.1
+

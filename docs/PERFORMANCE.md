@@ -63,10 +63,10 @@ Measured on the unit 2026-12-06 (USB-connected, recording, SIM inactive): daemon
 | 6 live status | 1.8% |
 | 7 technical status | 1.9% |
 
-The rain ran at its 4 fps battery rate: this unit's battery driver reports `is_plugged_in = false`
-even on USB, so the 10 fps powered rate was not exercised; extrapolated linearly it would be about
-+0.75 percentage points over the baseline. The display's CPU cost is small in every mode; battery
-drain itself is still unmeasured (T-OR-072).
+The rain was measured at 4 fps (its then battery rate; this unit's battery driver reports
+`is_plugged_in = false` even on USB). Patch 0036 runs it at a steady 10 fps; extrapolated linearly
+that is about +0.75 percentage points over the baseline, to be confirmed on hardware. The display's
+CPU cost is small in every mode; battery drain itself is still unmeasured (T-OR-072).
 
 ## Stock service inventory (T-OR-097, v1.9.0)
 
