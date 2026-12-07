@@ -1,4 +1,4 @@
-From e5b2becd8f803859f36550f05373fd3195ad6c7f Mon Sep 17 00:00:00 2001
+From c88d052cbb3ee60171e0d38dab98af314ba4f2f9 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 10:45:10 -0500
 Subject: [PATCH] [UPSTREAM] daemon: on-device recording retention (T-OR-065)
@@ -34,8 +34,8 @@ case, age eviction, and the caps-disabled no-op.
  daemon/src/config.rs     |  10 +
  daemon/src/diag.rs       | 128 +++++++++-
  daemon/src/main.rs       |   2 +
- daemon/src/qmdl_store.rs | 526 +++++++++++++++++++++++++++++++++++++++
- 4 files changed, 659 insertions(+), 7 deletions(-)
+ daemon/src/qmdl_store.rs | 533 +++++++++++++++++++++++++++++++++++++++
+ 4 files changed, 666 insertions(+), 7 deletions(-)
 
 diff --git a/daemon/src/config.rs b/daemon/src/config.rs
 index b554179..81ecc0a 100644
@@ -285,10 +285,10 @@ index 8eca177..ee185f7 100644
              gps_fixed_coords,
              config.capture_profile,
 diff --git a/daemon/src/qmdl_store.rs b/daemon/src/qmdl_store.rs
-index d33c82f..ddbd3e4 100644
+index d33c82f..d3500e0 100644
 --- a/daemon/src/qmdl_store.rs
 +++ b/daemon/src/qmdl_store.rs
-@@ -125,6 +125,75 @@ pub struct ManifestEntry {
+@@ -125,6 +125,74 @@ pub struct ManifestEntry {
      pub gps_mode: Option<GpsMode>,
      #[serde(default)]
      pub compressed: bool,
@@ -313,8 +313,9 @@ index d33c82f..ddbd3e4 100644
 +/// and never delete a recording whose analysis it cannot confirm warning-free.
 +/// Each line is parsed as JSON and every `event_type` value other than
 +/// "Informational" counts as a warning (an unknown severity fails closed). A
-+/// line that does not parse (e.g. truncated by a power loss) falls back to a
-+/// text match, so it can only protect a recording, never expose one. The file
++/// non-empty line that does not parse (e.g. truncated by a power loss) also
++/// counts as a warning, so it can only protect a recording, never expose one;
++/// a blank or whitespace-only line is not a warning. The file
 +/// is streamed line by line rather than read whole, so a long recording's
 +/// analysis does not have to fit in the device's memory at once; a read error
 +/// part-way (including invalid UTF-8) also fails closed.
@@ -354,17 +355,15 @@ index d33c82f..ddbd3e4 100644
 +    }
 +    match serde_json::from_str::<serde_json::Value>(line) {
 +        Ok(value) => has_warning(&value),
-+        Err(_) => {
-+            line.contains("\"event_type\"")
-+                && ["\"Low\"", "\"Medium\"", "\"High\""]
-+                    .iter()
-+                    .any(|sev| line.contains(sev))
-+        }
++        // A non-empty line that does not parse (truncated by a power loss, cut
++        // mid-severity, or written by a future format) cannot be confirmed
++        // warning-free, so it fails closed like the read-error paths above.
++        Err(_) => true,
 +    }
  }
  
  impl ManifestEntry {
-@@ -143,6 +212,7 @@ impl ManifestEntry {
+@@ -143,6 +211,7 @@ impl ManifestEntry {
              upload_time: None,
              gps_mode: Some(gps_mode),
              compressed: true,
@@ -372,7 +371,7 @@ index d33c82f..ddbd3e4 100644
          }
      }
  
-@@ -272,6 +342,9 @@ impl RecordingStore {
+@@ -272,6 +341,9 @@ impl RecordingStore {
                  stop_reason: None,
                  upload_time: None,
                  gps_mode: None,
@@ -382,7 +381,7 @@ index d33c82f..ddbd3e4 100644
              });
          }
  
-@@ -493,6 +566,220 @@ impl RecordingStore {
+@@ -493,6 +565,220 @@ impl RecordingStore {
          }
      }
  
@@ -603,7 +602,7 @@ index d33c82f..ddbd3e4 100644
      pub async fn delete_entry(&mut self, name: &str) -> Result<(), RecordingStoreError> {
          let entry_to_delete_idx = self
              .manifest
-@@ -725,4 +1012,243 @@ mod tests {
+@@ -725,4 +1011,251 @@ mod tests {
              .unwrap();
          assert_eq!(store.get_next_unuploaded_entry(TimeDelta::seconds(3)), None);
      }
@@ -836,15 +835,23 @@ index d33c82f..ddbd3e4 100644
 +    }
 +
 +    #[test]
-+    fn analysis_line_warning_detection_falls_back_on_truncated_lines() {
-+        // A line cut short by a power loss cannot be parsed; the text fallback
-+        // still protects it when it names a warning severity.
++    fn analysis_line_warning_detection_fails_closed_on_unparsable_lines() {
++        // A line cut short by a power loss cannot be parsed and cannot be
++        // confirmed warning-free, so it protects the recording -- whether it
++        // was cut after a severity, mid-severity, or before any event.
 +        assert!(analysis_line_has_warning(
 +            r#"{"events":[{"event_type": "Low","mess"#
 +        ));
-+        assert!(!analysis_line_has_warning(
++        assert!(analysis_line_has_warning(r#"{"events":[{"event_type":"Hi"#));
++        assert!(analysis_line_has_warning(
 +            r#"{"events":[{"event_type":"Inform"#
 +        ));
++        assert!(analysis_line_has_warning(r#"{"even"#));
++        // Non-JSON text (e.g. a future or foreign format) also fails closed.
++        assert!(analysis_line_has_warning("event_type=Severe"));
++        // A genuinely empty or whitespace-only line is not a warning.
++        assert!(!analysis_line_has_warning(""));
++        assert!(!analysis_line_has_warning(" \t "));
 +    }
  }
 -- 
