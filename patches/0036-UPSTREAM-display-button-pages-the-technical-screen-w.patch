@@ -1,4 +1,4 @@
-From 09d143853c63665d261080ef78607636388a9368 Mon Sep 17 00:00:00 2001
+From dd7a4249989c7c32f139396c0669b621b3988588 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 6 Dec 2026 18:48:21 -0500
 Subject: [PATCH] [UPSTREAM] display: button pages the technical screen; wake
@@ -54,17 +54,17 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Signed-off-by: DoubleGate <parobek@gmail.com>
 ---
  daemon/src/diag.rs                        |  10 +-
- daemon/src/display/generic_framebuffer.rs | 308 ++++++++++++++++++----
- daemon/src/display/screens.rs             | 282 +++++++++++++++-----
+ daemon/src/display/generic_framebuffer.rs | 334 ++++++++++++++++++----
+ daemon/src/display/screens.rs             | 282 +++++++++++++-----
  daemon/src/key_input.rs                   |  19 ++
  daemon/src/live_status.rs                 | 128 +++++++--
- 5 files changed, 609 insertions(+), 138 deletions(-)
+ 5 files changed, 635 insertions(+), 138 deletions(-)
 
 diff --git a/daemon/src/diag.rs b/daemon/src/diag.rs
-index 9e46428..4120f2c 100644
+index 80a548d..e640ce0 100644
 --- a/daemon/src/diag.rs
 +++ b/daemon/src/diag.rs
-@@ -225,7 +225,6 @@ impl DiagTask {
+@@ -261,7 +261,6 @@ impl DiagTask {
      /// Stop recording, optionally annotating the entry with a reason.
      async fn stop(&mut self, qmdl_store: &mut RecordingStore, reason: Option<String>) {
          self.stop_current_recording(qmdl_store).await;
@@ -72,7 +72,7 @@ index 9e46428..4120f2c 100644
          if let Some(reason) = reason
              && let Err(e) = qmdl_store.set_current_stop_reason(reason).await
          {
-@@ -313,6 +312,9 @@ impl DiagTask {
+@@ -349,6 +348,9 @@ impl DiagTask {
      }
  
      async fn stop_current_recording(&mut self, qmdl_store: &mut RecordingStore) {
@@ -82,7 +82,7 @@ index 9e46428..4120f2c 100644
          let mut state = DiagState::Stopped;
          std::mem::swap(&mut self.state, &mut state);
          if let DiagState::Recording {
-@@ -434,7 +436,7 @@ impl DiagTask {
+@@ -468,7 +470,7 @@ impl DiagTask {
  
              // Extract the latest packet timestamp from this container, and count its
              // messages by log type for the status screens (one parse for both).
@@ -91,7 +91,7 @@ index 9e46428..4120f2c 100644
              let mut latest_ts = None;
              for message in container.messages().into_iter().flatten() {
                  if let Message::Log {
-@@ -443,12 +445,12 @@ impl DiagTask {
+@@ -477,12 +479,12 @@ impl DiagTask {
                      ..
                  } = message
                  {
@@ -107,7 +107,7 @@ index 9e46428..4120f2c 100644
                  self.latest_packet_timestamp = Some(ts);
              }
 diff --git a/daemon/src/display/generic_framebuffer.rs b/daemon/src/display/generic_framebuffer.rs
-index ff4fffe..5004ed7 100644
+index bbea695..30e302e 100644
 --- a/daemon/src/display/generic_framebuffer.rs
 +++ b/daemon/src/display/generic_framebuffer.rs
 @@ -13,6 +13,7 @@ use crate::display::screens;
@@ -176,7 +176,7 @@ index ff4fffe..5004ed7 100644
  
  /// Levels drawn by `screens` from the live status snapshot rather than from images.
  fn is_live_screen(level: UiLevel) -> bool {
-@@ -66,6 +84,81 @@ fn is_key_event(event: &[u8]) -> bool {
+@@ -66,6 +84,84 @@ fn is_key_event(event: &[u8]) -> bool {
          ]) == EV_KEY
  }
  
@@ -237,6 +237,9 @@ index ff4fffe..5004ed7 100644
 +            return false;
 +        }
 +        self.last_key = Some(now);
++        // The screen was dark, so any earlier yield window is stale: clear it, or the
++        // device's UI would keep the screen the person just woke to see our status.
++        self.last_event = None;
 +        true
 +    }
 +
@@ -258,7 +261,7 @@ index ff4fffe..5004ed7 100644
  /// True for input devices that report key events but are not buttons a person presses:
  /// SAR/proximity sensors (matched by "proximity", a "sar" word, or a Semtech SX93xx/SX95xx
  /// part number; "cap touch" alone is not used, as it would also match real touchscreens).
-@@ -89,9 +182,18 @@ fn ev_caps_have_key(caps: &str) -> Option<bool> {
+@@ -89,9 +185,24 @@ fn ev_caps_have_key(caps: &str) -> Option<bool> {
  }
  
  /// Whether this display level paints over the whole screen, and so needs to step aside for
@@ -267,10 +270,16 @@ index ff4fffe..5004ed7 100644
 +/// uses the button to turn its pages instead.
  fn yields_on_buttons(level: UiLevel) -> bool {
 -    !matches!(level, UiLevel::Invisible | UiLevel::Subtle)
-+    !matches!(
-+        level,
-+        UiLevel::Invisible | UiLevel::Subtle | UiLevel::TechStatus
-+    )
++    // Every level listed, so a new one has to be classified here.
++    match level {
++        UiLevel::Invisible | UiLevel::Subtle | UiLevel::TechStatus => false,
++        UiLevel::Demo
++        | UiLevel::EffLogo
++        | UiLevel::HighVisibility
++        | UiLevel::Rain
++        | UiLevel::Status
++        | UiLevel::TransFlag => true,
++    }
 +}
 +
 +/// Whether this level needs the input watchers: to yield, or to page.
@@ -279,7 +288,7 @@ index ff4fffe..5004ed7 100644
  }
  
  /// True while the screen belongs to the device's own UI: within `INPUT_YIELD` of the last
-@@ -111,15 +213,16 @@ fn should_yield(
+@@ -111,15 +222,16 @@ fn should_yield(
      yields_on_buttons(level) && !warning_active && yielding_to_device_ui(last_key, now)
  }
  
@@ -299,7 +308,7 @@ index ff4fffe..5004ed7 100644
  ) {
      let entries = match std::fs::read_dir("/dev/input") {
          Ok(entries) => entries,
-@@ -171,7 +274,8 @@ fn spawn_input_watchers(
+@@ -171,7 +283,8 @@ fn spawn_input_watchers(
              }
          };
          let token = shutdown_token.clone();
@@ -309,7 +318,7 @@ index ff4fffe..5004ed7 100644
          task_tracker.spawn(async move {
              // Read interest only: an input device is never written.
              let device = match AsyncFd::with_interest(file, tokio::io::Interest::READABLE) {
-@@ -206,14 +310,19 @@ fn spawn_input_watchers(
+@@ -206,14 +319,19 @@ fn spawn_input_watchers(
                      }
                      Err(_would_block) => continue,
                  };
@@ -337,7 +346,7 @@ index ff4fffe..5004ed7 100644
                  }
              }
          });
-@@ -389,9 +498,15 @@ pub fn update_ui(
+@@ -392,9 +510,15 @@ pub fn update_ui(
      let colorblind_mode = config.colorblind_mode;
      let mut display_style = display_style_from_state(DisplayState::Recording, colorblind_mode);
  
@@ -356,16 +365,16 @@ index ff4fffe..5004ed7 100644
      }
      let mut warning_active = false;
      let device = config.device.clone();
-@@ -406,7 +521,7 @@ pub fn update_ui(
-             .map(|d| d.as_nanos() as u64)
-             .unwrap_or(0x9E37_79B9);
-         let mut rain = screens::Rain::new(dims.width / CELL_W, dims.height / CELL_H, seed);
+@@ -416,7 +540,7 @@ pub fn update_ui(
+                 .unwrap_or(0x9E37_79B9);
+             screens::Rain::new(dims.width / CELL_W, dims.height / CELL_H, seed)
+         });
 -        let screens_started = Instant::now();
 +        let mut pager = screens::TechPager::new(Instant::now());
          let mut sys = screens::SysInfo::default();
          let mut sys_polled: Option<Instant> = None;
          // this feels wrong, is there a more rusty way to do this?
-@@ -446,26 +561,44 @@ pub fn update_ui(
+@@ -456,18 +580,36 @@ pub fn update_ui(
  
              // Leave the screen to the device's own UI while its buttons are in use; the next
              // repaint after the window restores our image with the latest state.
@@ -404,6 +413,9 @@ index ff4fffe..5004ed7 100644
                  let (width, height) = (dims.width, dims.height);
                  match display_level {
                      UiLevel::Rain => {
+@@ -475,10 +617,10 @@ pub fn update_ui(
+                             continue;
+                         };
                          let color = screens::severity_color(live.max_severity(), colorblind_mode);
 -                        // About one second of animation, then re-check state and buttons.
 -                        let fps = rain_fps(sys.plugged_in);
@@ -416,7 +428,7 @@ index ff4fffe..5004ed7 100644
                              rain.step();
                              rain.render(
                                  &mut Canvas {
-@@ -476,7 +609,15 @@ pub fn update_ui(
+@@ -489,7 +631,15 @@ pub fn update_ui(
                                  color,
                              );
                              fb.write_buffer(frame.clone()).await;
@@ -433,7 +445,7 @@ index ff4fffe..5004ed7 100644
                          }
                          continue;
                      }
-@@ -487,7 +628,7 @@ pub fn update_ui(
+@@ -500,7 +650,7 @@ pub fn update_ui(
                              height,
                          },
                          &live,
@@ -442,7 +454,7 @@ index ff4fffe..5004ed7 100644
                          now,
                          colorblind_mode,
                      ),
-@@ -498,13 +639,21 @@ pub fn update_ui(
+@@ -511,13 +661,21 @@ pub fn update_ui(
                              height,
                          },
                          &live,
@@ -466,7 +478,7 @@ index ff4fffe..5004ed7 100644
              } else if !yielding {
                  let mut status_bar_height = 2;
                  match display_level {
-@@ -566,19 +715,74 @@ mod tests {
+@@ -579,19 +737,91 @@ mod tests {
          )); // short
      }
  
@@ -514,6 +526,25 @@ index ff4fffe..5004ed7 100644
 +        // A real press later on the lit screen counts.
 +        assert!(b.press(t0 + Duration::from_secs(2)));
 +        assert_eq!(b.presses, 1);
+     }
+ 
+-    // Frame times are whole milliseconds.
+-    const _: () = assert!(1000 % RAIN_FPS_POWERED == 0 && 1000 % RAIN_FPS_BATTERY == 0);
++    #[test]
++    fn a_wake_press_ends_an_earlier_yield_window() {
++        let t0 = Instant::now();
++        let mut b = Buttons::default();
++        assert!(b.press(t0));
++        assert!(yielding_to_device_ui(
++            b.last_event,
++            t0 + Duration::from_secs(1)
++        ));
++        // The screen has since gone dark; waking it must show our status at once
++        // rather than leave the rest of the 8 s window to the device's UI.
++        let t1 = t0 + Duration::from_secs(2);
++        assert!(b.wake(t1));
++        assert_eq!((b.last_event, b.presses), (None, 1));
++        assert!(!yielding_to_device_ui(b.last_event, t1));
 +    }
 +
 +    #[test]
@@ -522,10 +553,8 @@ index ff4fffe..5004ed7 100644
 +        assert_eq!(parse_backlight("0\n"), Some(false));
 +        assert_eq!(parse_backlight(""), None);
 +        assert_eq!(parse_backlight("on"), None);
-     }
- 
--    // Frame times are whole milliseconds.
--    const _: () = assert!(1000 % RAIN_FPS_POWERED == 0 && 1000 % RAIN_FPS_BATTERY == 0);
++    }
++
 +    #[test]
 +    fn counts_only_key_down_as_a_press() {
 +        assert!(is_key_down(&key_event(1)));
@@ -550,7 +579,7 @@ index ff4fffe..5004ed7 100644
      #[test]
      fn proximity_sensors_are_not_buttons() {
 diff --git a/daemon/src/display/screens.rs b/daemon/src/display/screens.rs
-index ec0bda7..43d223b 100644
+index 8ada8f2..e11e0e2 100644
 --- a/daemon/src/display/screens.rs
 +++ b/daemon/src/display/screens.rs
 @@ -55,14 +55,20 @@ pub async fn poll_sys(device: &rayhunter::Device, qmdl_path: &str) -> SysInfo {
@@ -719,7 +748,7 @@ index ec0bda7..43d223b 100644
      y = 88;
 @@ -350,12 +399,9 @@ pub fn render_status(
              let color = severity_color(Some(warning.severity), colorblind);
-             let end = canvas.draw_str(VALUE_X + 6, y, short_severity(warning.severity), color, 1);
+             canvas.draw_str(VALUE_X + 6, y, short_severity(warning.severity), color, 1);
              canvas.draw_str_right(
 -                w - MARGIN,
 +                w.saturating_sub(MARGIN),
@@ -731,8 +760,8 @@ index ec0bda7..43d223b 100644
 +                &format!("{} ago", fmt_ago(now.saturating_duration_since(warning.at))),
                  WHITE,
              );
-             let _ = end;
-@@ -374,14 +420,54 @@ pub fn render_status(
+         }
+@@ -373,14 +419,54 @@ pub fn render_status(
          1,
      );
      if let Some(up) = sys.uptime_secs {
@@ -792,7 +821,7 @@ index ec0bda7..43d223b 100644
  }
  
  /// The technical screen: page 0 the DIAG stream, page 1 the detectors, page 2 the latest
-@@ -412,7 +498,7 @@ fn tech_stream(canvas: &mut Canvas, live: &LiveStatus, sys: &SysInfo, now: Insta
+@@ -411,7 +497,7 @@ fn tech_stream(canvas: &mut Canvas, live: &LiveStatus, sys: &SysInfo, now: Insta
      label(canvas, y, "MSGS");
      canvas.draw_str(VALUE_X, y, &fmt_count(live.messages), WHITE, 1);
      canvas.draw_str_right(
@@ -801,7 +830,7 @@ index ec0bda7..43d223b 100644
          y,
          &format!("{:.0}/s", live.message_rate(now)),
          accent,
-@@ -422,20 +508,24 @@ fn tech_stream(canvas: &mut Canvas, live: &LiveStatus, sys: &SysInfo, now: Insta
+@@ -421,20 +507,24 @@ fn tech_stream(canvas: &mut Canvas, live: &LiveStatus, sys: &SysInfo, now: Insta
      for pair in MsgKind::ALL.chunks(2) {
          for (i, kind) in pair.iter().enumerate() {
              let x0 = if i == 0 { MARGIN } else { mid + 3 };
@@ -829,7 +858,7 @@ index ec0bda7..43d223b 100644
          }
          y += 10;
      };
-@@ -444,13 +534,13 @@ fn tech_stream(canvas: &mut Canvas, live: &LiveStatus, sys: &SysInfo, now: Insta
+@@ -443,13 +533,13 @@ fn tech_stream(canvas: &mut Canvas, live: &LiveStatus, sys: &SysInfo, now: Insta
          "QMDL",
          fmt_bytes(live.qmdl_bytes),
          live.recording_since
@@ -845,7 +874,7 @@ index ec0bda7..43d223b 100644
      );
      row(
          canvas,
-@@ -460,10 +550,10 @@ fn tech_stream(canvas: &mut Canvas, live: &LiveStatus, sys: &SysInfo, now: Insta
+@@ -459,10 +549,10 @@ fn tech_stream(canvas: &mut Canvas, live: &LiveStatus, sys: &SysInfo, now: Insta
      );
      row(
          canvas,
@@ -859,7 +888,7 @@ index ec0bda7..43d223b 100644
      );
  }
  
-@@ -496,10 +586,12 @@ fn tech_detectors(canvas: &mut Canvas, live: &LiveStatus, accent: Rgb) {
+@@ -495,10 +585,12 @@ fn tech_detectors(canvas: &mut Canvas, live: &LiveStatus, accent: Rgb) {
          };
          // The name may run up to one space before the right-aligned count.
          let count = fmt_count(*hits);
@@ -874,7 +903,7 @@ index ec0bda7..43d223b 100644
      }
      if overflow {
          let y = top + shown as u32 * pitch;
-@@ -516,35 +608,33 @@ fn tech_event(canvas: &mut Canvas, live: &LiveStatus, now: Instant, accent: Rgb,
+@@ -515,35 +607,33 @@ fn tech_event(canvas: &mut Canvas, live: &LiveStatus, now: Instant, accent: Rgb,
      let mut y = 16;
      label(canvas, y, "ALERTS");
      severity_counts(canvas, VALUE_X + 6, y, live);
@@ -924,7 +953,7 @@ index ec0bda7..43d223b 100644
                  canvas.draw_str(MARGIN, y, &line, WHITE, 1);
                  y += 10;
              }
-@@ -775,15 +865,26 @@ mod tests {
+@@ -774,15 +864,26 @@ mod tests {
              plugged_in: Some(true),
              disk_free_bytes: Some(183 * 1024 * 1024),
              uptime_secs: Some(9_000),
@@ -955,7 +984,7 @@ index ec0bda7..43d223b 100644
          assert_eq!(fmt_bytes(1_258_291), "1.2MB");
          assert_eq!(fmt_bytes(183 * 1024 * 1024), "183MB");
          assert_eq!(fmt_bytes(850_000), "830KB");
-@@ -798,6 +899,13 @@ mod tests {
+@@ -797,6 +898,13 @@ mod tests {
              ["Attach Reject with", "identity-forcing EMM", "cause #9"]
          );
          assert_eq!(wrap("abcdefghij", 4), ["abcd", "efgh", "ij"]);
@@ -969,7 +998,7 @@ index ec0bda7..43d223b 100644
      }
  
      #[test]
-@@ -816,6 +924,7 @@ mod tests {
+@@ -815,6 +923,7 @@ mod tests {
              analyzer: "Null cipher".into(),
              message: "EEA0 selected".into(),
          });
@@ -977,7 +1006,7 @@ index ec0bda7..43d223b 100644
          render_status(&mut canvas(&mut buf), &s, &sys(), now, false);
          assert!(count(&buf, RED) > 50, "high state draws in red");
          // The battery gauge stays green (87%), independent of the alert colour.
-@@ -823,12 +932,29 @@ mod tests {
+@@ -822,12 +931,29 @@ mod tests {
      }
  
      #[test]
@@ -1012,7 +1041,7 @@ index ec0bda7..43d223b 100644
          let mut buf = vec![BLACK; (W * H) as usize];
          let s = live();
          for page in 0..TECH_PAGES {
-@@ -920,6 +1046,7 @@ mod tests {
+@@ -919,6 +1045,7 @@ mod tests {
      #[ignore]
      fn dump_previews() {
          let dir = std::env::var("SCREEN_PREVIEW_DIR").expect("set SCREEN_PREVIEW_DIR");
@@ -1020,7 +1049,7 @@ index ec0bda7..43d223b 100644
          let save = |name: &str, buf: &[Rgb]| {
              let scale = 4;
              let img = image::RgbImage::from_fn(W * scale, H * scale, |x, y| {
-@@ -979,6 +1106,7 @@ mod tests {
+@@ -978,6 +1105,7 @@ mod tests {
              message: "Attach Reject with identity-forcing EMM cause #9 (IMSI unknown in HSS)"
                  .into(),
          });
@@ -1028,7 +1057,7 @@ index ec0bda7..43d223b 100644
          save(
              "status-medium",
              &draw(&mut |c| render_status(c, &alert, &sys, now, false)),
-@@ -991,6 +1119,30 @@ mod tests {
+@@ -990,6 +1118,30 @@ mod tests {
              "tech-page3-medium",
              &draw(&mut |c| render_tech(c, &alert, &sys, now, 2, false)),
          );

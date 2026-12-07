@@ -1,4 +1,4 @@
-From 6800c22581d9b2e83b2c4e0ee931f63d08e2f455 Mon Sep 17 00:00:00 2001
+From c4d73750e0eb2dfb9495173e400fb38ce648ca6e Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 13:55:57 -0500
 Subject: [PATCH] [UPSTREAM] display: suppress recording status on charge-only
@@ -23,11 +23,28 @@ regression for a security tool, so warnings are always surfaced.
 
 Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
 ---
- daemon/src/display/orbic.rs | 214 +++++++++++++++++++++++++++++++++++-
- 1 file changed, 213 insertions(+), 1 deletion(-)
+ daemon/src/display/generic_framebuffer.rs |   5 +-
+ daemon/src/display/orbic.rs               | 252 +++++++++++++++++++++-
+ 2 files changed, 255 insertions(+), 2 deletions(-)
 
+diff --git a/daemon/src/display/generic_framebuffer.rs b/daemon/src/display/generic_framebuffer.rs
+index 9fcfb4f..0a1a79a 100644
+--- a/daemon/src/display/generic_framebuffer.rs
++++ b/daemon/src/display/generic_framebuffer.rs
+@@ -58,7 +58,10 @@ impl Color {
+     }
+ }
+ 
+-fn display_style_from_state(state: DisplayState, colorblind_mode: bool) -> (Color, LinePattern) {
++pub(crate) fn display_style_from_state(
++    state: DisplayState,
++    colorblind_mode: bool,
++) -> (Color, LinePattern) {
+     match state {
+         DisplayState::Paused => (Color::White, LinePattern::Solid),
+         DisplayState::Recording => {
 diff --git a/daemon/src/display/orbic.rs b/daemon/src/display/orbic.rs
-index 2f7e12e..319a686 100644
+index 2b6e21b..dbff16e 100644
 --- a/daemon/src/display/orbic.rs
 +++ b/daemon/src/display/orbic.rs
 @@ -1,7 +1,10 @@
@@ -42,7 +59,7 @@ index 2f7e12e..319a686 100644
  
  use tokio::sync::mpsc::Receiver;
  use tokio_util::sync::CancellationToken;
-@@ -75,12 +78,54 @@ impl GenericFramebuffer for Framebuffer {
+@@ -137,12 +140,62 @@ impl GenericFramebuffer for Framebuffer {
      }
  }
  
@@ -59,21 +76,23 @@ index 2f7e12e..319a686 100644
 +
 +/// True if the kernel command line says the device booted only to charge, in
 +/// which case Rayhunter must not paint a recording state over the stock
-+/// charging screen (#1160, T-OR-076). Matches `androidboot.poweronreason`
++/// charging screen (#1160). Matches `androidboot.poweronreason`
 +/// against the exact stock charge-boot reasons (case-insensitively); any other
 +/// value, or an absent key, is a normal boot and returns false so the recording
 +/// UI (including alert indicators) stays visible. We match these whole values
 +/// rather than substrings like `usb`/`chg` so an unrelated reason cannot
 +/// accidentally suppress the display. Device strings are untrusted data.
 +fn is_charger_boot(cmdline: &str) -> bool {
++    // The kernel (and Android's property import) let a later duplicate of a
++    // key override an earlier one, so only the LAST occurrence counts.
 +    cmdline
 +        .split_whitespace()
 +        .filter_map(|kv| kv.strip_prefix("androidboot.poweronreason="))
-+        .any(|reason| {
-+            let r = reason.trim();
++        .next_back()
++        .is_some_and(|reason| {
 +            CHARGE_BOOT_REASONS
 +                .iter()
-+                .any(|c| r.eq_ignore_ascii_case(c))
++                .any(|c| reason.eq_ignore_ascii_case(c))
 +        })
 +}
 +
@@ -83,10 +102,16 @@ index 2f7e12e..319a686 100644
      shutdown_token: CancellationToken,
      ui_update_rx: Receiver<DisplayState>,
  ) {
-+    if std::fs::read_to_string(CMDLINE_PATH)
-+        .map(|c| is_charger_boot(&c))
-+        .unwrap_or(false)
-+    {
++    let charger_boot = match std::fs::read_to_string(CMDLINE_PATH) {
++        Ok(cmdline) => is_charger_boot(&cmdline),
++        Err(e) => {
++            // Fail towards showing the recording UI: hiding it is the riskier
++            // mistake. But say why, since the charge screen will be painted over.
++            log::warn!("could not read {CMDLINE_PATH} ({e}); assuming a normal boot");
++            false
++        }
++    };
++    if charger_boot {
 +        log::info!(
 +            "charge-only boot (androidboot.poweronreason in {CHARGE_BOOT_REASONS:?}); \
 +             suppressing the recording status UI but still showing warnings"
@@ -97,7 +122,7 @@ index 2f7e12e..319a686 100644
      generic_framebuffer::update_ui(
          task_tracker,
          config,
-@@ -90,6 +135,93 @@ pub fn update_ui(
+@@ -152,6 +205,94 @@ pub fn update_ui(
      )
  }
  
@@ -105,11 +130,14 @@ index 2f7e12e..319a686 100644
 +/// non-informational `WarningDetected`, `None` for ordinary status
 +/// (`Recording`/`Paused`/`Informational`), which charge mode does not paint.
 +fn warning_severity(state: &DisplayState) -> Option<EventType> {
++    // Exhaustive on purpose: a new DisplayState or EventType variant must be
++    // classified here rather than silently treated as "no alert".
 +    match state {
-+        DisplayState::WarningDetected { event_type } if *event_type != EventType::Informational => {
-+            Some(*event_type)
-+        }
-+        _ => None,
++        DisplayState::WarningDetected { event_type } => match event_type {
++            EventType::Low | EventType::Medium | EventType::High => Some(*event_type),
++            EventType::Informational => None,
++        },
++        DisplayState::Recording | DisplayState::Paused => None,
 +    }
 +}
 +
@@ -124,20 +152,18 @@ index 2f7e12e..319a686 100644
 +    }
 +}
 +
-+/// Line colour/pattern for a latched alert severity, matching the normal UI.
++/// Line colour/pattern for a latched alert severity: the normal UI's own
++/// mapping, so the two can never drift apart.
 +fn severity_style(event_type: EventType) -> (Color, LinePattern) {
-+    match event_type {
-+        EventType::Low => (Color::Yellow, LinePattern::Dotted),
-+        EventType::Medium => (Color::Orange, LinePattern::Dashed),
-+        EventType::High => (Color::Red, LinePattern::Solid),
-+        // Not latched (warning_severity filters it out); kept for totality.
-+        EventType::Informational => (Color::Green, LinePattern::Solid),
-+    }
++    generic_framebuffer::display_style_from_state(
++        DisplayState::WarningDetected { event_type },
++        false,
++    )
 +}
 +
 +/// Display loop for a charge-only boot. The stock charging screen stays up and
-+/// the ordinary recording/paused status is NOT painted over it (#1160,
-+/// T-OR-076) -- but a real detector warning is still drawn, so an alert is
++/// the ordinary recording/paused status is NOT painted over it (#1160) --
++/// but a real detector warning is still drawn, so an alert is
 +/// never hidden merely because the device booted to charge. Draining the
 +/// channel also keeps the daemon's `DisplayState` sends (which continue
 +/// regardless of what the UI does) from failing on a dropped receiver.
@@ -191,7 +217,7 @@ index 2f7e12e..319a686 100644
  #[cfg(test)]
  mod tests {
      use super::*;
-@@ -123,4 +255,84 @@ mod tests {
+@@ -226,4 +367,113 @@ mod tests {
              assert_eq!(wh(bad), None, "{bad:?} should be rejected");
          }
      }
@@ -219,6 +245,9 @@ index 2f7e12e..319a686 100644
 +            "androidboot.poweronreason=Usb_Chg",
 +            "androidboot.poweronreason=power_key",
 +            "androidboot.poweronreason=USBX",
++            // Power-on WITH a charger attached is a normal boot (only the
++            // power-off-charge reason is a charge-only boot).
++            "androidboot.poweronreason=Reset_PON_CHG",
 +            "console=ttyMSM0 androidboot.hardware=qcom",
 +            "",
 +        ] {
@@ -227,6 +256,32 @@ index 2f7e12e..319a686 100644
 +                "{normal:?} should NOT be charger boot"
 +            );
 +        }
++    }
++
++    #[test]
++    fn charger_boot_uses_the_last_occurrence_of_the_key() {
++        assert!(!is_charger_boot(
++            "androidboot.poweronreason=USB androidboot.poweronreason=Hard_Reset"
++        ));
++        assert!(is_charger_boot(
++            "androidboot.poweronreason=Hard_Reset androidboot.poweronreason=USB"
++        ));
++    }
++
++    #[test]
++    fn severity_style_matches_the_normal_ui() {
++        assert!(matches!(
++            severity_style(EventType::Low),
++            (Color::Yellow, LinePattern::Dotted)
++        ));
++        assert!(matches!(
++            severity_style(EventType::Medium),
++            (Color::Orange, LinePattern::Dashed)
++        ));
++        assert!(matches!(
++            severity_style(EventType::High),
++            (Color::Red, LinePattern::Solid)
++        ));
 +    }
 +
 +    #[test]
