@@ -50,7 +50,7 @@ v0.13.0 (`upstream/`, commit cd462a1).
 | v2.2.0 | Detection depth II: signal / cell-identity / measurement | 9 | T-OR-130 .. T-OR-137, T-OR-171 |
 | v2.3.0 | Marlin Identity-Exposure engine + scoring + 2G/3G | 10 | T-OR-138 .. T-OR-140 |
 | v2.4.0 | Host data platform & interop | 11 | T-OR-141 .. T-OR-146 |
-| v2.5.0 | Firmware / low-level tier | 12 | T-OR-147 .. T-OR-154 |
+| v2.5.0 | Firmware / low-level tier | 12 | T-OR-147 .. T-OR-154, T-OR-194 |
 | v2.6.0 | Lab validation rig + ML + true-positive calibration | 13 | T-OR-155 .. T-OR-159 |
 | v2.7.0 | Fleet + power-user UX | 14 | T-OR-160 .. T-OR-164 |
 | v3.0.0 | Upstream convergence, soak, release | 14 | T-OR-165 .. T-OR-169 |
@@ -327,7 +327,7 @@ proof lands, v1.9.0 performs only reversible file/config-level writes (the `misc
 carry only the remaining net-new scope rather than re-doing it. These Medium-tier rootfs/init writes
 are **spare-unit-first** and, for the primary, were gated on T-OR-170; T-OR-170 closed negative (no
 stock rootfs recovery), so any **novel** boot-affecting rootfs/init write stays spare-only until the
-EDL UBI-rootfs route behind T-OR-147 is proven (T-OR-147 itself proves raw-`boot` recovery only). The
+EDL UBI-rootfs route behind T-OR-147 is proven by T-OR-194 (T-OR-147 itself proves raw-`boot` recovery only). The
 shipped hook (T-OR-095) is byte-identical to the boot-verified install and falls under the carve-out
 in [docs/FIRMWARE-MODIFICATION.md](docs/FIRMWARE-MODIFICATION.md).
 
@@ -408,8 +408,8 @@ the long-pending T-OR-058 / T-OR-117 / T-OR-118.
 | T-OR-134 | SIB/MIB distribution monitor (learn per-operator SIB1/SIB2 fields; harden SIB6/7 + incomplete-SIB) | [UPSTREAM] | open |
 | T-OR-135 | RACH timing-advance outlier (0xB167/0xB168/0xB062 -> `report_measurement`) -- realizes T-OR-117 (upstream #756) | [UPSTREAM] | open |
 | T-OR-136 | Paging anomaly + pre-security measurement/UEInformationRequest-solicitation flags, including upstream's LPP location-information heuristic (issue #1072 / PR #1184) | [UPSTREAM] | open |
-| T-OR-137 | Detector-targeted DIAG capture profiles (forensic/rach/measurement) enabling 0xB0C1/0xB0C2/0xB0EA/0xB0EB/0xB061/**0xB062**/0xB167/0xB168 (0xB062 is consumed by T-OR-135); config-only (low-risk), gated on the read-only diagchar-contention check T-OR-099 (v1.9.0). The capture-profile enablement is a prerequisite for the Sprint 9.2 heuristics that consume these codes (T-OR-130/135) -- enable the profile first | [UPSTREAM] device | open |
-| T-OR-171 | **Pre- vs post-security reject-cause gating** (the v2.2.0 completion of T-OR-128, deferred from v2.1.0): classify a reject as protected vs plain by **pairing** the downlink security-protected code `0xB0EA` (enabled by T-OR-137) with its decrypted companion `0xB0EC` -- a `0xB0EC` reject paired with a `0xB0EA` frame is protected (for a ciphered `SHT=2` frame the cause is readable only in that companion), an unpaired one is plain, and the companion never also raises a plain-reject alert (no longer guessing from SHT, which misclassifies on 0xB0EC). `0xB0EB` is uplink and cannot carry an EMM reject. Gate/weight the reject-cause alerts on that classification | [UPSTREAM] | open |
+| T-OR-137 | Detector-targeted DIAG capture profiles (forensic/rach/measurement) enabling 0xB0C1/0xB0C2/0xB0EA/0xB0EB/0xB061/**0xB062**/0xB167/0xB168 (0xB062 is consumed by T-OR-135); config-only (low-risk), gated on the read-only diagchar-contention check T-OR-099 (v1.9.0). The capture-profile enablement is a prerequisite for the consumers of these codes, T-OR-135 (Sprint 9.2) and T-OR-171 (Sprint 9.3) -- enable the profile first. T-OR-130 (Sprint 9.1) does not need it: its ML1 `0xB17F`/`0xB180` are captured by the default `full` profile and dropped only by `signalling` (patch 0024), so T-OR-130 runs with `capture_profile = "full"` | [UPSTREAM] device | open |
+| T-OR-171 | **Pre- vs post-security reject-cause gating** (the v2.2.0 completion of T-OR-128, deferred from v2.1.0): classify a reject as protected vs plain by **pairing** the downlink security-protected code `0xB0EA` (enabled by T-OR-137) with its decrypted companion `0xB0EC` -- a `0xB0EC` reject paired with a `0xB0EA` frame is protected (for a ciphered `SHT=2` frame the cause is readable only in that companion), an unpaired one is plain, and the companion never also raises a plain-reject alert (no longer guessing from SHT, which misclassifies on 0xB0EC). `0xB0EB` is uplink and cannot carry an EMM reject. **EMM rejects only:** ESM rejects keep T-OR-128's cause-only alerts (phase `unknown`) unless their protected-ESM inputs are separately validated. A missing, ambiguous or profile-off record classifies the reject `unknown`, which keeps its cause-based severity. Prerequisites: confirm the modem emits `0xB0EA` for downlink EMM, and add a `0xB0EA` decoder that delivers the pairing result to the analyzer (the harness parses only plain NAS today). Gate/weight the reject-cause alerts on that classification | [UPSTREAM] | open |
 
 ## v2.3.0 Marlin Identity-Exposure engine + scoring + 2G/3G
 
@@ -454,6 +454,7 @@ Every device write is gated on a verified full backup (T-OR-017) and must be rev
 | T-OR-152 | Perf/battery/thermal (sysfs governor/`lpm`) + display/LED/keep-screen-on -- realizes T-OR-075 | device | open |
 | T-OR-153 | **HIGH RISK:** custom kernel module / boot-image tweak on a spare unit, behind T-OR-147 | [LOCAL] device | open |
 | T-OR-154 | NV/EFS2 read-only enumeration for capture-fidelity context (never values; no NV writes) | device | open |
+| T-OR-194 | **Prove the EDL UBI-rootfs recovery route on a spare** (after T-OR-147): induce a rootfs/init failure, restore the UBI-backed rootfs over EDL from a `ubinize` image, and pass the criteria in [docs/FIRMWARE-MODIFICATION.md](docs/FIRMWARE-MODIFICATION.md) -- erase counters and bad blocks handled, cold boot from the non-booting state, and a complete-tree comparison with the backup (paths, file hashes, symlink targets, owner/mode; nested mounts excluded identically). A pass clears the primary for novel boot-affecting rootfs/init writes (T-OR-149..151); until then they stay spare-only. Minted 2026-12-07 from the PR #63 review | doc device | open |
 
 ## v2.6.0 Lab validation rig + ML + true-positive calibration
 
@@ -464,7 +465,7 @@ See [docs/LAB-VALIDATION.md](docs/LAB-VALIDATION.md) and
 
 | ID | Ticket | Tag | Status |
 |---|---|---|---|
-| T-OR-155 | Build the rig (srsRAN/OAI/Open5GS + test SIMs; eNB on test PLMN 001/01; only-own-SIM-attaches). Per ADR 0003 the whole radiating setup (SDR + the opened/tapped RC400L, whose PCB radiates) sits in a **certified RF-isolation enclosure** at the target LTE bands, resolved before any active RF; the leakage ceiling is an **in-situ** measurement of the assembled enclosure at operating conditions, done lawfully under an **FCC Part 5 license/STA or an accredited RF test facility** (datasheet S21 + paper link budget does NOT suffice; no Part 15 safe harbor; no ISM proxy; that measurement is the only cellular-band emission into a not-yet-verified enclosure, and only under that authorization or facility) -- **ADR 0003 stays `proposed` until T-OR-155 settles the basis**; thereafter containment integrity is re-verified each session. Populate `docs/LAB-VALIDATION.md` | lab doc | open |
+| T-OR-155 | Build the rig (srsRAN/OAI/Open5GS + test SIMs; eNB on test PLMN 001/01; only-own-SIM-attaches). Per ADR 0003 the whole radiating setup (SDR + the opened/tapped RC400L, whose PCB radiates) sits in a **certified RF-isolation enclosure** qualified at every band the rig uses (optional 2G/3G equipment stays out of scope until authorization and containment cover its uplink and downlink bands), resolved before any active RF; a **documented lawful authorization** (for example an FCC Part 5 license/STA) covering the measurement and routine operation, plus a specialist-approved procedure, comes first -- an accredited RF test facility may host the measurement but accreditation is not authorization to transmit; the leakage ceiling is then an **in-situ** measurement of the assembled enclosure at operating conditions (datasheet S21 + paper link budget does NOT suffice; no Part 15 safe harbor; no ISM proxy; that measurement is the only cellular-band emission into a not-yet-verified enclosure, and only under that authorization), and routine lab operation stays blocked until it passes -- **ADR 0003 stays `proposed` until T-OR-155 settles the basis**; thereafter containment integrity is re-verified each session. Populate `docs/LAB-VALIDATION.md` | lab doc | open |
 | T-OR-156 | Graded attacker-level (0-4) + multi-step-attack test corpus -> labeled attack/benign vectors per detector | lab | open |
 | T-OR-157 | True-positive calibration of the lab-applicable off-by-default detectors against the lab corpus -- the **TP half of T-OR-061**; set severities. Propagation/RSRP detectors (T-OR-133, RF side of 132/135) are lab-not-applicable and stay corroborating-only (field captures give FP, not TP, evidence). The real-carrier **false-positive baseline** comes from the active-SIM field soak (T-OR-167), not the lab; promote to on-by-default only once BOTH justify it | lab | open |
 | T-OR-158 | ML / graph anomaly fusion (offline/companion; message-transition graph or sequence model) trained on the lab corpus; not on-device armv7 | host | open |
@@ -490,6 +491,6 @@ Goal: converge with upstream, submit the generic heuristics, soak with an active
 |---|---|---|---|
 | T-OR-165 | Rebase the series onto the latest upstream tag; adopt merged upstream (wifi-heuristics harness, GUI installer); drop `[UPSTREAM]` patches merged upstream | [UPSTREAM] | open |
 | T-OR-166 | Submit the generic heuristics (Marlin family, cell-ID, TA, SIB-dist, scoring) as PRs to EFF -- human's step per the AI policy; each only after its T-OR-167 live-carrier FP baseline (and T-OR-157 lab TP rate) is recorded | [UPSTREAM] | open |
-| T-OR-167 | Extended multi-day soak with an active SIM; PERFORMANCE.md | host | open |
+| T-OR-167 | Extended multi-day soak with an active SIM; PERFORMANCE.md. Also the live-carrier FP baseline: thresholds tuned on designated sessions are frozen before the FP rate is measured on separate held-out sessions | host | open |
 | T-OR-168 | Final security audit + threat-model refresh (5G/SUCI/overshadow blind-spot honesty) + signed release artifacts (realizes T-OR-085) | doc | open |
 | T-OR-169 | Release v3.0.0 (full ceremony; gitleaks over full history) | host | open |

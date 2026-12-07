@@ -46,3 +46,33 @@ conducted chain. For the certified RF-isolation enclosure the relevant datasheet
 USB (ADB/DIAG) and SDR host/power cables cross the bulkhead. Either way the conclusion is unchanged
 — no datasheet figure substitutes for the in-situ measurement of the assembled enclosure with its
 populated feedthroughs.
+
+## Erratum 4 — what the published datasets establish (supersedes original lines 17-18)
+
+The original ends its containment bullet with "This is how the published datasets (Marlin NDSS'25,
+the FBS/MSAD survey) were built." That overstates the sources. Marlin describes its lab experiments
+with a software base station inside a Faraday cage, and its commercial-network data was collected
+passively, outside any lab setup; it does not describe a certified RF-isolation enclosure qualified
+by an in-situ leakage measurement, nor an opened RC400L. The corpus does not establish the survey's
+rig either. Read the sentence as: the cited work used shielded lab setups for its active
+experiments; the certified-enclosure, opened-RC400L containment specified here is this project's
+own requirement (ADR 0003), not a reproduction of their method.
+
+## Erratum 5 — accreditation is not authorization; every band (supersedes original lines 15, 25, 48 and 51, and the "or at the accredited RF test facility" wording of Erratum 1)
+
+- The original pairs "an **FCC Part 5 license/STA** or an **accredited RF test facility**" as
+  alternative lawful bases. Facility accreditation is not an authorization to transmit, and a
+  leakage figure below an emission limit bounds leakage without authorizing transmission. Corrected
+  rule: a **documented lawful authorization** (for example a Part 5 license/STA), reviewed by an
+  RF/regulatory specialist, covers both the qualification measurement and routine lab operation; an
+  accredited facility may host the measurement under it. Authority and a specialist-approved
+  procedure come before the initial characterization, and routine operation stays blocked until
+  containment passes.
+- The original qualifies the enclosure only "at the target LTE bands" while allowing optional 2G/3G
+  base stations. Shielding at LTE frequencies does not establish containment elsewhere. Corrected
+  rule: the enclosure and the in-situ leakage measurement cover every band the rig uses, and 2G/3G
+  operation stays out of scope until the authorization and the containment tests cover that
+  equipment's uplink and downlink bands.
+
+The normative versions are in [`docs/LAB-VALIDATION.md`](../docs/LAB-VALIDATION.md) and
+[ADR 0003](../docs/adr/0003-lab-rig-conducted-rf.md).

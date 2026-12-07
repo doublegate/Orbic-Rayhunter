@@ -32,7 +32,11 @@ per-detector caveats.
   **live-carrier false-positive baseline** from the active-SIM soak, T-OR-167). "Validated against the
   inactive-SIM corpus" is only a no-false-positive-here spot check, **not** FP calibration. A detector
   becomes on in the daemon's **code default** **only when `calibrated`** -- both the lab TP rate and
-  the live FP baseline must justify it; `lab-TP-only` is never sufficient. The v1.10.0 template
+  the live FP baseline must justify it; `lab-TP-only` is never sufficient. The TP source is the lab
+  corpus only: the lab-not-applicable detectors (T-OR-133, the RF side of T-OR-132/135) have no TP
+  source in the current plan (the T-OR-167 soak supplies unlabeled traffic, hence an FP rate but no
+  labeled positives), so they cannot leave `uncalibrated` and stay corroborating-only (see
+  Calibration below). The v1.10.0 template
   exception above is a deployment choice for this project's units, recorded as such, not a
   calibration claim.
 
@@ -56,7 +60,7 @@ calibration catalog (severities, TP/FP) is **pending Phase 13** (T-OR-157).
 
 | Heuristic | Flags | Source | FP risk | Ticket |
 |---|---|---|---|---|
-| Reject-cause / bidding-down | **LTE EMM/ESM reject causes only** + forced freq/band downgrade (per-cause severity). 2G/3G GMM/MM causes are **deferred to T-OR-140** (not in v2.1.0); there is **no 5G/NSA-release signal** on this LTE-only device (out of scope, not a detector) | NAS/RRC OTA | med; v2.1.0 alerts on cause only -- the pre/post-security split is deferred to v2.2.0 (needs T-OR-137's downlink 0xB0EA code paired with its decrypted 0xB0EC companion; SHT alone misclassifies, passive observer can't verify the NAS MAC) | T-OR-128 (cause); T-OR-171 (v2.2.0 pre/post-security split) |
+| Reject-cause / bidding-down | **LTE EMM/ESM reject causes only** + forced freq/band downgrade (per-cause severity). 2G/3G GMM/MM causes are **deferred to T-OR-140** (not in v2.1.0); there is **no 5G/NSA-release signal** on this LTE-only device (out of scope, not a detector) | NAS/RRC OTA | med; v2.1.0 alerts on cause only (security phase recorded as `unknown`) -- the pre/post-security split is deferred to v2.2.0 for **EMM rejects only** (needs T-OR-137's downlink 0xB0EA code paired with its decrypted 0xB0EC companion; SHT alone misclassifies, passive observer can't verify the NAS MAC; an unpaired-but-unverifiable reject stays `unknown` with cause-based severity; ESM rejects stay cause-only) | T-OR-128 (cause); T-OR-171 (v2.2.0 pre/post-security split) |
 | Cell-identity consistency | ECGI/PCI/EARFCN/TAC churn; TAC-change-while-stationary | RRC/ML1 + GPS | med-high; corroborating | T-OR-132 |
 | Anomalous propagation / RSRP | impossible power; post-reselection dominance | ML1 0xB17F/0xB180 | high alone; weighted | T-OR-133 |
 | SIB/MIB distribution | per-operator SIB1/SIB2 outliers | RRC OTA | med; needs baseline period | T-OR-134 |

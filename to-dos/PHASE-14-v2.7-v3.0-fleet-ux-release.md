@@ -65,7 +65,11 @@ UX items have web tests.
       **per-detector exposure** (how many trigger-opportunities each detector actually saw -- a 0-FP
       result is meaningless for a detector whose trigger never occurred in the soak), and state the
       **observation window** (duration + message volume) and **carrier/RAT coverage** -- a
-      resources-only pass does not satisfy T-OR-167.
+      resources-only pass does not satisfy T-OR-167. **Tuning and evaluation use separate
+      sessions:** any threshold set from soak data (for example the T-OR-138 per-operator exposure
+      threshold) is chosen on designated tuning sessions and **frozen** before the false-positive
+      rate is measured on different, held-out sessions; measuring on the sessions used to choose a
+      threshold understates the FP rate. The report names which sessions served which role.
 - [ ] T-OR-168: final security audit + threat-model refresh (document the 5G/SUCI/overshadow blind
       spots honestly) + signed release artifacts and `orx` signature verification before install --
       realizes T-OR-085.
