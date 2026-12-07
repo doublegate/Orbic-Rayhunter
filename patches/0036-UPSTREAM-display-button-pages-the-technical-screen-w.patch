@@ -1,4 +1,4 @@
-From 95127797ce6df2e7c3e32e6968d55dfe87f58418 Mon Sep 17 00:00:00 2001
+From 30540f19089f5ece59153cefd1d5567de5ebc7c4 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 6 Dec 2026 18:48:21 -0500
 Subject: [PATCH] [UPSTREAM] display: button pages the technical screen; wake
@@ -16,6 +16,9 @@ Subject: [PATCH] [UPSTREAM] display: button pages the technical screen; wake
   screen is redrawn at once. Only key-down events count; key-up and
   auto-repeat no longer restart the yield. Without the node, behaviour is
   unchanged.
+- One physical press is counted once: key-down events within 300 ms (a
+  button can report on two input devices, e.g. the RC400L's qpnp_pon and
+  powerkey, and contacts bounce) are a single press for paging and the yield.
 - Live status and technical screens redraw every 1 s (and at once on a
   press) so a frame drawn by the device's UI is covered quickly, and
   re-read battery, disk and uptime every 2 s. Running times show as
@@ -26,12 +29,12 @@ Subject: [PATCH] [UPSTREAM] display: button pages the technical screen; wake
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Signed-off-by: DoubleGate <parobek@gmail.com>
 ---
- daemon/src/display/generic_framebuffer.rs | 181 ++++++++++++++++------
- daemon/src/display/screens.rs             |  94 +++++++++--
- 2 files changed, 216 insertions(+), 59 deletions(-)
+ daemon/src/display/generic_framebuffer.rs | 215 +++++++++++++++++-----
+ daemon/src/display/screens.rs             |  94 ++++++++--
+ 2 files changed, 250 insertions(+), 59 deletions(-)
 
 diff --git a/daemon/src/display/generic_framebuffer.rs b/daemon/src/display/generic_framebuffer.rs
-index ff4fffe..d29c7c1 100644
+index ff4fffe..74f6e7b 100644
 --- a/daemon/src/display/generic_framebuffer.rs
 +++ b/daemon/src/display/generic_framebuffer.rs
 @@ -13,6 +13,7 @@ use crate::display::screens;
@@ -92,7 +95,7 @@ index ff4fffe..d29c7c1 100644
  
  /// Levels drawn by `screens` from the live status snapshot rather than from images.
  fn is_live_screen(level: UiLevel) -> bool {
-@@ -66,6 +82,27 @@ fn is_key_event(event: &[u8]) -> bool {
+@@ -66,6 +82,48 @@ fn is_key_event(event: &[u8]) -> bool {
          ]) == EV_KEY
  }
  
@@ -111,16 +114,37 @@ index ff4fffe..d29c7c1 100644
 +/// Button activity shared by the input watchers and the display loop.
 +#[derive(Default)]
 +struct Buttons {
-+    /// Time of the most recent key event of any kind (drives the yield to the stock UI).
++    /// Time of the most recent press (drives the yield to the stock UI).
 +    last_event: Option<Instant>,
-+    /// Key presses (key-down events) seen so far (drives technical-screen paging).
++    /// Presses seen so far (drives technical-screen paging), one per physical press.
 +    presses: u64,
++}
++
++/// Key-down events closer together than this are one physical press: a single button can
++/// report on more than one input device (the RC400L has both a `qpnp_pon` power key and a
++/// `powerkey` device), and contacts can bounce.
++const PRESS_DEBOUNCE: Duration = Duration::from_millis(300);
++
++impl Buttons {
++    /// Record a press at `now`; returns false (and records nothing) if it is part of the
++    /// press already counted.
++    fn press(&mut self, now: Instant) -> bool {
++        if self
++            .last_event
++            .is_some_and(|t| now.saturating_duration_since(t) < PRESS_DEBOUNCE)
++        {
++            return false;
++        }
++        self.last_event = Some(now);
++        self.presses += 1;
++        true
++    }
 +}
 +
  /// True for input devices that report key events but are not buttons a person presses:
  /// SAR/proximity sensors (matched by "proximity", a "sar" word, or a Semtech SX93xx/SX95xx
  /// part number; "cap touch" alone is not used, as it would also match real touchscreens).
-@@ -89,9 +126,18 @@ fn ev_caps_have_key(caps: &str) -> Option<bool> {
+@@ -89,9 +147,18 @@ fn ev_caps_have_key(caps: &str) -> Option<bool> {
  }
  
  /// Whether this display level paints over the whole screen, and so needs to step aside for
@@ -141,7 +165,7 @@ index ff4fffe..d29c7c1 100644
  }
  
  /// True while the screen belongs to the device's own UI: within `INPUT_YIELD` of the last
-@@ -111,15 +157,16 @@ fn should_yield(
+@@ -111,15 +178,16 @@ fn should_yield(
      yields_on_buttons(level) && !warning_active && yielding_to_device_ui(last_key, now)
  }
  
@@ -161,7 +185,7 @@ index ff4fffe..d29c7c1 100644
  ) {
      let entries = match std::fs::read_dir("/dev/input") {
          Ok(entries) => entries,
-@@ -171,7 +218,8 @@ fn spawn_input_watchers(
+@@ -171,7 +239,8 @@ fn spawn_input_watchers(
              }
          };
          let token = shutdown_token.clone();
@@ -171,7 +195,7 @@ index ff4fffe..d29c7c1 100644
          task_tracker.spawn(async move {
              // Read interest only: an input device is never written.
              let device = match AsyncFd::with_interest(file, tokio::io::Interest::READABLE) {
-@@ -206,15 +254,21 @@ fn spawn_input_watchers(
+@@ -206,15 +275,20 @@ fn spawn_input_watchers(
                      }
                      Err(_would_block) => continue,
                  };
@@ -193,14 +217,13 @@ index ff4fffe..d29c7c1 100644
 +                    && let Ok(mut state) = buttons.lock()
                  {
 -                    *last = Some(Instant::now());
-+                    state.last_event = Some(Instant::now());
-+                    state.presses += presses;
++                    state.press(Instant::now());
                  }
 +                wake.notify_one();
              }
          });
      }
-@@ -389,9 +443,15 @@ pub fn update_ui(
+@@ -389,9 +463,15 @@ pub fn update_ui(
      let colorblind_mode = config.colorblind_mode;
      let mut display_style = display_style_from_state(DisplayState::Recording, colorblind_mode);
  
@@ -219,7 +242,7 @@ index ff4fffe..d29c7c1 100644
      }
      let mut warning_active = false;
      let device = config.device.clone();
-@@ -406,7 +466,7 @@ pub fn update_ui(
+@@ -406,7 +486,7 @@ pub fn update_ui(
              .map(|d| d.as_nanos() as u64)
              .unwrap_or(0x9E37_79B9);
          let mut rain = screens::Rain::new(dims.width / CELL_W, dims.height / CELL_H, seed);
@@ -228,7 +251,7 @@ index ff4fffe..d29c7c1 100644
          let mut sys = screens::SysInfo::default();
          let mut sys_polled: Option<Instant> = None;
          // this feels wrong, is there a more rusty way to do this?
-@@ -446,7 +506,10 @@ pub fn update_ui(
+@@ -446,7 +526,10 @@ pub fn update_ui(
  
              // Leave the screen to the device's own UI while its buttons are in use; the next
              // repaint after the window restores our image with the latest state.
@@ -240,7 +263,7 @@ index ff4fffe..d29c7c1 100644
              let yielding = should_yield(display_level, warning_active, last, Instant::now());
              if !yielding && is_live_screen(display_level) {
                  let now = Instant::now();
-@@ -463,9 +526,8 @@ pub fn update_ui(
+@@ -463,9 +546,8 @@ pub fn update_ui(
                      UiLevel::Rain => {
                          let color = screens::severity_color(live.max_severity(), colorblind_mode);
                          // About one second of animation, then re-check state and buttons.
@@ -252,7 +275,7 @@ index ff4fffe..d29c7c1 100644
                              rain.step();
                              rain.render(
                                  &mut Canvas {
-@@ -500,11 +562,18 @@ pub fn update_ui(
+@@ -500,11 +582,18 @@ pub fn update_ui(
                          &live,
                          &sys,
                          now,
@@ -272,7 +295,7 @@ index ff4fffe..d29c7c1 100644
              } else if !yielding {
                  let mut status_bar_height = 2;
                  match display_level {
-@@ -566,19 +635,41 @@ mod tests {
+@@ -566,19 +655,55 @@ mod tests {
          )); // short
      }
  
@@ -292,15 +315,29 @@ index ff4fffe..d29c7c1 100644
 -            RAIN_FPS_BATTERY,
 -            "unknown power state saves battery"
 -        );
++    fn one_physical_press_counts_once() {
++        let t0 = Instant::now();
++        let mut b = Buttons::default();
++        assert!(b.press(t0));
++        // The same press reported again (second input device, bounce): ignored.
++        assert!(!b.press(t0 + Duration::from_millis(5)));
++        assert!(!b.press(t0 + PRESS_DEBOUNCE - Duration::from_millis(1)));
++        assert_eq!(b.presses, 1);
++        // A separate press after the window counts.
++        assert!(b.press(t0 + PRESS_DEBOUNCE + Duration::from_millis(50)));
++        assert_eq!(b.presses, 2);
+     }
+ 
+-    // Frame times are whole milliseconds.
+-    const _: () = assert!(1000 % RAIN_FPS_POWERED == 0 && 1000 % RAIN_FPS_BATTERY == 0);
++    #[test]
 +    fn reads_the_backlight_gpio() {
 +        assert_eq!(parse_backlight("1\n"), Some(true));
 +        assert_eq!(parse_backlight("0\n"), Some(false));
 +        assert_eq!(parse_backlight(""), None);
 +        assert_eq!(parse_backlight("on"), None);
-     }
- 
--    // Frame times are whole milliseconds.
--    const _: () = assert!(1000 % RAIN_FPS_POWERED == 0 && 1000 % RAIN_FPS_BATTERY == 0);
++    }
++
 +    #[test]
 +    fn counts_only_key_down_as_a_press() {
 +        assert!(is_key_down(&key_event(1)));
