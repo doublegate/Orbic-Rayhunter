@@ -1,4 +1,4 @@
-From 951f18cfaeffb5c46c5e438d47e65dac9b4f5f4c Mon Sep 17 00:00:00 2001
+From 9c959f814ca7ed5f9c7e0c504f62296f3c22735a Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 05:34:54 -0500
 Subject: [PATCH] [UPSTREAM] check: recording-level permanent-identity-exposure
@@ -28,11 +28,11 @@ count); seeding and an Informational-severity case are covered.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- check/src/main.rs | 405 ++++++++++++++++++++++++++++++++++------------
- 1 file changed, 298 insertions(+), 107 deletions(-)
+ check/src/main.rs | 495 ++++++++++++++++++++++++++++++++++++----------
+ 1 file changed, 388 insertions(+), 107 deletions(-)
 
 diff --git a/check/src/main.rs b/check/src/main.rs
-index 511e18e..7f53b81 100644
+index df759fc..1726a93 100644
 --- a/check/src/main.rs
 +++ b/check/src/main.rs
 @@ -10,7 +10,10 @@ use rayhunter::{
@@ -245,7 +245,7 @@ index 511e18e..7f53b81 100644
      }
  }
  
-@@ -318,6 +272,7 @@ async fn analyze_pcap(
+@@ -364,6 +318,7 @@ async fn analyze_pcap(
          .await
          .expect("failed to read PCAP file");
      let mut report = Report::new(pcap_path);
@@ -253,7 +253,7 @@ index 511e18e..7f53b81 100644
      while let Some(Ok(block)) = pcap_reader.next_block().await {
          let row = match block {
              Block::EnhancedPacket(packet) => harness.analyze_pcap_packet(packet),
-@@ -350,6 +305,7 @@ async fn analyze_qmdl(
+@@ -396,6 +351,7 @@ async fn analyze_qmdl(
          .await
          .expect("failed to open QmdlReader");
      let mut report = Report::new(qmdl_path);
@@ -261,7 +261,7 @@ index 511e18e..7f53b81 100644
      while let Some(maybe_message) = qmdl_reader
          .get_next_message()
          .await
-@@ -491,3 +447,238 @@ async fn main() {
+@@ -539,3 +495,328 @@ async fn main() {
              .expect("failed to finish writing to JSON file");
      }
  }
@@ -271,19 +271,49 @@ index 511e18e..7f53b81 100644
 +    use super::*;
 +    use chrono::DateTime;
 +
-+    /// A fresh, empty scratch directory for one test (no tempfile dependency).
-+    fn scratch_dir(test: &str) -> std::path::PathBuf {
++    /// A fresh, empty scratch directory for one test (no tempfile dependency),
++    /// removed again when the guard is dropped, so a test run leaves nothing
++    /// behind in the temp dir (a failing assertion unwinds and drops it too).
++    struct ScratchDir(std::path::PathBuf);
++
++    impl Drop for ScratchDir {
++        fn drop(&mut self) {
++            let _ = std::fs::remove_dir_all(&self.0);
++        }
++    }
++
++    impl std::ops::Deref for ScratchDir {
++        type Target = std::path::Path;
++        fn deref(&self) -> &std::path::Path {
++            &self.0
++        }
++    }
++
++    fn scratch_dir(test: &str) -> ScratchDir {
 +        let dir =
 +            std::env::temp_dir().join(format!("rayhunter-check-{test}-{}", std::process::id()));
 +        let _ = std::fs::remove_dir_all(&dir);
 +        std::fs::create_dir_all(&dir).unwrap();
-+        dir
++        ScratchDir(dir)
 +    }
 +
-+    fn config_file(test: &str, text: &str) -> std::path::PathBuf {
-+        let path = scratch_dir(test).join("config.toml");
++    /// A config file in its own scratch dir; keep the guard alive while the
++    /// path is used.
++    fn config_file(test: &str, text: &str) -> (ScratchDir, std::path::PathBuf) {
++        let dir = scratch_dir(test);
++        let path = dir.join("config.toml");
 +        std::fs::write(&path, text).unwrap();
-+        path
++        (dir, path)
++    }
++
++    #[test]
++    fn scratch_dir_is_removed_on_drop() {
++        let dir = scratch_dir("cleanup");
++        std::fs::write(dir.join("f"), b"x").unwrap();
++        let path = dir.to_path_buf();
++        assert!(path.is_dir());
++        drop(dir);
++        assert!(!path.exists());
 +    }
 +
 +    #[test]
@@ -298,7 +328,7 @@ index 511e18e..7f53b81 100644
 +    #[test]
 +    fn load_analyzer_config_reads_a_full_device_config() {
 +        // Unknown top-level keys (the rest of a device config.toml) are fine.
-+        let f = config_file(
++        let (_dir, f) = config_file(
 +            "full",
 +            "port = 8080\nui_level = 1\n[analyzers]\nnas_reject_identity = true\n",
 +        );
@@ -318,15 +348,75 @@ index 511e18e..7f53b81 100644
 +    #[test]
 +    fn load_analyzer_config_fails_closed() {
 +        // No [analyzers] table: an error, not a silent fall-back to defaults.
-+        let f = config_file("no-table", "port = 8080\n");
++        let (_d1, f) = config_file("no-table", "port = 8080\n");
 +        let err = load_analyzer_config(Some(&f)).unwrap_err();
 +        assert!(err.contains("[analyzers]"), "{err}");
 +        // A misspelled analyzer key: an error naming it, not a silently-off analyzer.
-+        let f = config_file("typo", "[analyzers]\nnas_reject_identty = true\n");
++        let (_d2, f) = config_file("typo", "[analyzers]\nnas_reject_identty = true\n");
 +        let err = load_analyzer_config(Some(&f)).unwrap_err();
 +        assert!(err.contains("nas_reject_identty"), "{err}");
 +        // An unreadable path is an error too.
 +        assert!(load_analyzer_config(Some(std::path::Path::new("/nonexistent/x.toml"))).is_err());
++    }
++
++    #[test]
++    fn a_config_parse_error_does_not_echo_the_file() {
++        // --config takes a device config.toml; a syntax error on a line that
++        // holds a secret must not repeat that line (or the value) in the error.
++        let secret = "hunter2-very-secret-token";
++        for (name, text) in [
++            // Unterminated string on the secret line.
++            (
++                "syntax",
++                format!("[api_auth]\npassword = \"{secret}\n[analyzers]\n"),
++            ),
++            // Wrong value type (the parser's message would quote the value).
++            (
++                "type",
++                format!("ntfy_url = \"x\"\n[analyzers]\nimsi_requested = \"{secret}\"\n"),
++            ),
++            // Duplicate key with the secret as its value.
++            (
++                "dup",
++                format!("token = \"{secret}\"\ntoken = \"{secret}\"\n[analyzers]\n"),
++            ),
++        ] {
++            let (_dir, f) = config_file(&format!("secret-{name}"), &text);
++            let err = load_analyzer_config(Some(&f)).unwrap_err();
++            assert!(
++                !err.contains(secret),
++                "{name}: error leaks the secret: {err}"
++            );
++            assert!(
++                !err.contains("password"),
++                "{name}: error quotes the line: {err}"
++            );
++            assert!(err.contains("line "), "{name}: no position: {err}");
++        }
++    }
++
++    #[test]
++    fn an_explicitly_named_pcap_is_analyzed_even_next_to_its_qmdl() {
++        // Walking a directory skips a pcap whose QMDL sits next to it, but a
++        // pcap named directly (WalkDir yields it at depth 0) is analyzed.
++        let dir = scratch_dir("named-pcap");
++        let pcap = dir.join("1700000000.pcap");
++        std::fs::write(&pcap, b"").unwrap();
++        std::fs::write(dir.join("1700000000.qmdl"), b"").unwrap();
++
++        let named: Vec<_> = WalkDir::new(&pcap)
++            .into_iter()
++            .map(Result::unwrap)
++            .collect();
++        assert_eq!(named.len(), 1);
++        assert!(!skip_as_duplicate_pcap(named[0].path(), named[0].depth()));
++
++        let walked = WalkDir::new(&*dir)
++            .into_iter()
++            .map(Result::unwrap)
++            .find(|e| e.path() == pcap)
++            .unwrap();
++        assert!(skip_as_duplicate_pcap(walked.path(), walked.depth()));
 +    }
 +
 +    #[test]

@@ -1,4 +1,4 @@
-From c6dc37364297e12f566676d103a564118c37a1ef Mon Sep 17 00:00:00 2001
+From ea5ca0fb714bb84806f64651844e990b5fe29f69 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Thu, 26 Nov 2026 13:28:39 -0500
 Subject: [PATCH] [UPSTREAM] check: --config to select analyzers; attribute
@@ -26,8 +26,8 @@ dependency to the check crate (already in the workspace lockfile via the daemon)
  Cargo.lock        |   1 +
  check/Cargo.toml  |   3 +-
  check/src/json.rs |   1 +
- check/src/main.rs | 246 +++++++++++++++++++++++++++++++++++++++++-----
- 4 files changed, 227 insertions(+), 24 deletions(-)
+ check/src/main.rs | 294 ++++++++++++++++++++++++++++++++++++++++++----
+ 4 files changed, 275 insertions(+), 24 deletions(-)
 
 diff --git a/Cargo.lock b/Cargo.lock
 index 627b379..c20d9bb 100644
@@ -66,7 +66,7 @@ index 5ad0cd9..847d2c9 100644
          });
          report
 diff --git a/check/src/main.rs b/check/src/main.rs
-index cee1933..511e18e 100644
+index cee1933..df759fc 100644
 --- a/check/src/main.rs
 +++ b/check/src/main.rs
 @@ -33,6 +33,14 @@ struct Args {
@@ -132,7 +132,7 @@ index cee1933..511e18e 100644
          }
      }
  
-@@ -110,34 +130,189 @@ mod tests {
+@@ -110,34 +130,235 @@ mod tests {
      use super::*;
      use chrono::DateTime;
  
@@ -271,8 +271,9 @@ index cee1933..511e18e 100644
 +        .map_err(|e| format!("cannot read --config {}: {e}", path.display()))?;
 +    let parsed: ConfigFile = toml::from_str(&text).map_err(|e| {
 +        format!(
-+            "cannot parse --config {} (it must contain an [analyzers] table): {e}",
-+            path.display()
++            "cannot parse --config {} (it must contain an [analyzers] table): {}",
++            path.display(),
++            describe_toml_error(&e, &text)
 +        )
 +    })?;
 +    // AnalyzerConfig itself tolerates unknown keys (the daemon must keep
@@ -280,7 +281,13 @@ index cee1933..511e18e 100644
 +    // file's [analyzers] table must be a known analyzer.
 +    let known = toml::Table::try_from(AnalyzerConfig::default())
 +        .map_err(|e| format!("cannot list the known analyzers: {e}"))?;
-+    let given: toml::Table = toml::from_str(&text).map_err(|e| e.to_string())?;
++    let given: toml::Table = toml::from_str(&text).map_err(|e| {
++        format!(
++            "cannot parse --config {}: {}",
++            path.display(),
++            describe_toml_error(&e, &text)
++        )
++    })?;
 +    if let Some(analyzers) = given.get("analyzers").and_then(toml::Value::as_table) {
 +        let mut unknown: Vec<&str> = analyzers
 +            .keys()
@@ -295,8 +302,47 @@ index cee1933..511e18e 100644
 +                unknown.join(", ")
 +            ));
 +        }
-     }
++    }
 +    Ok(parsed.analyzers)
++}
++
++/// A `--config` parse error described without any of the file's content: a
++/// fixed category plus the line and column. `--config` takes a device
++/// config.toml, which can hold secrets (an API password, a notification
++/// token), and `toml::de::Error`'s `Display` quotes the offending source line
++/// while its message quotes offending values, so neither is forwarded. Mirrors
++/// the daemon's `config::describe_toml_error`.
++fn describe_toml_error(e: &toml::de::Error, src: &str) -> String {
++    let raw = e.message();
++    let message = if raw.starts_with("invalid type") {
++        "a value has the wrong type"
++    } else if raw.starts_with("missing field") {
++        "a required key is missing"
++    } else if raw.starts_with("unknown field") {
++        "unknown key"
++    } else if raw.starts_with("duplicate key") {
++        "duplicate key"
++    } else if raw.starts_with("invalid value") || raw.starts_with("unknown variant") {
++        "a value is not one of the accepted values"
++    } else {
++        "syntax error"
++    };
++    match e.span().and_then(|span| src.get(..span.start)) {
++        Some(before) => {
++            let line = before.matches('\n').count() + 1;
++            let column = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
++            format!("{message} (line {line}, column {column})")
++        }
++        None => message.to_string(),
+     }
+ }
+ 
++/// True if a `.pcap`/`.pcapng` met while walking should be skipped as a
++/// duplicate of its sibling QMDL. Only entries found BELOW the given path
++/// (`depth > 0`) qualify: a file the user named explicitly (depth 0) is always
++/// analyzed, even when a QMDL with the same stem sits next to it.
++fn skip_as_duplicate_pcap(path: &std::path::Path, depth: usize) -> bool {
++    depth > 0 && has_sibling_qmdl(path)
 +}
 +
 +/// True if `path` (a `.pcap`/`.pcapng`) has a `.qmdl` or `.qmdl.gz` with the
@@ -319,8 +365,8 @@ index cee1933..511e18e 100644
 +        .iter()
 +        .map(|a| a.name.clone())
 +        .collect()
- }
- 
++}
++
  async fn analyze_pcap(
      pcap_path: &str,
      show_skipped: bool,
@@ -334,7 +380,7 @@ index cee1933..511e18e 100644
      let pcap_file = &mut File::open(&pcap_path).await.expect("failed to open file");
      let mut pcap_reader = PcapNgReader::new(pcap_file)
          .await
-@@ -151,7 +326,7 @@ async fn analyze_pcap(
+@@ -151,7 +372,7 @@ async fn analyze_pcap(
                  continue;
              }
          };
@@ -343,7 +389,7 @@ index cee1933..511e18e 100644
      }
      report.print_summary(show_skipped);
      if let Some(writer) = json_writer {
-@@ -165,10 +340,11 @@ async fn analyze_pcap(
+@@ -165,10 +386,11 @@ async fn analyze_pcap(
  async fn analyze_qmdl(
      qmdl_path: &str,
      show_skipped: bool,
@@ -357,7 +403,7 @@ index cee1933..511e18e 100644
      let qmdl_file = &mut File::open(&qmdl_path).await.expect("failed to open file");
      let mut qmdl_reader = QmdlMessageReader::new(qmdl_file)
          .await
-@@ -179,7 +355,7 @@ async fn analyze_qmdl(
+@@ -179,7 +401,7 @@ async fn analyze_qmdl(
          .await
          .expect("failed to get message")
      {
@@ -366,7 +412,7 @@ index cee1933..511e18e 100644
      }
      report.print_summary(show_skipped);
      if let Some(writer) = json_writer {
-@@ -233,7 +409,14 @@ async fn main() {
+@@ -233,7 +455,14 @@ async fn main() {
      };
      rayhunter::init_logging(level);
  
@@ -382,7 +428,7 @@ index cee1933..511e18e 100644
      let metadata = harness.get_metadata();
      info!("Analyzers:");
      for analyzer in &metadata.analyzers {
-@@ -271,14 +454,31 @@ async fn main() {
+@@ -271,14 +500,33 @@ async fn main() {
          let path_str = path.to_str().unwrap();
          if name_str.ends_with(".qmdl") || name_str.ends_with(".qmdl.gz") {
              info!("**** Beginning analysis of {name_str}");
@@ -400,8 +446,10 @@ index cee1933..511e18e 100644
          } else if name_str.ends_with(".pcap") || name_str.ends_with(".pcapng") {
 -            // TODO: if we've already analyzed a QMDL, skip its corresponding pcap
 +            // A pcap next to its own QMDL (e.g. one --pcapify wrote) is the same
-+            // recording: analyzing it too would count every event twice.
-+            if has_sibling_qmdl(path) {
++            // recording: analyzing it too would count every event twice. This
++            // applies only while walking a directory; a pcap named on the
++            // command line is analyzed as asked.
++            if skip_as_duplicate_pcap(path, entry.depth()) {
 +                info!("**** Skipping {name_str}: its QMDL is analyzed instead");
 +                continue;
 +            }
