@@ -33,10 +33,18 @@ pub struct ReanalyzeOutcome {
 /// exists, else the conventional patched-build locations relative to the
 /// current directory. Errors with actionable guidance if none is found (rather
 /// than silently shelling out to a `rayhunter-check` that may not be ours).
+///
+/// The result is always CANONICAL (absolute). `Command::new` searches `$PATH`
+/// for a program name without a `/`, so returning a bare `rayhunter-check`
+/// (which `is_file()` had just found in the current directory) would execute
+/// whatever `rayhunter-check` is first on `$PATH` instead -- a different binary
+/// than the one that was checked.
 pub fn resolve_check_bin(explicit: Option<&Path>) -> Result<PathBuf, String> {
+    let canonical =
+        |p: &Path| std::fs::canonicalize(p).map_err(|e| format!("resolve {}: {e}", p.display()));
     if let Some(p) = explicit {
         if p.is_file() {
-            return Ok(p.to_path_buf());
+            return canonical(p);
         }
         return Err(format!("--check-bin {} does not exist", p.display()));
     }
@@ -51,7 +59,7 @@ pub fn resolve_check_bin(explicit: Option<&Path>) -> Result<PathBuf, String> {
     ] {
         let p = PathBuf::from(cand);
         if p.is_file() {
-            return Ok(p);
+            return canonical(&p);
         }
     }
     Err(
@@ -126,12 +134,28 @@ where
         staged.push((part, out));
     }
     let analyzed = staged.len();
-    // Commit: rename every staged report onto its live path.
-    for (part, out) in &staged {
-        std::fs::rename(part, out).map_err(|e| format!("commit {}: {e}", out.display()))?;
+    // Commit: rename every staged report onto its live path. A rename cannot
+    // fail halfway through a file, but a later one can fail after earlier ones
+    // succeeded; then remove the uncommitted parts, refresh the index so it
+    // matches what IS on disk, and say exactly how far the commit got.
+    for (i, (part, out)) in staged.iter().enumerate() {
+        if let Err(e) = std::fs::rename(part, out) {
+            cleanup(&staged[i..]);
+            let index = match crate::archive::update(dir) {
+                Ok(_) => "the index was refreshed to match".to_string(),
+                Err(ie) => format!("the index could not be refreshed: {ie}"),
+            };
+            return Err(format!(
+                "commit {}: {e}; {i} of {analyzed} report(s) were replaced before the failure \
+                 and the rest keep their previous report ({index})",
+                out.display()
+            ));
+        }
     }
     let entries = crate::archive::update(dir)?;
-    let total_alerts = entries.iter().map(|e| e.alerts.total()).sum();
+    let total_alerts = entries
+        .iter()
+        .fold(0u32, |acc, e| acc.saturating_add(e.alerts.total()));
     Ok(ReanalyzeOutcome {
         analyzed,
         index_entries: entries.len(),
@@ -142,9 +166,20 @@ where
 /// Run the real `rayhunter-check` once over `qmdl`, writing its report to `out`.
 /// `out` is the caller's staging path (`reanalyze_with` owns the atomic rename);
 /// on any failure the partial `out` is removed so nothing stale is committed.
-pub fn run_check_bin(bin: &Path, qmdl: &Path, out: &Path) -> Result<(), String> {
+/// `config`, when given, is passed as `--config <file>` so the analyzer
+/// selection matches a device `config.toml` (patch 0010).
+pub fn run_check_bin(
+    bin: &Path,
+    config: Option<&Path>,
+    qmdl: &Path,
+    out: &Path,
+) -> Result<(), String> {
     let _ = std::fs::remove_file(out);
-    let status = std::process::Command::new(bin)
+    let mut cmd = std::process::Command::new(bin);
+    if let Some(c) = config {
+        cmd.arg("--config").arg(c);
+    }
+    let status = cmd
         .arg("-p")
         .arg(qmdl)
         .arg("-j")
@@ -176,9 +211,19 @@ pub fn run_check_bin(bin: &Path, qmdl: &Path, out: &Path) -> Result<(), String> 
     Ok(())
 }
 
-/// Re-analyze `dir` with the `rayhunter-check` binary at `bin`.
-pub fn reanalyze(dir: &Path, bin: &Path) -> Result<ReanalyzeOutcome, String> {
-    reanalyze_with(dir, |qmdl, out| run_check_bin(bin, qmdl, out))
+/// Re-analyze `dir` with the `rayhunter-check` binary at `bin`, optionally
+/// selecting analyzers from the rayhunter `config` file.
+pub fn reanalyze(
+    dir: &Path,
+    bin: &Path,
+    config: Option<&Path>,
+) -> Result<ReanalyzeOutcome, String> {
+    if let Some(c) = config
+        && !c.is_file()
+    {
+        return Err(format!("--config {} is not a file", c.display()));
+    }
+    reanalyze_with(dir, |qmdl, out| run_check_bin(bin, config, qmdl, out))
 }
 
 #[cfg(test)]
@@ -257,6 +302,29 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_commit_leaves_no_part_and_says_how_far_it_got() {
+        let dir = std::env::temp_dir().join(format!("orx-reanalyze-commit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.qmdl"), b"qa").unwrap();
+        std::fs::write(dir.join("b.qmdl"), b"qb").unwrap();
+        // `b.ndjson` is a non-empty DIRECTORY, so renaming a file onto it fails
+        // after `a` has already been committed.
+        std::fs::create_dir_all(dir.join("b.ndjson/x")).unwrap();
+        let run = |_q: &Path, out: &Path| -> Result<(), String> {
+            std::fs::write(out, format!("{META}\n")).map_err(|e| e.to_string())
+        };
+        let err = reanalyze_with(&dir, run).unwrap_err();
+        assert!(err.contains("1 of 2"), "got: {err}");
+        assert!(
+            !dir.join("b.ndjson.part").exists(),
+            "uncommitted part removed"
+        );
+        assert!(dir.join("a.ndjson").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn reanalyze_fails_closed_when_a_run_errors() {
         let dir = std::env::temp_dir().join(format!("orx-reanalyze-err-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -274,9 +342,51 @@ mod tests {
     fn resolve_check_bin_honors_explicit_path() {
         let f = std::env::temp_dir().join(format!("orx-fake-check-{}", std::process::id()));
         std::fs::write(&f, b"#!/bin/sh\n").unwrap();
-        assert_eq!(resolve_check_bin(Some(&f)).unwrap(), f);
+        assert_eq!(
+            resolve_check_bin(Some(&f)).unwrap(),
+            std::fs::canonicalize(&f).unwrap()
+        );
         let missing = f.with_extension("nope");
         assert!(resolve_check_bin(Some(&missing)).is_err());
         let _ = std::fs::remove_file(&f);
+    }
+
+    #[test]
+    fn a_bare_check_bin_name_resolves_to_an_absolute_path() {
+        // cargo runs unit tests with the package root as the working directory,
+        // where `Cargo.toml` exists. A slash-less name that `is_file()` finds in
+        // the cwd must come back absolute: `Command::new("name")` would search
+        // $PATH and run a different program than the one checked.
+        let p = resolve_check_bin(Some(Path::new("Cargo.toml"))).unwrap();
+        assert!(p.is_absolute(), "{}", p.display());
+        assert!(p.ends_with("Cargo.toml"));
+    }
+
+    #[test]
+    fn check_bin_runs_with_config_passthrough() {
+        // A stand-in rayhunter-check that records its arguments as the report.
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("orx-reanalyze-cfg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("fake-check");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\nout=''\nprev=''\nfor a in \"$@\"; do [ \"$prev\" = -j ] && out=$a; prev=$a; done\n\
+             printf '%s\\n' \"$*\" > \"$out\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cfg = dir.join("config.toml");
+        std::fs::write(&cfg, "[analyzers]\n").unwrap();
+        let out = dir.join("r.ndjson.part");
+        run_check_bin(&bin, Some(&cfg), &dir.join("r.qmdl"), &out).unwrap();
+        let args = std::fs::read_to_string(&out).unwrap();
+        assert!(
+            args.starts_with(&format!("--config {}", cfg.display())),
+            "{args}"
+        );
+        assert!(reanalyze(&dir, &bin, Some(&dir.join("missing.toml"))).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -21,8 +21,9 @@ USAGE:
     orx verify --dir <dir>               Re-hash a backup dir against its MANIFEST.txt
     orx pull-logs --to <dir> [--ip <addr>]
                                          Download recordings (QMDL + analysis ndjson) from :8080
-    orx reanalyze --dir <dir> [--check-bin <path>]
+    orx reanalyze --dir <dir> [--check-bin <path>] [--config <toml>]
                                          Re-score a pulled archive with the patched rayhunter-check
+                                         (--config: analyzer selection from a rayhunter config.toml)
     orx check [--ip <addr>]              Read-only device health report (daemon, stats, ports)
     orx status [--ip <addr>]             Live at-a-glance snapshot (recording, detectors, storage)
     orx purge [--apply (--pulled <dir> | --force)] [--ip <addr>]
@@ -619,7 +620,9 @@ fn cmd_pull_logs(ip: &str, to: &Path) -> ExitCode {
             // are safely downloaded) -- report it and still exit success.
             match archive::update(to) {
                 Ok(entries) => {
-                    let alerts: u32 = entries.iter().map(|e| e.alerts.total()).sum();
+                    let alerts = entries
+                        .iter()
+                        .fold(0u32, |acc, e| acc.saturating_add(e.alerts.total()));
                     println!(
                         "archive-index: {} recording(s), {} alert(s) -> {}",
                         entries.len(),
@@ -640,7 +643,7 @@ fn cmd_pull_logs(ip: &str, to: &Path) -> ExitCode {
 
 /// `orx reanalyze`: re-run the patched `rayhunter-check` over a pulled archive
 /// and refresh its index (T-OR-090). Local-only; no device contact.
-fn cmd_reanalyze(dir: &Path, check_bin: Option<&Path>) -> ExitCode {
+fn cmd_reanalyze(dir: &Path, check_bin: Option<&Path>, config: Option<&Path>) -> ExitCode {
     let bin = match reanalyze::resolve_check_bin(check_bin) {
         Ok(b) => b,
         Err(e) => {
@@ -648,7 +651,7 @@ fn cmd_reanalyze(dir: &Path, check_bin: Option<&Path>) -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    match reanalyze::reanalyze(dir, &bin) {
+    match reanalyze::reanalyze(dir, &bin, config) {
         Ok(o) => {
             println!(
                 "reanalyze: {} recording(s) re-analyzed with {}; \
@@ -1561,18 +1564,24 @@ fn main() -> ExitCode {
         Some("reanalyze") => {
             let mut dir: Option<String> = None;
             let mut check_bin: Option<String> = None;
+            let mut config: Option<String> = None;
             let mut rest = args[1..].iter();
             while let Some(arg) = rest.next() {
                 match arg.as_str() {
                     "--dir" => value!(rest, "--dir", dir),
                     "--check-bin" => value!(rest, "--check-bin", check_bin),
+                    "--config" => value!(rest, "--config", config),
                     other => {
                         return usage_err(&format!("unexpected argument {}", redact_arg(other)));
                     }
                 }
             }
             match dir {
-                Some(d) => cmd_reanalyze(Path::new(&d), check_bin.as_deref().map(Path::new)),
+                Some(d) => cmd_reanalyze(
+                    Path::new(&d),
+                    check_bin.as_deref().map(Path::new),
+                    config.as_deref().map(Path::new),
+                ),
                 None => usage_err("reanalyze needs --dir <archive>"),
             }
         }
