@@ -9,7 +9,7 @@ POSTs a crafted body to `/action/SetRemoteAccessCfg` that starts
 admin password as `--admin-password <PASS>`, which exposes it in the process
 list and shell history. This tool runs the identical injection but reads the
 password from orbic-ui-read.py's mode-600 password file (`--password-file PATH`,
-else $ORBIC_PASSWORD_FILE, else ~/.config/orbic-rayhunter/admin-password) via
+else $ORBIC_PASSWORD_FILE, else ~/.claude-secrets/orbic-admin.txt) via
 its self-tested login machinery, so the secret never appears in any argv or
 transcript.
 

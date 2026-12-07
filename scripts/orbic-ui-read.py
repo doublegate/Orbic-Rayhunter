@@ -14,7 +14,7 @@ Usage:
         [--out-dir DIR] ENDPOINT [ENDPOINT ...]
 
 The admin password is read from --password-file (default: $ORBIC_PASSWORD_FILE,
-else ~/.config/orbic-rayhunter/admin-password; a regular file owned by you with
+else ~/.claude-secrets/orbic-admin.txt; a regular file owned by you with
 mode 600), never from argv, and is never printed. Raw JSON responses are written
 only with --out-dir, as <endpoint>.json with mode 600; keep that under the
 gitignored backups/. Standard output shows every field name, but the value of any
@@ -113,11 +113,12 @@ def _key_is_sensitive(key: str) -> bool:
 
 
 PASSWORD_FILE_ENV = "ORBIC_PASSWORD_FILE"
-# Project-scoped default, overridable per user with $ORBIC_PASSWORD_FILE or per
-# run with --password-file.
+# The project's established operator location (docs/INSTALL.md,
+# docs/BACKUP-AND-RECOVERY.md), overridable per user with $ORBIC_PASSWORD_FILE or
+# per run with --password-file.
 DEFAULT_PASSWORD_FILE = Path(
     os.environ.get(PASSWORD_FILE_ENV)
-    or Path.home() / ".config" / "orbic-rayhunter" / "admin-password"
+    or Path.home() / ".claude-secrets" / "orbic-admin.txt"
 )
 # A device response is a few KiB of JSON; anything far larger is refused rather
 # than buffered.
