@@ -200,8 +200,13 @@ Added to v1.10.0 during the sprint (user requests and v1.9.0 review follow-ups):
 - [ ] T-OR-195: post-convergence hardening deferred from the PR #67 review's last round (none
       blocking): config read via the tightened descriptor, no log rotation over a running
       supervisor, portable permission check, staging-file reuse, stricter header/argument checks
-- [ ] Re-run the 72 h soak (T-OR-102) on the merged build: the takeover hardening of review
-      rounds 3-5 changed the firmware the 2026-12-06 soak was testing
+- [x] Merge #67 into #66 and #66 to `main` (d104378, 2026-12-07); install the merged build with the
+      device's own config from a verified backup; `orx check` healthy
+- [~] Re-run the 72 h soak (T-OR-102) on the merged build: the takeover hardening of review
+      rounds 3-5 changed the firmware the 2026-12-06 soak was testing. **Running** since
+      2026-12-07 08:29 EST (`backups/2026-12-07-soak-v1.10.0`); the superseded 2026-12-06 run stopped
+      at 11 h with steady figures
+- [ ] After the soak: confirm technical-screen paging after the press debounce (`ui_level` 7)
 
 Acceptance criteria: soak with no daemon exit, no storage exhaustion, hotspot reachable
 throughout; restore rehearsal passes.
