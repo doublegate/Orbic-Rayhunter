@@ -1,4 +1,4 @@
-From fab2bc322667d26ec2fff3fa713625448967d2ee Mon Sep 17 00:00:00 2001
+From 926980b5c52e0627fb511337c71f0bedf34dcfea Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 13:37:04 -0500
 Subject: [PATCH] [UPSTREAM] daemon: tighten config.toml permissions on load
@@ -10,32 +10,42 @@ left world/group-readable (e.g. written 0644 by an older installer) stops
 leaking its secrets on /data. Non-fatal on failure. Complements the
 existing GET /api/config secret redaction.
 ---
- daemon/src/config.rs | 22 ++++++++++++++++++++++
- 1 file changed, 22 insertions(+)
+ daemon/src/config.rs | 85 ++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 85 insertions(+)
 
 diff --git a/daemon/src/config.rs b/daemon/src/config.rs
-index cb8959a..13f6bec 100644
+index 10b1c4e..a0e0a5f 100644
 --- a/daemon/src/config.rs
 +++ b/daemon/src/config.rs
-@@ -295,11 +295,33 @@ fn resolve_bin(name: &str) -> Option<String> {
+@@ -299,11 +299,43 @@ fn resolve_bin(name: &str) -> Option<String> {
      None
  }
  
-+/// Best-effort tighten a secret-bearing file to owner-only (0600). Logs and
-+/// continues on failure (not owner, unusual filesystem); never fatal. (T-OR-087)
++/// Best-effort tighten a secret-bearing file to owner-only by clearing its
++/// group/other bits (owner bits are kept, so a read-only file stays read-only).
++/// A symlink is left alone rather than followed, so this never changes the
++/// mode of some other file. Logs and continues on failure (not owner, unusual
++/// filesystem); never fatal.
 +async fn tighten_secret_file<P: AsRef<std::path::Path>>(path: P) {
 +    use std::os::unix::fs::PermissionsExt;
-+    match tokio::fs::metadata(&path).await {
++    match tokio::fs::symlink_metadata(&path).await {
++        Ok(meta) if meta.file_type().is_symlink() => {
++            warn!("config file is a symlink; not changing permissions through it");
++        }
 +        Ok(meta) if meta.permissions().mode() & 0o077 != 0 => {
++            let mode = meta.permissions().mode() & 0o700;
 +            if let Err(e) =
-+                tokio::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).await
++                tokio::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).await
 +            {
 +                warn!("could not tighten config file permissions: {e}");
 +            } else {
-+                warn!("tightened config file permissions to 0600 (it held group/other access)");
++                warn!(
++                    "tightened config file permissions to {mode:04o} (it held group/other access)"
++                );
 +            }
 +        }
-+        _ => {}
++        Ok(_) => {}
++        Err(e) => warn!("could not check config file permissions: {e}"),
 +    }
 +}
 +
@@ -45,12 +55,70 @@ index cb8959a..13f6bec 100644
  {
      let mut config = if let Ok(config_file) = tokio::fs::read_to_string(&path).await {
 +        // config.toml holds secrets (ntfy topic/auth, WebDAV password), so tighten
-+        // it to owner-only (0600) best-effort on load -- a config left
-+        // world-readable by an older installer does not keep leaking (T-OR-087).
++        // it to owner-only best-effort on load -- a config left world-readable
++        // by an older installer does not keep leaking.
 +        tighten_secret_file(&path).await;
          toml::from_str(&config_file).map_err(RayhunterError::ConfigFileParsingError)?
      } else {
          warn!("unable to read config file, using default config");
+@@ -425,4 +457,57 @@ mod tests {
+         let cfg: Config = toml::from_str("port = 8080\ndevice = \"orbic\"\n").unwrap();
+         assert_eq!(cfg.capture_profile, CaptureProfile::Full);
+     }
++
++    fn mode_of(path: &std::path::Path) -> u32 {
++        use std::os::unix::fs::PermissionsExt;
++        std::fs::symlink_metadata(path)
++            .unwrap()
++            .permissions()
++            .mode()
++            & 0o777
++    }
++
++    fn set_mode(path: &std::path::Path, mode: u32) {
++        use std::os::unix::fs::PermissionsExt;
++        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
++    }
++
++    #[tokio::test]
++    async fn tighten_secret_file_clears_group_and_other_bits_only() {
++        let dir = tempfile::tempdir().unwrap();
++        let path = dir.path().join("config.toml");
++        std::fs::write(&path, "port = 8080\n").unwrap();
++
++        set_mode(&path, 0o644);
++        tighten_secret_file(&path).await;
++        assert_eq!(mode_of(&path), 0o600);
++
++        // A read-only file stays read-only: no write bit is added.
++        set_mode(&path, 0o444);
++        tighten_secret_file(&path).await;
++        assert_eq!(mode_of(&path), 0o400);
++
++        // Already owner-only: untouched.
++        set_mode(&path, 0o600);
++        tighten_secret_file(&path).await;
++        assert_eq!(mode_of(&path), 0o600);
++    }
++
++    #[tokio::test]
++    async fn tighten_secret_file_does_not_follow_symlinks() {
++        let dir = tempfile::tempdir().unwrap();
++        let target = dir.path().join("elsewhere");
++        std::fs::write(&target, "x").unwrap();
++        set_mode(&target, 0o644);
++        let link = dir.path().join("config.toml");
++        std::os::unix::fs::symlink(&target, &link).unwrap();
++        tighten_secret_file(&link).await;
++        assert_eq!(
++            mode_of(&target),
++            0o644,
++            "the symlink target must not be changed"
++        );
++        // A missing file is logged, never a panic.
++        tighten_secret_file(dir.path().join("missing")).await;
++    }
+ }
 -- 
 2.56.1
 
