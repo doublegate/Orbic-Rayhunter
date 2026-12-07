@@ -53,9 +53,9 @@ if [ -z "$target" ]; then
   echo "usage: scripts/scat-crosscheck.sh <qmdl-or-dir> [--scat <cmd>] [--check-bin <path>] [--tolerance <pct>]" >&2
   exit 2
 fi
-# --tolerance must be a non-negative integer; otherwise `[ "$pct" -gt "$tolerance" ]`
-# inside an `if` would error (exit 2) and be read as false, silently passing a
-# real divergence.
+# --tolerance must be a non-negative integer; otherwise the integer comparison of
+# the divergence inside an `if` would error (exit 2) and be read as false, silently
+# passing a real divergence.
 case "$tolerance" in
   ''|*[!0-9]*) echo "error: --tolerance must be a non-negative integer (got: $tolerance)" >&2; exit 2 ;;
 esac
@@ -165,8 +165,17 @@ for q in "${qmdls[@]}"; do
     errors=$(( errors + 1 ))
     continue
   fi
-  lines="$(wc -l < "$nd" | tr -d ' ')"
-  our=$(( lines > 0 ? lines - 1 : 0 ))
+  # rayhunter-check -j writes ONE JSON object ({"path","metadata","reports":[...]}), not
+  # NDJSON, so the analysed-message count is the length of its `reports` array (`wc -l`
+  # would see one line and count 0). An unparsable report is an error, not a zero.
+  our="$(python3 -I -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["reports"]))' "$nd" 2>/dev/null)" || our=""
+  case "$our" in
+    ''|*[!0-9]*)
+      printf '%-32s %12s %12s %8s %s\n' "$name" "?" "-" "-" "ERROR(rayhunter-check report)"
+      errors=$(( errors + 1 ))
+      continue
+      ;;
+  esac
 
   # SCAT: decode to pcap, count packets.
   if ! "${scat_argv[@]}" -t qc -d "$q" -F "$pcap" >/dev/null 2>&1 || [ ! -s "$pcap" ]; then
@@ -190,12 +199,16 @@ for q in "${qmdls[@]}"; do
   # Divergence as a percentage of the larger count.
   max=$(( our > scat ? our : scat ))
   delta=$(( our > scat ? our - scat : scat - our ))
+  # Shown with one decimal; the comparison itself is exact integer arithmetic
+  # (delta/max > tolerance/100), so 5.9% never rounds down to pass a 5% tolerance.
   pct=0
-  if [ "$max" -gt 0 ]; then pct=$(( delta * 100 / max )); fi
+  if [ "$max" -gt 0 ]; then
+    pct="$(( delta * 100 / max )).$(( (delta * 1000 / max) % 10 ))"
+  fi
 
   verdict="ok"
   # Flag only a meaningful divergence (ignore 1-2 msg noise on tiny captures).
-  if [ "$delta" -gt 2 ] && [ "$pct" -gt "$tolerance" ]; then
+  if [ "$delta" -gt 2 ] && [ $(( delta * 100 )) -gt $(( tolerance * max )) ]; then
     verdict="MISMATCH"
     mismatches=$(( mismatches + 1 ))
   fi
