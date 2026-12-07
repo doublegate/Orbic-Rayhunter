@@ -125,6 +125,13 @@ fn check_init_script(bytes: &[u8], what: &str) -> Result<(), String> {
             "{what} is not a plausible shell script (too short or no #! shebang)"
         ));
     }
+    // CR first: a CRLF script would otherwise fail the shebang check below
+    // (`/bin/sh\r` is not `/bin/sh`) and be reported with the wrong cause.
+    if bytes.contains(&b'\r') {
+        return Err(format!(
+            "{what} contains CR (CRLF line endings break BusyBox sh)"
+        ));
+    }
     // The first line is the shebang and must invoke exactly /bin/sh (BusyBox on
     // the RC400L has no /bin/bash), optionally with arguments: `#!/bin/shx` or
     // `#!/usr/bin/sh-wrapper` merely CONTAIN "/bin/sh" and are refused.
@@ -147,11 +154,6 @@ fn check_init_script(bytes: &[u8], what: &str) -> Result<(), String> {
         .any(|l| !l.is_empty() && !l.starts_with(b"#"));
     if !has_body {
         return Err(format!("{what} has no commands after the shebang"));
-    }
-    if bytes.contains(&b'\r') {
-        return Err(format!(
-            "{what} contains CR (CRLF line endings break BusyBox sh)"
-        ));
     }
     if bytes.contains(&0) {
         return Err(format!("{what} contains a NUL byte (not a text script)"));
@@ -769,6 +771,22 @@ fn space_needs(steps: &[Step]) -> Option<(&'static str, u64)> {
     (data > 0).then(|| ("/data", data.saturating_add(SLACK)))
 }
 
+/// Device shell output for an error message: untrusted, so control characters
+/// (an ANSI escape could rewrite the terminal) and invisible/BiDi characters are
+/// dropped, keeping only newline and tab, and the length is capped (with a
+/// visible marker) so a runaway command cannot flood the terminal.
+fn san_output(s: &str) -> String {
+    const MAX: usize = 2000;
+    let mut clean = s.trim().chars().filter(|&c| {
+        c == '\n' || c == '\t' || (!c.is_control() && !crate::check::is_invisible_format(c))
+    });
+    let mut out: String = clean.by_ref().take(MAX).collect();
+    if clean.next().is_some() {
+        out.push_str("...");
+    }
+    out
+}
+
 /// Refuse the write if `mount` has less than `need` bytes free on the device.
 fn check_free_space(shell: &mut dyn Shell, mount: &str, need: u64) -> Result<(), String> {
     let r = shell.run(&format!("df -k {mount}"))?;
@@ -776,13 +794,13 @@ fn check_free_space(shell: &mut dyn Shell, mount: &str, need: u64) -> Result<(),
         return Err(format!(
             "df {mount} failed (status {}): {}",
             r.status,
-            r.output.trim()
+            san_output(&r.output)
         ));
     }
     let avail_kb = parse_df_available_kb(&r.output, mount).ok_or_else(|| {
         format!(
             "could not parse free space for {mount}: {}",
-            r.output.trim()
+            san_output(&r.output)
         )
     })?;
     let avail = avail_kb.saturating_mul(1024);
@@ -905,7 +923,7 @@ pub fn execute(
                             return Err(format!(
                                 "reboot returned status {}: {}",
                                 r.status,
-                                r.output.trim()
+                                san_output(&r.output)
                             ));
                         }
                         Ok(_) => println!("  device rebooting"),
@@ -922,7 +940,7 @@ pub fn execute(
                         "step failed (status {}): {} :: {}",
                         r.status,
                         command,
-                        r.output.trim()
+                        san_output(&r.output)
                     ));
                 }
             }
@@ -1005,12 +1023,22 @@ mod tests {
     }
 
     #[test]
+    fn device_output_in_errors_is_sanitized() {
+        let s = san_output("  ok\x1b[2J\u{9b}31m\u{202e}x\nline2\tz\r\n");
+        assert_eq!(s, "ok[2J31mx\nline2\tz");
+        let long = san_output(&"a".repeat(5000));
+        assert!(long.ends_with("...") && long.len() == 2003);
+    }
+
+    #[test]
     fn check_init_script_rejects_bad_scripts() {
         assert!(check_init_script(b"#!/bin/sh\nexit 0\n", "x").is_ok());
         // A bare shebang has nothing to run at boot (agy PR #6).
         assert!(check_init_script(b"#!/bin/sh\n", "x").is_err());
         assert!(check_init_script(b"not a script", "x").is_err());
-        assert!(check_init_script(b"#!/bin/sh\r\nexit 0\r\n", "x").is_err()); // CRLF
+        // CRLF is reported as CRLF, not as a wrong shebang.
+        let crlf = check_init_script(b"#!/bin/sh\r\nexit 0\r\n", "x").unwrap_err();
+        assert!(crlf.contains("CRLF"), "{crlf}");
         assert!(check_init_script(b"", "x").is_err());
     }
 

@@ -120,12 +120,19 @@ pub fn ota_state_from_ls(ls: &str) -> OtaState {
     // A "No such file" error naming exactly `p` (BusyBox `ls: /p: No such file
     // ...`, GNU `ls: cannot access '/p': No such file ...`). The character after
     // the path must close it, so `/usr/bin/oma_dm` is not matched by an error
-    // about `/usr/bin/oma_dm.orx-disabled`.
+    // about `/usr/bin/oma_dm.orx-disabled`; and the character BEFORE it must
+    // open it (start of line, whitespace or a quote), so an error about
+    // `/tmp/usr/bin/oma_dm` does not confirm `/usr/bin/oma_dm` absent.
     let confirmed_absent = |p: &str| {
         ls.lines().any(|l| {
             l.contains("No such file")
-                && l.match_indices(p)
-                    .any(|(i, _)| matches!(l[i + p.len()..].chars().next(), Some(':' | '\'')))
+                && l.match_indices(p).any(|(i, _)| {
+                    let opens = l[..i]
+                        .chars()
+                        .next_back()
+                        .is_none_or(|c| c.is_whitespace() || c == '\'');
+                    opens && matches!(l[i + p.len()..].chars().next(), Some(':' | '\''))
+                })
         })
     };
     // Classify EACH updater: real-name present (active); `.orx-disabled` twin
@@ -467,6 +474,15 @@ mod tests {
              ls: /usr/bin/dmclient.orx-disabled: Input/output error\n\
              ls: /usr/bin/mdm-daemon.orx-disabled: Input/output error";
         assert_eq!(ota_state_from_ls(indeterminate), OtaState::Unknown);
+        // An error about a path that merely ENDS in the real name (here under
+        // /tmp) does not confirm the real name absent.
+        let suffix = OTA_BLOCKED.replace(
+            "ls: /usr/bin/oma_dm: No such file",
+            "ls: /tmp/usr/bin/oma_dm: No such file",
+        );
+        assert_eq!(ota_state_from_ls(&suffix), OtaState::Unknown);
+        let quoted_suffix = gnu.replace("'/usr/bin/oma_dm'", "'/x/usr/bin/oma_dm'");
+        assert_eq!(ota_state_from_ls(&quoted_suffix), OtaState::Unknown);
     }
 
     fn resp(sh: &mut FakeShell, cmd: &str, output: &str, status: i32) {
