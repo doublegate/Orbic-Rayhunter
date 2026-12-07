@@ -166,9 +166,10 @@ for q in "${qmdls[@]}"; do
     continue
   fi
   # rayhunter-check -j writes ONE JSON object ({"path","metadata","reports":[...]}), not
-  # NDJSON, so the analysed-message count is the length of its `reports` array (`wc -l`
-  # would see one line and count 0). An unparsable report is an error, not a zero.
-  our="$(python3 -I -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["reports"]))' "$nd" 2>/dev/null)" || our=""
+  # NDJSON, with one report PER INPUT FILE; the analysed-message count is the sum of each
+  # report's `total_messages` (one per analysed row, the same count the old one-row-per-line
+  # layout gave). An unparsable report or a missing count is an error, not a zero.
+  our="$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(sum(int(r["total_messages"]) for r in d["reports"]))' "$nd" 2>/dev/null)" || our=""
   case "$our" in
     ''|*[!0-9]*)
       printf '%-32s %12s %12s %8s %s\n' "$name" "?" "-" "-" "ERROR(rayhunter-check report)"
