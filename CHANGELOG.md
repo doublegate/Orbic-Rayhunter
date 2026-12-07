@@ -84,6 +84,10 @@
   Security Mode messages, which this unit's unactivated SIM never reaches, so they have **no**
   false-positive baseline yet (they are on because each fires only on a message that is itself
   anomalous; see `docs/CONFIGURATION.md`). True-positive calibration remains T-OR-061. The daemon's code defaults are unchanged (the `[UPSTREAM]` patches stay off by default).
+- **CI actions updated** (folds Dependabot PR #59; all still pinned by commit SHA):
+  `actions/setup-python` v5 -> v7.1.0 (Node 24; the removed `pip-install` input and EOL Python
+  versions are unused here, the job pins Python 3.12), `taiki-e/install-action` v2.90.8 ->
+  v2.90.11, and `github/codeql-action` `init`/`analyze` to the current v4 commit.
 
 ## [1.9.0] - 2026-12-06
 
