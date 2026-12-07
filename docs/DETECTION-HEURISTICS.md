@@ -11,9 +11,16 @@ Rayhunter reads the Qualcomm DIAG stream of **one camped modem** -- the serving 
 neighbours, not an SDR band scan. The RC400L is **LTE-only (MDM9207), not 5G** (see
 [DEVICE-PROFILE.md](DEVICE-PROFILE.md)). Detectors needing a connection denominator, NAS, paging,
 RACH, or true-positive calibration require an **active SIM** (or the Phase 13 lab test SIM); those
-are marked `[SIM-cal]`. Every detector ships **off by default until `calibrated`** (lab TP rate via
-T-OR-157 AND the live-carrier FP baseline via T-OR-167 -- see the three-state model below) unless
-noted; promotion to on-by-default is justified by a measured false-positive rate.
+are marked `[SIM-cal]`. Every detector's **code default** (the daemon's built-in config) stays
+**off until `calibrated`** (lab TP rate via T-OR-157 AND the live-carrier FP baseline via T-OR-167 --
+see the three-state model below). **Exception, v1.10.0 (T-OR-180):** the project's Orbic config
+template turns seven detectors on (`nas_reject_identity`, `auth_failure`, `null_integrity`,
+`rrc_null_integrity`, `imsi_paging`, `rat_downgrade`, `cell_consistency`). They are still
+`uncalibrated`. The basis is narrower: 0 warnings across all 25 inactive-SIM recordings, plus the
+argument that each fires only on a message that is anomalous in itself. Three of the seven
+(`auth_failure`, `null_integrity`, `rrc_null_integrity`) never saw their trigger traffic in those
+recordings and have no false-positive evidence at all. [CONFIGURATION.md](CONFIGURATION.md) gives the
+per-detector caveats.
 
 ## Status legend
 
@@ -24,8 +31,10 @@ noted; promotion to on-by-default is justified by a measured false-positive rate
   Phase 13, but the live false-positive baseline does not yet) -> **`calibrated`** (also has a
   **live-carrier false-positive baseline** from the active-SIM soak, T-OR-167). "Validated against the
   inactive-SIM corpus" is only a no-false-positive-here spot check, **not** FP calibration. A detector
-  is enabled by default **only when `calibrated`** -- both the lab TP rate and the live FP baseline
-  must justify it; `lab-TP-only` is never sufficient for default-on.
+  becomes on in the daemon's **code default** **only when `calibrated`** -- both the lab TP rate and
+  the live FP baseline must justify it; `lab-TP-only` is never sufficient. The v1.10.0 template
+  exception above is a deployment choice for this project's units, recorded as such, not a
+  calibration claim.
 
 ## Catalog
 
@@ -36,8 +45,9 @@ on/off state** -- is specified authoritatively in [ANALYZERS.md](ANALYZERS.md); 
 here to avoid drift. In brief: the upstream-inherited detectors (`imsi_requested`, 2G-downgrade,
 null-cipher, incomplete-SIB) are **on by default**; the project's added NAS/RRC detectors
 (`nas_reject_identity`, `auth_failure`, `null_integrity`/`rrc_null_integrity`, `rat_downgrade`,
-`cell_consistency` T-OR-059) ship **off by default** pending true-positive calibration (T-OR-061/157),
-and several are `[SIM-cal]` (need an active SIM / lab CSS to calibrate). `identity_exposure` (T-OR-060)
+`cell_consistency` T-OR-059) are **off in the daemon's code defaults** pending true-positive
+calibration (T-OR-061/157), but **on in the project's Orbic template since v1.10.0** (T-OR-180, see
+above), and several are `[SIM-cal]` (need an active SIM / lab CSS to calibrate). `identity_exposure` (T-OR-060)
 is an **informational per-connection summary**, not an off-by-default alerting detector. See
 `ANALYZERS.md` for exact names/defaults and `PROJECT-STATUS.md` for the current landed set; the
 calibration catalog (severities, TP/FP) is **pending Phase 13** (T-OR-157).
@@ -68,7 +78,8 @@ Per the three-state model above: **lab true-positive rates** are measured in Pha
 shielded-lab labeled corpus (T-OR-156/157), moving a detector from `uncalibrated` to `lab-TP-only`;
 the **false-positive boundary** is NOT a lab output -- it comes from the live-carrier FP baseline in
 the T-OR-167 field soak, which moves a detector to `calibrated`. Until `calibrated`, every detector
-stays off by default (there is no `FP-only` state). Propagation/RSRP detectors (T-OR-133, the RF side
+stays off in the daemon's code defaults (there is no `FP-only` state); the v1.10.0 Orbic template
+exception is described under Scope and limits. Propagation/RSRP detectors (T-OR-133, the RF side
 of 132/135) cannot be lab-calibrated and take their TP evidence from the field (see
 [LAB-VALIDATION.md](LAB-VALIDATION.md)). Overshadowing defeats all current detectors and is tracked as
 a known blind spot ([SECURITY-MODEL.md](SECURITY-MODEL.md)).

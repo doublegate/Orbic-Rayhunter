@@ -81,8 +81,9 @@ make sense as attacks). A single correlated anomaly (cell parameters, signal, ti
 Informational or Low and may only raise the severity of a causal alert on the same cell
 ([ref-docs/lte-imsi-catcher-detection.md](../ref-docs/lte-imsi-catcher-detection.md) section 2;
 [ref-docs/legal-and-ethics.md](../ref-docs/legal-and-ethics.md) section 4 on false-alarm harm).
-New analyzers ship off by default until negative baselines on US carriers (T-OR-061) support the
-chosen severities.
+New analyzers ship off in the daemon's code defaults until negative baselines on US carriers
+(T-OR-061) support the chosen severities. The project's Orbic config template may enable some
+earlier, as v1.10.0 does for seven (see Field calibration below).
 
 Implementation rules (section 5 of the research file):
 
