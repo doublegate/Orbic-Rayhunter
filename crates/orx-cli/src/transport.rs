@@ -170,7 +170,9 @@ impl TcpShell {
     fn connect(&self) -> Result<TcpStream, String> {
         let s = TcpStream::connect_timeout(&self.addr, self.timeout)
             .map_err(|e| format!("connect {}: {e}", self.addr))?;
-        s.set_write_timeout(Some(self.timeout)).ok();
+        // A zero timeout is EINVAL; propagating it beats silently blocking forever.
+        s.set_write_timeout(Some(self.timeout))
+            .map_err(|e| format!("set write timeout: {e}"))?;
         Ok(s)
     }
 
@@ -188,7 +190,9 @@ impl TcpShell {
             if remaining.is_zero() {
                 return Err("read: deadline exceeded before marker".to_string());
             }
-            stream.set_read_timeout(Some(remaining)).ok();
+            stream
+                .set_read_timeout(Some(remaining))
+                .map_err(|e| format!("set read timeout: {e}"))?;
             match stream.read(&mut buf) {
                 Ok(0) => return Ok(raw),
                 Ok(n) => {
@@ -237,8 +241,15 @@ fn find_sub(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 ///   kills the listener after `listen_secs`. Its `TERM` trap is registered BEFORE
 ///   `sleep` is spawned and guarded by `[ -n "$s" ]`, so an immediate cancel
 ///   cannot leave `sleep` orphaned;
-/// - reports the committing step's exit status in run()'s `{marker} <status>.`
-///   framing.
+/// - `umask 077` first, so the staged file is created owner-only: a config with
+///   secrets is never world-readable between the write and the caller's chmod;
+/// - reports the outcome in run()'s `{marker} <status>.` framing, with a
+///   distinct status per failing step (see [`listener_status_meaning`]). Any
+///   device error text (e.g. from `mv`) precedes the marker on the channel.
+///
+/// The background `nc` needs no explicit `</dev/null`: POSIX assigns
+/// `/dev/null` to the standard input of an asynchronous list when job control is
+/// off (a non-interactive shell, as here), and BusyBox ash does so.
 fn listener_command(
     data_port: u16,
     remote: &str,
@@ -248,13 +259,25 @@ fn listener_command(
 ) -> String {
     let part = format!("{remote}.{marker}.ncpart");
     format!(
-        "nc -l -p {data_port} > {part} & p=$!; \
+        "umask 077; nc -l -p {data_port} > {part} & p=$!; \
          (s=''; trap '[ -n \"$s\" ] && kill $s 2>/dev/null; exit' TERM; sleep {listen_secs} & s=$!; wait $s; kill $p 2>/dev/null) </dev/null >/dev/null 2>&1 & w=$!; \
-         wait $p; st=$?; kill $w 2>/dev/null; ok=0; \
-         if [ $st -eq 0 ] && [ \"$(wc -c < {part} 2>/dev/null | tr -d ' ')\" = \"{len}\" ]; then mv {part} {remote} && ok=1; fi; \
-         [ $ok -eq 1 ] || rm -f {part}; [ $ok -eq 1 ] && st=0 || st=1; \
+         wait $p; st=$?; kill $w 2>/dev/null; \
+         if [ $st -ne 0 ]; then st=2; \
+         elif [ \"$(wc -c < {part} 2>/dev/null | tr -d ' ')\" != \"{len}\" ]; then st=3; \
+         elif mv {part} {remote}; then st=0; else st=4; fi; \
+         [ $st -eq 0 ] || rm -f {part}; \
          printf '{marker} %s.' \"$st\"\n"
     )
+}
+
+/// What a non-zero [`listener_command`] status means.
+fn listener_status_meaning(status: i32) -> &'static str {
+    match status {
+        2 => "the device nc failed or was killed by the watchdog",
+        3 => "the device received a different byte count than was sent",
+        4 => "the device could not move the received file into place",
+        _ => "unexpected listener status",
+    }
 }
 
 impl Shell for TcpShell {
@@ -303,7 +326,9 @@ impl Shell for TcpShell {
             if remaining.is_zero() {
                 return Err("read: deadline exceeded before marker".to_string());
             }
-            stream.set_read_timeout(Some(remaining)).ok();
+            stream
+                .set_read_timeout(Some(remaining))
+                .map_err(|e| format!("set read timeout: {e}"))?;
             match stream.read(&mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
@@ -368,7 +393,8 @@ impl Shell for TcpShell {
         // marker, which means the listener exited immediately (e.g. a stale
         // listener already holds the port). Fail closed in every such case so we
         // never stream this file's bytes into a listener bound to another path.
-        ctl.set_read_timeout(Some(Duration::from_millis(300))).ok();
+        ctl.set_read_timeout(Some(Duration::from_millis(300)))
+            .map_err(|e| format!("set read timeout: {e}"))?;
         let mut pbuf = [0u8; 256];
         loop {
             match ctl.read(&mut pbuf) {
@@ -418,7 +444,8 @@ impl Shell for TcpShell {
                 return Err(format!("could not connect to device data port {data_port}"));
             }
         };
-        data.set_write_timeout(Some(self.timeout)).ok();
+        data.set_write_timeout(Some(self.timeout))
+            .map_err(|e| format!("set write timeout: {e}"))?;
         data.write_all(bytes)
             .map_err(|e| format!("write data: {e}"))?;
         data.shutdown(Shutdown::Write)
@@ -439,18 +466,34 @@ impl Shell for TcpShell {
                         .ok()
                         .and_then(|d| d.trim().parse().ok())
                         .ok_or_else(|| "could not parse device listener status".to_string())?;
-                    return if status == 0 {
-                        Ok(())
-                    } else {
-                        Err(format!("device listener exited with status {status}"))
-                    };
+                    if status == 0 {
+                        return Ok(());
+                    }
+                    // Surface what the device printed before the marker (e.g. an
+                    // `mv` error), sanitized and bounded.
+                    let said: String = String::from_utf8_lossy(&raw[..at])
+                        .replace(|c: char| c.is_control(), " ")
+                        .trim()
+                        .chars()
+                        .take(200)
+                        .collect();
+                    return Err(format!(
+                        "device listener exited with status {status} ({}){}",
+                        listener_status_meaning(status),
+                        if said.is_empty() {
+                            String::new()
+                        } else {
+                            format!(": {said}")
+                        }
+                    ));
                 }
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
                 return Err("device listener did not report completion".to_string());
             }
-            ctl.set_read_timeout(Some(remaining)).ok();
+            ctl.set_read_timeout(Some(remaining))
+                .map_err(|e| format!("set read timeout: {e}"))?;
             match ctl.read(&mut rbuf) {
                 Ok(0) => return Err("device control channel closed before status".to_string()),
                 Ok(n) => {
@@ -795,6 +838,81 @@ mod tests {
             "mv /data/rayhunter/x.orx-new.__orx_test__.ncpart /data/rayhunter/x.orx-new"
         ));
         assert!(cmd.contains("printf '__orx_test__ %s.'"));
+        assert!(cmd.starts_with("umask 077;"));
+    }
+
+    /// Run `listener_command` under a real `sh` with a stub `nc` on PATH that
+    /// "receives" `payload` and exits with `nc_exit`. Returns (stdout, the
+    /// committed file's bytes and mode if it exists).
+    fn run_listener_with_stub_nc(
+        payload: &[u8],
+        len: usize,
+        nc_exit: i32,
+    ) -> (String, Option<(Vec<u8>, u32)>) {
+        use std::os::unix::fs::PermissionsExt;
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "orx-listener-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::write(dir.join("payload"), payload).unwrap();
+        let nc = dir.join("bin/nc");
+        std::fs::write(
+            &nc,
+            format!(
+                "#!/bin/sh\ncat '{}'\nexit {nc_exit}\n",
+                dir.join("payload").display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&nc, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let remote = dir.join("out.orx-new").display().to_string();
+        let cmd = listener_command(1, &remote, "__orx_t__", len, 30);
+        let path = format!(
+            "{}:{}",
+            dir.join("bin").display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&cmd)
+            .env("PATH", path)
+            .output()
+            .unwrap();
+        let committed = std::fs::read(&remote).ok().map(|b| {
+            let mode = std::fs::metadata(&remote).unwrap().permissions().mode() & 0o777;
+            (b, mode)
+        });
+        // No staging temp may be left behind in any outcome.
+        let leftovers = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".ncpart"))
+            .count();
+        assert_eq!(leftovers, 0, "a .ncpart temp was left behind");
+        let _ = std::fs::remove_dir_all(&dir);
+        (String::from_utf8_lossy(&out.stdout).into_owned(), committed)
+    }
+
+    #[test]
+    fn listener_command_commits_only_a_complete_transfer_and_privately() {
+        let (out, committed) = run_listener_with_stub_nc(b"hello", 5, 0);
+        assert!(out.ends_with("__orx_t__ 0."), "{out}");
+        let (bytes, mode) = committed.expect("a complete transfer is committed");
+        assert_eq!(bytes, b"hello");
+        assert_eq!(mode, 0o600, "staged under umask 077");
+        // Short transfer: the size gate refuses it (status 3), nothing committed.
+        let (out, committed) = run_listener_with_stub_nc(b"hel", 5, 0);
+        assert!(out.ends_with("__orx_t__ 3."), "{out}");
+        assert!(committed.is_none());
+        // nc failure: status 2, nothing committed even with the right length.
+        let (out, committed) = run_listener_with_stub_nc(b"hello", 5, 1);
+        assert!(out.ends_with("__orx_t__ 2."), "{out}");
+        assert!(committed.is_none());
+        assert!(listener_status_meaning(3).contains("byte count"));
     }
 
     #[test]
@@ -802,16 +920,20 @@ mod tests {
         use std::net::TcpListener;
         let ctl = TcpListener::bind("127.0.0.1:0").unwrap();
         let ctl_addr = ctl.local_addr().unwrap();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
         let server = std::thread::spawn(move || {
             let (mut c, _) = ctl.accept().unwrap();
             let _ = read_cmd_marker(&mut c); // stays silent; data port never opens
-            std::thread::sleep(Duration::from_secs(1));
+            // Hold the control channel open until the client has given up,
+            // rather than for a fixed sleep that a slow runner could outlast.
+            let _ = done_rx.recv_timeout(Duration::from_secs(30));
         });
         // Short timeout so the connect-retry loop gives up quickly.
         let mut sh = TcpShell::new(ctl_addr, Duration::from_millis(400));
         sh.data_port = 1; // unbound -> connect refused
         let err = sh.put("/data/rayhunter/x", b"payload").unwrap_err();
         assert!(err.contains("data port"), "got: {err}");
+        let _ = done_tx.send(());
         server.join().unwrap();
     }
 
