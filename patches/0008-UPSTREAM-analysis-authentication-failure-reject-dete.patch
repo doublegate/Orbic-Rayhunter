@@ -1,4 +1,4 @@
-From b4455d0071476ad4344c4d9872da33f6fd4d0764 Mon Sep 17 00:00:00 2001
+From a9aafc40e5937e1bcb3f6b037fbb04925f8a4a5f Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Thu, 26 Nov 2026 03:28:51 -0500
 Subject: [PATCH] [UPSTREAM] analysis: authentication failure / reject detector

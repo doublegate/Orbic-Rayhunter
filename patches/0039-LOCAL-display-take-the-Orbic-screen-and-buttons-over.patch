@@ -1,4 +1,4 @@
-From 767f835c7918b7ce5e7900faa31c39ebca4c59d4 Mon Sep 17 00:00:00 2001
+From eb75e2a6159dcbe61c384d9a82d9bb9e93eb7186 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 6 Dec 2026 21:02:41 -0500
 Subject: [PATCH] [LOCAL] display: take the Orbic screen and buttons over from
@@ -49,18 +49,18 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Signed-off-by: DoubleGate <parobek@gmail.com>
 ---
  daemon/src/config.rs                          |   6 +
- daemon/src/display/generic_framebuffer.rs     | 612 +++++++++++++++++-
+ daemon/src/display/generic_framebuffer.rs     | 611 +++++++++++++++++-
  daemon/src/display/mod.rs                     |   1 +
  daemon/src/display/screens.rs                 |  17 +-
  daemon/src/display/stock_ui.rs                | 565 ++++++++++++++++
  .../web/src/lib/components/ConfigForm.svelte  |   6 +
  daemon/web/src/lib/utils.svelte.ts            |   1 +
- dist/scripts/rayhunter_daemon                 |  23 +
- 8 files changed, 1198 insertions(+), 33 deletions(-)
+ dist/scripts/rayhunter_daemon                 |  43 +-
+ 8 files changed, 1216 insertions(+), 34 deletions(-)
  create mode 100644 daemon/src/display/stock_ui.rs
 
 diff --git a/daemon/src/config.rs b/daemon/src/config.rs
-index 421ed7b..0840087 100644
+index bf66e9f..9c0d90c 100644
 --- a/daemon/src/config.rs
 +++ b/daemon/src/config.rs
 @@ -121,6 +121,11 @@ pub struct Config {
@@ -75,7 +75,7 @@ index 421ed7b..0840087 100644
      /// ntfy.sh URL
      pub ntfy_url: Option<String>,
      /// Enrich ntfy notifications with Title/Priority/Tags headers derived from
-@@ -381,6 +386,7 @@ impl Default for Config {
+@@ -386,6 +391,7 @@ impl Default for Config {
              ui_level: UiLevel::Subtle,
              colorblind_mode: false,
              key_input_mode: KeyInputMode::Disabled,
@@ -84,7 +84,7 @@ index 421ed7b..0840087 100644
              capture_profile: CaptureProfile::default(),
              ntfy_url: None,
 diff --git a/daemon/src/display/generic_framebuffer.rs b/daemon/src/display/generic_framebuffer.rs
-index 30e302e..e468db0 100644
+index 30e302e..4c38aca 100644
 --- a/daemon/src/display/generic_framebuffer.rs
 +++ b/daemon/src/display/generic_framebuffer.rs
 @@ -1,7 +1,9 @@
@@ -545,7 +545,7 @@ index 30e302e..e468db0 100644
              match ui_update_rx.try_recv() {
                  Ok(state) => {
                      warning_active = matches!(
-@@ -572,19 +863,73 @@ pub fn update_ui(
+@@ -572,19 +863,72 @@ pub fn update_ui(
                          DisplayState::WarningDetected { event_type }
                              if !matches!(event_type, EventType::Informational)
                      );
@@ -587,7 +587,6 @@ index 30e302e..e468db0 100644
 +                // Taken over: we yield only during the menu handover, and own the backlight
 +                // the rest of the time; a dark screen needs no drawing.
 +                Some(t) => {
-+                    let now = Instant::now();
 +                    // Never hand over while a warning is showing (the device's UI would
 +                    // draw over it) -- unless the handover was opened by a long hold of the
 +                    // main button, which must always reach power-off.
@@ -620,12 +619,12 @@ index 30e302e..e468db0 100644
 +                    // Ours (or a warning is showing): draw.
 +                    false
 +                }
-+                None => should_yield(display_level, warning_active, last, Instant::now()),
++                None => should_yield(display_level, warning_active, last, now),
 +            };
              if !yielding && is_live_screen(display_level) {
                  let now = Instant::now();
                  // The rain shows no system data, so it never polls.
-@@ -595,8 +940,16 @@ pub fn update_ui(
+@@ -595,8 +939,16 @@ pub fn update_ui(
                      sys_polled = Some(now);
                  }
                  // A press that arrived during the poll hands the screen over before we draw.
@@ -644,7 +643,7 @@ index 30e302e..e468db0 100644
                      continue;
                  }
                  let Some(live) = crate::live_status::snapshot() else {
-@@ -698,7 +1051,14 @@ pub fn update_ui(
+@@ -698,7 +1050,14 @@ pub fn update_ui(
                  fb.draw_patterned_line(color, status_bar_height, pattern)
                      .await;
              }
@@ -660,7 +659,7 @@ index 30e302e..e468db0 100644
          }
      });
  }
-@@ -707,6 +1067,58 @@ pub fn update_ui(
+@@ -707,6 +1066,58 @@ pub fn update_ui(
  mod tests {
      use super::*;
  
@@ -719,7 +718,7 @@ index 30e302e..e468db0 100644
      #[test]
      fn yields_only_within_the_window_after_a_key_press() {
          let t0 = Instant::now();
-@@ -758,6 +1170,146 @@ mod tests {
+@@ -758,6 +1169,146 @@ mod tests {
          assert_eq!(b.presses, 2);
      }
  
@@ -1520,10 +1519,10 @@ index b6d2c76..113509e 100644
      ntfy_url: string | null;
      ntfy_headers: boolean;
 diff --git a/dist/scripts/rayhunter_daemon b/dist/scripts/rayhunter_daemon
-index eb97538..fe03326 100644
+index 603a112..4001038 100644
 --- a/dist/scripts/rayhunter_daemon
 +++ b/dist/scripts/rayhunter_daemon
-@@ -23,6 +23,24 @@ case "$0" in
+@@ -23,6 +23,35 @@ case "$0" in
  *) self="$(pwd)/$0" ;;
  esac
  
@@ -1534,7 +1533,18 @@ index eb97538..fe03326 100644
 +    for pid in $(pidof qt_daemon 2>/dev/null || true); do
 +        # Only a program left stopped (State T) needs resuming, and then the panel the
 +        # daemon may have switched off is lit again for it.
-+        state=$(awk '/^State:/ { print $2; exit }' "/proc/$pid/status" 2>/dev/null || true)
++        # Plain sh, no awk: the subshell also contains a failed open (the
++        # process may exit meanwhile), which leaves `state` empty.
++        state=$(
++            {
++                while read -r key value _; do
++                    if [ "$key" = State: ]; then
++                        echo "$value"
++                        break
++                    fi
++                done <"/proc/$pid/status"
++            } 2>/dev/null
++        ) || true
 +        if [ "$state" = T ]; then
 +            # The group's stderr redirect also covers a failed open of the sysfs node.
 +            { echo 1 > /sys/class/graphics/fb0/device/sleep_mode; } 2>/dev/null || true
@@ -1545,24 +1555,37 @@ index eb97538..fe03326 100644
 +    return 0
 +}
 +
- case "$1" in
- start)
-     echo -n "Starting rayhunter: "
-@@ -54,6 +72,9 @@ start)
+ # Set `supervisor` to the PID in $RH_PIDFILE if that process is still a
+ # rayhunter supervisor (its command line contains __supervise). Otherwise the
+ # pidfile is stale -- the supervisor was SIGKILLed or OOM-killed, skipping its
+@@ -83,6 +112,15 @@ start)
          sleep 1
          waited=$((waited + 1))
      done
 +    # The daemon releases its input grab on the way out, so after the wait above the
-+    # stock UI is resumed only once the grab is gone.
-+    resume_stock_ui
++    # stock UI is resumed only once the grab is gone. If the supervisor is still
++    # running after the wait, the daemon may still hold the grab: leave the stock
++    # UI alone (the supervisor's EXIT trap resumes it when it does exit).
++    if [ -n "$supervisor" ] && kill -0 "$supervisor" 2>/dev/null; then
++        echo "rayhunter: supervisor $supervisor still running after ${waited}s; not resuming the stock UI" >&2
++    else
++        resume_stock_ui
++    fi
      echo "done"
      ;;
    restart)
-@@ -139,9 +160,11 @@ start)
-             # wait returned because the trap ran: the daemon has been sent TERM
-             # but may still be shutting down. Wait for it before exiting.
-             reap_child
-+            resume_stock_ui
+@@ -113,7 +151,9 @@ start)
+     trap 'stopping=1; if [ -n "$child" ]; then kill "$child" 2>/dev/null; fi' TERM INT
+     # Remove the pidfile on the way out if it is still ours, so a stale pid can
+     # never be reused to block or misdirect a later start/stop.
+-    trap 'if [ "$(cat "$RH_PIDFILE" 2>/dev/null)" = "$$" ]; then rm -f "$RH_PIDFILE"; fi' EXIT
++    # Every way out of the supervisor (stop, clean exit, giving up) also resumes
++    # the stock UI; each exit path runs only once the daemon is gone.
++    trap 'if [ "$(cat "$RH_PIDFILE" 2>/dev/null)" = "$$" ]; then rm -f "$RH_PIDFILE"; fi; resume_stock_ui' EXIT
+     # Wait for the signalled child to exit; KILL it if it outlives the timeout.
+     reap_child() {
+         # Never arm the watchdog for a PID that no longer exists: once reaped,
+@@ -196,6 +236,7 @@ start)
              exit 0
          fi
          child=

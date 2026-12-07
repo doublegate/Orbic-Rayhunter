@@ -270,6 +270,10 @@ mkdir -p "$work/bin"
 cat >"$work/bin/start-stop-daemon" <<'EOF'
 #!/bin/sh
 printf '%s\n' "$*" >>"$SSD_ARGS"
+# With SSD_KILL set, -K -p <pidfile> really signals the PID, like the real tool.
+if [ "$1" = -K ] && [ -n "${SSD_KILL:-}" ]; then
+    kill "$(cat "$3")" 2>/dev/null
+fi
 exit "${SSD_CODE:-0}"
 EOF
 chmod +x "$work/bin/start-stop-daemon"
@@ -294,17 +298,78 @@ grep -q -- "--startas /bin/sh -- $work/./rayhunter_daemon __supervise" "$ssd_arg
 
 # 10. restart runs stop then start through sh, so it works when the script is
 #     not executable (the installed copy need not carry the x bit).
+#     A fake supervisor (its command line carries __supervise, like the real
+#     one) stands in for a running instance, so stop really signals it.
 : >"$ssd_args"
 chmod 0644 "$work/rayhunter_daemon"
+sh -c 'trap "exit 0" TERM; while :; do sleep 0.1; done' rayhunter_daemon __supervise &
+fakesup=$!
+echo "$fakesup" >"$work/live.pid"
 rc=0
-(cd "$work" && PATH="$work/bin:$PATH" SSD_ARGS="$ssd_args" RH_LOG="$log" \
-    RH_PIDFILE="$work/missing.pid" sh ./rayhunter_daemon restart >/dev/null) || rc=$?
+(cd "$work" && PATH="$work/bin:$PATH" SSD_ARGS="$ssd_args" SSD_KILL=1 RH_LOG="$log" \
+    RH_PIDFILE="$work/live.pid" sh ./rayhunter_daemon restart >/dev/null) || rc=$?
+kill "$fakesup" 2>/dev/null || true
+wait "$fakesup" 2>/dev/null || true
 [ "$rc" -eq 0 ] || fail "restart of a non-executable script must exit 0 (got $rc)"
-grep -q -- "^-K -p $work/missing.pid" "$ssd_args" \
+grep -q -- "^-K -p $work/live.pid" "$ssd_args" \
     || fail "restart did not stop: $(cat "$ssd_args")"
 grep -q -- "--startas /bin/sh -- $work/./rayhunter_daemon __supervise" "$ssd_args" \
     || fail "restart did not start the supervisor: $(cat "$ssd_args")"
 [ "$(grep -c . "$ssd_args")" -eq 2 ] || fail "restart must stop once then start once: $(cat "$ssd_args")"
 [ "$(grep -n -- '-K' "$ssd_args" | cut -d: -f1)" = 1 ] || fail "restart must stop before it starts"
+
+# 11. A stale pidfile (the supervisor was SIGKILLed, so its EXIT trap never
+#     removed it) whose PID now belongs to an unrelated live process: stop must
+#     not signal that process; it removes the stale pidfile and completes.
+sleep 30 &
+unrelated=$!
+echo "$unrelated" >"$work/stale.pid"
+: >"$ssd_args"
+rc=0
+out=$(PATH="$work/bin:$PATH" SSD_ARGS="$ssd_args" SSD_KILL=1 \
+    RH_PIDFILE="$work/stale.pid" sh "$init" stop) || rc=$?
+alive=0
+kill -0 "$unrelated" 2>/dev/null && alive=1
+kill "$unrelated" 2>/dev/null || true
+wait "$unrelated" 2>/dev/null || true
+[ "$alive" -eq 1 ] || fail "stop signalled an unrelated process named by a stale pidfile"
+[ "$rc" -eq 0 ] || fail "stop with a stale pidfile must exit 0 (got $rc)"
+case "$out" in *done*) ;; *) fail "stop with a stale pidfile did not complete: $out" ;; esac
+[ ! -s "$ssd_args" ] || fail "stop must not call start-stop-daemon -K on a stale pidfile: $(cat "$ssd_args")"
+[ ! -e "$work/stale.pid" ] || fail "stop must remove a stale pidfile"
+
+# 12. start with the same kind of stale pidfile removes it (so it cannot make
+#     start-stop-daemon -S refuse) and still starts the supervisor, leaving the
+#     unrelated process alone.
+sleep 30 &
+unrelated=$!
+echo "$unrelated" >"$work/stale.pid"
+: >"$ssd_args"
+rc=0
+PATH="$work/bin:$PATH" SSD_ARGS="$ssd_args" RH_LOG="$log" \
+    RH_PIDFILE="$work/stale.pid" sh "$init" start >/dev/null || rc=$?
+alive=0
+kill -0 "$unrelated" 2>/dev/null && alive=1
+kill "$unrelated" 2>/dev/null || true
+wait "$unrelated" 2>/dev/null || true
+[ "$alive" -eq 1 ] || fail "start signalled an unrelated process named by a stale pidfile"
+[ "$rc" -eq 0 ] || fail "start with a stale pidfile must exit 0 (got $rc)"
+[ ! -e "$work/stale.pid" ] || fail "start must remove a stale pidfile before -S"
+grep -q -- "^-S .*__supervise" "$ssd_args" || fail "start with a stale pidfile did not start: $(cat "$ssd_args")"
+
+# 13. A supervisor that outlives stop's 10 s wait (the daemon may still hold
+#     the input grab): stop warns and does not resume the stock UI.
+sh -c 'trap "" TERM; while :; do sleep 0.1; done' rayhunter_daemon __supervise &
+stuck=$!
+echo "$stuck" >"$work/stuck.pid"
+errs="$work/stop.err"
+rc=0
+PATH="$work/bin:$PATH" SSD_ARGS="$ssd_args" SSD_KILL=1 RH_PIDFILE="$work/stuck.pid" \
+    sh "$init" stop >/dev/null 2>"$errs" || rc=$?
+kill -KILL "$stuck" 2>/dev/null || true
+wait "$stuck" 2>/dev/null || true
+[ "$rc" -eq 0 ] || fail "stop with a stuck supervisor must exit 0 (got $rc)"
+grep -q "still running after 10s; not resuming the stock UI" "$errs" \
+    || fail "stop must warn instead of resuming the stock UI: $(cat "$errs")"
 
 echo "PASS: supervisor give-up, clean exit, capped backoff, healthy reset, stop waits/kills, second stop waits, no stray watchdog, unreadable log, stop during backoff, stop/start/restart entry points"

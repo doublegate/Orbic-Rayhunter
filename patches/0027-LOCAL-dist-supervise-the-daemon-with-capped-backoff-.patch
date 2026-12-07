@@ -1,4 +1,4 @@
-From da15a76ff94449e77a4dbdf52277179decf7aa90 Mon Sep 17 00:00:00 2001
+From 19c20e9404275c7201d4f4fef5060dbca4d41ba3 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 12:11:59 -0500
 Subject: [PATCH] [LOCAL] dist: supervise the daemon with capped-backoff
@@ -17,14 +17,14 @@ works cleanly. Paths and the backoff are RH_* env overrides so
 tests/supervise-respawn.sh can exercise the shipped logic with a fake
 daemon (restart, give-up-after-cap, and clean-exit cases).
 ---
- dist/scripts/rayhunter_daemon | 165 ++++++++++++++++++++++++++++++++--
- 1 file changed, 158 insertions(+), 7 deletions(-)
+ dist/scripts/rayhunter_daemon | 217 ++++++++++++++++++++++++++++++++--
+ 1 file changed, 210 insertions(+), 7 deletions(-)
 
 diff --git a/dist/scripts/rayhunter_daemon b/dist/scripts/rayhunter_daemon
-index 4520d86..28871f2 100644
+index 4520d86..603a112 100644
 --- a/dist/scripts/rayhunter_daemon
 +++ b/dist/scripts/rayhunter_daemon
-@@ -2,29 +2,180 @@
+@@ -2,29 +2,232 @@
  
  set -e
  
@@ -49,6 +49,29 @@ index 4520d86..28871f2 100644
 +*) self="$(pwd)/$0" ;;
 +esac
 +
++# Set `supervisor` to the PID in $RH_PIDFILE if that process is still a
++# rayhunter supervisor (its command line contains __supervise). Otherwise the
++# pidfile is stale -- the supervisor was SIGKILLed or OOM-killed, skipping its
++# EXIT trap, and the PID may since belong to an unrelated process -- so remove
++# it and leave `supervisor` empty: a stale pidfile must never be signalled, nor
++# block a start.
++check_pidfile() {
++    supervisor=$(cat "$RH_PIDFILE" 2>/dev/null || true)
++    case $supervisor in
++    '' | *[!0-9]*) supervisor= ;;
++    esac
++    if [ -n "$supervisor" ]; then
++        # /proc/<pid>/cmdline is NUL-separated.
++        cmdline=$(tr '\0' ' ' 2>/dev/null <"/proc/$supervisor/cmdline" || true)
++        case $cmdline in
++        *__supervise*) return 0 ;;
++        esac
++        supervisor=
++    fi
++    rm -f "$RH_PIDFILE"
++    return 0
++}
++
  case "$1" in
  start)
      echo -n "Starting rayhunter: "
@@ -67,6 +90,8 @@ index 4520d86..28871f2 100644
 +    # Run the daemon under a supervisor (this script's __supervise mode) so a
 +    # crash is auto-restarted with capped backoff instead of silently stopping
 +    # recording until the next reboot -- upstream ships no supervision (T-OR-074).
++    # A stale pidfile (see check_pidfile) must not make the start refuse.
++    check_pidfile
 +    start-stop-daemon -S -b --make-pidfile --pidfile "$RH_PIDFILE" \
 +        --startas /bin/sh -- "$self" __supervise
      echo "done"
@@ -74,10 +99,14 @@ index 4520d86..28871f2 100644
    stop)
      echo -n "Stopping rayhunter: "
 -    start-stop-daemon -K -p /tmp/rayhunter.pid
-+    supervisor=$(cat "$RH_PIDFILE" 2>/dev/null || true)
-+    # A missing or stale pidfile makes -K fail; under set -e that must not end the
-+    # stop before the steps below.
-+    start-stop-daemon -K -p "$RH_PIDFILE" || true
++    # Signal only a live supervisor: a stale pidfile is removed instead, so a
++    # reused PID is never signalled.
++    check_pidfile
++    if [ -n "$supervisor" ]; then
++        # The supervisor may exit between the check and -K; under set -e a
++        # failed -K must not end the stop before the steps below.
++        start-stop-daemon -K -p "$RH_PIDFILE" || true
++    fi
 +    # -K only sends the signal. Wait (up to 10 s) for the supervisor to exit: it exits
 +    # only once the daemon has, so a restart never overlaps two daemons.
 +    waited=0
@@ -120,7 +149,11 @@ index 4520d86..28871f2 100644
 +    trap 'if [ "$(cat "$RH_PIDFILE" 2>/dev/null)" = "$$" ]; then rm -f "$RH_PIDFILE"; fi' EXIT
 +    # Wait for the signalled child to exit; KILL it if it outlives the timeout.
 +    reap_child() {
-+        if [ -z "$child" ]; then
++        # Never arm the watchdog for a PID that no longer exists: once reaped,
++        # it may be reused by an unrelated process. (An exited but unreaped
++        # child is a zombie that still holds its PID, so it passes this check.)
++        if [ -z "$child" ] || ! kill -0 "$child" 2>/dev/null; then
++            child=
 +            return 0
 +        fi
 +        # The watchdog runs its sleep in the background and kills it when it is
@@ -140,8 +173,21 @@ index 4520d86..28871f2 100644
 +        # return early although the daemon is still shutting down. Keep waiting
 +        # until it is really gone, so the supervisor never exits (and a restart
 +        # never starts a second daemon) while the first still runs.
-+        while kill -0 "$child" 2>/dev/null; do
-+            wait "$child" 2>/dev/null || true
++        while :; do
++            wait "$child" 2>/dev/null
++            rc=$?
++            # 127: not (or no longer) a child of this shell -- it was reaped
++            # already, and the PID may now be an unrelated process. Stop at once
++            # (and disarm the watchdog below) rather than spin on `kill -0`.
++            if [ "$rc" -eq 127 ]; then
++                break
++            fi
++            # Above 128 with the PID still present: a trap interrupted the wait
++            # while the daemon shuts down, so wait again. Otherwise it exited.
++            if [ "$rc" -gt 128 ] && kill -0 "$child" 2>/dev/null; then
++                continue
++            fi
++            break
 +        done
 +        kill "$watchdog" 2>/dev/null
 +        wait "$watchdog" 2>/dev/null
@@ -170,6 +216,12 @@ index 4520d86..28871f2 100644
 +        fi
 +        wait "$child"
 +        code=$?
++        # Up to 128 is the daemon's own exit status: it has been reaped, so
++        # forget its PID at once -- a later stop must never signal a PID that
++        # may already belong to an unrelated process.
++        if [ "$code" -le 128 ]; then
++            child=
++        fi
 +        if [ "$stopping" -eq 1 ]; then
 +            # wait returned because the trap ran: the daemon has been sent TERM
 +            # but may still be shutting down. Wait for it before exiting.

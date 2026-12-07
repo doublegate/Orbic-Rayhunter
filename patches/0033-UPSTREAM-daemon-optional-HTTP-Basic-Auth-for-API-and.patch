@@ -1,4 +1,4 @@
-From 98de3efda71ddff570d517c03bdc12f516ac6ffe Mon Sep 17 00:00:00 2001
+From 427b3bbc1daf92b9a3883696ecc7af382e90d92b Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 5 Dec 2026 19:38:26 -0500
 Subject: [PATCH] [UPSTREAM] daemon: optional HTTP Basic Auth for API and web
@@ -38,13 +38,13 @@ Signed-off-by: DoubleGate <parobek@gmail.com>
 ---
  Cargo.lock            |   2 +
  daemon/Cargo.toml     |   2 +
- daemon/src/auth.rs    | 372 +++++++++++++++++++++++++++++++++++++++++
- daemon/src/config.rs  | 377 +++++++++++++++++++++++++++++++++++++++++-
+ daemon/src/auth.rs    | 432 ++++++++++++++++++++++++++++++++++++++++++
+ daemon/src/config.rs  | 382 ++++++++++++++++++++++++++++++++++++-
  daemon/src/error.rs   |   5 +-
  daemon/src/main.rs    |  24 ++-
- daemon/src/server.rs  | 124 ++++++++++++++
- daemon/tests/smoke.rs | 171 ++++++++++++++++++-
- 8 files changed, 1064 insertions(+), 13 deletions(-)
+ daemon/src/server.rs  | 124 ++++++++++++
+ daemon/tests/smoke.rs | 171 ++++++++++++++++-
+ 8 files changed, 1129 insertions(+), 13 deletions(-)
  create mode 100644 daemon/src/auth.rs
 
 diff --git a/Cargo.lock b/Cargo.lock
@@ -82,10 +82,10 @@ index 7c0387c..0d12bbb 100644
  log = "0.4.20"
 diff --git a/daemon/src/auth.rs b/daemon/src/auth.rs
 new file mode 100644
-index 0000000..870f6f8
+index 0000000..f242e23
 --- /dev/null
 +++ b/daemon/src/auth.rs
-@@ -0,0 +1,372 @@
+@@ -0,0 +1,432 @@
 +//! HTTP Basic Auth middleware for the Rayhunter API and web UI.
 +//!
 +//! Authentication is enforced only when `config.api_auth` carries a non-empty
@@ -146,7 +146,9 @@ index 0000000..870f6f8
 +
 +    // is_enabled() guarantees a password; refuse outright if that ever stops
 +    // holding, so a logic change can never turn into an accept-anything path.
-+    let Some(expected_pw) = auth.password.as_deref() else {
++    // Same definition of "configured" as is_enabled(): an empty or
++    // whitespace-only password counts as no password.
++    let Some(expected_pw) = auth.effective_password() else {
 +        return unauthorized();
 +    };
 +
@@ -196,8 +198,21 @@ index 0000000..870f6f8
 +        _ => None,
 +    };
 +    match host {
-+        Some(h) => !origin_authority.eq_ignore_ascii_case(h),
++        Some(h) => {
++            !without_default_port(origin_authority).eq_ignore_ascii_case(without_default_port(h))
++        }
 +        None => true,
++    }
++}
++
++/// An `http` authority with an explicit default port (`:80`) names the same
++/// origin as one without it (`Host: x` vs `Origin: http://x:80`), so drop it
++/// before comparing. Only a trailing `:80` after a non-empty host is removed
++/// (`[::1]:80` -> `[::1]`); anything else is returned unchanged.
++fn without_default_port(authority: &str) -> &str {
++    match authority.strip_suffix(":80") {
++        Some(host) if !host.is_empty() && (!host.contains(':') || host.ends_with(']')) => host,
++        _ => authority,
 +    }
 +}
 +
@@ -389,6 +404,51 @@ index 0000000..870f6f8
 +    }
 +
 +    #[test]
++    fn default_port_is_the_same_origin() {
++        for (origin, host) in [
++            ("http://192.168.1.1:80", "192.168.1.1"),
++            ("http://192.168.1.1", "192.168.1.1:80"),
++            ("http://[::1]:80", "[::1]"),
++        ] {
++            assert!(
++                !is_cross_origin_write(&Method::POST, &hdrs(&[("origin", origin), ("host", host)])),
++                "{origin} vs {host}"
++            );
++        }
++        // A different port is still a different origin, and ":80" is not
++        // stripped from a longer port.
++        for (origin, host) in [
++            ("http://192.168.1.1:8080", "192.168.1.1"),
++            ("http://192.168.1.1:8080", "192.168.1.1:80"),
++            ("http://192.168.1.1:180", "192.168.1.1:1"),
++        ] {
++            assert!(
++                is_cross_origin_write(&Method::POST, &hdrs(&[("origin", origin), ("host", host)])),
++                "{origin} vs {host}"
++            );
++        }
++        assert_eq!(without_default_port(":80"), ":80");
++    }
++
++    #[test]
++    fn empty_password_is_no_password() {
++        for pw in [None, Some(""), Some("   ")] {
++            let auth = crate::config::ApiAuthConfig {
++                password: pw.map(str::to_string),
++                ..Default::default()
++            };
++            assert!(!auth.is_enabled(), "{pw:?}");
++            assert_eq!(auth.effective_password(), None, "{pw:?}");
++        }
++        let auth = crate::config::ApiAuthConfig {
++            password: Some("s3cret".to_string()),
++            ..Default::default()
++        };
++        assert!(auth.is_enabled());
++        assert_eq!(auth.effective_password(), Some("s3cret"));
++    }
++
++    #[test]
 +    fn ambiguous_origins_fail_closed() {
 +        let host = header::HeaderValue::from_static("192.168.1.1:8080");
 +        // Another scheme on the same authority is a different origin.
@@ -459,7 +519,7 @@ index 0000000..870f6f8
 +    }
 +}
 diff --git a/daemon/src/config.rs b/daemon/src/config.rs
-index a0e0a5f..14d41a1 100644
+index 2c29cc5..c395cf9 100644
 --- a/daemon/src/config.rs
 +++ b/daemon/src/config.rs
 @@ -84,7 +84,10 @@ pub enum KeyInputMode {
@@ -561,7 +621,7 @@ index a0e0a5f..14d41a1 100644
  #[serde(default)]
  #[cfg_attr(feature = "apidocs", derive(utoipa::ToSchema))]
  pub struct WebdavConfig {
-@@ -203,6 +281,75 @@ pub struct WebdavConfig {
+@@ -203,6 +281,80 @@ pub struct WebdavConfig {
      pub delete_on_upload: bool,
  }
  
@@ -628,16 +688,21 @@ index a0e0a5f..14d41a1 100644
 +    /// write's secret-clearing semantics), so it never silently enables auth
 +    /// with an unusable credential.
 +    pub fn is_enabled(&self) -> bool {
-+        self.password
-+            .as_deref()
-+            .is_some_and(|p| !p.trim().is_empty())
++        self.effective_password().is_some()
++    }
++
++    /// The configured password, or `None` when it is unset, empty or
++    /// whitespace-only. The single definition of "a password is configured",
++    /// used both to decide whether auth is on and to check credentials.
++    pub fn effective_password(&self) -> Option<&str> {
++        self.password.as_deref().filter(|p| !p.trim().is_empty())
 +    }
 +}
 +
  impl Default for WebdavConfig {
      fn default() -> Self {
          WebdavConfig {
-@@ -252,6 +399,7 @@ impl Default for Config {
+@@ -252,6 +404,7 @@ impl Default for Config {
              wifi_enabled: false,
              dns_servers: None,
              webdav: WebdavConfig::default(),
@@ -645,7 +710,7 @@ index a0e0a5f..14d41a1 100644
          }
      }
  }
-@@ -327,6 +475,38 @@ async fn tighten_secret_file<P: AsRef<std::path::Path>>(path: P) {
+@@ -348,6 +501,38 @@ async fn tighten_secret_file<P: AsRef<std::path::Path>>(path: P) {
      }
  }
  
@@ -684,7 +749,7 @@ index a0e0a5f..14d41a1 100644
  pub async fn parse_config<P>(path: P) -> Result<Config, RayhunterError>
  where
      P: AsRef<std::path::Path>,
-@@ -336,7 +516,9 @@ where
+@@ -357,7 +542,9 @@ where
          // it to owner-only best-effort on load -- a config left world-readable
          // by an older installer does not keep leaking.
          tighten_secret_file(&path).await;
@@ -695,7 +760,7 @@ index a0e0a5f..14d41a1 100644
      } else {
          warn!("unable to read config file, using default config");
          Config::default()
-@@ -448,6 +630,195 @@ mod tests {
+@@ -469,6 +656,195 @@ mod tests {
          assert_eq!(cfg.bind_address, "127.0.0.1");
      }
  
@@ -909,7 +974,7 @@ index 1f606f8..367b1e0 100644
      TokioError(#[from] tokio::io::Error),
      #[error("QmdlStore error: {0}")]
 diff --git a/daemon/src/main.rs b/daemon/src/main.rs
-index 30e2eee..07cb968 100644
+index 498937c..858b318 100644
 --- a/daemon/src/main.rs
 +++ b/daemon/src/main.rs
 @@ -1,4 +1,5 @@
@@ -918,10 +983,11 @@ index 30e2eee..07cb968 100644
  mod battery;
  mod config;
  mod crypto_provider;
-@@ -116,8 +117,29 @@ async fn run_server(
+@@ -117,7 +118,28 @@ async fn run_server(
      let ip = resolve_bind_ip(&state.config.bind_address);
      let addr = SocketAddr::new(ip, state.config.port);
      info!("binding HTTP server to {addr}");
+-    let app = get_router().with_state(state);
 +    if state.config.api_auth.is_enabled() {
 +        info!("API/web UI authentication is ENABLED (HTTP Basic Auth)");
 +        if state.config.api_auth.username.contains(':') {
@@ -938,8 +1004,6 @@ index 30e2eee..07cb968 100644
 +             username/password in config.toml to require a login."
 +        );
 +    }
-     let listener = TcpListener::bind(&addr).await.unwrap();
--    let app = get_router().with_state(state);
 +    let app = get_router()
 +        .layer(axum::middleware::from_fn_with_state(
 +            state.clone(),
@@ -947,10 +1011,10 @@ index 30e2eee..07cb968 100644
 +        ))
 +        .with_state(state);
  
-     task_tracker.spawn(async move {
-         info!("The orca is hunting for stingrays...");
+     // Bind inside the task: recording is already running, and a bind failure
+     // must only cost the web UI, never stop the daemon (see bind_with_retry).
 diff --git a/daemon/src/server.rs b/daemon/src/server.rs
-index 5e2c990..6f5c015 100644
+index d65f74b..6eaac2a 100644
 --- a/daemon/src/server.rs
 +++ b/daemon/src/server.rs
 @@ -152,6 +152,8 @@ pub async fn get_config(
@@ -962,7 +1026,7 @@ index 5e2c990..6f5c015 100644
      // A webhook URL can embed a credential (e.g. a Slack/Discord token in the
      // path), so treat it as a secret too.
      config.webhook_url = None;
-@@ -291,6 +293,15 @@ pub async fn set_config(
+@@ -315,6 +317,15 @@ pub async fn set_config(
          config.webhook_url.clone(),
          state.config.webhook_url.as_deref(),
      );
@@ -978,7 +1042,7 @@ index 5e2c990..6f5c015 100644
      let mut config_to_write = config.clone();
      config_to_write.wifi_ssid = None;
      config_to_write.wifi_password = None;
-@@ -863,6 +874,10 @@ mod tests {
+@@ -887,6 +898,10 @@ mod tests {
              ntfy_auth: Some("Bearer tk_secret".to_string()),
              webhook_url: Some("https://hooks.example/T/B/secret".to_string()),
              gotify_token: Some("A-app-token".to_string()),
@@ -989,7 +1053,7 @@ index 5e2c990..6f5c015 100644
              ..Config::default()
          };
          let state = create_test_server_state_with_config(store_lock, config);
-@@ -880,6 +895,115 @@ mod tests {
+@@ -904,6 +919,115 @@ mod tests {
              returned.gotify_token, None,
              "gotify_token must be redacted from GET /api/config"
          );

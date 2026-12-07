@@ -1,4 +1,4 @@
-From 3575160d73af889cdb82f0b0112d816ba18d97e8 Mon Sep 17 00:00:00 2001
+From dd9137501167ab218ca914a81e99f0bcf22c5bb3 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 13:48:28 -0500
 Subject: [PATCH] [UPSTREAM] display: probe framebuffer geometry instead of

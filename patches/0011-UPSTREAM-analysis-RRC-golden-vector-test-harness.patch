@@ -1,4 +1,4 @@
-From d73a0819d112c01898ba17144151673f3e5eb997 Mon Sep 17 00:00:00 2001
+From 7891cc0ca9a48d281c3d64438dfaf2ce3b74877b Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Thu, 26 Nov 2026 13:59:50 -0500
 Subject: [PATCH] [UPSTREAM] analysis: RRC golden-vector test harness

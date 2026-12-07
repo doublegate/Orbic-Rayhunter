@@ -1,4 +1,4 @@
-From 5fbc36566657f7e665b50eea5249c62e9b548876 Mon Sep 17 00:00:00 2001
+From 552fcc914e8e90a54428a16c5b8747a62572b53c Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 09:20:56 -0500
 Subject: [PATCH] [UPSTREAM] analysis: demote bare SIB8/CDMA2000 advert to
@@ -16,7 +16,9 @@ alert); it now corroborates an actual directed move to CDMA2000 rather
 than standing alone. The active per-UE moves -- MobilityFromEUTRACommand
 Handover/CellChangeOrder/e-CSFB to CDMA2000 -- keep their severities
 (High for GERAN, Low for CDMA2000), now strictly above the passive
-advert. Bumps the analyzer version to 1.
+advert. SIB8 repeats on BCCH, so the advert is reported once per run (a
+stateful sib8_reported flag), not once per repetition. Bumps the analyzer
+version to 2 (v1: demoted to Informational; v2: reported once per run).
 ---
  lib/src/analysis/analyzer.rs      |   4 +-
  lib/src/analysis/rat_downgrade.rs | 107 ++++++++++++++++++++++--------
