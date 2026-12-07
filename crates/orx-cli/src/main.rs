@@ -549,6 +549,13 @@ fn cmd_purge(ip: &str, gate: Option<purge::PurgeGate>) -> ExitCode {
     };
     match purge::apply(ip, &gate, timeout) {
         Ok(o) => {
+            for ev in &o.events {
+                if ev.is_problem() {
+                    eprintln!("{ev}");
+                } else {
+                    println!("{ev}");
+                }
+            }
             println!(
                 "purge: {} deleted, {} skipped, {} failed",
                 o.deleted, o.skipped, o.failed
