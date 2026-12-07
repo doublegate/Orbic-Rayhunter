@@ -13,13 +13,18 @@ Usage:
     scripts/orbic-ui-read.py [--ip 192.168.1.1] [--password-file PATH] \
         [--out-dir DIR] ENDPOINT [ENDPOINT ...]
 
-The admin password is read from --password-file (default
-~/.claude-secrets/orbic-admin.txt, which must be mode 600), never from argv, and
-is never printed. Raw JSON responses are written only with --out-dir, as
-<endpoint>.json with mode 600; keep that under the gitignored backups/. Standard
-output shows every field name, but the value of any identifier or secret field
-(IMEI, ICCID, MDN, MEID, IMSI, MAC, serial, password, key, token) is replaced by
-its length, so it can be pasted into a document.
+The admin password is read from --password-file (default: $ORBIC_PASSWORD_FILE,
+else ~/.config/orbic-rayhunter/admin-password; a regular file owned by you with
+mode 600), never from argv, and is never printed. Raw JSON responses are written
+only with --out-dir, as <endpoint>.json with mode 600; keep that under the
+gitignored backups/. Standard output shows every field name, but the value of any
+identifier, secret or location field (IMEI, ICCID, MDN, MEID, IMSI, MAC, serial,
+password, key, token, MCC/MNC/PLMN, cell IDs, latitude/longitude/GPS) is replaced
+by its length, so it can be pasted into a document.
+
+Exit status: 0 when every endpoint answered HTTP 200 with retcode 0 (or no
+retcode); 1 otherwise -- a failed endpoint is reported and its body is NOT
+written to --out-dir, so an error cannot overwrite an earlier good capture.
 """
 
 from __future__ import annotations
@@ -66,7 +71,8 @@ REFUSED = {
 # still be caught, and over-redaction (e.g. "monkey") beats leaking a secret.
 SENSITIVE = re.compile(
     r"imei|iccid|mdn|meid|imsi|msisdn|bssid|serial|esn|passw|pwd|secret|token|"
-    r"apn|gateway|key|ssid|psk|phone|mac|addr|pin|puk|dns|ipv4|ipv6",
+    r"apn|gateway|key|ssid|psk|phone|mac|addr|pin|puk|dns|ipv4|ipv6|"
+    r"plmn|gps|latitude|longitude",
     re.IGNORECASE,
 )
 # Short tokens use whole-WORD matching after splitting the key on snake_case,
@@ -76,7 +82,24 @@ SENSITIVE = re.compile(
 # `sn`) and the location-bearing cellular IDs, which must match on camelCase keys
 # (`\blac\b` as a substring would miss `cellLac`). `ipv4`/`ipv6` stay substring
 # above because the digit split would break them.
-_SENSITIVE_WORDS = {"ip", "sn", "cell", "cellid", "lac", "tac", "pci", "enb", "earfcn"}
+# `mcc`/`mnc` (with the cell IDs they locate a subscriber's network and area) and
+# the short location words `lat`/`lon`/`lng` are whole words for the same reason.
+_SENSITIVE_WORDS = {
+    "ip",
+    "sn",
+    "cell",
+    "cellid",
+    "lac",
+    "tac",
+    "pci",
+    "enb",
+    "earfcn",
+    "mcc",
+    "mnc",
+    "lat",
+    "lon",
+    "lng",
+}
 _KEY_SPLIT = re.compile(
     r"[_\-\s]+|(?<=[a-z])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])"
     r"|(?<=[A-Za-z])(?=\d)|(?<=\d)(?=[A-Za-z])"
@@ -89,7 +112,16 @@ def _key_is_sensitive(key: str) -> bool:
     return any(p.lower() in _SENSITIVE_WORDS for p in _KEY_SPLIT.split(key) if p)
 
 
-DEFAULT_PASSWORD_FILE = Path.home() / ".claude-secrets" / "orbic-admin.txt"
+PASSWORD_FILE_ENV = "ORBIC_PASSWORD_FILE"
+# Project-scoped default, overridable per user with $ORBIC_PASSWORD_FILE or per
+# run with --password-file.
+DEFAULT_PASSWORD_FILE = Path(
+    os.environ.get(PASSWORD_FILE_ENV)
+    or Path.home() / ".config" / "orbic-rayhunter" / "admin-password"
+)
+# A device response is a few KiB of JSON; anything far larger is refused rather
+# than buffered.
+MAX_RESPONSE_BYTES = 1 << 20
 
 
 def swap_chars(text: str, pos1: int, pos2: int) -> str:
@@ -153,6 +185,56 @@ SELFTEST_VECTORS = [
 ]
 
 
+def _selftest_boundaries() -> int:
+    """Password-file checks, bounded reads and the endpoint failure rule."""
+    import io
+    import tempfile
+
+    bad = 0
+
+    def check(cond: bool, label: str) -> None:
+        nonlocal bad
+        print(f"  {'ok  ' if cond else 'FAIL'}  {label}")
+        bad += not cond
+
+    def refused(path: Path) -> bool:
+        try:
+            read_password(path)
+        except SystemExit:
+            return True
+        return False
+
+    with tempfile.TemporaryDirectory() as td:
+        good = Path(td) / "pw"
+        good.write_text("fixture-pw\nignored\n", encoding="utf-8")
+        good.chmod(0o600)
+        check(read_password(good) == "fixture-pw", "password file: first line read")
+        good.chmod(0o644)
+        check(refused(good), "password file: group/world-readable refused")
+        check(refused(Path(td) / "missing"), "password file: missing -> clean error")
+        check(refused(Path(td)), "password file: a directory is refused")
+        empty = Path(td) / "empty"
+        empty.write_bytes(b"")
+        empty.chmod(0o600)
+        check(refused(empty), "password file: empty refused")
+
+    check(
+        read_bounded(io.BytesIO(b"x" * 10), 10) == b"x" * 10, "bounded read: at limit"
+    )
+    try:
+        read_bounded(io.BytesIO(b"x" * 11), 10)
+        check(False, "bounded read: over limit refused")
+    except http.client.HTTPException:
+        check(True, "bounded read: over limit refused")
+
+    check(response_failed(200, {"retcode": 0}) == "", "HTTP 200 retcode 0 is good")
+    check(response_failed(200, {"a": 1}) == "", "HTTP 200 without retcode is good")
+    check(response_failed(500, {}) != "", "non-200 fails")
+    check(response_failed(200, {"retcode": 3}) != "", "non-zero retcode fails")
+    check(response_failed(200, {"_non_json_bytes": 9}) != "", "non-JSON body fails")
+    return bad
+
+
 def selftest() -> int:
     bad = 0
     for n, (password, secret, ts, want) in enumerate(SELFTEST_VECTORS, 1):
@@ -165,7 +247,9 @@ def selftest() -> int:
             f"  {'ok  ' if ok else 'FAIL'}  encode_password matches upstream (vector {n})"
         )
     for name in REFUSED:
-        assert name not in READ_ENDPOINTS, name
+        if name in READ_ENDPOINTS:
+            print(f"  FAIL  refused endpoint is allowlisted: {name}")
+            bad += 1
     # Redaction: known-sensitive keys, and identifier-shaped values in ANY field,
     # are masked; ordinary status/version fields stay visible.
     red = safe_view(
@@ -191,10 +275,24 @@ def selftest() -> int:
             "hwVer": "V1.1",  # kept
             "upTime": "12:34:56",  # kept (not an identifier)
             "description": "a script to zip",  # kept (no sensitive word boundary)
+            "mcc": "311",  # location-bearing network IDs and coordinates
+            "servingMnc": "480",
+            "plmnId": "311480",
+            "lat": "39.1",
+            "gpsLon": "-77.2",
+            "longitude": "-77.2",
         }
     )
-    assert isinstance(red, dict)
+    if not isinstance(red, dict):
+        print("  FAIL  safe_view did not return an object")
+        return 1
     checks = [
+        red["mcc"].startswith("<redacted"),
+        red["servingMnc"].startswith("<redacted"),
+        red["plmnId"].startswith("<redacted"),
+        red["lat"].startswith("<redacted"),
+        red["gpsLon"].startswith("<redacted"),
+        red["longitude"].startswith("<redacted"),
         red["imei"].startswith("<redacted"),
         red["note"].startswith("<redacted"),
         red["lanMac"].startswith("<redacted"),
@@ -222,6 +320,7 @@ def selftest() -> int:
         bad += 1
     else:
         print("  ok    redaction masks identifiers (key denylist + value shape)")
+    bad += _selftest_boundaries()
     print(
         "all vectors match upstream"
         if not bad
@@ -231,28 +330,62 @@ def selftest() -> int:
 
 
 def read_password(path: Path) -> str:
-    mode = stat.S_IMODE(path.stat().st_mode)
-    if mode & 0o077:
+    """The first line of a mode-600 regular file owned by this user.
+
+    One descriptor is opened and every check runs on it (fstat), so the file that
+    is checked is the file that is read -- no stat-then-open race in which the
+    path could be swapped. A missing or unreadable file is a clean error, not a
+    traceback."""
+    try:
+        # A symlink is followed on purpose (pointing the default path at an
+        # existing secrets file is a supported setup); the checks below apply to
+        # the file actually opened.
+        fd = os.open(path, os.O_RDONLY)
+    except OSError as e:
         raise SystemExit(
-            f"refusing {path}: mode {mode:o} lets others read it (chmod 600)"
-        )
-    password = path.read_text(encoding="utf-8").rstrip("\r\n")
+            f"cannot open password file {path}: {e.strerror} "
+            f"(pass --password-file PATH or set ${PASSWORD_FILE_ENV})"
+        ) from None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise SystemExit(f"refusing {path}: not a regular file")
+        if hasattr(os, "geteuid") and st.st_uid != os.geteuid():
+            raise SystemExit(f"refusing {path}: not owned by the current user")
+        mode = stat.S_IMODE(st.st_mode)
+        if mode & 0o077:
+            raise SystemExit(
+                f"refusing {path}: mode {mode:o} lets others read it (chmod 600)"
+            )
+        raw = os.read(fd, 4096)
+    finally:
+        os.close(fd)
+    password = raw.decode("utf-8", "replace").splitlines()[0] if raw else ""
     if not password:
         raise SystemExit(f"{path} is empty")
     return password
 
 
+def read_bounded(resp, limit: int = MAX_RESPONSE_BYTES) -> bytes:
+    """Read a response body, refusing one larger than `limit` bytes."""
+    raw = resp.read(limit + 1)
+    if len(raw) > limit:
+        raise http.client.HTTPException(f"response body over {limit} bytes")
+    return raw
+
+
 class Session:
     """One HTTP connection per request: the GoAhead server mishandles keep-alive."""
 
-    def __init__(self, ip: str) -> None:
+    def __init__(self, ip: str, timeout: float = 15.0) -> None:
         self.ip = ip
+        self.timeout = timeout
         self.cookie = ""
 
     def request(
         self, method: str, path: str, body: bytes | None = None
     ) -> tuple[int, dict]:
-        conn = http.client.HTTPConnection(self.ip, 80, timeout=15)
+        conn = http.client.HTTPConnection(self.ip, 80, timeout=self.timeout)
         headers = {"Content-Type": "application/json", "Connection": "close"}
         if self.cookie:
             headers["Cookie"] = self.cookie
@@ -262,7 +395,7 @@ class Session:
             set_cookie = resp.getheader("Set-Cookie")
             if set_cookie:
                 self.cookie = set_cookie.split(";", 1)[0]
-            raw = resp.read()
+            raw = read_bounded(resp)
         finally:
             conn.close()
         try:
@@ -397,9 +530,17 @@ def main(argv: list[str]) -> int:
     session = Session(args.ip)
     session.login(args.username, password)
     del password
+    rc = 0
     try:
         for name in args.endpoints:
             status, data = session.request("POST", READ_ENDPOINTS[name], b"{}")
+            failed = response_failed(status, data)
+            if failed:
+                # Fail closed: report it, exit non-zero, and do not overwrite a
+                # previous good <name>.json with an error body.
+                print(f"== {name} FAILED ({failed})", file=sys.stderr)
+                rc = 1
+                continue
             if args.out_dir:
                 args.out_dir.mkdir(parents=True, exist_ok=True)
                 target = args.out_dir / f"{name}.json"
@@ -412,9 +553,24 @@ def main(argv: list[str]) -> int:
     finally:
         try:
             session.logout()
-        except OSError:
+        # HTTPException (BadStatusLine, IncompleteRead, ...) is not an OSError.
+        except (OSError, http.client.HTTPException):
             pass  # a logout failure must not mask an earlier error
-    return 0
+    return rc
+
+
+def response_failed(status: int, data: object) -> str:
+    """Why an endpoint response is a failure, or "" when it is a good read: HTTP
+    must be 200, the body a JSON object, and any `retcode` must be 0."""
+    if status != 200:
+        return f"HTTP {status}"
+    if not isinstance(data, dict):
+        return "body is not a JSON object"
+    if "_non_json_bytes" in data:
+        return f"non-JSON body ({data['_non_json_bytes']} bytes)"
+    if "retcode" in data and data["retcode"] != 0:
+        return f"retcode {data['retcode']!r}"
+    return ""
 
 
 if __name__ == "__main__":
