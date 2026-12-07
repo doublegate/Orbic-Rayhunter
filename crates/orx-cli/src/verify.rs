@@ -29,28 +29,36 @@ pub struct ManifestEntry {
 /// skipped. MANIFEST.txt is an untrusted integrity boundary for a device gate,
 /// so this FAILS CLOSED: a non-comment line with fewer than 3 tokens, a middle
 /// token without `=`, or a duplicate `size=`/`sha256=` key is an error, not a
-/// silently-dropped or last-wins row.
+/// silently-dropped or last-wins row. Two rows naming the same mountpoint, or
+/// two mountpoints that map to the same archive file (`/a/b` and `/a-b`), are
+/// also an error: one archive would silently stand in for both.
 pub fn parse_manifest(text: &str) -> Result<Vec<ManifestEntry>, String> {
-    let mut out = Vec::new();
+    let mut out: Vec<ManifestEntry> = Vec::new();
+    let mut archives: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     for (n, ln) in text.lines().enumerate() {
-        let t = ln.trim_start();
+        // Reject control and BiDi-override characters anywhere on the line (in
+        // comments too) BEFORE anything is echoed: fields are printed to the
+        // operator's terminal, and an ANSI/C1 escape (e.g. U+009B CSI) or a BiDi
+        // override in a tampered manifest could spoof `orx verify` output.
+        if ln
+            .chars()
+            .any(|c| c != '\t' && (c.is_control() || is_bidi_control(c)))
+        {
+            return Err(format!(
+                "manifest line {}: contains a control or BiDi character",
+                n + 1
+            ));
+        }
+        let t = ln.trim();
         if t.starts_with('#') || t.is_empty() {
             continue;
         }
         let f: Vec<&str> = ln.split_whitespace().collect();
         if f.len() < 3 {
             return Err(format!(
-                "manifest line {}: malformed (< 3 fields): {ln:?}",
-                n + 1
-            ));
-        }
-        // Reject control characters anywhere on the line: fields are printed to
-        // the operator's terminal, and an ANSI escape in a tampered manifest
-        // could spoof `orx verify` output.
-        if f.iter().any(|t| t.bytes().any(|b| b.is_ascii_control())) {
-            return Err(format!(
-                "manifest line {}: contains a control character",
-                n + 1
+                "manifest line {}: malformed (< 3 fields): {:?}",
+                n + 1,
+                snip(ln)
             ));
         }
         // Parse key=val from the MIDDLE tokens only, so a row with no trailing
@@ -62,14 +70,16 @@ pub fn parse_manifest(text: &str) -> Result<Vec<ManifestEntry>, String> {
         for tok in &f[2..f.len() - 1] {
             let Some((k, v)) = tok.split_once('=') else {
                 return Err(format!(
-                    "manifest line {}: token {tok:?} is not key=value",
-                    n + 1
+                    "manifest line {}: token {:?} is not key=value",
+                    n + 1,
+                    snip(tok)
                 ));
             };
             if k.is_empty() {
                 return Err(format!(
-                    "manifest line {}: token {tok:?} has an empty key",
-                    n + 1
+                    "manifest line {}: token {:?} has an empty key",
+                    n + 1,
+                    snip(tok)
                 ));
             }
             match k {
@@ -77,9 +87,14 @@ pub fn parse_manifest(text: &str) -> Result<Vec<ManifestEntry>, String> {
                     if size.is_some() {
                         return Err(format!("manifest line {}: duplicate size= key", n + 1));
                     }
-                    let parsed = v
-                        .parse::<u64>()
-                        .map_err(|_| format!("manifest line {}: size={v:?} is not a u64", n + 1))?;
+                    // Plain decimal digits only: `u64::from_str` also accepts a
+                    // leading `+`, which no writer of this file ever emits.
+                    let parsed = Some(v)
+                        .filter(|v| !v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .ok_or_else(|| {
+                            format!("manifest line {}: size={:?} is not a u64", n + 1, snip(v))
+                        })?;
                     size = Some(parsed);
                 }
                 "sha256" => {
@@ -88,14 +103,25 @@ pub fn parse_manifest(text: &str) -> Result<Vec<ManifestEntry>, String> {
                     }
                     if !is_sha256_hex(v) {
                         return Err(format!(
-                            "manifest line {}: sha256={v:?} is not 64 hex chars",
-                            n + 1
+                            "manifest line {}: sha256={:?} is not 64 hex chars",
+                            n + 1,
+                            snip(v)
                         ));
                     }
                     sha256 = Some(v.to_string());
                 }
                 _ => {} // other keys (e.g. entries=) are recorded by neither field
             }
+        }
+        let archive = archive_name(f[0]);
+        if let Some(prev) = archives.insert(archive.clone(), f[0].to_string()) {
+            return Err(format!(
+                "manifest line {}: mountpoint {:?} maps to archive {:?}, already used by {:?}",
+                n + 1,
+                snip(f[0]),
+                snip(&archive),
+                snip(&prev)
+            ));
         }
         out.push(ManifestEntry {
             mountpoint: f[0].to_string(),
@@ -106,6 +132,26 @@ pub fn parse_manifest(text: &str) -> Result<Vec<ManifestEntry>, String> {
         });
     }
     Ok(out)
+}
+
+/// Unicode bidirectional formatting characters (LRM/RLM/ALM, the embedding and
+/// override controls, and the isolates). They are not `char::is_control` (they
+/// are category Cf), but they reorder how a terminal renders the line around them.
+fn is_bidi_control(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// A bounded excerpt of untrusted manifest text for an error message, so a
+/// megabyte-long line cannot flood the terminal through a parse error.
+fn snip(s: &str) -> String {
+    const MAX: usize = 80;
+    match s.char_indices().nth(MAX) {
+        Some((i, _)) => format!("{}...", &s[..i]),
+        None => s.to_string(),
+    }
 }
 
 /// A SHA-256 hex digest is exactly 64 hex characters.
@@ -228,6 +274,19 @@ pub fn verify_entry(dir: &Path, entry: &ManifestEntry) -> Verdict {
         Ok(_) => return Verdict::NotRegularFile,
         Err(e) => return Verdict::ReadError(e.to_string()),
     }
+    // Cheap rejections first: a wrong on-disk size fails without hashing a
+    // multi-megabyte archive. The length actually read is re-checked below, so a
+    // file that changes size during the hash still cannot pass.
+    let on_disk = pre.len();
+    if on_disk < 1024 {
+        return Verdict::TooSmall(on_disk);
+    }
+    if expected != on_disk {
+        return Verdict::SizeMismatch {
+            expected,
+            actual: on_disk,
+        };
+    }
     let (got, actual) = match hash_reader(&mut f) {
         Ok(x) => x,
         Err(e) => return Verdict::ReadError(e),
@@ -265,12 +324,7 @@ pub fn gate_from_verdicts(entries: &[ManifestEntry], verdicts: &[Verdict]) -> Re
 /// The one policy both gates share: the rootfs state must be `ok`/`ok-live` and
 /// its archive must have verified.
 fn check_root_verdict(root: &ManifestEntry, verdict: &Verdict) -> Result<(), String> {
-    if root.state != "ok" && root.state != "ok-live" {
-        return Err(format!(
-            "rootfs '/' state is {:?}, not ok/ok-live",
-            root.state
-        ));
-    }
+    check_root_state(root)?;
     match verdict {
         Verdict::Ok => Ok(()),
         v => Err(format!(
@@ -278,6 +332,18 @@ fn check_root_verdict(root: &ManifestEntry, verdict: &Verdict) -> Result<(), Str
             v.describe()
         )),
     }
+}
+
+/// The rootfs manifest state must be `ok` or `ok-live`. Checked on its own so
+/// `gate` can refuse a failed backup before hashing its archive.
+fn check_root_state(root: &ManifestEntry) -> Result<(), String> {
+    if root.state != "ok" && root.state != "ok-live" {
+        return Err(format!(
+            "rootfs '/' state is {:?}, not ok/ok-live",
+            root.state
+        ));
+    }
+    Ok(())
 }
 
 /// The index of the one rootfs `/` entry, or an error for none/duplicates.
@@ -342,6 +408,8 @@ pub fn gate(dir: &Path) -> Result<(), String> {
     let entries = parse_manifest(&read_manifest_text(&dir.join("MANIFEST.txt"))?)?;
     let i = rootfs_index(&entries)?;
     let root = &entries[i];
+    // State first: a backup recorded as failed is refused without hashing it.
+    check_root_state(root)?;
     check_root_verdict(root, &verify_entry(dir, root))
 }
 
@@ -400,7 +468,110 @@ mod tests {
         );
         assert!(err("/ ubifs size=corrupt ok").contains("not a u64"));
         assert!(err("/ ubifs =val ok").contains("empty key"));
-        assert!(err("/ ubifs \x1b[31m ok").contains("control character"));
+        assert!(err("/ ubifs \x1b[31m ok").contains("control or BiDi"));
+    }
+
+    #[test]
+    fn parse_rejects_c1_controls_and_bidi_overrides() {
+        let err = |t: &str| parse_manifest(t).unwrap_err();
+        // U+009B is the single-character C1 CSI; not an ASCII control.
+        assert!(err("/ ubifs \u{9b}31m ok").contains("control or BiDi"));
+        // A right-to-left override reorders what the terminal shows.
+        assert!(err("/ ubifs size=1 \u{202e}ko").contains("control or BiDi"));
+        assert!(err("/ ubifs \u{2066}x ok").contains("control or BiDi"));
+        // Comment lines are echoed nowhere, but are refused too (fail closed).
+        assert!(err("# \u{1b}[2J\n/ ubifs size=1 ok").contains("line 1"));
+        // A tab is ordinary field whitespace.
+        assert!(parse_manifest("/\tubifs\tsize=1\tok").is_ok());
+    }
+
+    #[test]
+    fn parse_size_is_plain_decimal_and_errors_are_bounded() {
+        let err = |t: &str| parse_manifest(t).unwrap_err();
+        assert!(err("/ ubifs size=+4096 ok").contains("not a u64"));
+        assert!(err("/ ubifs size= ok").contains("not a u64"));
+        assert_eq!(parse("/ ubifs size=4096 ok")[0].size, Some(4096));
+        // A huge malformed line does not end up whole in the error text.
+        let long = format!("/ {}", "x".repeat(1 << 20));
+        let e = err(&long);
+        assert!(e.len() < 200, "error is {} bytes", e.len());
+        let e = err(&format!("/ ubifs {}junk ok", "y".repeat(1 << 20)));
+        assert!(e.len() < 200, "error is {} bytes", e.len());
+    }
+
+    #[test]
+    fn parse_rejects_duplicate_mountpoints_and_archive_collisions() {
+        let err = |t: &str| parse_manifest(t).unwrap_err();
+        assert!(err("/data ubifs size=1 ok\n/data ubifs size=2 ok").contains("already used"));
+        // `/a/b` and `/a-b` both archive to a-b.tar.
+        assert!(err("/a/b ubifs size=1 ok\n/a-b ubifs size=1 ok").contains("a-b"));
+        // `/` archives to root.tar, as would `/root`.
+        assert!(err("/ ubifs size=1 ok\n/root ubifs size=1 ok").contains("root"));
+        assert_eq!(parse("/ ubifs size=1 ok\n/data ubifs size=1 ok").len(), 2);
+    }
+
+    #[test]
+    fn gate_refuses_a_failed_state_before_reading_the_archive() {
+        let d = TempDir::new();
+        let sha = "a".repeat(64);
+        std::fs::write(
+            d.path().join("MANIFEST.txt"),
+            format!("/ ubifs size=4096 sha256={sha} failed\n"),
+        )
+        .unwrap();
+        // No root.tar at all: the state error, not "MISSING archive", is reported.
+        let e = gate(d.path()).unwrap_err();
+        assert!(e.contains("state"), "{e}");
+    }
+
+    #[test]
+    fn size_mismatch_is_reported_without_a_full_hash() {
+        // The on-disk length is compared first; the verdict carries it.
+        let d = TempDir::new();
+        std::fs::write(d.path().join("root.tar"), [7u8; 2048]).unwrap();
+        let sha = "a".repeat(64);
+        assert_eq!(
+            verify_entry(
+                d.path(),
+                &parse(&format!("/ ubifs size=4096 sha256={sha} ok"))[0]
+            ),
+            Verdict::SizeMismatch {
+                expected: 4096,
+                actual: 2048
+            }
+        );
+    }
+
+    #[test]
+    fn read_manifest_text_fails_closed() {
+        let d = TempDir::new();
+        let m = d.path().join("MANIFEST.txt");
+        assert!(read_manifest_text(&m).unwrap_err().contains("not found"));
+        std::fs::write(&m, "/ ubifs size=1 ok\n").unwrap();
+        assert_eq!(read_manifest_text(&m).unwrap(), "/ ubifs size=1 ok\n");
+        // Not UTF-8.
+        std::fs::write(&m, [0xffu8, 0xfe, b'\n']).unwrap();
+        assert!(read_manifest_text(&m).unwrap_err().contains("UTF-8"));
+        // Over the 1 MiB cap.
+        std::fs::write(&m, vec![b'#'; (1 << 20) + 1]).unwrap();
+        assert!(read_manifest_text(&m).unwrap_err().contains("large"));
+        // A symlink, even to a valid manifest, and a directory are refused.
+        let real = d.path().join("real.txt");
+        std::fs::write(&real, "/ ubifs size=1 ok\n").unwrap();
+        std::fs::remove_file(&m).unwrap();
+        std::os::unix::fs::symlink(&real, &m).unwrap();
+        assert!(
+            read_manifest_text(&m)
+                .unwrap_err()
+                .contains("not a regular file")
+        );
+        std::fs::remove_file(&m).unwrap();
+        std::fs::create_dir(&m).unwrap();
+        assert!(
+            read_manifest_text(&m)
+                .unwrap_err()
+                .contains("not a regular file")
+        );
     }
 
     #[test]
@@ -521,10 +692,13 @@ mod tests {
             )
             .is_err()
         );
-        // Duplicate rootfs rows -> ambiguous -> reject.
-        let dup = parse(&format!(
-            "/ ubifs size=4096 sha256={sha} ok\n/ rootfs size=4096 sha256={sha} ok"
-        ));
+        // Duplicate rootfs rows -> ambiguous -> rejected by the parser, and by the
+        // gate policy too if two '/' entries ever reach it.
+        let two_roots =
+            format!("/ ubifs size=4096 sha256={sha} ok\n/ rootfs size=4096 sha256={sha} ok");
+        assert!(parse_manifest(&two_roots).is_err());
+        let one = parse(&format!("/ ubifs size=4096 sha256={sha} ok"));
+        let dup = vec![one[0].clone(), one[0].clone()];
         assert!(
             gate_entries(d.path(), &dup)
                 .unwrap_err()
@@ -543,7 +717,9 @@ mod tests {
                 std::process::id(),
                 N.fetch_add(1, Ordering::Relaxed)
             ));
-            std::fs::create_dir_all(&p).unwrap();
+            // create_dir, not create_dir_all: a pre-existing dir of the same
+            // name (a leftover from a crashed run) must fail, not be reused.
+            std::fs::create_dir(&p).unwrap();
             Self(p)
         }
         fn path(&self) -> &Path {
