@@ -25,7 +25,7 @@ USAGE:
                                          Re-score a pulled archive with the patched rayhunter-check
     orx check [--ip <addr>]              Read-only device health report (daemon, stats, ports)
     orx status [--ip <addr>]             Live at-a-glance snapshot (recording, detectors, storage)
-    orx purge [--apply --pulled <dir>|--force] [--ip <addr>]
+    orx purge [--apply (--pulled <dir> | --force)] [--ip <addr>]
                                          Delete completed recordings (dry-run unless --apply; keeps active)
     orx rescue [--ip <addr>]             Read-only diagnostic over :24 when :8080 is down (df + recordings)
     orx harden [--ip <addr>] [--apply --backup-dir <dir>]   Assess (and --apply clears setuid rootshell; snapshots undo) stock-firmware exposure over :24
@@ -33,7 +33,7 @@ USAGE:
     orx alert set --ntfy-url <url>|--clear [--apply] [--backup-dir <dir>] [--ip <addr>]
                                          Write/clear the daemon's ntfy_url (dry-run unless --apply; restarts the
                                          daemon; snapshots the prior config to --backup-dir, default '.', first)
-    orx install --dir <backup> [--dist <d>] [--daemon <f>] [--ip <addr>]
+    orx install --dir <backup> [--dist <d>] [--daemon <f>] [--config <toml>] [--ip <addr>]
                 [--allow-unstripped] [--allow-unverified] [--allow-unverified-hook] [--apply]
                                          Deploy our firmware build (dry-run unless --apply)
     orx uninstall --dir <backup> [--ip <addr>] [--apply]
@@ -55,7 +55,10 @@ ENVIRONMENT:
 Notes:
     install/uninstall WRITE to the device and reboot it; they are dry-run unless --apply,
     and always refuse unless `orx verify --dir <backup>` would pass. --dist defaults to
-    build/rayhunter/dist, --daemon to dist/rayhunter-daemon. install verifies the daemon
+    build/rayhunter/dist, --daemon to dist/rayhunter-daemon and --config to
+    device/config/config.orbic.toml (all relative to the current directory: run from the
+    repository root). install REPLACES the device's config.toml with --config, so carry
+    any device-side setting (e.g. ntfy_url) into that file first. install verifies the daemon
     against a SHA256SUMS beside it (refusing if it is missing unless --allow-unverified)
     and refuses an unstripped (devel) daemon unless --allow-unstripped. It writes the
     boot-hooked misc-daemon only when the backup's stock script is the boot-verified
@@ -63,6 +66,8 @@ Notes:
     backup needs the device root shell open on TCP 24 (see docs/BACKUP-AND-RECOVERY.md).
     It writes <dir>/<fs>.tar (0600) and <dir>/MANIFEST.txt; a live rw filesystem whose
     tar exits non-zero is only accepted with --allow-live (recorded as ok-live).
+
+    `orx <command> --help` prints this text.
 
 EXIT CODES:
     0   success (doctor: something found; backup: every target archived)
@@ -292,57 +297,78 @@ fn cmd_verify(dir: &Path) -> ExitCode {
     }
 }
 
-/// Strip control characters from an untrusted device string before printing it.
+/// Make an untrusted device string safe to print: control characters and
+/// invisible format characters (category Cf: BiDi overrides, zero-width marks)
+/// are dropped, and the result is capped at 200 chars with a visible `...` so a
+/// truncation is never silent.
 fn san_device(s: &str) -> String {
-    s.chars().filter(|c| !c.is_control()).take(200).collect()
+    const MAX: usize = 200;
+    let is_format = |c: char| {
+        matches!(c, '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+    };
+    let mut clean = s.chars().filter(|&c| !c.is_control() && !is_format(c));
+    let mut out: String = clean.by_ref().take(MAX).collect();
+    if clean.next().is_some() {
+        out.push_str("...");
+    }
+    out
 }
 
-/// `orx alert`: inspect / exercise the daemon's built-in ntfy alerting.
-fn cmd_alert(ip: &str, sub: &str) -> ExitCode {
-    let timeout = Duration::from_secs(10);
-    match sub {
-        "status" => match alert::status(ip, timeout) {
-            Ok(s) => {
-                match &s.ntfy_url {
-                    Some(u) => println!("ntfy_url: {}", san_device(u)),
-                    None => println!(
-                        "ntfy_url: (not set) -- no alerts will be delivered until one is configured"
-                    ),
-                }
-                let types = if s.enabled.is_empty() {
-                    "(none)".to_string()
-                } else {
-                    s.enabled
-                        .iter()
-                        .map(|e| san_device(e))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                };
-                println!("enabled notifications: {types}");
+/// An ntfy URL for the terminal: sanitized, with any query/fragment (which can
+/// carry an access token, e.g. `?auth=`) redacted.
+fn show_url(u: &str) -> String {
+    san_device(&alert::redact_url(u))
+}
+
+/// `orx alert status`: show the daemon's built-in ntfy alerting configuration.
+fn cmd_alert_status(ip: &str) -> ExitCode {
+    match alert::status(ip, Duration::from_secs(10)) {
+        Ok(s) => {
+            match &s.ntfy_url {
+                Some(u) => println!("ntfy_url: {}", show_url(u)),
+                None => println!(
+                    "ntfy_url: (not set) -- no alerts will be delivered until one is configured"
+                ),
+            }
+            let types = if s.enabled.is_empty() {
+                "(none)".to_string()
+            } else {
+                s.enabled
+                    .iter()
+                    .map(|e| san_device(e))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            println!("enabled notifications: {types}");
+            // Setup guidance only when there is something to set up.
+            if s.ntfy_url.is_none() {
                 println!(
-                    "The daemon alerts on analyzer detections (Warning) and LowBattery when an \
-                     ntfy_url is set. Set one in the Rayhunter web UI, then `orx alert test`."
+                    "The daemon alerts on analyzer detections (Warning) and LowBattery once an \
+                     ntfy_url is set: `orx alert set --ntfy-url <url> --apply` (or the Rayhunter \
+                     web UI), then `orx alert test`."
                 );
-                ExitCode::SUCCESS
             }
-            Err(e) => {
-                eprintln!("error: {e}");
-                ExitCode::from(1)
-            }
-        },
-        "test" => match alert::test(ip, timeout) {
-            Ok(()) => {
-                println!("test notification sent to the configured ntfy_url");
-                ExitCode::SUCCESS
-            }
-            Err(e) => {
-                eprintln!("error: {e}");
-                ExitCode::from(1)
-            }
-        },
-        other => usage_err(&format!(
-            "unknown alert subcommand {other:?} (use status|test|set)"
-        )),
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// `orx alert test`: ask the daemon to send a test notification.
+fn cmd_alert_test(ip: &str) -> ExitCode {
+    match alert::test(ip, Duration::from_secs(10)) {
+        Ok(()) => {
+            println!("test notification sent to the configured ntfy_url");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(1)
+        }
     }
 }
 
@@ -359,13 +385,17 @@ fn cmd_alert_set(
     match alert::set(ip, target, apply, backup_dir, timeout) {
         Ok(o) => {
             let was = match &o.previous {
-                Some(u) => san_device(u),
+                Some(u) => show_url(u),
                 None => "(not set)".to_string(),
             };
             let now = match &o.applied {
-                Some(u) => san_device(u),
+                Some(u) => show_url(u),
                 None => "(cleared -- no alerts will be delivered)".to_string(),
             };
+            if o.unchanged {
+                println!("ntfy_url is already {was}; nothing to change (no POST, no restart).");
+                return ExitCode::SUCCESS;
+            }
             if o.wifi_client_active {
                 println!(
                     "note: Wi-Fi client mode is active on the device. The daemon re-applies \
@@ -419,7 +449,9 @@ fn cmd_rescue(ip: &str) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let mut shell = transport::TcpShell::new(addr, Duration::from_secs(120));
+    // Every rescue command is a quick read (cat/df/test/ls); 30 s bounds a hung
+    // shell without the 120 s an install-sized transfer needs.
+    let mut shell = transport::TcpShell::new(addr, Duration::from_secs(30));
     match rescue::plan(&mut shell) {
         Ok(p) => {
             println!(
@@ -436,6 +468,14 @@ fn cmd_rescue(ip: &str) -> ExitCode {
             for r in &p.recordings {
                 println!("  {} ({} bytes)", r.name, r.bytes);
             }
+            if p.other_entries > 0 {
+                println!(
+                    "  ({} other entr{} in {} not shown: not <timestamp>.qmdl.gz regular files)",
+                    p.other_entries,
+                    if p.other_entries == 1 { "y" } else { "ies" },
+                    p.store
+                );
+            }
             println!(
                 "To free space: prefer `orx purge` over :8080 when the daemon is reachable. Only \
                  if the API is down, follow the manual stop -> delete oldest -> restart -> close-:24 \
@@ -444,9 +484,15 @@ fn cmd_rescue(ip: &str) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!(
-                "error: {e}\n(the :24 root shell must be open; see docs/INSTALL.md section 5)"
-            );
+            // The ":24 must be open" hint only when the shell could not be
+            // reached; a device-side refusal is reported as itself.
+            if e.starts_with("connect ") {
+                eprintln!(
+                    "error: {e}\n(the :24 root shell must be open; see docs/INSTALL.md section 5)"
+                );
+            } else {
+                eprintln!("error: {e}");
+            }
             ExitCode::from(1)
         }
     }
@@ -484,12 +530,14 @@ fn cmd_purge(ip: &str, gate: Option<purge::PurgeGate>) -> ExitCode {
                 if let Some(active) = &plan.active {
                     println!("  (active recording {active} is kept)");
                 }
-                println!(
-                    "These captures hold real identifiers. Pull them with \
-                     `orx pull-logs --to <dir>`, then delete with \
-                     `orx purge --apply --pulled <dir>` (verified copies only), or \
-                     `orx purge --apply --force` to delete without keeping a copy."
-                );
+                if !plan.completed.is_empty() {
+                    println!(
+                        "These captures hold real identifiers. Pull them with \
+                         `orx pull-logs --to <dir>`, then delete with \
+                         `orx purge --apply --pulled <dir>` (verified copies only), or \
+                         `orx purge --apply --force` to delete without keeping a copy."
+                    );
+                }
                 ExitCode::SUCCESS
             }
             Err(e) => {
@@ -691,17 +739,27 @@ fn cmd_install(o: &InstallOpts) -> ExitCode {
     // Safety gate (exit 1, like the backup gate): only a boot-verified hook is
     // written. install_plan re-checks it silently as a backstop; the warning for an
     // explicitly allowed unverified hook is printed here, once.
-    if let Ok(hooked) = install::insert_hook(&stock_misc) {
-        match install::check_boot_verified_hook(&stock_misc, &hooked, allow_unverified_hook) {
-            Ok(verification) => {
-                if let Some(warning) = verification.warning() {
-                    eprintln!("{warning}");
-                }
+    // A stock script the hook cannot be inserted into is the same kind of
+    // refusal (exit 1), reported here rather than surfacing later from
+    // install_plan as a generic exit 2.
+    let hooked = match install::insert_hook(&stock_misc) {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!(
+                "error: cannot insert the boot hook into the backup's stock misc-daemon: {e}"
+            );
+            return ExitCode::from(1);
+        }
+    };
+    match install::check_boot_verified_hook(&stock_misc, &hooked, allow_unverified_hook) {
+        Ok(verification) => {
+            if let Some(warning) = verification.warning() {
+                eprintln!("{warning}");
             }
-            Err(e) => {
-                eprintln!("error: {e}");
-                return ExitCode::from(1);
-            }
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(1);
         }
     }
     let init = dist.join("scripts/rayhunter_daemon");
@@ -725,7 +783,8 @@ fn cmd_install(o: &InstallOpts) -> ExitCode {
     match install::verify_daemon_against_sums(daemon, daemon_bytes) {
         Ok(true) => println!("daemon verified against SHA256SUMS."),
         Ok(false) if allow_unverified => eprintln!(
-            "warning: no SHA256SUMS beside {} -- installing unverified (--allow-unverified)",
+            "warning: no SHA256SUMS beside {} -- the daemon is unverified (allowed by \
+             --allow-unverified)",
             daemon.display()
         ),
         Ok(false) => {
@@ -752,9 +811,9 @@ fn cmd_install(o: &InstallOpts) -> ExitCode {
             );
             return ExitCode::from(1);
         }
-        Ok(true) => {
-            eprintln!("warning: installing an unstripped (devel) daemon (--allow-unstripped).")
-        }
+        Ok(true) => eprintln!(
+            "warning: the daemon is unstripped (devel build; allowed by --allow-unstripped)"
+        ),
         Ok(false) => {}
         Err(e) => {
             eprintln!("error: {e}");
@@ -1064,9 +1123,10 @@ fn doctor(ip: &str, json: bool) -> ExitCode {
     }
 }
 
-/// An env var, treated as unset when absent OR empty.
-fn env_nonempty(key: &str) -> Option<String> {
-    std::env::var(key).ok().filter(|v| !v.is_empty())
+/// An env var as raw OS bytes (`None` when absent), so a non-UTF-8 value is
+/// seen and refused rather than silently read as "unset".
+fn env_os(key: &str) -> Option<std::ffi::OsString> {
+    std::env::var_os(key)
 }
 
 /// Resolve the daemon API credential from the environment (never argv, so the
@@ -1084,9 +1144,24 @@ fn env_nonempty(key: &str) -> Option<String> {
 /// username containing `:`. The caller fails closed on `Err` rather than
 /// silently proceeding unauthenticated against an auth-enabled daemon.
 fn resolve_api_auth() -> Result<Option<String>, String> {
+    resolve_api_auth_from(env_os)
+}
+
+/// Pure core of [`resolve_api_auth`], reading variables through `get` so tests
+/// need not mutate the process environment. Fails closed: a variable that is
+/// SET but unusable -- not UTF-8, or a password that is only whitespace -- is an
+/// error, never a silent fall-through to unauthenticated requests.
+fn resolve_api_auth_from(
+    get: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<Option<String>, String> {
     // Default to "admin" only when ORX_API_USER is ABSENT; preserve an
     // explicitly-set empty username (the daemon allows "").
-    let user = std::env::var("ORX_API_USER").unwrap_or_else(|_| "admin".to_string());
+    let user = match get("ORX_API_USER") {
+        None => "admin".to_string(),
+        Some(v) => v
+            .into_string()
+            .map_err(|_| "ORX_API_USER is not valid UTF-8".to_string())?,
+    };
     if user.contains(':') {
         return Err(
             "ORX_API_USER must not contain ':' (RFC 7617 forbids it in the Basic-Auth userid)"
@@ -1097,9 +1172,23 @@ fn resolve_api_auth() -> Result<Option<String>, String> {
     // Use the OS string for the path so a non-UTF-8 path is honored rather than
     // silently dropped (which would fall back to unauthenticated). A
     // present-but-empty value means unset.
-    let password: Option<String> = match std::env::var_os("ORX_API_PASSWORD_FILE") {
+    let password: Option<String> = match get("ORX_API_PASSWORD_FILE") {
         Some(p) if !p.is_empty() => Some(read_password_file(Path::new(&p))?),
-        _ => env_nonempty("ORX_API_PASSWORD").filter(|p| !p.trim().is_empty()),
+        _ => match get("ORX_API_PASSWORD") {
+            None => None,
+            Some(p) if p.is_empty() => None,
+            Some(p) => {
+                let p = p
+                    .into_string()
+                    .map_err(|_| "ORX_API_PASSWORD is not valid UTF-8".to_string())?;
+                if p.trim().is_empty() {
+                    return Err("ORX_API_PASSWORD is set but contains only whitespace; \
+                         unset it (no auth) or set the real password"
+                        .to_string());
+                }
+                Some(p)
+            }
+        },
     };
 
     Ok(password.map(|p| pull::basic_auth_value(&user, &p)))
@@ -1145,15 +1234,20 @@ fn read_password_file(path: &Path) -> Result<String, String> {
             );
         }
     }
-    let mut buf = String::new();
+    // Read BYTES, check the size, then decode: decoding the capped read directly
+    // could cut a multi-byte character at the cap and report an oversized file
+    // as "not UTF-8" instead of "too large".
+    let mut bytes = Vec::new();
     file.take(MAX + 1)
-        .read_to_string(&mut buf)
+        .read_to_end(&mut bytes)
         .map_err(|e| format!("ORX_API_PASSWORD_FILE {path:?}: {e}"))?;
-    if buf.len() as u64 > MAX {
+    if bytes.len() as u64 > MAX {
         return Err(format!(
             "ORX_API_PASSWORD_FILE {path:?} is larger than {MAX} bytes; expected a single-line password"
         ));
     }
+    let buf = String::from_utf8(bytes)
+        .map_err(|_| format!("ORX_API_PASSWORD_FILE {path:?} is not valid UTF-8"))?;
     match buf.lines().next() {
         Some(line) if !line.trim().is_empty() => Ok(line.to_string()),
         _ => Err(format!(
@@ -1172,9 +1266,56 @@ fn command_contacts_daemon(subcommand: Option<&str>) -> bool {
     )
 }
 
+/// Read the value of `flag` from the argument iterator into `slot`. A usage
+/// error (exit 2) when the value is missing or empty, when it is another option
+/// (`--dir --apply` must not swallow `--apply` as the directory), or when the
+/// flag was already given (no silent last-wins between two values).
+fn take_value(
+    rest: &mut std::slice::Iter<'_, String>,
+    flag: &str,
+    slot: &mut Option<String>,
+) -> Result<(), ExitCode> {
+    let v = match rest.next() {
+        None => return Err(usage_err(&format!("{flag} needs a value"))),
+        Some(v) if v.is_empty() => return Err(usage_err(&format!("{flag} value is empty"))),
+        Some(v) if v.starts_with("--") => {
+            return Err(usage_err(&format!(
+                "{flag} needs a value, got the option {}",
+                redact_arg(v)
+            )));
+        }
+        Some(v) => v,
+    };
+    if slot.is_some() {
+        return Err(usage_err(&format!("{flag} given more than once")));
+    }
+    *slot = Some(v.clone());
+    Ok(())
+}
+
+/// `orx <command> --help` (or `-h`) anywhere among a command's arguments.
+fn wants_help(args: &[String]) -> bool {
+    args.iter().skip(1).any(|a| a == "--help" || a == "-h")
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let subcommand = args.first().map(String::as_str);
+    // Per-command help is answered before anything else: before credential
+    // resolution (so `orx purge --help` works with a broken password file) and
+    // before argument validation (so it is not a usage error, exit 2).
+    if wants_help(&args) {
+        println!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    // Take the value of a `--flag <value>` option, returning the usage error.
+    macro_rules! value {
+        ($rest:expr, $flag:literal, $slot:expr) => {
+            if let Err(code) = take_value(&mut $rest, $flag, &mut $slot) {
+                return code;
+            }
+        };
+    }
     // Install the API credential (if configured) before any command talks to
     // the daemon -- but only for those commands, so a secret file is never read
     // (nor its errors surfaced) for --help/--version/verify/backup/etc. Fail
@@ -1190,61 +1331,39 @@ fn main() -> ExitCode {
     }
     match subcommand {
         Some("doctor") => {
-            let mut ip = probe::DEFAULT_DEVICE_IP.to_string();
+            let mut ip: Option<String> = None;
             let mut json = false;
             let mut rest = args[1..].iter();
             while let Some(arg) = rest.next() {
                 match arg.as_str() {
                     "--json" => json = true,
-                    "--ip" => match rest.next() {
-                        Some(v) => ip = v.clone(),
-                        None => {
-                            eprintln!("error: --ip needs a value\n\n{USAGE}");
-                            return ExitCode::from(2);
-                        }
-                    },
+                    "--ip" => value!(rest, "--ip", ip),
                     other => {
-                        eprintln!("error: unexpected argument {other:?}\n\n{USAGE}");
-                        return ExitCode::from(2);
+                        return usage_err(&format!("unexpected argument {}", redact_arg(other)));
                     }
                 }
             }
-            doctor(&ip, json)
+            doctor(ip.as_deref().unwrap_or(probe::DEFAULT_DEVICE_IP), json)
         }
         Some("backup") => {
-            let mut ip = probe::DEFAULT_DEVICE_IP.to_string();
+            let mut ip: Option<String> = None;
             let mut out: Option<String> = None;
             let mut allow_live = false;
             let mut rest = args[1..].iter();
             while let Some(arg) = rest.next() {
                 match arg.as_str() {
                     "--allow-live" => allow_live = true,
-                    "--ip" => match rest.next() {
-                        Some(v) => ip = v.clone(),
-                        None => {
-                            eprintln!("error: --ip needs a value\n\n{USAGE}");
-                            return ExitCode::from(2);
-                        }
-                    },
-                    "--out" => match rest.next() {
-                        Some(v) => out = Some(v.clone()),
-                        None => {
-                            eprintln!("error: --out needs a value\n\n{USAGE}");
-                            return ExitCode::from(2);
-                        }
-                    },
+                    "--ip" => value!(rest, "--ip", ip),
+                    "--out" => value!(rest, "--out", out),
                     other => {
-                        eprintln!("error: unexpected argument {other:?}\n\n{USAGE}");
-                        return ExitCode::from(2);
+                        return usage_err(&format!("unexpected argument {}", redact_arg(other)));
                     }
                 }
             }
+            let ip = ip.as_deref().unwrap_or(probe::DEFAULT_DEVICE_IP);
             match out {
-                Some(dir) => cmd_backup(&ip, Path::new(&dir), allow_live),
-                None => {
-                    eprintln!("error: backup needs --out <dir>\n\n{USAGE}");
-                    ExitCode::from(2)
-                }
+                Some(dir) => cmd_backup(ip, Path::new(&dir), allow_live),
+                None => usage_err("backup needs --out <dir>"),
             }
         }
         Some("verify") => {
@@ -1252,38 +1371,19 @@ fn main() -> ExitCode {
             let mut rest = args[1..].iter();
             while let Some(arg) = rest.next() {
                 match arg.as_str() {
-                    "--dir" => match rest.next() {
-                        Some(v) if dir.is_some() => {
-                            let _ = v;
-                            eprintln!("error: --dir given more than once\n\n{USAGE}");
-                            return ExitCode::from(2);
-                        }
-                        Some(v) if v.is_empty() => {
-                            eprintln!("error: --dir value is empty\n\n{USAGE}");
-                            return ExitCode::from(2);
-                        }
-                        Some(v) => dir = Some(v.clone()),
-                        None => {
-                            eprintln!("error: --dir needs a value\n\n{USAGE}");
-                            return ExitCode::from(2);
-                        }
-                    },
+                    "--dir" => value!(rest, "--dir", dir),
                     other => {
-                        eprintln!("error: unexpected argument {other:?}\n\n{USAGE}");
-                        return ExitCode::from(2);
+                        return usage_err(&format!("unexpected argument {}", redact_arg(other)));
                     }
                 }
             }
             match dir {
                 Some(d) => cmd_verify(Path::new(&d)),
-                None => {
-                    eprintln!("error: verify needs --dir <dir>\n\n{USAGE}");
-                    ExitCode::from(2)
-                }
+                None => usage_err("verify needs --dir <dir>"),
             }
         }
         Some("alert") => {
-            let mut ip = probe::DEFAULT_DEVICE_IP.to_string();
+            let mut ip: Option<String> = None;
             let mut sub: Option<String> = None;
             let mut ntfy_url: Option<String> = None;
             let mut clear = false;
@@ -1292,18 +1392,9 @@ fn main() -> ExitCode {
             let mut rest = args[1..].iter();
             while let Some(arg) = rest.next() {
                 match arg.as_str() {
-                    "--ip" => match rest.next() {
-                        Some(v) if !v.is_empty() => ip = v.clone(),
-                        _ => return usage_err("--ip needs a value"),
-                    },
-                    "--ntfy-url" => match rest.next() {
-                        Some(v) if !v.is_empty() => ntfy_url = Some(v.clone()),
-                        _ => return usage_err("--ntfy-url needs a value"),
-                    },
-                    "--backup-dir" => match rest.next() {
-                        Some(v) if !v.is_empty() => backup_dir = Some(v.clone()),
-                        _ => return usage_err("--backup-dir needs a value"),
-                    },
+                    "--ip" => value!(rest, "--ip", ip),
+                    "--ntfy-url" => value!(rest, "--ntfy-url", ntfy_url),
+                    "--backup-dir" => value!(rest, "--backup-dir", backup_dir),
                     "--clear" => clear = true,
                     "--apply" => apply = true,
                     s @ ("status" | "test" | "set") if sub.is_none() => sub = Some(s.to_string()),
@@ -1312,15 +1403,14 @@ fn main() -> ExitCode {
                     }
                 }
             }
+            let ip = ip.as_deref().unwrap_or(probe::DEFAULT_DEVICE_IP);
+            let set_only = ntfy_url.is_some() || clear || apply || backup_dir.is_some();
             match sub.as_deref() {
-                Some("status") | Some("test") => {
-                    if ntfy_url.is_some() || clear || apply || backup_dir.is_some() {
-                        return usage_err(
-                            "--ntfy-url/--clear/--apply/--backup-dir are only valid for `alert set`",
-                        );
-                    }
-                    cmd_alert(&ip, sub.as_deref().unwrap())
-                }
+                Some("status") if !set_only => cmd_alert_status(ip),
+                Some("test") if !set_only => cmd_alert_test(ip),
+                Some("status" | "test") => usage_err(
+                    "--ntfy-url/--clear/--apply/--backup-dir are only valid for `alert set`",
+                ),
                 Some("set") => {
                     let target = match (ntfy_url, clear) {
                         (Some(_), true) => {
@@ -1333,30 +1423,26 @@ fn main() -> ExitCode {
                         }
                     };
                     let dir = backup_dir.as_deref().unwrap_or(".");
-                    cmd_alert_set(&ip, target, apply, std::path::Path::new(dir))
+                    cmd_alert_set(ip, target, apply, std::path::Path::new(dir))
                 }
-                Some(_) => unreachable!("sub is constrained to status|test|set"),
-                None => usage_err("alert needs a subcommand: status, test, or set"),
+                _ => usage_err("alert needs a subcommand: status, test, or set"),
             }
         }
         Some("rescue") => {
-            let mut ip = probe::DEFAULT_DEVICE_IP.to_string();
+            let mut ip: Option<String> = None;
             let mut rest = args[1..].iter();
             while let Some(arg) = rest.next() {
                 match arg.as_str() {
-                    "--ip" => match rest.next() {
-                        Some(v) if !v.is_empty() => ip = v.clone(),
-                        _ => return usage_err("--ip needs a value"),
-                    },
+                    "--ip" => value!(rest, "--ip", ip),
                     other => {
                         return usage_err(&format!("unexpected argument {}", redact_arg(other)));
                     }
                 }
             }
-            cmd_rescue(&ip)
+            cmd_rescue(ip.as_deref().unwrap_or(probe::DEFAULT_DEVICE_IP))
         }
         Some("purge") => {
-            let mut ip = probe::DEFAULT_DEVICE_IP.to_string();
+            let mut ip: Option<String> = None;
             let mut apply = false;
             let mut force = false;
             let mut pulled: Option<String> = None;
@@ -1365,19 +1451,14 @@ fn main() -> ExitCode {
                 match arg.as_str() {
                     "--apply" => apply = true,
                     "--force" => force = true,
-                    "--pulled" => match rest.next() {
-                        Some(v) if !v.is_empty() => pulled = Some(v.clone()),
-                        _ => return usage_err("--pulled needs a directory"),
-                    },
-                    "--ip" => match rest.next() {
-                        Some(v) if !v.is_empty() => ip = v.clone(),
-                        _ => return usage_err("--ip needs a value"),
-                    },
+                    "--pulled" => value!(rest, "--pulled", pulled),
+                    "--ip" => value!(rest, "--ip", ip),
                     other => {
                         return usage_err(&format!("unexpected argument {}", redact_arg(other)));
                     }
                 }
             }
+            let ip = ip.unwrap_or_else(|| probe::DEFAULT_DEVICE_IP.to_string());
             if !apply && (force || pulled.is_some()) {
                 return usage_err("--force/--pulled only apply with --apply");
             }
@@ -1399,84 +1480,81 @@ fn main() -> ExitCode {
             cmd_purge(&ip, gate)
         }
         Some("check") => {
-            let mut ip = probe::DEFAULT_DEVICE_IP.to_string();
+            let mut ip: Option<String> = None;
             let mut rest = args[1..].iter();
             while let Some(arg) = rest.next() {
                 match arg.as_str() {
-                    "--ip" => match rest.next() {
-                        Some(v) if !v.is_empty() => ip = v.clone(),
-                        _ => return usage_err("--ip needs a value"),
-                    },
+                    "--ip" => value!(rest, "--ip", ip),
                     other => {
                         return usage_err(&format!("unexpected argument {}", redact_arg(other)));
                     }
                 }
             }
-            cmd_check(&ip)
+            cmd_check(ip.as_deref().unwrap_or(probe::DEFAULT_DEVICE_IP))
         }
         Some("harden") => {
-            let mut ip = probe::DEFAULT_DEVICE_IP.to_string();
+            let mut ip: Option<String> = None;
             let mut apply = false;
             let mut backup_dir: Option<String> = None;
             let mut rest = args[1..].iter();
             while let Some(arg) = rest.next() {
                 match arg.as_str() {
                     "--apply" => apply = true,
-                    "--backup-dir" => match rest.next() {
-                        Some(v) if !v.is_empty() => backup_dir = Some(v.clone()),
-                        _ => return usage_err("--backup-dir needs a directory"),
-                    },
-                    "--ip" => match rest.next() {
-                        Some(v) if !v.is_empty() => ip = v.clone(),
-                        _ => return usage_err("--ip needs a value"),
-                    },
+                    "--backup-dir" => value!(rest, "--backup-dir", backup_dir),
+                    "--ip" => value!(rest, "--ip", ip),
                     other => {
                         return usage_err(&format!("unexpected argument {}", redact_arg(other)));
                     }
                 }
             }
+            // Both directions are argument errors, rejected before any device
+            // contact.
             if backup_dir.is_some() && !apply {
                 return usage_err("--backup-dir only applies with --apply");
             }
-            cmd_harden(&ip, apply, backup_dir.as_deref().map(Path::new))
+            if apply && backup_dir.is_none() {
+                return usage_err(
+                    "`orx harden --apply` writes to the device and requires --backup-dir <dir> \
+                     pointing at a verified device backup",
+                );
+            }
+            cmd_harden(
+                ip.as_deref().unwrap_or(probe::DEFAULT_DEVICE_IP),
+                apply,
+                backup_dir.as_deref().map(Path::new),
+            )
         }
         Some("status") => {
-            let mut ip = probe::DEFAULT_DEVICE_IP.to_string();
+            let mut ip: Option<String> = None;
             let mut rest = args[1..].iter();
             while let Some(arg) = rest.next() {
                 match arg.as_str() {
-                    "--ip" => match rest.next() {
-                        Some(v) if !v.is_empty() => ip = v.clone(),
-                        _ => return usage_err("--ip needs a value"),
-                    },
+                    "--ip" => value!(rest, "--ip", ip),
                     other => {
                         return usage_err(&format!("unexpected argument {}", redact_arg(other)));
                     }
                 }
             }
-            cmd_status(&ip)
+            cmd_status(ip.as_deref().unwrap_or(probe::DEFAULT_DEVICE_IP))
         }
         Some("pull-logs") => {
-            let mut ip = probe::DEFAULT_DEVICE_IP.to_string();
+            let mut ip: Option<String> = None;
             let mut to: Option<String> = None;
             let mut rest = args[1..].iter();
             while let Some(arg) = rest.next() {
                 match arg.as_str() {
-                    "--ip" => match rest.next() {
-                        Some(v) if !v.is_empty() => ip = v.clone(),
-                        _ => return usage_err("--ip needs a value"),
-                    },
-                    "--to" => match rest.next() {
-                        Some(v) if !v.is_empty() => to = Some(v.clone()),
-                        _ => return usage_err("--to needs a value"),
-                    },
+                    "--ip" => value!(rest, "--ip", ip),
+                    "--to" => value!(rest, "--to", to),
                     other => {
                         return usage_err(&format!("unexpected argument {}", redact_arg(other)));
                     }
                 }
             }
             match to {
-                Some(d) => cmd_pull_logs(&ip, Path::new(&d)),
+                Some(d) => cmd_pull_logs(
+                    ip.as_deref().unwrap_or(probe::DEFAULT_DEVICE_IP),
+                    Path::new(&d),
+                ),
                 None => usage_err("pull-logs needs --to <dir>"),
             }
         }
@@ -1486,14 +1564,8 @@ fn main() -> ExitCode {
             let mut rest = args[1..].iter();
             while let Some(arg) = rest.next() {
                 match arg.as_str() {
-                    "--dir" => match rest.next() {
-                        Some(v) if !v.is_empty() => dir = Some(v.clone()),
-                        _ => return usage_err("--dir needs a value"),
-                    },
-                    "--check-bin" => match rest.next() {
-                        Some(v) if !v.is_empty() => check_bin = Some(v.clone()),
-                        _ => return usage_err("--check-bin needs a value"),
-                    },
+                    "--dir" => value!(rest, "--dir", dir),
+                    "--check-bin" => value!(rest, "--check-bin", check_bin),
                     other => {
                         return usage_err(&format!("unexpected argument {}", redact_arg(other)));
                     }
@@ -1505,43 +1577,27 @@ fn main() -> ExitCode {
             }
         }
         Some(cmd @ ("install" | "uninstall")) => {
-            let mut ip = probe::DEFAULT_DEVICE_IP.to_string();
+            let mut ip: Option<String> = None;
             let mut backup: Option<String> = None;
-            let mut dist = "build/rayhunter/dist".to_string();
-            let mut daemon = "dist/rayhunter-daemon".to_string();
-            let mut config = "device/config/config.orbic.toml".to_string();
+            let mut dist: Option<String> = None;
+            let mut daemon: Option<String> = None;
+            let mut config: Option<String> = None;
             let mut apply = false;
             let mut allow_unstripped = false;
             let mut allow_unverified = false;
             let mut allow_unverified_hook = false;
             let mut rest = args[1..].iter();
             while let Some(arg) = rest.next() {
-                let need = |o: Option<&String>| -> Result<String, ()> { o.cloned().ok_or(()) };
                 match arg.as_str() {
                     "--apply" => apply = true,
                     "--allow-unstripped" if cmd == "install" => allow_unstripped = true,
                     "--allow-unverified" if cmd == "install" => allow_unverified = true,
                     "--allow-unverified-hook" if cmd == "install" => allow_unverified_hook = true,
-                    "--ip" => match need(rest.next()) {
-                        Ok(v) => ip = v,
-                        Err(()) => return usage_err("--ip needs a value"),
-                    },
-                    "--dir" => match need(rest.next()) {
-                        Ok(v) => backup = Some(v),
-                        Err(()) => return usage_err("--dir needs a value"),
-                    },
-                    "--dist" if cmd == "install" => match need(rest.next()) {
-                        Ok(v) => dist = v,
-                        Err(()) => return usage_err("--dist needs a value"),
-                    },
-                    "--daemon" if cmd == "install" => match need(rest.next()) {
-                        Ok(v) => daemon = v,
-                        Err(()) => return usage_err("--daemon needs a value"),
-                    },
-                    "--config" if cmd == "install" => match need(rest.next()) {
-                        Ok(v) => config = v,
-                        Err(()) => return usage_err("--config needs a value"),
-                    },
+                    "--ip" => value!(rest, "--ip", ip),
+                    "--dir" => value!(rest, "--dir", backup),
+                    "--dist" if cmd == "install" => value!(rest, "--dist", dist),
+                    "--daemon" if cmd == "install" => value!(rest, "--daemon", daemon),
+                    "--config" if cmd == "install" => value!(rest, "--config", config),
                     other => {
                         return usage_err(&format!("unexpected argument {}", redact_arg(other)));
                     }
@@ -1550,7 +1606,12 @@ fn main() -> ExitCode {
             let Some(backup) = backup else {
                 return usage_err(&format!("{cmd} needs --dir <backup-dir>"));
             };
+            let ip = ip.unwrap_or_else(|| probe::DEFAULT_DEVICE_IP.to_string());
             if cmd == "install" {
+                let dist = dist.unwrap_or_else(|| "build/rayhunter/dist".to_string());
+                let daemon = daemon.unwrap_or_else(|| "dist/rayhunter-daemon".to_string());
+                let config =
+                    config.unwrap_or_else(|| "device/config/config.orbic.toml".to_string());
                 cmd_install(&InstallOpts {
                     backup: Path::new(&backup),
                     dist: Path::new(&dist),
@@ -1637,5 +1698,115 @@ mod tests {
         fs::create_dir(&p).unwrap();
         assert!(read_password_file(&p).is_err());
         let _ = fs::remove_dir(&p);
+    }
+
+    #[test]
+    fn read_password_file_reports_size_not_utf8_at_the_cap() {
+        // A multi-byte character straddling the 4096-byte cap: the error must be
+        // "too large", not a misleading "not UTF-8".
+        let p = tmp_path("pw-cap");
+        fs::write(&p, format!("{}\u{e9}", "x".repeat(4095))).unwrap();
+        let e = read_password_file(&p).unwrap_err();
+        assert!(e.contains("larger than"), "{e}");
+        fs::write(&p, [0xff, 0xfe, b'\n']).unwrap();
+        assert!(read_password_file(&p).unwrap_err().contains("UTF-8"));
+        let _ = fs::remove_file(&p);
+    }
+
+    /// An environment lookup over a fixed list, for `resolve_api_auth_from`.
+    fn env_of<'a>(
+        vars: &'a [(&'a str, std::ffi::OsString)],
+    ) -> impl Fn(&str) -> Option<std::ffi::OsString> + 'a {
+        move |k| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| v.clone())
+    }
+
+    #[test]
+    fn api_auth_fails_closed_on_unusable_values() {
+        use std::os::unix::ffi::OsStringExt;
+        let bad = std::ffi::OsString::from_vec(vec![0xff, b'p']);
+        // Unset: no auth (the daemon default).
+        assert_eq!(resolve_api_auth_from(env_of(&[])), Ok(None));
+        // Set but empty: treated as unset.
+        assert_eq!(
+            resolve_api_auth_from(env_of(&[("ORX_API_PASSWORD", "".into())])),
+            Ok(None)
+        );
+        // A real password: a Basic header for the default user.
+        assert_eq!(
+            resolve_api_auth_from(env_of(&[("ORX_API_PASSWORD", "pass".into())])),
+            Ok(Some(pull::basic_auth_value("admin", "pass")))
+        );
+        // Set but unusable: an error, NEVER a silent unauthenticated run.
+        assert!(resolve_api_auth_from(env_of(&[("ORX_API_PASSWORD", " \t".into())])).is_err());
+        assert!(resolve_api_auth_from(env_of(&[("ORX_API_PASSWORD", bad.clone())])).is_err());
+        assert!(
+            resolve_api_auth_from(env_of(&[
+                ("ORX_API_USER", bad),
+                ("ORX_API_PASSWORD", "p".into())
+            ]))
+            .is_err()
+        );
+        assert!(
+            resolve_api_auth_from(env_of(&[
+                ("ORX_API_USER", "a:b".into()),
+                ("ORX_API_PASSWORD", "p".into())
+            ]))
+            .is_err()
+        );
+        // A named password file that does not exist is an error too.
+        let missing = tmp_path("pw-none");
+        assert!(
+            resolve_api_auth_from(env_of(&[("ORX_API_PASSWORD_FILE", missing.into())])).is_err()
+        );
+    }
+
+    #[test]
+    fn redact_arg_hides_identifier_like_tokens() {
+        assert_eq!(redact_arg("--bogus"), "\"--bogus\"");
+        assert_eq!(redact_arg("--imsi=310410123456789"), "--imsi=(redacted)");
+        assert_eq!(redact_arg("310410123456789"), "(redacted, 15 chars)");
+        assert_eq!(redact_arg("3104=x"), "(redacted, 6 chars)");
+        assert_eq!(redact_arg("--x9=1"), "(redacted, 6 chars)");
+    }
+
+    #[test]
+    fn san_device_drops_controls_and_format_chars_and_marks_truncation() {
+        assert_eq!(san_device("ok\x1b[2J\u{9b}x"), "ok[2Jx");
+        assert_eq!(san_device("a\u{202e}b\u{200b}c"), "abc");
+        let long = "y".repeat(500);
+        let s = san_device(&long);
+        assert!(s.ends_with("...") && s.len() == 203, "{}", s.len());
+        assert_eq!(san_device(&"z".repeat(200)), "z".repeat(200));
+    }
+
+    #[test]
+    fn take_value_rejects_options_empties_and_repeats() {
+        let args: Vec<String> = ["--apply", "", "dir", "two"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let mut slot = None;
+        let mut it = args[..1].iter();
+        assert!(
+            take_value(&mut it, "--dir", &mut slot).is_err(),
+            "option as value"
+        );
+        let mut it = args[1..2].iter();
+        assert!(
+            take_value(&mut it, "--dir", &mut slot).is_err(),
+            "empty value"
+        );
+        let mut it = args[2..].iter();
+        assert!(take_value(&mut it, "--dir", &mut slot).is_ok());
+        assert_eq!(slot.as_deref(), Some("dir"));
+        assert!(
+            take_value(&mut it, "--dir", &mut slot).is_err(),
+            "repeated flag"
+        );
+        let mut empty = args[..0].iter();
+        assert!(
+            take_value(&mut empty, "--dir", &mut None).is_err(),
+            "missing value"
+        );
     }
 }
