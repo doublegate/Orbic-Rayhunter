@@ -1,4 +1,4 @@
-From 30540f19089f5ece59153cefd1d5567de5ebc7c4 Mon Sep 17 00:00:00 2001
+From 037b0ff3bf87c9ea1cc1a9125bd8bbfd836211e6 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 6 Dec 2026 18:48:21 -0500
 Subject: [PATCH] [UPSTREAM] display: button pages the technical screen; wake
@@ -26,15 +26,80 @@ Subject: [PATCH] [UPSTREAM] display: button pages the technical screen; wake
 - Glyph rain runs at a steady 10 fps: on the RC400L the daemon uses about
   2% of one core in every display mode.
 
+Review fixes (PR #66):
+- A wake press is recorded for debouncing, so its second report (arriving
+  after the backlight comes on) neither yields nor turns a page.
+- A press during the system poll is honoured before the next frame; a
+  press or shutdown ends a rain batch at once.
+- The clock and uptime are stamped at each redraw; running times stay
+  within 7 characters (H:MM:SS, then 12h05m, then 4d04h) and alert ages
+  within 5, so no row overlaps on a 128x128 panel; width arithmetic
+  saturates on narrow panels.
+- The status subtitle names the detector behind the shown severity, and
+  says "in last recording" once recording stops; every path out of
+  recording updates the live status.
+- Per-recording DIAG stream counts reset with each recording; the message
+  rate counts the first batch and falls to zero when the stream stops;
+  messages are tallied without a per-container allocation.
+- Event text cut short on the technical screen ends in "...".
+
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Signed-off-by: DoubleGate <parobek@gmail.com>
 ---
- daemon/src/display/generic_framebuffer.rs | 215 +++++++++++++++++-----
- daemon/src/display/screens.rs             |  94 ++++++++--
- 2 files changed, 250 insertions(+), 59 deletions(-)
+ daemon/src/diag.rs                        |  10 +-
+ daemon/src/display/generic_framebuffer.rs | 280 ++++++++++++++++++----
+ daemon/src/display/screens.rs             | 278 ++++++++++++++++-----
+ daemon/src/live_status.rs                 | 118 +++++++--
+ 4 files changed, 554 insertions(+), 132 deletions(-)
 
+diff --git a/daemon/src/diag.rs b/daemon/src/diag.rs
+index 9e46428..4120f2c 100644
+--- a/daemon/src/diag.rs
++++ b/daemon/src/diag.rs
+@@ -225,7 +225,6 @@ impl DiagTask {
+     /// Stop recording, optionally annotating the entry with a reason.
+     async fn stop(&mut self, qmdl_store: &mut RecordingStore, reason: Option<String>) {
+         self.stop_current_recording(qmdl_store).await;
+-        crate::live_status::recording_stopped();
+         if let Some(reason) = reason
+             && let Err(e) = qmdl_store.set_current_stop_reason(reason).await
+         {
+@@ -313,6 +312,9 @@ impl DiagTask {
+     }
+ 
+     async fn stop_current_recording(&mut self, qmdl_store: &mut RecordingStore) {
++        // Every path out of Recording goes through here, so the status screens never
++        // show a closed writer as recording.
++        crate::live_status::recording_stopped();
+         let mut state = DiagState::Stopped;
+         std::mem::swap(&mut self.state, &mut state);
+         if let DiagState::Recording {
+@@ -434,7 +436,7 @@ impl DiagTask {
+ 
+             // Extract the latest packet timestamp from this container, and count its
+             // messages by log type for the status screens (one parse for both).
+-            let mut log_types = Vec::new();
++            let mut counts = crate::live_status::KindCounts::default();
+             let mut latest_ts = None;
+             for message in container.messages().into_iter().flatten() {
+                 if let Message::Log {
+@@ -443,12 +445,12 @@ impl DiagTask {
+                     ..
+                 } = message
+                 {
+-                    log_types.push(log_type);
++                    counts.add(log_type);
+                     let ts = timestamp.to_datetime().timestamp();
+                     latest_ts = Some(latest_ts.map_or(ts, |t: i64| t.max(ts)));
+                 }
+             }
+-            crate::live_status::add_messages(log_types);
++            crate::live_status::add_messages(&counts);
+             if let Some(ts) = latest_ts {
+                 self.latest_packet_timestamp = Some(ts);
+             }
 diff --git a/daemon/src/display/generic_framebuffer.rs b/daemon/src/display/generic_framebuffer.rs
-index ff4fffe..74f6e7b 100644
+index ff4fffe..4148fe5 100644
 --- a/daemon/src/display/generic_framebuffer.rs
 +++ b/daemon/src/display/generic_framebuffer.rs
 @@ -13,6 +13,7 @@ use crate::display::screens;
@@ -45,7 +110,7 @@ index ff4fffe..74f6e7b 100644
  use tokio::sync::mpsc::Receiver;
  use tokio_util::{sync::CancellationToken, task::TaskTracker};
  
-@@ -26,21 +27,36 @@ const REFRESH_RATE: u64 = 1000; //how often in milliseconds to refresh the displ
+@@ -26,21 +27,37 @@ const REFRESH_RATE: u64 = 1000; //how often in milliseconds to refresh the displ
  /// device's menu within a second of each press.
  const INPUT_YIELD: Duration = Duration::from_secs(20);
  
@@ -85,8 +150,9 @@ index ff4fffe..74f6e7b 100644
      }
  }
 +/// Rain animation rate. One pass of the update loop draws about one second of frames.
-+/// Measured on the RC400L: the daemon's CPU use is about 2% of one core in every display
-+/// mode, so a steady 10 fps is used on battery too.
++/// Measured on the RC400L: the daemon used about 2% of one core in every display mode, the
++/// rain then running at 4 fps; 10 fps is estimated at about 2.6%, small enough to use on
++/// battery too.
 +const RAIN_FPS: u32 = 10;
 +const _: () = assert!(
 +    1000 % RAIN_FPS == 0,
@@ -95,7 +161,7 @@ index ff4fffe..74f6e7b 100644
  
  /// Levels drawn by `screens` from the live status snapshot rather than from images.
  fn is_live_screen(level: UiLevel) -> bool {
-@@ -66,6 +82,48 @@ fn is_key_event(event: &[u8]) -> bool {
+@@ -66,6 +83,64 @@ fn is_key_event(event: &[u8]) -> bool {
          ]) == EV_KEY
  }
  
@@ -114,10 +180,14 @@ index ff4fffe..74f6e7b 100644
 +/// Button activity shared by the input watchers and the display loop.
 +#[derive(Default)]
 +struct Buttons {
-+    /// Time of the most recent press (drives the yield to the stock UI).
++    /// Time of the most recent press on a lit screen (drives the yield to the stock UI).
 +    last_event: Option<Instant>,
 +    /// Presses seen so far (drives technical-screen paging), one per physical press.
 +    presses: u64,
++    /// Time of the most recent key-down of any kind, wake presses included: the debounce
++    /// reference, so the second report of a wake press is not counted as a new press after
++    /// the backlight has come on.
++    last_key: Option<Instant>,
 +}
 +
 +/// Key-down events closer together than this are one physical press: a single button can
@@ -126,25 +196,37 @@ index ff4fffe..74f6e7b 100644
 +const PRESS_DEBOUNCE: Duration = Duration::from_millis(300);
 +
 +impl Buttons {
-+    /// Record a press at `now`; returns false (and records nothing) if it is part of the
-+    /// press already counted.
-+    fn press(&mut self, now: Instant) -> bool {
-+        if self
-+            .last_event
++    /// True if a key-down at `now` belongs to the physical press already seen.
++    fn is_repeat(&self, now: Instant) -> bool {
++        self.last_key
 +            .is_some_and(|t| now.saturating_duration_since(t) < PRESS_DEBOUNCE)
-+        {
++    }
++
++    /// Record a press on a lit screen at `now`; returns false (and records nothing) if it
++    /// is part of the press already seen.
++    fn press(&mut self, now: Instant) -> bool {
++        if self.is_repeat(now) {
 +            return false;
 +        }
++        self.last_key = Some(now);
 +        self.last_event = Some(now);
 +        self.presses += 1;
 +        true
++    }
++
++    /// Record a press that only wakes a dark screen: it neither yields nor turns a page,
++    /// but later reports of the same press are debounced against it.
++    fn wake(&mut self, now: Instant) {
++        if !self.is_repeat(now) {
++            self.last_key = Some(now);
++        }
 +    }
 +}
 +
  /// True for input devices that report key events but are not buttons a person presses:
  /// SAR/proximity sensors (matched by "proximity", a "sar" word, or a Semtech SX93xx/SX95xx
  /// part number; "cap touch" alone is not used, as it would also match real touchscreens).
-@@ -89,9 +147,18 @@ fn ev_caps_have_key(caps: &str) -> Option<bool> {
+@@ -89,9 +164,18 @@ fn ev_caps_have_key(caps: &str) -> Option<bool> {
  }
  
  /// Whether this display level paints over the whole screen, and so needs to step aside for
@@ -165,7 +247,7 @@ index ff4fffe..74f6e7b 100644
  }
  
  /// True while the screen belongs to the device's own UI: within `INPUT_YIELD` of the last
-@@ -111,15 +178,16 @@ fn should_yield(
+@@ -111,15 +195,16 @@ fn should_yield(
      yields_on_buttons(level) && !warning_active && yielding_to_device_ui(last_key, now)
  }
  
@@ -185,7 +267,7 @@ index ff4fffe..74f6e7b 100644
  ) {
      let entries = match std::fs::read_dir("/dev/input") {
          Ok(entries) => entries,
-@@ -171,7 +239,8 @@ fn spawn_input_watchers(
+@@ -171,7 +256,8 @@ fn spawn_input_watchers(
              }
          };
          let token = shutdown_token.clone();
@@ -195,7 +277,7 @@ index ff4fffe..74f6e7b 100644
          task_tracker.spawn(async move {
              // Read interest only: an input device is never written.
              let device = match AsyncFd::with_interest(file, tokio::io::Interest::READABLE) {
-@@ -206,15 +275,20 @@ fn spawn_input_watchers(
+@@ -206,15 +292,23 @@ fn spawn_input_watchers(
                      }
                      Err(_would_block) => continue,
                  };
@@ -205,6 +287,8 @@ index ff4fffe..74f6e7b 100644
 -                    .iter()
 -                    .any(|event| is_key_event(event))
 -                    && let Ok(mut last) = last_key.lock()
+-                {
+-                    *last = Some(Instant::now());
 +                let events = buffer[..read].as_chunks::<INPUT_EVENT_SIZE>().0;
 +                let presses = events.iter().filter(|event| is_key_down(*event)).count() as u64;
 +                if presses == 0 {
@@ -213,17 +297,19 @@ index ff4fffe..74f6e7b 100644
 +                }
 +                // A press while the screen is dark only wakes it: show our screen at once
 +                // instead of yielding to the device's home screen or turning a page.
-+                if backlight_on() != Some(false)
-+                    && let Ok(mut state) = buttons.lock()
-                 {
--                    *last = Some(Instant::now());
-+                    state.press(Instant::now());
++                let dark = backlight_on() == Some(false);
++                if let Ok(mut state) = buttons.lock() {
++                    if dark {
++                        state.wake(Instant::now());
++                    } else {
++                        state.press(Instant::now());
++                    }
                  }
 +                wake.notify_one();
              }
          });
      }
-@@ -389,9 +463,15 @@ pub fn update_ui(
+@@ -389,9 +483,15 @@ pub fn update_ui(
      let colorblind_mode = config.colorblind_mode;
      let mut display_style = display_style_from_state(DisplayState::Recording, colorblind_mode);
  
@@ -242,7 +328,7 @@ index ff4fffe..74f6e7b 100644
      }
      let mut warning_active = false;
      let device = config.device.clone();
-@@ -406,7 +486,7 @@ pub fn update_ui(
+@@ -406,7 +506,7 @@ pub fn update_ui(
              .map(|d| d.as_nanos() as u64)
              .unwrap_or(0x9E37_79B9);
          let mut rain = screens::Rain::new(dims.width / CELL_W, dims.height / CELL_H, seed);
@@ -251,7 +337,7 @@ index ff4fffe..74f6e7b 100644
          let mut sys = screens::SysInfo::default();
          let mut sys_polled: Option<Instant> = None;
          // this feels wrong, is there a more rusty way to do this?
-@@ -446,7 +526,10 @@ pub fn update_ui(
+@@ -446,7 +546,10 @@ pub fn update_ui(
  
              // Leave the screen to the device's own UI while its buttons are in use; the next
              // repaint after the window restores our image with the latest state.
@@ -263,21 +349,73 @@ index ff4fffe..74f6e7b 100644
              let yielding = should_yield(display_level, warning_active, last, Instant::now());
              if !yielding && is_live_screen(display_level) {
                  let now = Instant::now();
-@@ -463,9 +546,8 @@ pub fn update_ui(
+@@ -454,18 +557,30 @@ pub fn update_ui(
+                     sys = screens::poll_sys(&device, &qmdl_path).await;
+                     sys_polled = Some(now);
+                 }
++                // A press that arrived during the poll hands the screen over before we draw.
++                let last = buttons.lock().map(|b| b.last_event).unwrap_or(None);
++                if should_yield(display_level, warning_active, last, Instant::now()) {
++                    continue;
++                }
+                 let Some(live) = crate::live_status::snapshot() else {
+                     tokio::time::sleep(Duration::from_millis(REFRESH_RATE)).await;
+                     continue;
+                 };
++                // The clock and uptime tick every redraw; the polled data (battery, disk)
++                // only refreshes every SYS_POLL.
++                let mut view = sys.clone();
++                view.clock = screens::clock_now();
++                view.uptime_secs = sys.uptime_secs.map(|u| {
++                    u + sys_polled.map_or(0, |t| now.saturating_duration_since(t).as_secs())
++                });
+                 let (width, height) = (dims.width, dims.height);
+                 match display_level {
                      UiLevel::Rain => {
                          let color = screens::severity_color(live.max_severity(), colorblind_mode);
-                         // About one second of animation, then re-check state and buttons.
+-                        // About one second of animation, then re-check state and buttons.
 -                        let fps = rain_fps(sys.plugged_in);
 -                        let frame_time = Duration::from_millis(1000 / fps as u64);
 -                        for _ in 0..fps {
++                        // About one second of animation, then re-check state and buttons; a
++                        // press or shutdown ends the batch at once.
 +                        let frame_time = Duration::from_millis(1000 / RAIN_FPS as u64);
 +                        for _ in 0..RAIN_FPS {
                              rain.step();
                              rain.render(
                                  &mut Canvas {
-@@ -500,11 +582,18 @@ pub fn update_ui(
+@@ -476,7 +591,15 @@ pub fn update_ui(
+                                 color,
+                             );
+                             fb.write_buffer(frame.clone()).await;
+-                            tokio::time::sleep(frame_time).await;
++                            let interrupted = tokio::select! {
++                                biased;
++                                _ = shutdown_token.cancelled() => true,
++                                _ = wake.notified() => true,
++                                _ = tokio::time::sleep(frame_time) => false,
++                            };
++                            if interrupted {
++                                break;
++                            }
+                         }
+                         continue;
+                     }
+@@ -487,7 +610,7 @@ pub fn update_ui(
+                             height,
+                         },
                          &live,
-                         &sys,
+-                        &sys,
++                        &view,
+                         now,
+                         colorblind_mode,
+                     ),
+@@ -498,13 +621,20 @@ pub fn update_ui(
+                             height,
+                         },
+                         &live,
+-                        &sys,
++                        &view,
                          now,
 -                        screens::tech_page(screens_started, now),
 +                        pager.update(now, presses),
@@ -295,7 +433,7 @@ index ff4fffe..74f6e7b 100644
              } else if !yielding {
                  let mut status_bar_height = 2;
                  match display_level {
-@@ -566,19 +655,55 @@ mod tests {
+@@ -566,19 +696,73 @@ mod tests {
          )); // short
      }
  
@@ -310,11 +448,6 @@ index ff4fffe..74f6e7b 100644
 -    fn rain_slows_down_unless_on_external_power() {
 -        assert_eq!(rain_fps(Some(true)), RAIN_FPS_POWERED);
 -        assert_eq!(rain_fps(Some(false)), RAIN_FPS_BATTERY);
--        assert_eq!(
--            rain_fps(None),
--            RAIN_FPS_BATTERY,
--            "unknown power state saves battery"
--        );
 +    fn one_physical_press_counts_once() {
 +        let t0 = Instant::now();
 +        let mut b = Buttons::default();
@@ -326,18 +459,39 @@ index ff4fffe..74f6e7b 100644
 +        // A separate press after the window counts.
 +        assert!(b.press(t0 + PRESS_DEBOUNCE + Duration::from_millis(50)));
 +        assert_eq!(b.presses, 2);
-     }
- 
--    // Frame times are whole milliseconds.
--    const _: () = assert!(1000 % RAIN_FPS_POWERED == 0 && 1000 % RAIN_FPS_BATTERY == 0);
++    }
++
++    #[test]
++    fn the_second_report_of_a_wake_press_is_not_a_press() {
++        let t0 = Instant::now();
++        let mut b = Buttons::default();
++        // First report: screen dark, so only a wake.
++        b.wake(t0);
++        // Second report of the same press, after the backlight came on.
++        assert!(!b.press(t0 + Duration::from_millis(20)));
+         assert_eq!(
+-            rain_fps(None),
+-            RAIN_FPS_BATTERY,
+-            "unknown power state saves battery"
++            (b.presses, b.last_event),
++            (0, None),
++            "no page turn, no yield"
+         );
++        // A real press later on the lit screen counts.
++        assert!(b.press(t0 + Duration::from_secs(2)));
++        assert_eq!(b.presses, 1);
++    }
++
 +    #[test]
 +    fn reads_the_backlight_gpio() {
 +        assert_eq!(parse_backlight("1\n"), Some(true));
 +        assert_eq!(parse_backlight("0\n"), Some(false));
 +        assert_eq!(parse_backlight(""), None);
 +        assert_eq!(parse_backlight("on"), None);
-+    }
-+
+     }
+ 
+-    // Frame times are whole milliseconds.
+-    const _: () = assert!(1000 % RAIN_FPS_POWERED == 0 && 1000 % RAIN_FPS_BATTERY == 0);
 +    #[test]
 +    fn counts_only_key_down_as_a_press() {
 +        assert!(is_key_down(&key_event(1)));
@@ -362,32 +516,138 @@ index ff4fffe..74f6e7b 100644
      #[test]
      fn proximity_sensors_are_not_buttons() {
 diff --git a/daemon/src/display/screens.rs b/daemon/src/display/screens.rs
-index ec0bda7..32be0e4 100644
+index ec0bda7..a2c5399 100644
 --- a/daemon/src/display/screens.rs
 +++ b/daemon/src/display/screens.rs
-@@ -59,7 +59,7 @@ pub async fn poll_sys(device: &rayhunter::Device, qmdl_path: &str) -> SysInfo {
+@@ -55,14 +55,20 @@ pub async fn poll_sys(device: &rayhunter::Device, qmdl_path: &str) -> SysInfo {
+         disk_free_bytes: crate::stats::DiskStats::new(qmdl_path)
+             .ok()
+             .and_then(|d| d.available_bytes),
+-        uptime_secs: std::fs::read_to_string("/proc/uptime")
++        uptime_secs: tokio::fs::read_to_string("/proc/uptime")
++            .await
              .ok()
              .and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok())
              .map(|s| s as u64),
 -        clock: chrono::Local::now().format("%H:%M").to_string(),
-+        clock: chrono::Local::now().format("%H:%M:%S").to_string(),
++        clock: clock_now(),
      }
  }
  
-@@ -97,6 +97,12 @@ fn short_severity(severity: EventType) -> &'static str {
-     }
- }
- 
-+/// A running time that visibly ticks: "2:14:05", or "999:59:59" at most per hour count.
-+pub fn fmt_hms(d: Duration) -> String {
-+    let s = d.as_secs();
-+    format!("{}:{:02}:{:02}", s / 3600, (s % 3600) / 60, s % 60)
++/// The header clock, "HH:MM:SS" local time.
++pub fn clock_now() -> String {
++    chrono::Local::now().format("%H:%M:%S").to_string()
 +}
 +
- /// "02h14m", "14m05s" or "45s".
- pub fn fmt_duration(d: Duration) -> String {
+ /// The accent colour for a severity: clear is green (blue in colorblind mode).
+ pub fn severity_color(severity: Option<EventType>, colorblind: bool) -> Rgb {
+     match severity {
+@@ -97,15 +103,34 @@ fn short_severity(severity: EventType) -> &'static str {
+     }
+ }
+ 
+-/// "02h14m", "14m05s" or "45s".
+-pub fn fmt_duration(d: Duration) -> String {
++/// A running time, at most 7 characters so it never reaches the right-aligned column:
++/// "2:14:05" (ticking) under 10 h, "12h05m" under 100 h, then "4d04h".
++pub fn fmt_hms(d: Duration) -> String {
      let s = d.as_secs();
-@@ -295,7 +301,7 @@ pub fn render_status(
+-    if s >= 3600 {
+-        format!("{:02}h{:02}m", s / 3600, (s % 3600) / 60)
+-    } else if s >= 60 {
+-        format!("{:02}m{:02}s", s / 60, s % 60)
++    let (h, m) = (s / 3600, (s % 3600) / 60);
++    if h < 10 {
++        format!("{h}:{m:02}:{:02}", s % 60)
++    } else if h < 100 {
++        format!("{h}h{m:02}m")
+     } else {
++        format!("{}d{:02}h", h / 24, h % 24)
++    }
++}
++
++/// How long ago, at most 5 characters: "45s", "14m", "2h14m", "12h", "3d".
++pub fn fmt_ago(d: Duration) -> String {
++    let s = d.as_secs();
++    let (h, m) = (s / 3600, (s % 3600) / 60);
++    if s < 60 {
+         format!("{s}s")
++    } else if h == 0 {
++        format!("{m}m")
++    } else if h < 10 {
++        format!("{h}h{m:02}m")
++    } else if h < 48 {
++        format!("{h}h")
++    } else {
++        format!("{}d", h / 24)
+     }
+ }
+ 
+@@ -141,6 +166,22 @@ pub fn fmt_count(n: u64) -> String {
+ }
+ 
+ /// Word-wrap `text` into lines of at most `width` characters (long words are split).
++/// `wrap`, keeping at most `max_lines`; when text is dropped the last kept line ends in
++/// "..." so a cut-off message never reads as complete.
++fn wrap_capped(text: &str, width: usize, max_lines: usize) -> Vec<String> {
++    let mut lines = wrap(text, width);
++    if lines.len() > max_lines {
++        lines.truncate(max_lines);
++        if let Some(last) = lines.last_mut() {
++            let keep = width.saturating_sub(3);
++            let mut cut: String = last.chars().take(keep).collect();
++            cut.truncate(cut.trim_end().len());
++            *last = format!("{cut}...");
++        }
++    }
++    lines
++}
++
+ fn wrap(text: &str, width: usize) -> Vec<String> {
+     let width = width.max(1);
+     let mut lines = Vec::new();
+@@ -213,9 +254,9 @@ fn chars_from(canvas: &Canvas, x: u32) -> usize {
+ fn header(canvas: &mut Canvas, title: &str, right: &str, accent: Rgb) {
+     let w = canvas.width;
+     canvas.fill_rect(0, 0, w, HEADER_H - 1, BAND);
+-    canvas.hline(0, w - 1, HEADER_H - 1, accent);
++    canvas.hline(0, w.saturating_sub(1), HEADER_H - 1, accent);
+     canvas.draw_str(MARGIN, 2, title, WHITE, 1);
+-    canvas.draw_str_right(w - MARGIN, 2, right, LABEL);
++    canvas.draw_str_right(w.saturating_sub(MARGIN), 2, right, LABEL);
+ }
+ 
+ /// Page dots for the header's right side: the current page filled, others outlined.
+@@ -223,7 +264,7 @@ fn page_dots(canvas: &mut Canvas, page: usize, pages: usize, accent: Rgb) {
+     let size = 4;
+     let gap = 3;
+     let total = pages as u32 * (size + gap) - gap;
+-    let x0 = canvas.width - MARGIN - total;
++    let x0 = canvas.width.saturating_sub(MARGIN + total);
+     for i in 0..pages as u32 {
+         let x = x0 + i * (size + gap);
+         if i as usize == page {
+@@ -279,13 +320,16 @@ pub fn render_status(
+ 
+     // The state, large and centred, with what caused it underneath.
+     canvas.draw_str_center(16, severity_word(severity), accent, 2);
+-    let sub = match (&live.last_warning, live.recording_since) {
+-        (Some(warning), _) => fit(short_name(&warning.analyzer), chars_from(canvas, 0)),
++    // Name the detector behind the severity shown (the most severe alert, not merely the
++    // latest), and say when the figures belong to a recording that has stopped.
++    let sub = match (&live.top_warning, live.recording_since) {
++        (Some(warning), Some(_)) => fit(short_name(&warning.analyzer), chars_from(canvas, 0)),
++        (Some(_), None) => "in last recording".to_string(),
+         (None, Some(_)) => "no warnings".to_string(),
+         (None, None) => "not recording".to_string(),
+     };
+     canvas.draw_str_center(34, &sub, LABEL, 1);
+-    canvas.hline(MARGIN, w - 1 - MARGIN, 45, RULE);
++    canvas.hline(MARGIN, w.saturating_sub(1 + MARGIN), 45, RULE);
+ 
+     // Recording, storage, battery.
+     let mut y = 50;
+@@ -295,11 +339,16 @@ pub fn render_status(
              canvas.draw_str(
                  VALUE_X,
                  y,
@@ -396,13 +656,55 @@ index ec0bda7..32be0e4 100644
                  WHITE,
                  1,
              );
-@@ -374,14 +380,54 @@ pub fn render_status(
+-            canvas.draw_str_right(w - MARGIN, y, &fmt_bytes(live.qmdl_bytes), LABEL);
++            canvas.draw_str_right(
++                w.saturating_sub(MARGIN),
++                y,
++                &fmt_bytes(live.qmdl_bytes),
++                LABEL,
++            );
+         }
+         None => {
+             canvas.draw_str(VALUE_X, y, "PAUSED", YELLOW, 1);
+@@ -331,13 +380,13 @@ pub fn render_status(
+             } else {
+                 format!("{p}%")
+             };
+-            canvas.draw_str_right(w - MARGIN, y, &text, WHITE);
++            canvas.draw_str_right(w.saturating_sub(MARGIN), y, &text, WHITE);
+         }
+         None => {
+             canvas.draw_str(VALUE_X, y, "--", DIM, 1);
+         }
+     }
+-    canvas.hline(MARGIN, w - 1 - MARGIN, 83, RULE);
++    canvas.hline(MARGIN, w.saturating_sub(1 + MARGIN), 83, RULE);
+ 
+     // Warnings in this recording, and how long ago the last one was.
+     y = 88;
+@@ -350,12 +399,9 @@ pub fn render_status(
+             let color = severity_color(Some(warning.severity), colorblind);
+             let end = canvas.draw_str(VALUE_X + 6, y, short_severity(warning.severity), color, 1);
+             canvas.draw_str_right(
+-                w - MARGIN,
++                w.saturating_sub(MARGIN),
+                 y,
+-                &format!(
+-                    "{} ago",
+-                    fmt_duration(now.saturating_duration_since(warning.at))
+-                ),
++                &format!("{} ago", fmt_ago(now.saturating_duration_since(warning.at))),
+                 WHITE,
+             );
+             let _ = end;
+@@ -374,14 +420,54 @@ pub fn render_status(
          1,
      );
      if let Some(up) = sys.uptime_secs {
 -        let text = format!("up {}", fmt_duration(Duration::from_secs(up)));
+-        canvas.draw_str_right(w - MARGIN, 116, &text, DIM);
 +        let text = format!("up {}", fmt_hms(Duration::from_secs(up)));
-         canvas.draw_str_right(w - MARGIN, 116, &text, DIM);
++        canvas.draw_str_right(w.saturating_sub(MARGIN), 116, &text, DIM);
      }
  }
  
@@ -455,7 +757,44 @@ index ec0bda7..32be0e4 100644
  }
  
  /// The technical screen: page 0 the DIAG stream, page 1 the detectors, page 2 the latest
-@@ -444,7 +490,7 @@ fn tech_stream(canvas: &mut Canvas, live: &LiveStatus, sys: &SysInfo, now: Insta
+@@ -412,7 +498,7 @@ fn tech_stream(canvas: &mut Canvas, live: &LiveStatus, sys: &SysInfo, now: Insta
+     label(canvas, y, "MSGS");
+     canvas.draw_str(VALUE_X, y, &fmt_count(live.messages), WHITE, 1);
+     canvas.draw_str_right(
+-        w - MARGIN,
++        w.saturating_sub(MARGIN),
+         y,
+         &format!("{:.0}/s", live.message_rate(now)),
+         accent,
+@@ -422,20 +508,24 @@ fn tech_stream(canvas: &mut Canvas, live: &LiveStatus, sys: &SysInfo, now: Insta
+     for pair in MsgKind::ALL.chunks(2) {
+         for (i, kind) in pair.iter().enumerate() {
+             let x0 = if i == 0 { MARGIN } else { mid + 3 };
+-            let right = if i == 0 { mid - 4 } else { w - MARGIN };
++            let right = if i == 0 {
++                mid - 4
++            } else {
++                w.saturating_sub(MARGIN)
++            };
+             canvas.draw_str(x0, y, kind.label(), LABEL, 1);
+             canvas.draw_str_right(right, y, &fmt_count(live.kind_count(*kind)), WHITE);
+         }
+         y += 10;
+     }
+     canvas.fill_rect(mid, 26, 1, 30, RULE);
+-    canvas.hline(MARGIN, w - 1 - MARGIN, y + 1, RULE);
++    canvas.hline(MARGIN, w.saturating_sub(1 + MARGIN), y + 1, RULE);
+     y += 6;
+     let mut row = |canvas: &mut Canvas, name: &str, value: String, right: Option<String>| {
+         label(canvas, y, name);
+         canvas.draw_str(VALUE_X, y, &value, WHITE, 1);
+         if let Some(r) = right {
+-            canvas.draw_str_right(w - MARGIN, y, &r, LABEL);
++            canvas.draw_str_right(w.saturating_sub(MARGIN), y, &r, LABEL);
+         }
+         y += 10;
+     };
+@@ -444,7 +534,7 @@ fn tech_stream(canvas: &mut Canvas, live: &LiveStatus, sys: &SysInfo, now: Insta
          "QMDL",
          fmt_bytes(live.qmdl_bytes),
          live.recording_since
@@ -464,16 +803,86 @@ index ec0bda7..32be0e4 100644
      );
      row(
          canvas,
-@@ -462,7 +508,7 @@ fn tech_stream(canvas: &mut Canvas, live: &LiveStatus, sys: &SysInfo, now: Insta
+@@ -460,10 +550,10 @@ fn tech_stream(canvas: &mut Canvas, live: &LiveStatus, sys: &SysInfo, now: Insta
+     );
+     row(
          canvas,
-         "UP",
+-        "UP",
++        "UP/BAT",
          sys.uptime_secs
 -            .map_or("--".into(), |u| fmt_duration(Duration::from_secs(u))),
+-        sys.battery_percent.map(|p| format!("BAT {p}%")),
 +            .map_or("--".into(), |u| fmt_hms(Duration::from_secs(u))),
-         sys.battery_percent.map(|p| format!("BAT {p}%")),
++        sys.battery_percent.map(|p| format!("{p}%")),
      );
  }
-@@ -775,7 +821,7 @@ mod tests {
+ 
+@@ -496,10 +586,12 @@ fn tech_detectors(canvas: &mut Canvas, live: &LiveStatus, accent: Rgb) {
+         };
+         // The name may run up to one space before the right-aligned count.
+         let count = fmt_count(*hits);
+-        let count_x = (w - MARGIN).saturating_sub(Canvas::text_width(&count, 1));
++        let count_x = w
++            .saturating_sub(MARGIN)
++            .saturating_sub(Canvas::text_width(&count, 1));
+         let name_chars = (count_x.saturating_sub(MARGIN + CELL_W) / CELL_W) as usize;
+         canvas.draw_str(MARGIN, y, &fit(short_name(name), name_chars), name_rgb, 1);
+-        canvas.draw_str_right(w - MARGIN, y, &count, count_rgb);
++        canvas.draw_str_right(w.saturating_sub(MARGIN), y, &count, count_rgb);
+     }
+     if overflow {
+         let y = top + shown as u32 * pitch;
+@@ -516,35 +608,33 @@ fn tech_event(canvas: &mut Canvas, live: &LiveStatus, now: Instant, accent: Rgb,
+     let mut y = 16;
+     label(canvas, y, "ALERTS");
+     severity_counts(canvas, VALUE_X + 6, y, live);
+-    canvas.hline(MARGIN, w - 1 - MARGIN, y + 11, RULE);
++    canvas.hline(MARGIN, w.saturating_sub(1 + MARGIN), y + 11, RULE);
+     y += 16;
+     match &live.last_warning {
+         Some(warning) => {
+             let color = severity_color(Some(warning.severity), colorblind);
+             canvas.draw_str(MARGIN, y, short_severity(warning.severity), color, 1);
+             canvas.draw_str_right(
+-                w - MARGIN,
++                w.saturating_sub(MARGIN),
+                 y,
+-                &format!(
+-                    "{} ago",
+-                    fmt_duration(now.saturating_duration_since(warning.at))
+-                ),
++                &format!("{} ago", fmt_ago(now.saturating_duration_since(warning.at))),
+                 LABEL,
+             );
+             y += 11;
+-            // The full analyzer name, wrapped (at most three lines).
+-            for line in wrap(&warning.analyzer, chars_from(canvas, MARGIN))
+-                .iter()
+-                .take(3)
+-            {
+-                canvas.draw_str(MARGIN, y, line, color, 1);
++            // The analyzer name (at most three lines), then as much of the message as fits;
++            // anything cut short ends in "...".
++            let width = chars_from(canvas, MARGIN);
++            for line in wrap_capped(&warning.analyzer, width, 3) {
++                canvas.draw_str(MARGIN, y, &line, color, 1);
+                 y += 10;
+             }
+             y += 3;
+-            for line in wrap(&warning.message, chars_from(canvas, MARGIN)) {
+-                if y + GLYPH_H > canvas.height {
+-                    break;
+-                }
++            let room = if y + GLYPH_H <= canvas.height {
++                ((canvas.height - y - GLYPH_H) / 10 + 1) as usize
++            } else {
++                0
++            };
++            for line in wrap_capped(&warning.message, width, room) {
+                 canvas.draw_str(MARGIN, y, &line, WHITE, 1);
+                 y += 10;
+             }
+@@ -775,15 +865,26 @@ mod tests {
              plugged_in: Some(true),
              disk_free_bytes: Some(183 * 1024 * 1024),
              uptime_secs: Some(9_000),
@@ -482,17 +891,51 @@ index ec0bda7..32be0e4 100644
          }
      }
  
-@@ -784,6 +830,9 @@ mod tests {
-         assert_eq!(fmt_duration(Duration::from_secs(8040)), "02h14m");
-         assert_eq!(fmt_duration(Duration::from_secs(845)), "14m05s");
-         assert_eq!(fmt_duration(Duration::from_secs(45)), "45s");
+     #[test]
+     fn formats() {
+-        assert_eq!(fmt_duration(Duration::from_secs(8040)), "02h14m");
+-        assert_eq!(fmt_duration(Duration::from_secs(845)), "14m05s");
+-        assert_eq!(fmt_duration(Duration::from_secs(45)), "45s");
++        assert_eq!(fmt_ago(Duration::from_secs(45)), "45s");
++        assert_eq!(fmt_ago(Duration::from_secs(845)), "14m");
++        assert_eq!(fmt_ago(Duration::from_secs(8_040)), "2h14m");
++        assert_eq!(fmt_ago(Duration::from_secs(30 * 3600)), "30h");
++        assert_eq!(fmt_ago(Duration::from_secs(80 * 3600)), "3d");
 +        assert_eq!(fmt_hms(Duration::from_secs(8_045)), "2:14:05");
 +        assert_eq!(fmt_hms(Duration::from_secs(59)), "0:00:59");
-+        assert_eq!(fmt_hms(Duration::from_secs(100 * 3600)), "100:00:00");
++        assert_eq!(fmt_hms(Duration::from_secs(12 * 3600 + 5 * 60)), "12h05m");
++        assert_eq!(fmt_hms(Duration::from_secs(100 * 3600)), "4d04h");
++        // Every running time fits the 7-character value column.
++        for secs in [0, 59, 35_999, 36_000, 359_999, 360_000, 999 * 86_400] {
++            assert!(fmt_hms(Duration::from_secs(secs)).len() <= 7, "{secs}");
++            assert!(fmt_ago(Duration::from_secs(secs)).len() <= 5, "{secs}");
++        }
          assert_eq!(fmt_bytes(1_258_291), "1.2MB");
          assert_eq!(fmt_bytes(183 * 1024 * 1024), "183MB");
          assert_eq!(fmt_bytes(850_000), "830KB");
-@@ -823,12 +872,29 @@ mod tests {
+@@ -798,6 +899,13 @@ mod tests {
+             ["Attach Reject with", "identity-forcing EMM", "cause #9"]
+         );
+         assert_eq!(wrap("abcdefghij", 4), ["abcd", "efgh", "ij"]);
++        // Fits: unchanged. Too long: capped, and the cut is marked.
++        assert_eq!(wrap_capped("one two", 10, 2), ["one two"]);
++        assert_eq!(
++            wrap_capped("alpha beta gamma delta", 10, 2),
++            ["alpha beta", "gamma..."]
++        );
++        assert!(wrap_capped("anything", 10, 0).is_empty());
+     }
+ 
+     #[test]
+@@ -816,6 +924,7 @@ mod tests {
+             analyzer: "Null cipher".into(),
+             message: "EEA0 selected".into(),
+         });
++        s.top_warning = s.last_warning.clone();
+         render_status(&mut canvas(&mut buf), &s, &sys(), now, false);
+         assert!(count(&buf, RED) > 50, "high state draws in red");
+         // The battery gauge stays green (87%), independent of the alert colour.
+@@ -823,12 +932,29 @@ mod tests {
      }
  
      #[test]
@@ -527,6 +970,252 @@ index ec0bda7..32be0e4 100644
          let mut buf = vec![BLACK; (W * H) as usize];
          let s = live();
          for page in 0..TECH_PAGES {
+@@ -920,6 +1046,7 @@ mod tests {
+     #[ignore]
+     fn dump_previews() {
+         let dir = std::env::var("SCREEN_PREVIEW_DIR").expect("set SCREEN_PREVIEW_DIR");
++        std::fs::create_dir_all(&dir).expect("create SCREEN_PREVIEW_DIR");
+         let save = |name: &str, buf: &[Rgb]| {
+             let scale = 4;
+             let img = image::RgbImage::from_fn(W * scale, H * scale, |x, y| {
+@@ -979,6 +1106,7 @@ mod tests {
+             message: "Attach Reject with identity-forcing EMM cause #9 (IMSI unknown in HSS)"
+                 .into(),
+         });
++        alert.top_warning = alert.last_warning.clone();
+         save(
+             "status-medium",
+             &draw(&mut |c| render_status(c, &alert, &sys, now, false)),
+@@ -991,6 +1119,30 @@ mod tests {
+             "tech-page3-medium",
+             &draw(&mut |c| render_tech(c, &alert, &sys, now, 2, false)),
+         );
++        // Widest values: full battery, 100 h of uptime and recording, a large file, and a
++        // High alert two hours old.
++        let mut wide = alert.clone();
++        wide.recording_since = Some(now - Duration::from_secs(100 * 3600));
++        wide.qmdl_bytes = 12_900_000;
++        wide.warnings = [0, 0, 1];
++        wide.last_warning = Some(LastWarning {
++            at: now - Duration::from_secs(2 * 3600 + 14 * 60),
++            severity: EventType::High,
++            analyzer: "NAS Reject with identity-forcing cause".into(),
++            message: "x".into(),
++        });
++        wide.top_warning = wide.last_warning.clone();
++        let mut wide_sys = sys.clone();
++        wide_sys.battery_percent = Some(100);
++        wide_sys.uptime_secs = Some(100 * 3600);
++        save(
++            "status-wide",
++            &draw(&mut |c| render_status(c, &wide, &wide_sys, now, false)),
++        );
++        save(
++            "tech-page1-wide",
++            &draw(&mut |c| render_tech(c, &wide, &wide_sys, now, 0, false)),
++        );
+         let mut rain = Rain::new(W / CELL_W, H / CELL_H, 7);
+         for _ in 0..40 {
+             rain.step();
+diff --git a/daemon/src/live_status.rs b/daemon/src/live_status.rs
+index 1c4996e..8cbc91a 100644
+--- a/daemon/src/live_status.rs
++++ b/daemon/src/live_status.rs
+@@ -80,6 +80,9 @@ pub struct LiveStatus {
+     /// Warnings in the current recording: Low, Medium, High.
+     pub warnings: [u64; 3],
+     pub last_warning: Option<LastWarning>,
++    /// The most severe warning in the current recording (the latest among equals): the
++    /// one behind `max_severity`.
++    pub top_warning: Option<LastWarning>,
+     /// Enabled analyzers in harness order, with this recording's non-informational hits.
+     pub analyzers: Vec<(String, u64)>,
+     /// (time, cumulative messages) samples for the message rate.
+@@ -97,6 +100,7 @@ impl LiveStatus {
+             analysis_errors: 0,
+             warnings: [0; 3],
+             last_warning: None,
++            top_warning: None,
+             analyzers: Vec::new(),
+             rate_samples: VecDeque::new(),
+         }
+@@ -119,9 +123,14 @@ impl LiveStatus {
+         }
+     }
+ 
+-    /// Messages per second over roughly the last 10 seconds.
++    /// Messages per second over the last `RATE_WINDOW`, measured against `now`: when the
++    /// stream goes quiet the rate falls to zero within the window.
+     pub fn message_rate(&self, now: Instant) -> f64 {
+-        let Some(&(t0, m0)) = self.rate_samples.front() else {
++        let Some(&(t0, m0)) = self
++            .rate_samples
++            .iter()
++            .find(|(t, _)| now.saturating_duration_since(*t) <= RATE_WINDOW)
++        else {
+             return 0.0;
+         };
+         let secs = now.saturating_duration_since(t0).as_secs_f64();
+@@ -136,17 +145,37 @@ impl LiveStatus {
+         while self
+             .rate_samples
+             .front()
+-            .is_some_and(|(t, _)| now.saturating_duration_since(*t) > Duration::from_secs(10))
++            .is_some_and(|(t, _)| now.saturating_duration_since(*t) > RATE_WINDOW)
+         {
+             self.rate_samples.pop_front();
+         }
+     }
+ 
++    fn add_counts(&mut self, now: Instant, counts: &KindCounts) {
++        if self.rate_samples.is_empty() {
++            // Anchor the window before the first batch so it counts toward the rate.
++            self.rate_samples.push_back((now, self.messages));
++        }
++        for (total, n) in self.by_kind.iter_mut().zip(counts.0) {
++            *total += n;
++            self.messages += n;
++        }
++        self.sample_rate(now);
++    }
++
++    /// A new recording starts every per-recording figure from zero: alerts, hits and the
++    /// DIAG stream counts shown beside them.
+     fn start_recording(&mut self, now: Instant) {
+         self.recording_since = Some(now);
+         self.qmdl_bytes = 0;
++        self.messages = 0;
++        self.by_kind = [0; 6];
++        self.skipped = 0;
++        self.analysis_errors = 0;
++        self.rate_samples.clear();
+         self.warnings = [0; 3];
+         self.last_warning = None;
++        self.top_warning = None;
+         for (_, hits) in &mut self.analyzers {
+             *hits = 0;
+         }
+@@ -167,12 +196,29 @@ impl LiveStatus {
+             }
+             None => format!("analyzer {index}"),
+         };
+-        self.last_warning = Some(LastWarning {
++        let warning = LastWarning {
+             at: now,
+             severity,
+             analyzer,
+             message: message.to_string(),
+-        });
++        };
++        if self
++            .top_warning
++            .as_ref()
++            .is_none_or(|top| severity_rank(severity) >= severity_rank(top.severity))
++        {
++            self.top_warning = Some(warning.clone());
++        }
++        self.last_warning = Some(warning);
++    }
++}
++
++fn severity_rank(severity: EventType) -> u8 {
++    match severity {
++        EventType::Informational => 0,
++        EventType::Low => 1,
++        EventType::Medium => 2,
++        EventType::High => 3,
+     }
+ }
+ 
+@@ -203,16 +249,23 @@ pub fn set_qmdl_bytes(bytes: u64) {
+     with(|s| s.qmdl_bytes = bytes);
+ }
+ 
+-/// Count parsed messages by DIAG log code.
+-pub fn add_messages(log_types: impl IntoIterator<Item = u16>) {
++/// Window for the message rate.
++const RATE_WINDOW: Duration = Duration::from_secs(10);
++
++/// Per-kind message counts for one DIAG container, tallied without allocating.
++#[derive(Debug, Default, Clone, Copy)]
++pub struct KindCounts([u64; 6]);
++
++impl KindCounts {
++    pub fn add(&mut self, log_type: u16) {
++        self.0[MsgKind::of_log_type(log_type).index()] += 1;
++    }
++}
++
++/// Add one container's parsed messages.
++pub fn add_messages(counts: &KindCounts) {
+     let now = Instant::now();
+-    with(|s| {
+-        for t in log_types {
+-            s.messages += 1;
+-            s.by_kind[MsgKind::of_log_type(t).index()] += 1;
+-        }
+-        s.sample_rate(now);
+-    });
++    with(|s| s.add_counts(now, counts));
+ }
+ 
+ pub fn add_skipped(n: u64) {
+@@ -254,21 +307,52 @@ mod tests {
+         assert_eq!(s.analyzers[1].1, 1);
+         assert_eq!(s.max_severity(), Some(EventType::Medium));
+         assert_eq!(s.last_warning.as_ref().unwrap().analyzer, "analyzer 7");
++        // The Medium from "b" still explains the severity after the later Low.
++        assert_eq!(s.top_warning.as_ref().unwrap().analyzer, "b");
+         s.start_recording(t0);
+         assert_eq!(s.warnings, [0; 3]);
+         assert!(s.last_warning.is_none());
++        assert!(s.top_warning.is_none());
+         assert_eq!(s.analyzers[1].1, 0);
+         assert_eq!(s.max_severity(), None);
+     }
+ 
++    fn batch(n: u64, log_type: u16) -> KindCounts {
++        let mut c = KindCounts::default();
++        for _ in 0..n {
++            c.add(log_type);
++        }
++        c
++    }
++
+     #[test]
+-    fn message_rate_uses_the_sample_window() {
++    fn message_rate_counts_the_first_batch_and_expires_when_quiet() {
+         let t0 = Instant::now();
+         let mut s = LiveStatus::new();
+-        s.sample_rate(t0);
+-        s.messages = 100;
++        s.add_counts(t0, &batch(100, 0xB0C0));
++        assert_eq!(s.messages, 100);
++        assert_eq!(s.kind_count(MsgKind::Rrc), 100);
+         assert_eq!(s.message_rate(t0), 0.0);
++        // The first batch is inside the window: 100 messages over 4 s.
+         let r = s.message_rate(t0 + Duration::from_secs(4));
+         assert!((r - 25.0).abs() < 0.01, "{r}");
++        // No traffic for longer than the window: the rate is zero, not a stale average.
++        assert_eq!(
++            s.message_rate(t0 + RATE_WINDOW + Duration::from_secs(1)),
++            0.0
++        );
++    }
++
++    #[test]
++    fn a_new_recording_resets_the_stream_counts() {
++        let t0 = Instant::now();
++        let mut s = LiveStatus::new();
++        s.add_counts(t0, &batch(5, 0xB0ED));
++        s.skipped = 2;
++        s.analysis_errors = 1;
++        s.start_recording(t0 + Duration::from_secs(1));
++        assert_eq!((s.messages, s.skipped, s.analysis_errors), (0, 0, 0));
++        assert_eq!(s.kind_count(MsgKind::Nas), 0);
++        assert_eq!(s.message_rate(t0 + Duration::from_secs(2)), 0.0);
+     }
+ }
 -- 
 2.56.1
 

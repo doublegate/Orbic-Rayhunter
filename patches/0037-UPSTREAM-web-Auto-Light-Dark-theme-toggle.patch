@@ -1,4 +1,4 @@
-From a6732e8f8b478569bcdeab0ec8f97d86a77ccd73 Mon Sep 17 00:00:00 2001
+From ab616943475e244deb179447a039e514b0fdea38 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 6 Dec 2026 18:48:22 -0500
 Subject: [PATCH] [UPSTREAM] web: Auto / Light / Dark theme toggle
@@ -20,23 +20,23 @@ scrollbars match. Theme logic is unit-tested (colorTheme.spec.ts).
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Signed-off-by: DoubleGate <parobek@gmail.com>
 ---
- daemon/web/src/app.css                        | 165 ++++++++++++++++++
+ daemon/web/src/app.css                        | 177 ++++++++++++++++++
  daemon/web/src/app.html                       |  19 +-
  daemon/web/src/lib/colorTheme.spec.ts         |  27 +++
- daemon/web/src/lib/colorTheme.ts              |  81 +++++++++
+ daemon/web/src/lib/colorTheme.ts              |  81 ++++++++
  daemon/web/src/lib/components/Modal.svelte    |   7 +-
- .../web/src/lib/components/ThemeToggle.svelte |  69 ++++++++
+ .../web/src/lib/components/ThemeToggle.svelte |  69 +++++++
  daemon/web/src/routes/+page.svelte            |   2 +
- 7 files changed, 367 insertions(+), 3 deletions(-)
+ 7 files changed, 379 insertions(+), 3 deletions(-)
  create mode 100644 daemon/web/src/lib/colorTheme.spec.ts
  create mode 100644 daemon/web/src/lib/colorTheme.ts
  create mode 100644 daemon/web/src/lib/components/ThemeToggle.svelte
 
 diff --git a/daemon/web/src/app.css b/daemon/web/src/app.css
-index 31671d3..a722822 100644
+index 31671d3..e5e6bd1 100644
 --- a/daemon/web/src/app.css
 +++ b/daemon/web/src/app.css
-@@ -18,3 +18,168 @@
+@@ -18,3 +18,180 @@
          cursor: pointer;
      }
  }
@@ -196,9 +196,21 @@ index 31671d3..a722822 100644
 +    fill: var(--rh-text-muted);
 +}
 +
-+/* Form fields */
++/* Form fields: text-like inputs only; checkboxes, radios, ranges, colour pickers and
++ * buttons keep their native dark rendering from `color-scheme: dark`. */
 +:root[data-theme='dark'] .form-control,
-+:root[data-theme='dark'] input,
++:root[data-theme='dark']
++    input:not(
++        [type='checkbox'],
++        [type='radio'],
++        [type='range'],
++        [type='color'],
++        [type='file'],
++        [type='button'],
++        [type='submit'],
++        [type='reset'],
++        [type='image']
++    ),
 +:root[data-theme='dark'] select,
 +:root[data-theme='dark'] textarea {
 +    background-color: #11151a;

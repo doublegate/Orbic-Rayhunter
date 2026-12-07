@@ -1,4 +1,4 @@
-From be3c0d71dfaa707aa2aeda830e36bd7c0fc13fca Mon Sep 17 00:00:00 2001
+From c5248c1d6aa00e07d88e5329b6724e18c7746d55 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 6 Dec 2026 19:06:14 -0500
 Subject: [PATCH] [UPSTREAM] web: don't poll /api/gps while GPS is disabled
