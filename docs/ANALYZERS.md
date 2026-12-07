@@ -141,7 +141,7 @@ release is part of T-OR-061.
 
 ## Field calibration (T-OR-061)
 
-New detectors ship off by default (`device/config/config.orbic.toml`) and are enabled only after
+New detectors ship off in the daemon's code defaults and are enabled only after
 their false-positive rate is measured on real carrier traffic. **v1.10.0:** seven are now on in
 our template, on the evidence below where it exists and, for three of them, on the anomaly of the
 trigger message alone (`nas_reject_identity`, `auth_failure`, `null_integrity`,

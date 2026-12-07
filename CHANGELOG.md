@@ -100,7 +100,10 @@
     `ORX_API_PASSWORD`/`ORX_API_USER` is an error instead of running unauthenticated. The
     backup gate rejects control and BiDi characters, duplicate mount points and colliding
     archive names.
-  - **Host scripts:** `orbic-backup.py` creates its archive and manifest temp files with
+  - **Host scripts:** `orbic-backup.py` refuses a mount point or exclude with a trailing newline
+    (a root-shell command injection) and quotes its excludes; `scat-crosscheck.sh` reads
+    `--tolerance` in base 10 (`08` no longer fails open); `orbic-backup.py` creates its archive and
+    manifest temp files with
     unique names, exclusively and without following symlinks; `orbic-ui-read.py` requires
     HTTP 200 as well as retcode 0 for a login; `scat-crosscheck.sh` checks for `python3`
     up front and counts packets without buffering the whole decode; `orbic-shell.py` refuses a
@@ -115,7 +118,8 @@
     is a failed sample rather than a crash, redirects are refused, API replies are capped at
     4 MiB, the root-shell close check reads `ps w` (untruncated command lines), the shell
     sentinel is a per-call nonce, and the API credential follows `orx`'s rules (no `:` in the
-    user, no whitespace-only password). A
+    user, no whitespace-only password; the password file must be a private regular file). A
+    shell reply cut off before its end marker is a failed sample, never a partial reading. A
     `PULL-MANIFEST.txt` entry with leading spaces is refreshed by `reanalyze` like any other.
   - **soak.py:** an interrupted sample still fails the run if the `:24` shell could not be
     confirmed closed; a recording that stops growing for 3 consecutive samples fails the run;
@@ -182,8 +186,8 @@
   restart the recording (patch 0036).
 - **Seven of the project's detectors are now on by default** in the shipped config template
   (`device/config/config.orbic.toml`): `nas_reject_identity`, `auth_failure`, `null_integrity`,
-  `rrc_null_integrity`, `imsi_paging`, `rat_downgrade` and `cell_consistency`. Five of them were
-  missing from the template entirely and so fell back to the daemon's off default. Evidence: all 25
+  `rrc_null_integrity`, `imsi_paging`, `rat_downgrade` and `cell_consistency`. Four of them (`rrc_null_integrity`,
+  `imsi_paging`, `rat_downgrade`, `cell_consistency`) were missing from the template entirely and so fell back to the daemon's off default. Evidence: all 25
   recordings on the unit (2026-11-28 to 12-06) re-analyzed with every detector on produced 0
   warnings from these seven, and the new template produces 0 warnings in total. `identity_disclosure`
   (24 Low hits) and `no_nas_messages` (3 Low) stay off: both fire on every attach cycle of an

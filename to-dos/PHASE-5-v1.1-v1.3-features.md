@@ -191,8 +191,9 @@ cargo run -p orx-cli -- pull-logs --out ~/orbic-captures/
       never deleted) -- patch 0025, v1.3.0
 - [x] T-OR-066: root cause of the #1192 guard failure; `rayhunter.log` rotation -- patch 0026
 - [x] T-OR-067: configurable DIAG log-code subscription (generalizes T-OR-029) -- patch 0024
-- [x] T-OR-068: measure storage growth per hour (idle and active LTE) and set our caps and
-      free-space thresholds from data
+- [~] T-OR-068: measure storage growth per hour (idle and active LTE) and set our caps and
+      free-space thresholds from data (**idle measured and caps set; active-LTE growth is
+      unmeasured** while the SIM is inactive, see docs/PERFORMANCE.md)
 
 Acceptance criteria: fill test to the cap keeps the hotspot and web UI working; growth rates in
 [docs/PERFORMANCE.md](../docs/PERFORMANCE.md); CONFIGURATION.md thresholds no longer provisional.

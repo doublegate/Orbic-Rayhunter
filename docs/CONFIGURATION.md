@@ -124,7 +124,8 @@ Re-add it after any install until install preserves an existing config (T-OR-173
   history and an env var is readable via `/proc/<pid>/environ` by the same user) or
   `ORX_API_PASSWORD`, plus `ORX_API_USER` to override the `admin` default. The file read fails closed
   (unreadable/empty/oversized/non-regular -> error, never silent unauthenticated), and so does a set
-  but unusable `ORX_API_PASSWORD` or `ORX_API_USER` (not valid UTF-8, or whitespace-only): an error,
+  but unusable `ORX_API_PASSWORD` (not valid UTF-8, or whitespace-only) or `ORX_API_USER` (not valid
+  UTF-8, or containing `:`): an error,
   not a silent fall back to no authentication. `pull-logs`,
   `doctor`/`check`/`status`, `alert` and `purge` then authenticate; the credential is read only for
   those commands, so `--help` and the offline commands never touch it.

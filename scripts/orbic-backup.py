@@ -67,7 +67,9 @@ class Dumper(Protocol):
 # crafted name from /proc/mounts can never traverse out of out_dir or inject a
 # shell token. Every path component must be non-empty and not `.`/`..`, so `//`,
 # `/.` and `/a/../b` are refused rather than normalised.
-_SAFE_CHARS = re.compile(r"^[A-Za-z0-9._-]+$")
+# `\Z`, not `$`: in Python `$` also matches before a trailing newline, which
+# would let "a\n/sbin/reboot" through to the :24 root shell.
+_SAFE_CHARS = re.compile(r"\A[A-Za-z0-9._-]+\Z")
 # Virtual / ephemeral filesystems never worth backing up.
 _SKIP_FSTYPES = {
     "proc",
@@ -160,7 +162,8 @@ def tar_command(mount_point: str, excludes: list[str]) -> str:
     for e in excludes:
         if not _safe_components(e):
             raise ValueError(f"unsafe exclude: {e!r}")
-    ex = " ".join(f"--exclude=./{e}" for e in excludes)
+    # Quoted as well as validated: defence in depth for a root-shell command line.
+    ex = " ".join(shlex.quote(f"--exclude=./{e}") for e in excludes)
     mp = shlex.quote(mount_point)
     return f"tar -C {mp} {ex} -cf - . 2>/dev/null".replace("  ", " ")
 
@@ -688,7 +691,20 @@ def selftest() -> int:
             check(False, f"unsafe mount accepted: {bad_mp!r}")
         except ValueError:
             pass
-    for bad_ex in ["../etc", "a;b", "a b", "a//b", "./a", "a/.", ""]:
+    # A trailing newline must not pass (Python `$` matches before one).
+    for bad_mp in ["/a\n/sbin/reboot", "/a\n", "/data\n"]:
+        check(not valid_mount_point(bad_mp), f"newline mount accepted: {bad_mp!r}")
+    for bad_ex in [
+        "../etc",
+        "a;b",
+        "a b",
+        "a//b",
+        "./a",
+        "a/.",
+        "",
+        "a\n/sbin/reboot",
+        "a\n",
+    ]:
         try:
             tar_command("/", [bad_ex])
             check(False, f"unsafe exclude accepted: {bad_ex!r}")

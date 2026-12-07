@@ -43,6 +43,7 @@ import os
 import secrets
 import signal
 import socket
+import stat
 import subprocess
 import sys
 import time
@@ -151,13 +152,42 @@ def valid_ip(ip: str) -> str:
         raise argparse.ArgumentTypeError(f"not an IP address: {ip!r}") from e
 
 
+PASSWORD_FILE_MAX = 4096
+
+
+def read_password_file(path: str) -> str:
+    """First line of a private (owner-only, mode 0600) regular file, as orx reads it.
+
+    One descriptor is opened (O_NONBLOCK, so a FIFO cannot hang it) and every check
+    runs on it, so the file checked is the file read."""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError("ORX_API_PASSWORD_FILE is not a regular file")
+        if hasattr(os, "geteuid") and st.st_uid != os.geteuid():
+            raise ValueError("ORX_API_PASSWORD_FILE is not owned by the current user")
+        if stat.S_IMODE(st.st_mode) & 0o077:
+            raise ValueError("ORX_API_PASSWORD_FILE lets others read it (chmod 600)")
+        data = b""
+        while len(data) <= PASSWORD_FILE_MAX:
+            chunk = os.read(fd, PASSWORD_FILE_MAX + 1 - len(data))
+            if not chunk:
+                break
+            data += chunk
+        if len(data) > PASSWORD_FILE_MAX:
+            raise ValueError("ORX_API_PASSWORD_FILE is too large")
+    finally:
+        os.close(fd)
+    return data.decode("utf-8").split("\n", 1)[0].rstrip("\r")
+
+
 def auth_header(env: dict[str, str]) -> str | None:
     """HTTP Basic credential from orx's environment variables, or None when unset."""
     password = None
     path = env.get("ORX_API_PASSWORD_FILE")
     if path:
-        with open(path, encoding="utf-8") as f:
-            password = f.readline().rstrip("\r\n")
+        password = read_password_file(path)
         if not password.strip():
             raise ValueError("ORX_API_PASSWORD_FILE has an empty first line")
     elif env.get("ORX_API_PASSWORD"):
@@ -230,7 +260,9 @@ def shell(ip: str, cmd: str) -> str:
             s.settimeout(remaining)
             chunk = s.recv(65536)
             if not chunk:
-                break
+                # A drop before the marker means truncated output: never parse a
+                # partial /proc read as a valid measurement.
+                raise OSError("shell closed before the end of its output")
             out += chunk
             if len(out) > SHELL_MAX_OUTPUT:
                 raise OSError(f"shell output over {SHELL_MAX_OUTPUT} bytes")
@@ -675,6 +707,27 @@ def selftest() -> int:
     assert (auth_header({"ORX_API_PASSWORD": "pw", "ORX_API_USER": ""}) or "").endswith(
         base64.b64encode(b":pw").decode()
     )
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as td:
+        pw = os.path.join(td, "pw")
+        with open(pw, "w", encoding="utf-8") as f:
+            f.write("secret\nignored\n")
+        os.chmod(pw, 0o600)
+        assert read_password_file(pw) == "secret"
+        os.chmod(pw, 0o644)
+        try:
+            read_password_file(pw)
+            raise AssertionError("a group/world-readable password file was accepted")
+        except ValueError:
+            pass
+        fifo = os.path.join(td, "fifo")
+        os.mkfifo(fifo, 0o600)
+        try:
+            read_password_file(fifo)  # must not block
+            raise AssertionError("a FIFO was accepted as a password file")
+        except ValueError:
+            pass
     for bad_env in (
         {"ORX_API_PASSWORD": "   "},
         {"ORX_API_PASSWORD": "pw", "ORX_API_USER": "a:b"},

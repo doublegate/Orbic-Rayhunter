@@ -59,6 +59,9 @@ fi
 case "$tolerance" in
   ''|*[!0-9]*) echo "error: --tolerance must be a non-negative integer (got: $tolerance)" >&2; exit 2 ;;
 esac
+# Force base 10: bash arithmetic reads a leading zero as octal, and `08` would
+# error inside the later `if` (which `set -e` does not catch), passing silently.
+tolerance=$((10#$tolerance))
 
 # Resolve SCAT into an argv ARRAY, never an unquoted expansion. An executable
 # path is taken whole (so a path with spaces stays intact); anything else is a

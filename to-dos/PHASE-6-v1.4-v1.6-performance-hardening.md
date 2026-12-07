@@ -8,8 +8,9 @@ T-OR-069..T-OR-088 ([ROADMAP.md](../ROADMAP.md)).
 
 - [ ] T-OR-069: re-run every runtime metric in [docs/PERFORMANCE.md](../docs/PERFORMANCE.md) on
       the v1.3 build (three runs per condition)
-- [x] T-OR-070: CPU and RSS over time, idle versus active LTE; identify the dominant cost
-      (DIAG read, gzip, analysis, HTTP) before proposing any change
+- [~] T-OR-070: CPU and RSS over time, idle versus active LTE; identify the dominant cost
+      (DIAG read, gzip, analysis, HTTP) before proposing any change (**idle measured; active-LTE
+      unmeasured** while the SIM is inactive, see docs/PERFORMANCE.md)
 - [x] T-OR-073: boot-to-recording time, cold boot, three runs
 
 Acceptance criteria: PERFORMANCE.md table complete for v1.3 with commands and conditions; a
