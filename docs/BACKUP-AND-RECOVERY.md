@@ -79,14 +79,17 @@ unset ORX_ADMIN_PW
 ```
 
 The password appears in the host process list while the installer runs. The Python tools in
-this repo (`orbic-shell.py`, `orbic-ui-read.py`, `orbic-backup.py`) avoid that by reading it from
-a mode-600 file (`~/.claude-secrets/orbic-admin.txt`) rather than the command line; only the
-upstream `installer` above takes it as an argument. Measured on this unit (2026-11-23): the port-24
+this repo that need it (`orbic-open-shell.py`, `orbic-ui-read.py`) avoid that by reading it from
+a mode-600 file (`--password-file`, default `~/.claude-secrets/orbic-admin.txt`) rather than the
+command line; `orbic-shell.py` and `orbic-backup.py` need no password (they talk to the already
+open port-24 shell). Only the upstream `installer` above takes it as an argument. Measured on this unit (2026-11-23): the port-24
 listener is a backgrounded process and **does not survive a reboot** (`nmap -Pn -p 24
 192.168.1.1` shows it closed after boot); re-run the command to reopen it. The exploit persists
-exactly one config change, `GetRemoteAccessCfg.telnetd` 1 -> 0, which **does** survive a reboot.
-Whether the request writes anything else to `/usrdata` is answered offline by RE of the
-backed-up `goahead` binary (T-OR-020).
+**at least** one observed config change, `GetRemoteAccessCfg.telnetd` 1 -> 0, which **does**
+survive a reboot. Whether the request writes anything else to `/usrdata` is still open (the
+"Does `SetRemoteAccessCfg` persist anything to flash?" row in
+[DEVICE-PROFILE.md](DEVICE-PROFILE.md) is TBD; offline RE of the backed-up `goahead` binary is
+T-OR-020).
 
 ### 2. Record the layout
 

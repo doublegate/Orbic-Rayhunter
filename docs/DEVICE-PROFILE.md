@@ -23,7 +23,7 @@ Recording rules for this file:
 | Host address on the RNDIS link | DHCP from the device: `192.168.1.112` (2026-11-22), `192.168.1.134` (2026-11-23); default route via `192.168.1.1` | `ip -br addr`, `ip route` | 2026-11-23 |
 | Stock web UI | `http://192.168.1.1/` reachable (TCP :80 open) | `orx doctor` | 2026-11-23 |
 | Rayhunter | not installed (TCP :8080 closed) | `orx doctor` | 2026-11-23 |
-| Web server | GoAhead (session cookie `-goahead-session-`; no `Server` header). `/` answers `302` to `/common/home.html` (`Last-Modified: Fri Nov 20 03:47:42 2020`); every response carries `X-Frame-Options: SAMEORIGIN` | `curl -sI` / `curl -D` | 2026-11-23 |
+| Web server | GoAhead (session cookie `-goahead-session-`; no `Server` header). `/` answers `302` to `/common/home.html` (`Last-Modified: Fri Nov 20 03:47:42 2020`); every probed response (`/` and the endpoints fetched in this recon) carried `X-Frame-Options: SAMEORIGIN` | `curl -sI` / `curl -D` | 2026-11-23 |
 | Unauthenticated login probe | `GET /goform/GetLoginInfo` returns `retcode`, `loginStatus` (0 = logged out), `loginUser`, `loginRole` and an 11-character `priKey`, and sets a session cookie, all without authentication. The `priKey` value is not recorded | `curl` | 2026-11-23 |
 | TLS on :443 | self-signed certificate with the OpenSSL default subject (`O=Internet Widgits Pty Ltd`), **expired** (valid 2017-08-30 to 2020-08-29), 1024-bit RSA key; TLSv1.2 `ECDHE-RSA-AES256-GCM-SHA384` | `openssl s_client` | 2026-11-23 |
 | Listening ports (host side, TCP 1-1024, 5555, 8080, 8081) | open: 53 (DNS), 80, 443. Closed: 24 and 8081 (as expected before T-OR-013), 8080, all others to 1024. **5555 filtered** (ADB over TCP dropped, not refused) | `nmap -sT -Pn` | 2026-11-23 |
@@ -213,12 +213,12 @@ rayhunter:  192.168.1.1:8080 not running / not installed
 
 | Fact | Command | Status |
 |---|---|---|
-| DIAG node | `ls -l /dev/diag` | TBD (on-device) |
-| Other DIAG consumers | `ls -l /proc/*/fd 2>/dev/null \| grep diag` | TBD (on-device) |
+| DIAG node | `ls -l /dev/diag` | present: the daemon opens it and has recorded on this unit since the v1.0.0 install (T-OR-022); the `ls -l` mode/owner line was not recorded in the T-OR-014 transcript |
+| Other DIAG consumers | `ls -l /proc/*/fd 2>/dev/null \| grep diag` | answered by T-OR-099 (v1.9.0, read-only RE): one global logging mode (memory-device and USB logging are mutually exclusive); DCI clients coexist with per-client masks ([orbic-boot-chain-diagchar-re-2026-12-06.md](../ref-docs/orbic-boot-chain-diagchar-re-2026-12-06.md)). The per-process `fd` listing itself was not recorded |
 | Framebuffer | `cat /sys/class/graphics/fb0/virtual_size /sys/class/graphics/fb0/bits_per_pixel` | `128,128` / `16` (`name=fb_st7735s`, `stride=256`, `modes=U:128x128p-0`), measured 2026-11-28. The daemon probes `virtual_size` for its geometry (T-OR-080) |
-| Battery | `cat /sys/kernel/chg_info/level /sys/kernel/chg_info/chg_en` | TBD (on-device) |
-| Wi-Fi chip | `lsmod; dmesg \| grep -i -E "wlan\|qca\|ath"` | TBD (on-device) |
-| Input device | `cat /proc/bus/input/devices` | TBD (on-device) |
+| Battery | `cat /sys/kernel/chg_info/level /sys/kernel/chg_info/chg_en` | readable: the daemon's Orbic battery reader uses these files and its level is shown on the v1.10.0 status screens; raw values not recorded |
+| Wi-Fi chip | `lsmod; dmesg \| grep -i -E "wlan\|qca\|ath"` | TBD (on-device): not yet run; upstream docs name QCA6174, unverified here |
+| Input device | `cat /proc/bus/input/devices` | key devices used by T-OR-172/T-OR-186 (v1.9.0-v1.10.0): `wps_reset` (Menu) and `powerkey` (owned by the stock `qt_daemon`), `qpnp_pon` (power key, shared), plus a proximity sensor that is not treated as a button ([CONFIGURATION.md](CONFIGURATION.md) `stock_ui_takeover`) |
 | 0x11EB user traffic in QMDL | upstream source + [TESTING.md](TESTING.md) | answered from code 2026-11-23: upstream subscribes to `LOG_DATA_PROTOCOL_LOGGING_C` (0x11EB, "User IP traffic"), so an active data plan would log user IP packets to QMDL; this unit has no active plan, so the empirical test is deferred (built-in Verizon SIM not activated; inactive SIM = broadcast-only). Mitigation T-OR-029 justified |
 | DIAG ioctl convention, log ID ranges, `ext_header_version` of 0xB0C0 | from the Rayhunter log and QMDL once running ([qualcomm-diag-qmdl.md](../ref-docs/qualcomm-diag-qmdl.md) section 9) | TBD (on-device) |
 

@@ -11,6 +11,10 @@ Sources of upstream values: `daemon/src/config.rs` (`Config::default()`, applied
 ([ref-docs/rayhunter-upstream-overview.md](../ref-docs/rayhunter-upstream-overview.md) section 4).
 The upstream installer does not overwrite an existing `config.toml` unless `--reset-config` is
 passed; `orx install` replaces it deliberately with our hardened config (the verified backup is the rollback, not a `.prev` copy).
+This includes a **re-install**: any change made on the device since the last install (for example
+a hand-added `[api_auth]` or a different `ui_level`) is overwritten unless you pass the edited file
+with `--config <path>` (preserving the device config is T-OR-173). A stock-firmware backup does
+not hold your customized `config.toml`, so keep your own copy.
 
 Columns: **code default** = value when the key is absent; **upstream template** = value written by
 `installer orbic`; **ours** = value in `config.orbic.toml` ("absent" means the code default
@@ -199,8 +203,8 @@ From the host:
 ```sh
 orx alert status [--ip <addr>]                      # show the configured ntfy_url + enabled types (v1.1.0)
 orx alert test   [--ip <addr>]                      # ask the daemon to send a test notification (v1.1.0)
-orx alert set --ntfy-url <url> [--apply] [--backup-dir <dir>]  # write the ntfy_url (v1.1.1, T-OR-107)
-orx alert set --clear [--apply] [--backup-dir <dir>]          # remove the ntfy_url (disable delivery)
+orx alert set --ntfy-url <url> [--apply] [--backup-dir <dir>] [--ip <addr>]  # write the ntfy_url (v1.1.1, T-OR-107)
+orx alert set --clear [--apply] [--backup-dir <dir>] [--ip <addr>]          # remove the ntfy_url (disable delivery)
 ```
 
 `orx alert test` is outward-facing (the device POSTs to your `ntfy_url`); it reports clearly when no
@@ -222,7 +226,13 @@ on an operation-appropriate restore path rather than the firmware-grade full-dev
 POSTs, `set` writes the exact prior `/api/config` body to `--backup-dir` (default the current
 directory, written `0600`; snapshots are gitignored) as `orx-config-before-<addr>-<epoch>.json`,
 verifies it reads back byte-identical and reports its SHA-256; if that fails it aborts without
-touching the device.
+touching the device. To restore a snapshot, POST it back unchanged (this restarts the daemon too):
+
+```sh
+curl -sS -X POST -H 'Content-Type: application/json' \
+  --data-binary @orx-config-before-<addr>-<epoch>.json http://<addr>:8080/api/config
+# with [api_auth] set, add  -u <username>  (curl then prompts for the password; keep it out of argv)
+```
 
 Restore limitation: the snapshot is the body `GET /api/config` returns, which **redacts the secret
 keys** (`ntfy_auth`, `gotify_token`, `webhook_url`; see below). Re-POSTing it restores everything
@@ -240,6 +250,11 @@ keeps the historical behavior:
 - **ntfy endpoint auth** (`ntfy_auth`): Bearer/Basic `Authorization` header for a protected topic.
 - **Generic webhook** (`webhook_url`): a JSON `{source, type, message, timestamp}` POST, no identifiers.
 - **Gotify** (`gotify_url` + `gotify_token`): Gotify `{title, message, priority}` to `<url>/message`.
+
+Only `ntfy_url` and `ntfy_headers` have fields in the web UI's config form. `ntfy_auth`,
+`webhook_url`, `gotify_url` and `gotify_token` are **config-file-only**: set them by editing
+`config.toml` on the device (or by a `POST /api/config` that carries them); the form neither shows
+nor edits them, and saving the form keeps the stored values.
 
 Secret keys (`ntfy_auth`, `gotify_token`, `webhook_url`) are redacted from `GET /api/config` and
 preserved across a config round-trip that omits them; a credential is dropped if its endpoint URL

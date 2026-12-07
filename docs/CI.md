@@ -18,7 +18,7 @@ check pending forever and blocks merges. The required checks on `main` are liste
 | Workflow | Job (required check) | Runs when these change |
 |---|---|---|
 | `ci` | `host crates (fmt, clippy, test)` | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `crates/**`, `ci.yml` |
-| `ci` | `shellcheck` (also file modes and the reviewer self-test) | `scripts/**`, `tests/**`, `antigravity-review.yml`, `ci.yml` |
+| `ci` | `shellcheck` (also file modes, the reviewer self-test, and the host Python tools under `scripts/`: Python 3.12, pinned `ruff==0.17.6` check + format check, then each tool's offline `--selftest`) | `scripts/**`, `tests/**`, `antigravity-review.yml`, `ci.yml` |
 | `ci` | `patch series + armv7 daemon build` (runs `tests/apply-patches.sh` first) | `upstream` (submodule pointer), `.gitmodules`, `patches/**`, `scripts/apply-patches.sh`, `scripts/build.sh`, `tests/apply-patches.sh`, `ci.yml` |
 | `docs` | `markdownlint` | any `*.md`, markdownlint config, `docs.yml` |
 | `docs` | `links` | any `*.md`, `lychee.toml`, `docs.yml`, and any deletion or rename anywhere (link targets are not only Markdown) |
