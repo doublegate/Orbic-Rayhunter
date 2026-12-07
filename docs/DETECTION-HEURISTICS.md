@@ -56,7 +56,7 @@ calibration catalog (severities, TP/FP) is **pending Phase 13** (T-OR-157).
 
 | Heuristic | Flags | Source | FP risk | Ticket |
 |---|---|---|---|---|
-| Reject-cause / bidding-down | **LTE EMM/ESM reject causes only** + forced freq/band downgrade (per-cause severity). 2G/3G GMM/MM causes are **deferred to T-OR-140** (not in v2.1.0); there is **no 5G/NSA-release signal** on this LTE-only device (out of scope, not a detector) | NAS/RRC OTA | med; v2.1.0 alerts on cause only -- the pre/post-security split is deferred to v2.2.0 (needs T-OR-137's 0xB0EA/EB codes; SHT alone misclassifies, passive observer can't verify the NAS MAC) | T-OR-128 (cause); T-OR-171 (v2.2.0 pre/post-security split) |
+| Reject-cause / bidding-down | **LTE EMM/ESM reject causes only** + forced freq/band downgrade (per-cause severity). 2G/3G GMM/MM causes are **deferred to T-OR-140** (not in v2.1.0); there is **no 5G/NSA-release signal** on this LTE-only device (out of scope, not a detector) | NAS/RRC OTA | med; v2.1.0 alerts on cause only -- the pre/post-security split is deferred to v2.2.0 (needs T-OR-137's downlink 0xB0EA code paired with its decrypted 0xB0EC companion; SHT alone misclassifies, passive observer can't verify the NAS MAC) | T-OR-128 (cause); T-OR-171 (v2.2.0 pre/post-security split) |
 | Cell-identity consistency | ECGI/PCI/EARFCN/TAC churn; TAC-change-while-stationary | RRC/ML1 + GPS | med-high; corroborating | T-OR-132 |
 | Anomalous propagation / RSRP | impossible power; post-reselection dominance | ML1 0xB17F/0xB180 | high alone; weighted | T-OR-133 |
 | SIB/MIB distribution | per-operator SIB1/SIB2 outliers | RRC OTA | med; needs baseline period | T-OR-134 |
@@ -80,6 +80,9 @@ the **false-positive boundary** is NOT a lab output -- it comes from the live-ca
 the T-OR-167 field soak, which moves a detector to `calibrated`. Until `calibrated`, every detector
 stays off in the daemon's code defaults (there is no `FP-only` state); the v1.10.0 Orbic template
 exception is described under Scope and limits. Propagation/RSRP detectors (T-OR-133, the RF side
-of 132/135) cannot be lab-calibrated and take their TP evidence from the field (see
-[LAB-VALIDATION.md](LAB-VALIDATION.md)). Overshadowing defeats all current detectors and is tracked as
+of 132/135) cannot be lab-calibrated, and unlabeled live-carrier captures yield only a
+false-positive rate, never a true-positive rate; so they have no TP-calibration path in the current
+plan and stay **corroborating-only** inside the fused score (T-OR-139), never promoted standalone,
+unless a controlled TP method (for example programmable attenuation or channel emulation inside the
+enclosure) is added later (see [LAB-VALIDATION.md](LAB-VALIDATION.md)). Overshadowing defeats all current detectors and is tracked as
 a known blind spot ([SECURITY-MODEL.md](SECURITY-MODEL.md)).

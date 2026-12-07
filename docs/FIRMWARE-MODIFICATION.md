@@ -54,10 +54,11 @@ mode permits `flash`/`erase` on this locked unit (only the `oem unlock` permissi
 is not a planned route; it would also be reachable only when the boot image fails to load.
 
 **Carve-out (narrow):** the gate does **not** block the **existing shipped install/upgrade flow** --
-`orx install --apply` / `orx uninstall` as it ships today, i.e. the current **whole-file `misc-daemon`
-overwrite** -- which is spare-tested, boot-verified, and **byte-for-byte reversible on a booting
-device** (uninstall restores the stock files, SHA-checked). This carve-out is **only** that existing
-overwrite. It does **NOT** exempt any novel init/rootfs edit whose boot effect is not yet validated
+`orx install --apply` / `orx uninstall` as it ships today, i.e. the **`misc-daemon` bytes that were
+first installed as upstream's whole-file overwrite and are now derived by the T-OR-095 hook** (same
+bytes; see below) -- which is spare-tested, boot-verified, and **byte-for-byte reversible on a booting
+device** (uninstall restores the stock files, SHA-checked). This carve-out is **only** those exact
+bytes. It does **NOT** exempt any novel init/rootfs edit whose boot effect is not yet validated
 -- those remain gated as below.
 
 What the carve-out turns on is the **bytes the device receives**, not how the host computes them.
@@ -114,7 +115,12 @@ dump representation but the unexercised write verb (see
 T-OR-147 (on a spare unit) must:
 
 1. Capture a verified backup of the spare: the logical `edl rl` dump + per-UBI-volume images
-   (`ubireader`). These payload-only images are what the primary restore paths consume.
+   (`ubireader`). These payload-only images are what the primary restore paths consume. For each
+   partition, compare the image size with the partition size from the partition table and record
+   whether it contains a factory bad block; for any that does, confirm on the spare that the read and
+   the `program` write skip it identically before relying on that image (a skipped-vs-padded mismatch
+   shifts every later eraseblock; see the
+   [2026-12-07 errata](../ref-docs/orbic-edl-write-restore-errata-2026-12-07.md)).
 2. Validate a write-capable firehose loader for HWID 000480e1 with a scratch write to the `scrub`
    partition in default ECC mode. **First confirm `scrub` is genuinely unused** (inspect the partition
    table/contents). A read-back byte-match is **necessary but not sufficient** -- the ECC-enabled read

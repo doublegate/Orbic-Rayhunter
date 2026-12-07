@@ -1,8 +1,9 @@
 # Lab validation (shielded CSS calibration rig)
 
-Spec for the Phase 13 shielded lab that produces labeled true-positive/false-positive data to
+Spec for the Phase 13 shielded lab that produces labeled attack/benign (positive/negative) data to
 calibrate the detectors and train the ML layer (T-OR-155..158). Research + safety basis:
-[../ref-docs/css-lab-validation-rig-2026-12-06.md](../ref-docs/css-lab-validation-rig-2026-12-06.md).
+[../ref-docs/css-lab-validation-rig-2026-12-06.md](../ref-docs/css-lab-validation-rig-2026-12-06.md)
+(with its [2026-12-07 errata](../ref-docs/css-lab-validation-rig-errata-2026-12-07.md)).
 
 ## Safety / legal (non-negotiable)
 
@@ -25,8 +26,12 @@ therefore kept by **physical containment under a measured, calibrated leakage ce
   **accredited RF test facility**. A bare "closed-system, no-license" argument is NOT asserted as
   sufficient (and NOT an FCC Part 15 safe harbor -- §15.209 does not authorize intentional TX on the
   licensed cellular bands). T-OR-155 resolves the exact basis + method with RF/regulatory expertise
-  **before any active RF**. Never key the cellular rig or drive a signal generator at cellular
-  frequencies into an unverified enclosure (an ISM proxy does not bound LTE-band leakage).
+  **before any active RF**. The in-situ measurement itself necessarily energizes a cellular-band
+  source inside the enclosure; that is the **only** cellular-band emission allowed before the ceiling
+  is verified, and only **under that Part 5 license/STA or at that accredited facility**, at the
+  lowest level that resolves the ceiling. Outside that authorized measurement, never key the cellular
+  rig or drive a signal generator at cellular frequencies into an unverified enclosure (an ISM proxy
+  does not bound LTE-band leakage).
 - **Per session** (after T-OR-155 establishes the basis) re-verify containment **INTEGRITY only** --
   enclosure sealed, feedthroughs / attenuators / DC-block / terminations intact. A leakage pass
   is a containment check, not TX authorization.

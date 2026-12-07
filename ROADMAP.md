@@ -320,7 +320,12 @@ write here is gated on the T-OR-147 EDL write-restore proof (v2.5.0). **NV/EFS2 
 scope regardless of T-OR-147** (boot/raw recovery is a different mechanism from NV restore). Until the
 proof lands, v1.9.0 performs only reversible file/config-level writes (the `misc-daemon` hook, OTA
 `.orx-disabled` block, service toggles) and defers higher-risk writes to v2.5.0, where T-OR-149..152
-consolidate/harden this work under the proven restore rather than re-doing it.
+carry only the remaining net-new scope rather than re-doing it. These Medium-tier rootfs/init writes
+are **spare-unit-first** and, for the primary, were gated on T-OR-170; T-OR-170 closed negative (no
+stock rootfs recovery), so any **novel** boot-affecting rootfs/init write stays spare-only until the
+EDL UBI-rootfs route behind T-OR-147 is proven (T-OR-147 itself proves raw-`boot` recovery only). The
+shipped hook (T-OR-095) is byte-identical to the boot-verified install and falls under the carve-out
+in [docs/FIRMWARE-MODIFICATION.md](docs/FIRMWARE-MODIFICATION.md).
 
 | ID | Ticket | Tag | Status |
 |---|---|---|---|
@@ -399,7 +404,7 @@ the long-pending T-OR-058 / T-OR-117 / T-OR-118.
 | T-OR-135 | RACH timing-advance outlier (0xB167/0xB168/0xB062 -> `report_measurement`) -- realizes T-OR-117 (upstream #756) | [UPSTREAM] | open |
 | T-OR-136 | Paging anomaly + pre-security measurement/UEInformationRequest-solicitation flags | [UPSTREAM] | open |
 | T-OR-137 | Detector-targeted DIAG capture profiles (forensic/rach/measurement) enabling 0xB0C1/0xB0C2/0xB0EA/0xB0EB/0xB061/**0xB062**/0xB167/0xB168 (0xB062 is consumed by T-OR-135); config-only (low-risk), gated on the read-only diagchar-contention check T-OR-099 (v1.9.0). The capture-profile enablement is a prerequisite for the Sprint 9.2 heuristics that consume these codes (T-OR-130/135) -- enable the profile first | [UPSTREAM] device | open |
-| T-OR-171 | **Pre- vs post-security reject-cause gating** (the v2.2.0 completion of T-OR-128, deferred from v2.1.0): use the security-protected log codes `0xB0EA`/`0xB0EB` enabled by T-OR-137 to reliably classify a reject as protected vs plain (no longer guessing from SHT, which misclassifies on 0xB0EC). Gate/weight the reject-cause alerts on that classification | [UPSTREAM] | open |
+| T-OR-171 | **Pre- vs post-security reject-cause gating** (the v2.2.0 completion of T-OR-128, deferred from v2.1.0): classify a reject as protected vs plain by **pairing** the downlink security-protected code `0xB0EA` (enabled by T-OR-137) with its decrypted companion `0xB0EC` -- a `0xB0EC` reject paired with a `0xB0EA` frame is protected (for a ciphered `SHT=2` frame the cause is readable only in that companion), an unpaired one is plain, and the companion never also raises a plain-reject alert (no longer guessing from SHT, which misclassifies on 0xB0EC). `0xB0EB` is uplink and cannot carry an EMM reject. Gate/weight the reject-cause alerts on that classification | [UPSTREAM] | open |
 
 ## v2.3.0 Marlin Identity-Exposure engine + scoring + 2G/3G
 
@@ -438,25 +443,25 @@ Every device write is gated on a verified full backup (T-OR-017) and must be rev
 |---|---|---|---|
 | T-OR-147 | **Prove an EDL write-restore path on a spare unit**: induce a boot failure, then restore via ECC-regenerating firehose `program` (default mode, payload-only input) + cold-boot from the non-booting state; non-destructive scratch write first; `ubireader`->`ubiupdatevol` for UBI volumes. No full erase. This ticket's own writes are the controlled proof on a spare; **once proven it GATES the production raw-partition/boot/kernel write-class tickets (T-OR-153 etc.) everywhere incl. v1.9.0**. NV/EFS2 writes stay out of scope regardless. Populates `docs/FIRMWARE-MODIFICATION.md` | doc device | open |
 | T-OR-148 | Deeper `diagchar` driver RE (beyond the read-only contention check, which is T-OR-099 in v1.9.0); optional, only if a capture profile needs more than the stock client exposes | doc | open |
-| T-OR-149 | Minimal boot hook replacing the whole-file `misc-daemon` overwrite -- realizes T-OR-095 (backup-gated) | [LOCAL] | open |
-| T-OR-150 | Permanent, reboot-persistent OTA suppression across an active SIM -- realizes T-OR-096 | device | open |
-| T-OR-151 | Disable unneeded stock services one-at-a-time with before/after RAM/CPU/battery -- realizes T-OR-097 | device | open |
+| T-OR-149 | Extend the T-OR-095 boot hook (done, v1.9.0, ORB400L only) to other firmware builds, each boot-verified on a spare and added to the hook SHA gate (backup-gated). Net-new scope only; T-OR-095 is not re-done | [LOCAL] | open |
+| T-OR-150 | The active-SIM part of OTA suppression that T-OR-096 (done, v1.9.0) could not test: reboot-persistent suppression held over an extended period with an active SIM | device | open |
+| T-OR-151 | The service disables deferred from T-OR-097 (inventory done, v1.9.0): disable unneeded stock services one-at-a-time with before/after RAM/CPU/battery and a revert each | device | open |
 | T-OR-152 | Perf/battery/thermal (sysfs governor/`lpm`) + display/LED/keep-screen-on -- realizes T-OR-075 | device | open |
 | T-OR-153 | **HIGH RISK:** custom kernel module / boot-image tweak on a spare unit, behind T-OR-147 | [LOCAL] device | open |
 | T-OR-154 | NV/EFS2 read-only enumeration for capture-fidelity context (never values; no NV writes) | device | open |
 
 ## v2.6.0 Lab validation rig + ML + true-positive calibration
 
-Goal: the shielded lab rig produces the labeled TP/FP corpus that unlocks honest detector claims and
+Goal: the shielded lab rig produces the labeled attack/benign corpus that unlocks honest detector claims and
 the ML layer, and finally calibrates the off-by-default detectors. Active SIM + shielded lab.
 See [docs/LAB-VALIDATION.md](docs/LAB-VALIDATION.md) and
 [ref-docs/css-lab-validation-rig-2026-12-06.md](ref-docs/css-lab-validation-rig-2026-12-06.md).
 
 | ID | Ticket | Tag | Status |
 |---|---|---|---|
-| T-OR-155 | Build the rig (srsRAN/OAI/Open5GS + test SIMs; eNB on test PLMN 001/01; only-own-SIM-attaches). Per ADR 0003 the whole radiating setup (SDR + the opened/tapped RC400L, whose PCB radiates) sits in a **certified RF-isolation enclosure** at the target LTE bands, resolved before any active RF; the leakage ceiling is an **in-situ** measurement of the assembled enclosure at operating conditions, done lawfully under an **FCC Part 5 license/STA or an accredited RF test facility** (datasheet S21 + paper link budget does NOT suffice; no Part 15 safe harbor; no ISM proxy) -- **ADR 0003 stays `proposed` until T-OR-155 settles the basis**; thereafter containment integrity is re-verified each session. Populate `docs/LAB-VALIDATION.md` | lab doc | open |
-| T-OR-156 | Graded attacker-level (0-4) + multi-step-attack test corpus -> labeled TP/FP vectors per detector | lab | open |
-| T-OR-157 | True-positive calibration of the lab-applicable off-by-default detectors against the lab corpus -- the **TP half of T-OR-061**; set severities. Propagation/RSRP detectors (T-OR-133, RF side of 132/135) are lab-not-applicable and take TP evidence from the field. The real-carrier **false-positive baseline** comes from the active-SIM field soak (T-OR-167), not the lab; promote to on-by-default only once BOTH justify it | lab | open |
+| T-OR-155 | Build the rig (srsRAN/OAI/Open5GS + test SIMs; eNB on test PLMN 001/01; only-own-SIM-attaches). Per ADR 0003 the whole radiating setup (SDR + the opened/tapped RC400L, whose PCB radiates) sits in a **certified RF-isolation enclosure** at the target LTE bands, resolved before any active RF; the leakage ceiling is an **in-situ** measurement of the assembled enclosure at operating conditions, done lawfully under an **FCC Part 5 license/STA or an accredited RF test facility** (datasheet S21 + paper link budget does NOT suffice; no Part 15 safe harbor; no ISM proxy; that measurement is the only cellular-band emission into a not-yet-verified enclosure, and only under that authorization or facility) -- **ADR 0003 stays `proposed` until T-OR-155 settles the basis**; thereafter containment integrity is re-verified each session. Populate `docs/LAB-VALIDATION.md` | lab doc | open |
+| T-OR-156 | Graded attacker-level (0-4) + multi-step-attack test corpus -> labeled attack/benign vectors per detector | lab | open |
+| T-OR-157 | True-positive calibration of the lab-applicable off-by-default detectors against the lab corpus -- the **TP half of T-OR-061**; set severities. Propagation/RSRP detectors (T-OR-133, RF side of 132/135) are lab-not-applicable and stay corroborating-only (field captures give FP, not TP, evidence). The real-carrier **false-positive baseline** comes from the active-SIM field soak (T-OR-167), not the lab; promote to on-by-default only once BOTH justify it | lab | open |
 | T-OR-158 | ML / graph anomaly fusion (offline/companion; message-transition graph or sequence model) trained on the lab corpus; not on-device armv7 | host | open |
 | T-OR-159 | Wi-Fi OUI heuristic (upstream #1185) if the RC400L exposes `nl80211` scan; corroborating-only | [UPSTREAM] | open |
 

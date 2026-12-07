@@ -39,11 +39,12 @@ message; the harness accepts a synthetic non-DIAG event.
       security-header type (SHT) alone on this modem: Qualcomm emits `0xB0EC` (plain EMM) with `SHT=0`
       **both** for a genuinely unprotected message **and** for the decrypted inner PDU of an
       integrity-protected (`0xB0EA`) message, so "`SHT=0` => plain" would misclassify protected rejects.
-      A sound split therefore needs the security-protected log codes `0xB0EA`/`0xB0EB`, which **T-OR-137
-      enables in v2.2.0**. So in **v2.1.0 this analyzer detects and reports the reject CAUSES and alerts
+      A sound split therefore needs the downlink security-protected log code `0xB0EA`, which **T-OR-137
+      enables in v2.2.0**, paired with its decrypted `0xB0EC` companion (`0xB0EB` is uplink and
+      cannot carry an EMM reject). So in **v2.1.0 this analyzer detects and reports the reject CAUSES and alerts
       on the identity-forcing/attack causes regardless of security phase (it never suppresses a real
       cause)**; the protected/plain phase is recorded as **advisory metadata only, not an alert gate**.
-      The high-confidence pre/post-security gating (using `0xB0EA`/`0xB0EB`) lands in **v2.2.0 as
+      The high-confidence pre/post-security gating (`0xB0EA` <-> `0xB0EC` pairing) lands in **v2.2.0 as
       T-OR-171**.
       Verification vectors for v2.1.0: each attack-indicative cause alerts; the benign causes
       (#8/#11/#13/#15) are non-alerting by default severity (cause-based, not security-phase-based).
