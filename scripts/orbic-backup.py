@@ -53,6 +53,15 @@ import sys
 import tarfile
 import time
 from pathlib import Path
+from typing import Protocol
+
+
+class Dumper(Protocol):
+    """What backup_all needs from a transfer session (ShellTar, or a selftest
+    fake): stream one command's output into `dest`."""
+
+    def dump(self, command: str, dest: Path) -> tuple[int, str, int] | None: ...
+
 
 # A mount point / exclude component may contain only these characters, so a
 # crafted name from /proc/mounts can never traverse out of out_dir or inject a
@@ -306,7 +315,7 @@ def changed_members(a: dict[str, str], b: dict[str, str]) -> list[str]:
 
 
 def backup_all(
-    session: ShellTar,
+    session: Dumper,
     mounts: list[tuple[str, str, str]],
     targets: list[tuple[str, str, str]],
     out_dir: Path,
@@ -520,11 +529,12 @@ def _selftest_transfer() -> int:
         class FakeSession:
             """Serves scripted (bytes, status) per pass, or None (truncated)."""
 
-            def __init__(self, passes: list) -> None:
+            def __init__(self, passes: list[tuple[bytes, int] | None]) -> None:
                 self.passes = list(passes)
                 self.calls = 0
 
-            def dump(self, _cmd: str, dest: Path):
+            def dump(self, command: str, dest: Path) -> tuple[int, str, int] | None:
+                del command  # the scripted reply does not depend on it
                 self.calls += 1
                 item = self.passes.pop(0)
                 if item is None:
@@ -540,7 +550,11 @@ def _selftest_transfer() -> int:
             ("/fw", "ubifs", "ro"),
         ]
 
-        def run(target, passes, allow_live=frozenset()):
+        def run(
+            target: tuple[str, str, str],
+            passes: list[tuple[bytes, int] | None],
+            allow_live: frozenset[str] = frozenset(),
+        ) -> tuple[list[dict], int, Path]:
             out = d / f"run{len(list(d.iterdir()))}"
             fs = FakeSession(passes)
             with contextlib.redirect_stdout(io.StringIO()):  # keep selftest quiet
@@ -549,14 +563,18 @@ def _selftest_transfer() -> int:
 
         res, calls, out = run(mounts[0], [(archive, 0), (archive, 0)])
         check(res[0]["verdict"] == "ok" and (out / "root.tar").exists(), "ok verdict")
-        res, calls, out = run(mounts[1], [(archive, 0), (changed, 0)], {"/data"})
+        res, calls, out = run(
+            mounts[1], [(archive, 0), (changed, 0)], frozenset({"/data"})
+        )
         check(
             res[0]["verdict"] == "ok-live" and res[0].get("changed") == 1,
             f"ok-live reports the changed member: {res}",
         )
         res, calls, out = run(mounts[1], [(archive, 0), (changed, 0)])
         check(res[0]["verdict"] == "FAIL", "rw mount not in --allow-live: FAIL")
-        res, calls, out = run(mounts[2], [(archive, 0), (changed, 0)], {"/fw"})
+        res, calls, out = run(
+            mounts[2], [(archive, 0), (changed, 0)], frozenset({"/fw"})
+        )
         check(res[0]["verdict"] == "FAIL", "ro mount always FAILs on mismatch")
         res, calls, out = run(mounts[0], [(archive, 2), (archive, 0)])
         check(
