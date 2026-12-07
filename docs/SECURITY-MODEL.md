@@ -120,6 +120,22 @@ modem baseband compromise. Baseband vulnerabilities found during this work go to
 the OEM, not to this public repository
 ([ref-docs/legal-and-ethics.md](../ref-docs/legal-and-ethics.md) section 6).
 
+## Display and input changes (v1.10.0)
+
+The daemon already runs as root. v1.10.0 adds privileged actions on the device's own UI; none
+writes to flash, and none takes input from the network.
+
+| Action | Where | Risk | Containment |
+|---|---|---|---|
+| Read `/dev/input/event*` (all key devices) | patches 0034-0036 | sees every button press | only timing, key code and up/down are used; nothing is logged beyond the device name and role at startup |
+| `EVIOCGRAB` the stock UI's input devices, `SIGSTOP`/`SIGCONT` `qt_daemon`, write panel sysfs (`bl_gpio`, `sleep_mode`) | patch 0039, `stock_ui_takeover` | a frozen stock UI or a dark screen if cleanup fails; a stock UI that replays queued presses on resume (observed once in testing: the unit powered off) | grab before pause and never pause without every grab (fail closed); PID re-checked before every signal; takeover abandoned on any failure; resumed on drop and by the init script after every daemon exit; power-off still reachable (second OK hold). Off in the code default; on in the Orbic template after a hardware check |
+| Write a synthetic Menu key press to the `wps_reset` input device | patch 0039 | could inject a key into the stock UI | only the Menu key code just read from that device, only at the start of a handover the user started with that key |
+| Status screens show detector names and messages | patch 0035 | identifiers on a physical screen | analyzer messages never contain identifier values; the screens show counts, sizes, times and messages only |
+
+The web UI's new options (`stock_ui_takeover`, theme) sit behind the same API surface and the same
+optional `[api_auth]` as every other config field; an unauthenticated client that can reach the API
+could switch the takeover on or off, as it could any other setting.
+
 ## Firmware-level findings (v1.9.0, read-only RE)
 
 These change the threat picture for anyone holding root on the unit, including through the
