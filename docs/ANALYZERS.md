@@ -144,7 +144,14 @@ New detectors ship off by default (`device/config/config.orbic.toml`) and are en
 their false-positive rate is measured on real carrier traffic. **v1.10.0:** on that evidence seven
 are now on in our template (`nas_reject_identity`, `auth_failure`, `null_integrity`,
 `rrc_null_integrity`, `imsi_paging`, `rat_downgrade`, `cell_consistency`): 0 warnings across all
-25 recordings on this unit with every detector forced on. `identity_disclosure` and
+25 recordings on this unit with every detector forced on. Zero hits is a baseline only where the
+trigger traffic exists: the recordings carry SIB, paging and RRC/NAS reject traffic, so
+`nas_reject_identity`, `imsi_paging`, `rat_downgrade` and `cell_consistency` have a measured
+false-positive baseline; the inactive SIM is refused before authentication, so `auth_failure`,
+`null_integrity` and `rrc_null_integrity` never saw an Authentication or Security Mode message
+and have **no** baseline. They are on because each fires only on a message that is itself
+anomalous; the per-detector caveats are in [CONFIGURATION.md](CONFIGURATION.md), and true-positive
+calibration remains T-OR-061. `identity_disclosure` and
 `no_nas_messages` stay off (24 and 3 Low hits respectively, all inactive-SIM artifacts); see
 [CONFIGURATION.md](CONFIGURATION.md). The code defaults are unchanged.
 

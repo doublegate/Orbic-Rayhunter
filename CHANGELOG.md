@@ -23,7 +23,9 @@
     screens show counts, sizes, times and detector messages only, never identifiers. Rain and
     live status keep the button yield (the stock menu stays usable); the technical screen uses
     the button for paging instead. None of them hides an active warning.
-  - Measured daemon CPU: 1.8-2.1% of one core in every mode (`docs/PERFORMANCE.md`).
+  - Measured daemon CPU: 1.8-1.9% of one core for the logo, status and technical screens, and
+    2.1% for the rain at its earlier 4 fps; at 10 fps it is estimated (not yet measured) at about
+    2.6% (`docs/PERFORMANCE.md`).
 - **Web UI theme: Auto / Light / Dark** (patch 0037, `[UPSTREAM]`). A button in the header cycles
   the theme; Auto (the default) follows the operating system's light/dark setting and tracks
   changes. The choice is remembered per browser, applied before first paint (no flash), and the
@@ -38,6 +40,13 @@
   most of the ~25 s the screen stays lit. On the Orbic the panel driver reports the backlight
   (`bl_gpio`, measured: 1 lit, 0 dark); a press on a dark screen now only wakes it and Rayhunter's
   screen is redrawn at once. Key-up and auto-repeat events no longer restart the yield.
+- **Status screens, from review** (patch 0036): the second report of a wake press no longer
+  counts as a page turn or a menu press; a press ends a rain batch at once; long running times
+  shorten (H:MM:SS, then `12h05m`, then `4d04h`) so no row overlaps; the status subtitle names the
+  detector behind the severity shown and says "in last recording" once recording stops; DIAG
+  stream counts restart with each recording and the message rate drops to zero when traffic
+  stops; event text that does not fit ends in "...". Dark-theme styling no longer applies to
+  checkboxes and radios (patch 0037).
 - **The web UI no longer polls `/api/gps` while GPS is disabled** (patch 0038, T-OR-182). It
   requested it every second and logged a 404 error each time.
 - Patch 0034: input watchers register read-only interest and check for shutdown first

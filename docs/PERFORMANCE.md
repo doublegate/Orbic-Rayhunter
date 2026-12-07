@@ -189,12 +189,16 @@ Filled by T-OR-102 (72 h continuous recording, hourly samples of every runtime m
 scripts/soak.py --hours 72 --out backups/<date>-soak     # writes soak.csv as it goes, soak.md at the end
 ```
 
-Each sample reads the daemon API (reachability, current recording, free space, battery) and, in a
-short root-shell window that is closed again within seconds, the daemon's PID, CPU share over the
-interval, RSS and `MemAvailable`. The run ends with PASS only if the API answered every sample, the
-daemon never restarted (PID unchanged) and free space never fell below `--min-free-mb` (32 MiB).
-`--no-shell` samples the API only.
+Each sample reads the daemon API (reachability, current recording and its size, free space,
+battery) and, in a short root-shell window that is closed again and verified closed within
+seconds, the daemon's PID, CPU share between two counter reads, RSS and `MemAvailable`. With
+`[api_auth]` set on the device, the sampler takes the credential from the same environment as
+`orx` (`ORX_API_PASSWORD_FILE` or `ORX_API_PASSWORD`, plus `ORX_API_USER`). The run lasts at
+least `--hours`, and it ends with PASS only if every sample reached the API, saw an active
+recording, kept free space at or above `--min-free-mb` (32 MiB), saw no daemon restart (PID
+compared with the last sample that read it) and, unless `--no-shell`, read the daemon's figures
+and closed the root shell every time. Anything else is a FAIL that names the reason.
 
-| Hour | CPU | RSS | Free RAM | `/data` free | Battery bucket | Notes |
-|---|---|---|---|---|---|---|
-| | | | | | | |
+| Hour | CPU | RSS | Free RAM | `/data` free | QMDL | Battery | Notes |
+|---|---|---|---|---|---|---|---|
+| | | | | | | | |
