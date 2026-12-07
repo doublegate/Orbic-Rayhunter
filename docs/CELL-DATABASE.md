@@ -68,6 +68,8 @@ paths, not to be conflated:
   armv7 device; each unit's `orx` pushes to it) receives **exact** cell identity
   (ECGI/PCI/EARFCN) because aggregation needs it -- but still no subscriber identifiers, only when the
   operator opts in, over an **authenticated AND encrypted (TLS) channel** (exact cell IDs approximate
-  location, so they are never sent in the clear). It is not a public export. GPS goes to it only
+  location, so they are never sent in the clear; a tunnel replaces TLS only when the collector's
+  plaintext listener is bound to the tunnel interface or loopback, never a LAN address -- see
+  [SECURITY-MODEL.md](SECURITY-MODEL.md)). It is not a public export. GPS goes to it only
   coarsened (or not at all without a fix), at a precision T-OR-160 fixes and records here before any
   upload ships. External alert sinks never receive exact cell IDs or GPS (see PHASE-14).

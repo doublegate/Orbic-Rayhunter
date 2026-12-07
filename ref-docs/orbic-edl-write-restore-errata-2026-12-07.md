@@ -31,3 +31,16 @@ on that image. The `boot` and `scrub` targets of the drill are checked first.
 "Write-class work stays on a spare first -- still on a spare first; the primary is never the first
 target." should read: "Write-class work stays on a spare first; the primary is never the first
 target." No change of meaning.
+
+## Erratum 3 — the `scrub` rehearsal is not a recovery proof (supersedes original lines 101-102)
+
+The original says to "Rehearse on the `scrub` partition ... first; only then a `boot`-class
+partition, with the restore verified by read-back + SHA and a successful cold boot", which reads as
+if the `scrub` rehearsal were part of the recovery gate. It is not: nothing boots from `scrub`, so a
+scratch write there validates the write path only (loader, verb, ECC mode, read-back + SHA) and
+cannot demonstrate recovery from a non-booting device. Keep the scratch validation in step 2; the
+recovery gate is the induced-failure `boot` drill alone, verified by a cold boot from the
+non-booting state. The same applies to any UBI-rootfs restore: a UBI-formatted (`ubinize`) image
+does not make the firehose writer UBI-aware, so that route needs its own spare-unit drill
+(T-OR-194 in [`ROADMAP.md`](../ROADMAP.md); criteria in
+[`docs/FIRMWARE-MODIFICATION.md`](../docs/FIRMWARE-MODIFICATION.md)).

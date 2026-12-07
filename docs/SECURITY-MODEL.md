@@ -168,11 +168,14 @@ mechanism from NV restore, which needs its own proof; T-OR-154 is read-only). Re
 rule holds for the lab validation rig (Phase 13) by **containment under a measured leakage ceiling**,
 per [ADR 0003](adr/0003-lab-rig-conducted-rf.md): because the RC400L is a sealed hotspot with no
 external antenna port, opening it for a conducted tap still leaves its PCB/PA radiating, so the **whole
-radiating setup (SDR + UE) sits inside a certified RF-isolation enclosure** (a conducted tap is
-optional, inside it, for equipment protection only). The **measured leakage ceiling** is an in-situ
-measurement of the assembled enclosure at operating conditions, done lawfully under an **FCC Part 5
-license/STA or an accredited RF test facility** (a datasheet spec + paper link budget does not suffice;
-Part 15 §15.209 is not a safe harbor for cellular-band TX) -- the exact basis is resolved in T-OR-155,
+radiating setup (SDR + UE) sits inside a certified RF-isolation enclosure** qualified at every band
+the rig uses (a conducted tap is optional, inside it, for equipment protection only). A **documented
+lawful authorization** to transmit (for example an FCC Part 5 license/STA) and a specialist-approved
+procedure come first; an accredited RF test facility may host the measurement, but accreditation and
+a passing leakage check do not authorize transmission. The **measured leakage ceiling** is then an
+in-situ measurement of the assembled enclosure at operating conditions (a datasheet spec + paper link
+budget does not suffice; Part 15 §15.209 is not a safe harbor for cellular-band TX), and routine lab
+operation stays blocked until it passes -- the exact basis is resolved in T-OR-155,
 and **ADR 0003 stays `proposed` until then**. Thereafter **containment integrity is re-verified each
 session** (not a radiated measurement). No active-SIM lab RF runs until
 that is established and measured ([LAB-VALIDATION.md](LAB-VALIDATION.md)).
@@ -187,7 +190,9 @@ identifiers or widen the attack surface:
   (T-OR-081). Reachability: the device serves the **same IP (192.168.1.1) on both USB tether and
   Wi-Fi** (INSTALL.md), so binding to that IP does NOT exclude Wi-Fi clients. The tap therefore binds
   **`127.0.0.1` only** and is reached over USB via `adb forward` (which Wi-Fi clients cannot use) --
-  never the shared LAN IP or `0.0.0.0`. It MUST be a **dedicated loopback-only TCP listener on its own
+  never the shared LAN IP or `0.0.0.0`. ADB is not exposed in the default USB composition, so using
+  the tap requires an explicit, reversible switch to an ADB-capable composition; in the default
+  composition the tap is unreachable by design. It MUST be a **dedicated loopback-only TCP listener on its own
   port**, NOT a route mounted on the main web-UI server (whose `bind_address` is configurable and
   commonly `192.168.1.1`, shared across USB and Wi-Fi) -- mounting it there would either expose
   unredacted subscriber identifiers to Wi-Fi clients or break LAN UI access. The dedicated listener
@@ -200,8 +205,13 @@ identifiers or widen the attack surface:
 - **GPS intake API (T-OR-144) and fleet aggregation endpoint (T-OR-160), host-side.** Authenticated,
   bound to loopback by default, with input validation at the boundary; they never accept or emit raw
   subscriber identifiers (scrubbed per [CELL-DATABASE.md](CELL-DATABASE.md)). **When either binds
-  off-loopback** (a companion phone's GPS must cross a network), **TLS is required** -- or an
-  SSH/WireGuard tunnel -- so coordinates and auth credentials are never sent in cleartext.
+  off-loopback** (a companion phone's GPS must cross a network), **TLS is required**, so
+  coordinates and auth credentials are never sent in cleartext. The one alternative is a tunnel with
+  a **plaintext listener that is not reachable outside it**: bound to `127.0.0.1` behind an SSH
+  tunnel, or to the WireGuard interface address only -- never `0.0.0.0` or a LAN address, where LAN
+  clients could reach the plaintext service directly (or else firewall rules that drop every non-tunnel
+  source, verified). The fleet collector's TLS requirement in [CELL-DATABASE.md](CELL-DATABASE.md)
+  follows the same rule.
 - **Evidence-bundle signing (T-OR-145).** Keys live outside the repo (env/secret store); the signing
   posture and key management are documented with the ticket.
 - The mutable cell-observation DB lives in a dedicated gitignored `data/`/`archive/` tree, **not** in
