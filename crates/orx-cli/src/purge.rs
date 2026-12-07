@@ -260,10 +260,8 @@ impl PulledDir {
             if l.trim().is_empty() || l.starts_with('#') {
                 continue;
             }
-            let parsed = l.split_once("  ").filter(|(h, f)| {
-                h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()) && !f.trim().is_empty()
-            });
-            let Some((h, f)) = parsed else {
+            // The same grammar pull-logs reads and writes (one shared parser).
+            let Some((h, f)) = crate::pull::parse_manifest_line(l) else {
                 return Err(format!(
                     "{} line {} is malformed; refusing to trust this pull directory",
                     manifest_path.display(),

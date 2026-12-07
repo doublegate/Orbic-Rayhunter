@@ -556,6 +556,13 @@ def selftest() -> int:
         "grep -drecurse x /",
         "grep --directories=recurse x /",
         "grep --directories recurse x /",
+        # A backslash-escaped operator is a literal argument to /bin/sh, so the
+        # tokenizer must not split on it (the gate rejects every backslash).
+        r"cat /proc/mtd \| ls /dev/mtd0",
+        r"dmesg \| grep -c x /proc/mtd",
+        r"grep x / \| ls -r",
+        r"cat /proc/mtd \; ls",
+        r"cat /proc/mtd \< /dev/mtd0",
         "grep -Ri x /etc",
         "grep --recursive x /",
         "diff -r /etc /data",

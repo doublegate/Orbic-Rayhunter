@@ -389,7 +389,8 @@ When the daemon's `:8080` API is unresponsive (for example `/data` filled up), `
 over the `:24` root shell instead. It is **read-only**: it reports free space on `/data` and the
 stored recordings (oldest first, with sizes; any other entries in the store are summarized as
 "N other entries not shown"), and fails closed if `/data` is not mounted, the store is missing, or
-any component of the store path is a symlink (checked with `readlink -f`). It does not delete
+the store's resolved path (`readlink -f`, following the standard `/data/rayhunter` ->
+`/data/rayhunter-data` symlink) is not a directory under `/data/`. It does not delete
 anything (deletion is T-OR-189).
 
 The `:24` root shell is not reboot-persistent. Re-open it before using `orx rescue`. The

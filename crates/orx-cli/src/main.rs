@@ -1324,9 +1324,36 @@ const COMMANDS: &[&str] = &[
 /// unknown command with `--help` falls through to the unknown-command usage error
 /// (exit 2) instead of reporting success.
 fn wants_help(args: &[String]) -> bool {
-    args.first().is_some_and(|c| COMMANDS.contains(&c.as_str()))
-        && args.iter().skip(1).any(|a| a == "--help" || a == "-h")
+    if !args.first().is_some_and(|c| COMMANDS.contains(&c.as_str())) {
+        return false;
+    }
+    // A `-h` that is the VALUE of a flag (`orx status --ip -h`) is not a help
+    // request: it falls through to option parsing, which reports the bad value.
+    let mut rest = args.iter().skip(1);
+    while let Some(a) = rest.next() {
+        if VALUE_FLAGS.contains(&a.as_str()) {
+            rest.next();
+        } else if a == "--help" || a == "-h" {
+            return true;
+        }
+    }
+    false
 }
+
+/// Options that take a value (keep in step with the `value!` uses below).
+const VALUE_FLAGS: &[&str] = &[
+    "--backup-dir",
+    "--check-bin",
+    "--config",
+    "--daemon",
+    "--dir",
+    "--dist",
+    "--ip",
+    "--ntfy-url",
+    "--out",
+    "--pulled",
+    "--to",
+];
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();

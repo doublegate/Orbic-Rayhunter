@@ -176,7 +176,7 @@ pub fn assess(shell: &mut dyn Shell) -> Vec<(Level, String)> {
             format!(
                 "cannot inspect /bin/rootshell (exit {}): {:.80}",
                 r.status,
-                r.output.trim()
+                crate::check::san(r.output.trim())
             ),
         )),
         Ok(r) if has_line(&r.output, "RS_SETUID") => out.push((
@@ -200,7 +200,7 @@ pub fn assess(shell: &mut dyn Shell) -> Vec<(Level, String)> {
             Level::Warn,
             format!(
                 "cannot confirm /bin/rootshell state (unexpected output: {:.80})",
-                r.output.trim()
+                crate::check::san(r.output.trim())
             ),
         )),
         Err(e) => out.push((Level::Warn, format!("cannot inspect /bin/rootshell: {e}"))),
@@ -232,7 +232,7 @@ pub fn assess(shell: &mut dyn Shell) -> Vec<(Level, String)> {
             format!(
                 "cannot confirm :8081 closed (netstat exit {}): {:.80}",
                 r.status,
-                r.output.trim()
+                crate::check::san(r.output.trim())
             ),
         )),
         Err(e) => out.push((Level::Warn, format!("cannot read listeners: {e}"))),
@@ -254,7 +254,7 @@ pub fn assess(shell: &mut dyn Shell) -> Vec<(Level, String)> {
             format!(
                 "cannot inspect OTA updater (`ls` exit {}): {:.80}",
                 r.status,
-                r.output.trim()
+                crate::check::san(r.output.trim())
             ),
         )),
         Ok(r) => out.push(match ota_state_from_ls(&r.output) {
@@ -290,7 +290,11 @@ pub fn assess(shell: &mut dyn Shell) -> Vec<(Level, String)> {
 pub fn capture_pre_state(shell: &mut dyn Shell) -> Result<String, String> {
     match shell.run(&pre_state_cmd("/bin/rootshell")) {
         Ok(r) if r.status == 0 && !r.output.trim().is_empty() => Ok(r.output),
-        Ok(r) => Err(format!("exit {}: {:.80}", r.status, r.output.trim())),
+        Ok(r) => Err(format!(
+            "exit {}: {:.80}",
+            r.status,
+            crate::check::san(r.output.trim())
+        )),
         Err(e) => Err(e),
     }
 }
@@ -376,7 +380,10 @@ pub fn remediate(shell: &mut dyn Shell) -> Vec<(Level, String)> {
         )),
         Ok(r) => out.push((
             Level::Fail,
-            format!("remediation produced unexpected output (not cleared): {:.80}", r.output.trim()),
+            format!(
+                "remediation produced unexpected output (not cleared): {:.80}",
+                crate::check::san(r.output.trim())
+            ),
         )),
         Err(e) => out.push((Level::Fail, format!("could not run remediation: {e}"))),
     }

@@ -216,24 +216,29 @@ pub fn plan(shell: &mut dyn Shell) -> Result<RescuePlan, String> {
     }
     let available_kb = crate::install::parse_df_available_kb(&df.output, DATA_MOUNT)
         .ok_or_else(|| format!("could not read free space on {DATA_MOUNT} (is it mounted?)"))?;
-    // The store must exist AND be a real directory reached through no symlink
-    // at all: `test -d` follows symlinks, and `! test -L` would check only the
-    // LAST component (a symlinked `/data/rayhunter` would pass). Requiring
-    // `readlink -f` to return the path unchanged rejects a symlink in ANY
-    // component; a missing `readlink` fails the chain. Require exit 0 + "OK".
+    // The store must be a directory whose CANONICAL path (every symlink resolved;
+    // the standard install makes `/data/rayhunter` a symlink to
+    // `/data/rayhunter-data`) is still a clean directory under /data/. A link that
+    // leads anywhere else -- `/`, another mount, `/dev` -- is refused. A missing
+    // `readlink` fails the chain. The listing below uses the canonical path, so the
+    // link is resolved exactly once.
     let test = shell.run(&store_check_cmd(&store))?;
-    if test.status != 0 || test.output.trim() != "OK" {
-        return Err(format!(
-            "recording store {store} is missing or a symlink (refusing)"
-        ));
-    }
+    let canonical = test
+        .output
+        .trim()
+        .strip_prefix("OK ")
+        .filter(|_| test.status == 0)
+        .and_then(|c| validate_store(c).ok())
+        .ok_or_else(|| {
+            format!("recording store {store} is missing or resolves outside /data/ (refusing)")
+        })?;
     // List the directory itself (no shell glob) so an unbounded number of files
     // cannot exceed ARG_MAX; parse_ls filters for `*.qmdl.gz`. A non-zero ls
     // (I/O error, vanished dir) fails closed rather than parsing to "0 records".
-    let ls = shell.run(&format!("ls -l {store}"))?;
+    let ls = shell.run(&format!("ls -l {canonical}"))?;
     if ls.status != 0 {
         return Err(format!(
-            "ls -l {store} failed (exit {}); not trusting an empty listing",
+            "ls -l {canonical} failed (exit {}); not trusting an empty listing",
             ls.status
         ));
     }
@@ -246,10 +251,11 @@ pub fn plan(shell: &mut dyn Shell) -> Result<RescuePlan, String> {
     })
 }
 
-/// The store check: a directory whose canonical path is itself (no symlink in
-/// any component). `store` is already validated by `validate_store`.
+/// The store check: the store is a directory; print `OK <canonical path>` for the
+/// caller to validate (it must stay under /data/). `store` is already validated by
+/// `validate_store`.
 fn store_check_cmd(store: &str) -> String {
-    format!("test -d {store} && [ \"$(readlink -f {store})\" = \"{store}\" ] && echo OK")
+    format!("test -d {store} && c=\"$(readlink -f {store})\" && test -d \"$c\" && echo \"OK $c\"")
 }
 
 #[cfg(test)]
@@ -322,9 +328,9 @@ mod tests {
     }
 
     #[test]
-    fn store_check_rejects_a_symlink_in_any_component() {
-        // Run the exact check under a local shell against a temp tree in which
-        // an intermediate component is a symlink.
+    fn store_check_reports_the_canonical_path() {
+        // Run the exact check under a local shell against a temp tree in which an
+        // intermediate component is a symlink (as /data/rayhunter is on a device).
         let root = std::env::temp_dir().join(format!("orx-rescue-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("real/qmdl")).unwrap();
@@ -334,15 +340,21 @@ mod tests {
                 .arg("-c")
                 .arg(store_check_cmd(&p.display().to_string()))
                 .output()
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "OK")
-                .unwrap_or(false)
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .unwrap_or_default()
         };
         // Canonicalize the temp root first so the test is not fooled by a
         // symlinked TMPDIR.
         let real = std::fs::canonicalize(root.join("real/qmdl")).unwrap();
-        assert!(run(&real), "a plain directory passes");
+        let want = format!("OK {}", real.display());
+        assert_eq!(run(&real), want, "a plain directory reports itself");
         let via_link = std::fs::canonicalize(&root).unwrap().join("link/qmdl");
-        assert!(!run(&via_link), "an intermediate symlink is refused");
+        assert_eq!(run(&via_link), want, "a symlinked path reports its target");
+        assert_eq!(
+            run(&root.join("missing")),
+            "",
+            "a missing store prints nothing"
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -402,11 +414,12 @@ mod tests {
                 status: 0,
             },
         );
+        // The standard install: /data/rayhunter is a symlink to /data/rayhunter-data.
         sh.responses.insert(
             store_check_cmd("/data/rayhunter/qmdl"),
             CmdResult {
                 output: if store_ok {
-                    "OK\n".into()
+                    "OK /data/rayhunter-data/qmdl\n".into()
                 } else {
                     String::new()
                 },
@@ -418,7 +431,7 @@ mod tests {
             .map(|(s, n)| format!("{}\n", ls_line(*s, n)))
             .collect();
         sh.responses.insert(
-            "ls -l /data/rayhunter/qmdl".into(),
+            "ls -l /data/rayhunter-data/qmdl".into(),
             CmdResult {
                 output: ls,
                 status: 0,
@@ -435,6 +448,24 @@ mod tests {
         assert_eq!(p.available_kb, 187000);
         assert_eq!(p.recordings.len(), 2);
         assert_eq!(p.total_bytes(), 300);
+    }
+
+    #[test]
+    fn plan_refuses_a_store_that_resolves_outside_data() {
+        for canon in ["/", "/dev", "/tmp/qmdl", "/data", "/data/../etc"] {
+            let mut sh = shell_with(187000, &[(100, "1795442375")], true);
+            sh.responses.insert(
+                store_check_cmd("/data/rayhunter/qmdl"),
+                CmdResult {
+                    output: format!("OK {canon}\n"),
+                    status: 0,
+                },
+            );
+            let Err(e) = plan(&mut sh) else {
+                panic!("{canon}: a store resolving outside /data/ was accepted");
+            };
+            assert!(e.contains("resolves outside /data/"), "{canon}: {e}");
+        }
     }
 
     #[test]

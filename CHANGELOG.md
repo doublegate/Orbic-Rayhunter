@@ -102,8 +102,7 @@
     stop (KILL after 8 s), including through a second stop signal, caps its backoff, rotates an
     oversized log and removes its pidfile; `stop` waits for it and always resumes the stock UI.
     `tests/supervise-respawn.sh` fails in CI instead of skipping. WebDAV settings are redacted
-    in `Debug` output too, and an `Origin: http://` with no host is rejected. The framebuffer
-    probe reads the active mode (`fb0/mode`) first.
+    in `Debug` output too, and an `Origin: http://` with no host is rejected.
   - **rayhunter-check:** a `.pcap` named explicitly is analysed even when a `.qmdl` of the same
     name sits beside it (only a directory walk skips such duplicates); `--config` errors give
     only a category with line and column, never the offending line.
@@ -114,11 +113,12 @@
   - **Display:** with the stock-UI takeover, a warning cancels any handover except an
     explicit 2 s OK hold (power-off stays reachable), and OK keeps turning pages during a
     warning; the daemon waits up to 20 s for the stock screen program at boot; a wake press
-    ends the yield window. The framebuffer probe prefers the visible mode.
+    ends the yield window. The framebuffer probe reads the active mode (`fb0/mode`) first,
+    then `fb0/modes`, then `virtual_size`.
   - **Reviewer:** the vendored Antigravity reviewer is re-synced (denied egress kept on an
     early exit; fail-closed proxy and redaction guards).
-  - **Docs:** seven dated errata supplements in `ref-docs/`; tickets T-OR-187..192 minted (one
-    re-mints a duplicate T-OR-044).
+  - **Docs:** seven dated errata supplements in `ref-docs/`; tickets T-OR-187..194 minted (187
+    re-mints a duplicate T-OR-044; 193 is this backlog; 194 the EDL UBI-rootfs recovery drill).
 
 ### Changed
 

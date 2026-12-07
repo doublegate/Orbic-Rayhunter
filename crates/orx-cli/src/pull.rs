@@ -525,16 +525,24 @@ fn read_chunked_body(
         if size == 0 {
             // Last chunk: consume the (normally empty) trailer section up to its
             // terminating blank line, so the message is complete, not just begun.
+            // Bounded in TOTAL, not per line: endless short trailer lines must not
+            // run until the deadline.
+            const MAX_TRAILER: usize = 64 * 1024;
+            let mut trailer = 0usize;
             loop {
                 let end = loop {
                     if let Some(p) = find_sub(&buf, b"\r\n") {
                         break p;
                     }
-                    if buf.len() > 64 * 1024 {
+                    if trailer + buf.len() > MAX_TRAILER {
                         return Err("chunked trailer too long".to_string());
                     }
                     fill(stream, &mut buf)?;
                 };
+                trailer += end + 2;
+                if trailer > MAX_TRAILER {
+                    return Err("chunked trailer too long".to_string());
+                }
                 buf.drain(..end + 2);
                 if end == 0 {
                     return Ok(written); // blank line: message complete
@@ -968,18 +976,28 @@ fn read_pull_manifest(path: &Path) -> Result<std::collections::BTreeMap<String, 
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        // Fail closed, as `orx purge --pulled` does on the same file: a corrupted line
-        // must not silently exempt a file from the hash check.
-        let Some((sha, name)) = line.split_once("  ") else {
+        // Fail closed, with the same grammar `orx purge --pulled` enforces on this file:
+        // a corrupted line must not silently exempt a file from the hash check.
+        let Some((sha, name)) = parse_manifest_line(line) else {
             return Err(format!(
                 "{}: malformed line (expected `<sha256>  <name>`): {:?}",
                 path.display(),
                 line.chars().take(80).collect::<String>()
             ));
         };
-        map.insert(name.trim().to_string(), sha.trim().to_string());
+        map.insert(name.to_string(), sha.to_string());
     }
     Ok(map)
+}
+
+/// One `PULL-MANIFEST.txt` entry, `<64 hex sha256>  <name>`, as `(sha, name)` with the
+/// name trimmed; `None` for anything else. Shared by pull-logs and `purge --pulled`
+/// so both enforce one grammar. Comment and blank lines are the caller's to skip.
+pub fn parse_manifest_line(line: &str) -> Option<(&str, &str)> {
+    let (sha, name) = line.split_once("  ")?;
+    let name = name.trim();
+    (sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()) && !name.is_empty())
+        .then_some((sha, name))
 }
 
 /// Read `name<TAB>qmdl_size_bytes` lines into a map (missing/garbled -> empty).
@@ -1448,18 +1466,45 @@ mod tests {
         let dir = tmp();
         let p = dir.join("PULL-MANIFEST.txt");
         assert!(read_pull_manifest(&p).unwrap().is_empty());
-        std::fs::write(&p, "# header\n\nabc  1.qmdl\n  \ndef  1.ndjson\n").unwrap();
+        let (a, d) = ("a".repeat(64), "d".repeat(64));
+        std::fs::write(&p, format!("# header\n\n{a}  1.qmdl\n  \n{d}  1.ndjson\n")).unwrap();
         let m = read_pull_manifest(&p).unwrap();
         assert_eq!(m.len(), 2);
-        assert_eq!(m.get("1.qmdl").map(String::as_str), Some("abc"));
+        assert_eq!(m.get("1.qmdl"), Some(&a));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manifest_line_grammar_is_shared_with_purge() {
+        let sha = "0123456789abcdef".repeat(4);
+        assert_eq!(
+            parse_manifest_line(&format!("{sha}  x.qmdl")),
+            Some((sha.as_str(), "x.qmdl"))
+        );
+        assert_eq!(parse_manifest_line("abc  x.qmdl"), None, "short digest");
+        assert_eq!(
+            parse_manifest_line(&format!("{}  x", "g".repeat(64))),
+            None,
+            "non-hex"
+        );
+        assert_eq!(parse_manifest_line(&format!("{sha}  ")), None, "empty name");
+        assert_eq!(
+            parse_manifest_line(&format!("{sha} x.qmdl")),
+            None,
+            "one space"
+        );
     }
 
     #[test]
     fn read_pull_manifest_fails_closed_on_a_malformed_line() {
         let dir = tmp();
         let p = dir.join("PULL-MANIFEST.txt");
-        std::fs::write(&p, "# header\nabc  1.qmdl\ngarbage-without-separator\n").unwrap();
+        let a = "a".repeat(64);
+        std::fs::write(
+            &p,
+            format!("# header\n{a}  1.qmdl\ngarbage-without-separator\n"),
+        )
+        .unwrap();
         assert!(
             read_pull_manifest(&p)
                 .unwrap_err()

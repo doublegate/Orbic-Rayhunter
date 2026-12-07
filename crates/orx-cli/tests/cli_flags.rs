@@ -59,6 +59,11 @@ fn per_command_help_exits_zero_and_skips_credential_resolution() {
     let out = orx(&["nonexistent", "--help"]);
     assert_eq!(out.status.code(), Some(2), "stderr: {}", stderr(&out));
     assert!(stderr(&out).contains("unknown command"));
+    // `-h` as the VALUE of a flag is a bad value (an error), not a help request.
+    let out = orx(&["status", "--ip", "-h"]);
+    assert_ne!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("USAGE:"));
+    assert!(stderr(&out).contains("-h"), "stderr: {}", stderr(&out));
 }
 
 #[test]

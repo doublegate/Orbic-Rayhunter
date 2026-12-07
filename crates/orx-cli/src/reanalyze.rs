@@ -190,6 +190,17 @@ pub fn run_check_bin(
     out: &Path,
 ) -> Result<(), String> {
     let _ = std::fs::remove_file(out);
+    // Pre-create the output private (0600, O_EXCL): the checker opens and truncates
+    // it, which keeps the mode, so the report never exists under the default umask.
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(out)
+            .map_err(|e| format!("create {}: {e}", out.display()))?;
+    }
     let mut cmd = std::process::Command::new(bin);
     if let Some(c) = config {
         cmd.arg("--config").arg(c);
@@ -255,8 +266,11 @@ pub fn checker_json_to_ndjson(text: &str) -> Result<String, String> {
             .and_then(Json::as_array)
             .ok_or_else(|| "rayhunter-check report has no events array".to_string())?;
         for ev in events {
+            // Must be an OBJECT whether or not an `analyzer` field is present, so a
+            // malformed event fails closed instead of passing through as a scalar.
             let inner = ev
                 .get("event")
+                .filter(|e| matches!(e, Json::Obj(_)))
                 .ok_or_else(|| "rayhunter-check event has no `event` object".to_string())?;
             let mut row = std::collections::BTreeMap::new();
             row.insert(

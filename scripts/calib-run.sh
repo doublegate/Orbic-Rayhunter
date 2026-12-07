@@ -82,7 +82,9 @@ import sys
 
 patches, staged = sys.argv[1], sys.argv[2]
 # lstat, not getmtime: a dangling symlink in the staged tree must not raise.
-newest_patch = max(os.lstat(os.path.join(patches, f)).st_mtime for f in os.listdir(patches))
+newest_patch = max(
+    (os.lstat(os.path.join(patches, f)).st_mtime for f in os.listdir(patches)), default=0.0
+)
 newest_staged = 0.0
 for d, dirs, files in os.walk(staged):
     dirs[:] = [x for x in dirs if x not in ("target", "node_modules", ".git")]
@@ -103,11 +105,12 @@ if [ -d "$cap" ] && [ -n "$(find "$cap" -type f \( -name '*.pcap' -o -name '*.pc
     echo "analyze in addition to the QMDL (double counting). Move them elsewhere." >&2
     exit 2
 fi
-# Captures hold device identifiers: create the directory private (as `orx
-# pull-logs` would), and keep the report private too.
+# Captures hold device identifiers: everything from here on is created private
+# (umask first, so no new directory is ever briefly world-readable), and an
+# existing capture directory is tightened too.
+umask 077
 mkdir -p "$cap"
 chmod 700 "$cap"
-umask 077
 
 report="$cap/calib-report.json"
 # A report left by an earlier (or interrupted) run must never be scored.
