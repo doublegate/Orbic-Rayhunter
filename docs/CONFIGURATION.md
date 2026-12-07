@@ -162,8 +162,9 @@ unactivated SIM they fire on every attach cycle: `identity_disclosure` (24 Low "
 used the IMSI" hits; an always-rejected SIM never receives a GUTI) and `no_nas_messages` (3 Low).
 The evidence is false-positive-side only; true-positive calibration and final severities remain
 T-OR-061. The daemon's code defaults (column "Code default") are unchanged, so the `[UPSTREAM]`
-patches stay off by default for EFF. An existing device keeps its own `config.toml`; enable the
-detectors in the web UI's Config page, or install with this template.
+patches stay off by default for EFF. `orx install` writes this template over the device's `config.toml` unless
+`--config <path>` names another file, so to keep a device's own settings, pull its config and
+pass it with `--config`; the detectors can also be enabled in the web UI's Config page.
 
 | Key | Code default | Upstream template | Ours | Why |
 |---|---|---|---|---|

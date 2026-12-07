@@ -165,7 +165,7 @@ Details, ticket IDs and exit criteria: [ROADMAP.md](ROADMAP.md).
 | `upstream/` | EFForg/rayhunter submodule, pinned to `v0.13.0`; never edited |
 | `patches/` | `series` plus `NNNN-*.patch` files tagged `[UPSTREAM]` or `[LOCAL]` |
 | `crates/orx-cli/` | the `orx` host tool |
-| `scripts/` | build: `apply-patches.sh`, `build.sh`, `sync-upstream.sh`, `gen-assets.sh`; device (read-only, gated): `orbic-open-shell.py`, `orbic-shell.py`, `orbic-backup.py`, `orbic-ui-read.py`, `orbic-ota-block.py`, `recon/*.cmds`; analysis: `soak.py`, `calib-run.sh`, `calib-snapshot.py`, `scat-crosscheck.sh`; the vendored PR reviewer `agy-review*.sh` |
+| `scripts/` | build: `apply-patches.sh`, `build.sh`, `sync-upstream.sh`, `gen-assets.sh`; device: read-only `orbic-shell.py`, `orbic-backup.py`, `orbic-ui-read.py`, `recon/*.cmds`; state-changing `orbic-open-shell.py` (starts the `:24` listener) and `orbic-ota-block.py` (`--apply`, backup-gated); analysis: `soak.py`, `calib-run.sh`, `calib-snapshot.py`, `scat-crosscheck.sh`; the vendored PR reviewer `agy-review*.sh` |
 | `device/` | on-device configuration (`config/config.orbic.toml`) |
 | `re/` | reverse-engineering notes (no firmware binaries) |
 | `backups/` | local-only device backups (gitignored) |

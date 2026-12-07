@@ -351,6 +351,33 @@ def _simple_ok(tokens: list[str], depth: int = 0) -> bool:
             for a in args
         ):
             return False
+        # diff compares DIRECTORY operands even without -r (common file names in
+        # both), so `diff -N /proc /etc` opens /proc/kmsg and `diff dev x` (cwd /)
+        # opens device nodes. Refuse the system directories as operands, and the
+        # options that create or redirect operands.
+        if prog == "diff":
+            for a in args:
+                if a.startswith("--") and any(
+                    full.startswith(a[2:].split("=", 1)[0])
+                    for full in (
+                        "new-file",
+                        "unidirectional-new-file",
+                        "from-file",
+                        "to-file",
+                    )
+                ):
+                    return False
+                if a.startswith("-") and not a.startswith("--") and "N" in a:
+                    return False
+                if not a.startswith("-"):
+                    p = a if a.startswith("/") else "/" + a
+                    top = posixpath.normpath(p).split("/")[1:2]
+                    if posixpath.normpath(p) == "/" or top in (
+                        ["dev"],
+                        ["proc"],
+                        ["sys"],
+                    ):
+                        return False
         # grep also recurses with `-d recurse` (any abbreviation of the value is
         # accepted): refuse `-d` in any form, and any argument naming "recurse"
         # (a pattern containing the word is refused too, which a read-only
@@ -636,6 +663,17 @@ def selftest() -> int:
         "cat /sys/.?/d*/m*",
         "cat /sys/.*/d*/m*",
         "cat /sys/.[.]/d*/m*",
+        # diff with directory operands or created/redirected operands.
+        "diff -N /proc /etc",
+        "diff /proc /tmp/kmsg",
+        "diff dev /tmp/mtd0",
+        "diff -N dev /etc",
+        "diff /dev/ /etc",
+        "diff / /etc",
+        "diff --from-file=/proc /etc",
+        "diff --to-file=dev x",
+        "diff --new-file /a /b",
+        "diff --unid /a /b",
         "grep -Ri x /etc",
         "grep --recursive x /",
         "diff -r /etc /data",

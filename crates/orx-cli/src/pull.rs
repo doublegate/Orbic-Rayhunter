@@ -995,6 +995,46 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
     result
 }
 
+/// Largest pull-metadata file (`PULL-MANIFEST.txt`, `.orx-pull-state`) read.
+const MAX_PULL_METADATA: u64 = 4 * 1024 * 1024;
+
+/// Read a pull-metadata file: `Ok(None)` when it does not exist. These files are
+/// the authority for verification and for `purge --pulled`'s irreversible delete,
+/// so the read never trusts a symlink or a non-regular file (lstat pre-check, then
+/// the OPEN handle must be the same regular file by dev/ino -- the portable form
+/// `verify::read_manifest_text` uses, no arch-specific `O_NOFOLLOW`), and is capped.
+pub(crate) fn read_pull_metadata(path: &Path) -> Result<Option<String>, String> {
+    use std::io::Read;
+    use std::os::unix::fs::MetadataExt;
+    let pre = match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() || !m.is_file() => {
+            return Err(format!("{} is not a regular file", path.display()));
+        }
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("stat {}: {e}", path.display())),
+    };
+    let f = std::fs::File::open(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    match f.metadata() {
+        Ok(m) if m.is_file() && m.dev() == pre.dev() && m.ino() == pre.ino() => {}
+        Ok(_) => return Err(format!("{} is not a regular file", path.display())),
+        Err(e) => return Err(format!("stat {}: {e}", path.display())),
+    }
+    let mut buf = Vec::new();
+    f.take(MAX_PULL_METADATA + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("read {}: {e}", path.display()))?;
+    if buf.len() as u64 > MAX_PULL_METADATA {
+        return Err(format!(
+            "{} is larger than {MAX_PULL_METADATA} bytes",
+            path.display()
+        ));
+    }
+    String::from_utf8(buf)
+        .map(Some)
+        .map_err(|_| format!("{} is not UTF-8", path.display()))
+}
+
 /// After `orx reanalyze` replaced some reports in a pulled directory, record their new
 /// hashes in its `PULL-MANIFEST.txt`, so the next `pull-logs` and `purge --pulled` verify
 /// the current files instead of refusing a report that was deliberately rewritten. Only
@@ -1004,10 +1044,8 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
 /// Returns how many entries were updated.
 pub fn refresh_pull_manifest(dir: &Path, names: &[String]) -> Result<usize, String> {
     let path = dir.join("PULL-MANIFEST.txt");
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-        Err(e) => return Err(format!("read {}: {e}", path.display())),
+    let Some(text) = read_pull_metadata(&path)? else {
+        return Ok(0);
     };
     // The existing manifest must be well formed (strict grammar, no duplicates)
     // before anything is rewritten: a corrupt line is an error, not copied through.
@@ -1022,7 +1060,14 @@ pub fn refresh_pull_manifest(dir: &Path, names: &[String]) -> Result<usize, Stri
             && let Some((_, name)) = parse_manifest_line(trimmed)
             && names.iter().any(|n| n == name)
         {
-            let sha = file_sha256(&dir.join(name))?;
+            let file = dir.join(name);
+            if !is_regular_file(&file) {
+                return Err(format!(
+                    "{} is not a regular file; not re-hashing it",
+                    file.display()
+                ));
+            }
+            let sha = file_sha256(&file)?;
             out.push_str(&format!("{sha}  {name}\n"));
             updated += 1;
         } else {
@@ -1043,10 +1088,8 @@ pub fn refresh_pull_manifest(dir: &Path, names: &[String]) -> Result<usize, Stri
 /// missing file is an empty map (first pull); an unreadable one is an error,
 /// since the hashes are what the next run verifies untouched files against.
 fn read_pull_manifest(path: &Path) -> Result<std::collections::BTreeMap<String, String>, String> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Default::default()),
-        Err(e) => return Err(format!("read {}: {e}", path.display())),
+    let Some(text) = read_pull_metadata(path)? else {
+        return Ok(Default::default());
     };
     parse_pull_manifest(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
@@ -1124,16 +1167,26 @@ pub(crate) fn parse_pull_state(
 pub fn parse_manifest_line(line: &str) -> Option<(&str, &str)> {
     let (sha, name) = line.split_once("  ")?;
     let name = name.trim();
-    (sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()) && !name.is_empty())
-        .then_some((sha, name))
+    // A name is one plain file in the pull directory: no separator, no `.`/`..`,
+    // no control or invisible characters (a crafted line must not make
+    // `dir.join(name)` escape the directory or hash an absolute path).
+    let plain = !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains('/')
+        && !name
+            .chars()
+            .any(|c| c.is_control() || crate::check::is_invisible_format(c));
+    (sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()) && plain).then_some((sha, name))
 }
 
 /// Read the prior pull state for skip decisions. Missing, unreadable or invalid
 /// (a malformed line or a duplicate name) -> empty: the safe direction here is
 /// to re-download, never to skip on state that cannot be trusted.
 fn read_pull_state(path: &Path) -> std::collections::BTreeMap<String, u64> {
-    std::fs::read_to_string(path)
+    read_pull_metadata(path)
         .ok()
+        .flatten()
         .and_then(|t| parse_pull_state(&t).ok())
         .unwrap_or_default()
 }
@@ -1701,6 +1754,36 @@ mod tests {
             None,
             "one space"
         );
+        // A name is one plain file: no path, no traversal, no control/invisible.
+        for bad in [
+            "/etc/passwd",
+            "../x.qmdl",
+            "a/b.qmdl",
+            ".",
+            "..",
+            "x\u{1b}.qmdl",
+            "x\u{202e}.qmdl",
+        ] {
+            assert_eq!(
+                parse_manifest_line(&format!("{sha}  {bad}")),
+                None,
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn pull_metadata_reader_refuses_symlinks_and_non_files() {
+        let dir = tmp();
+        let p = dir.join("PULL-MANIFEST.txt");
+        assert_eq!(read_pull_metadata(&p).unwrap(), None, "missing is None");
+        std::fs::write(&p, "x\n").unwrap();
+        assert_eq!(read_pull_metadata(&p).unwrap().as_deref(), Some("x\n"));
+        let link = dir.join("link.txt");
+        std::os::unix::fs::symlink(&p, &link).unwrap();
+        assert!(read_pull_metadata(&link).is_err(), "a symlink is refused");
+        assert!(read_pull_metadata(&dir).is_err(), "a directory is refused");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

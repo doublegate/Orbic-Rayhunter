@@ -221,9 +221,9 @@ impl PulledDir {
             return Err(format!("pull dir {} is not a directory", dir.display()));
         }
         let state_path = dir.join(".orx-pull-state");
-        let state_text = std::fs::read_to_string(&state_path).map_err(|e| {
+        let state_text = pull::read_pull_metadata(&state_path)?.ok_or_else(|| {
             format!(
-                "read {}: {e} -- run `orx pull-logs --to {}` first",
+                "{} not found -- run `orx pull-logs --to {}` first",
                 state_path.display(),
                 dir.display()
             )
@@ -240,8 +240,8 @@ impl PulledDir {
         };
         let state = pull::parse_pull_state(&state_text).map_err(|e| refuse(&state_path, e))?;
         let manifest_path = dir.join("PULL-MANIFEST.txt");
-        let manifest_text = std::fs::read_to_string(&manifest_path)
-            .map_err(|e| format!("read {}: {e}", manifest_path.display()))?;
+        let manifest_text = pull::read_pull_metadata(&manifest_path)?
+            .ok_or_else(|| format!("{} not found", manifest_path.display()))?;
         let hashes =
             pull::parse_pull_manifest(&manifest_text).map_err(|e| refuse(&manifest_path, e))?;
         Ok(PulledDir {

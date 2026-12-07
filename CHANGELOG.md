@@ -16,8 +16,9 @@
   - **Technical status** (`ui_level = 7`): three pages: the DIAG stream (message counts by type,
     rate, skipped and failed analyses, QMDL size, uptime), every enabled detector with its hit
     count (hits first), and the last event with its full message. **The device's button turns the
-    page** (and holds it for 30 s); otherwise pages rotate every 5 s. The stock UI still receives
-    the presses underneath, so use short presses here and switch modes to use the stock menu.
+    page** (and holds it for 30 s); otherwise pages rotate every 5 s. Without `stock_ui_takeover` the stock UI
+    still receives the presses underneath, so use short presses here and switch modes to use the
+    stock menu; with it (the Orbic template's default) the daemon owns the buttons.
   - Both status screens redraw every 1 s (at once on a button press) and re-read battery, disk
     and uptime every 2 s.
   - Data comes from a live snapshot fed by the recording loop and the recording's analysis; the
@@ -83,7 +84,8 @@
     `alert set --apply` no longer restarts the daemon. Concurrent `pull-logs` runs no longer
     collide (unique hidden temp files), an HTTP body must finish sending within the overall
     timeout, and `purge --pulled` refuses duplicate entries in either pull file and a
-    symlinked capture. `check` warns on an implausible disk percentage or an unreadable battery
+    symlinked capture; both pull files are read without following a symlink and with a size cap,
+    and a manifest name must be one plain file (no path, `..` or control characters). `check` warns on an implausible disk percentage or an unreadable battery
     level, and `status` shows "battery: unknown". The archive index refuses a report line over
     1 MiB, and a failed `reanalyze` commit leaves the index consistent with the disk. `reanalyze`
     gains `--config`, and its index now counts the checker's alerts (it always recorded zero);
@@ -108,7 +110,9 @@
     HTTP 200 as well as retcode 0 for a login; `scat-crosscheck.sh` checks for `python3`
     up front and counts packets without buffering the whole decode; `orbic-shell.py` refuses a
     `/proc/<pid>/{fd,root,cwd}` or `/dev` path even behind an option (`--file=...`, `-fdev/...`),
-    relative ones and clustered short options included (the shell's cwd is `/`), refuses
+    relative ones and clustered short options included (the shell's cwd is `/`), refuses `diff`
+    with a system directory as an operand (`diff -N /proc /etc`, `diff dev x`) or with
+    `-N`/`--from-file`/`--to-file`, refuses
     abbreviated recursion options (`--rec`, `-d rec`), `/proc/kmsg`/`kcore`/`mem`, and a glob
     containing `..`, and never follows a
     symlink when writing a transcript; `calib-run.sh` no longer chmods an existing capture

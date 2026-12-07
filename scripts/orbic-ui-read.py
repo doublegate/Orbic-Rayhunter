@@ -72,7 +72,7 @@ REFUSED = {
 SENSITIVE = re.compile(
     r"imei|iccid|mdn|meid|imsi|msisdn|bssid|serial|esn|passw|pwd|secret|token|"
     r"apn|gateway|key|ssid|psk|phone|mac|addr|pin|puk|dns|ipv4|ipv6|"
-    r"plmn|gps|latitude|longitude",
+    r"plmn|mccmnc|gps|latitude|longitude",
     re.IGNORECASE,
 )
 # Short tokens use whole-WORD matching after splitting the key on snake_case,

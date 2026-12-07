@@ -134,9 +134,10 @@ writes to flash, and none takes input from the network.
 | Write a synthetic Menu key press to the `wps_reset` input device | patch 0039 | could inject a key into the stock UI | only the Menu key code just read from that device, only at the start of a handover the user started with that key |
 | Status screens show detector names and messages | patch 0035 | identifiers on a physical screen | analyzer messages never contain identifier values; the screens show counts, sizes, times and messages only |
 
-The web UI's new options (`stock_ui_takeover`, theme) sit behind the same API surface and the same
-optional `[api_auth]` as every other config field; an unauthenticated client that can reach the API
-could switch the takeover on or off, as it could any other setting.
+The web UI's new `stock_ui_takeover` option sits behind the same API surface and the same optional
+`[api_auth]` as every other config field; an unauthenticated client that can reach the API could
+switch the takeover on or off, as it could any other setting. The theme choice is not a config
+field at all: it is stored per browser in `localStorage` and never reaches the device.
 
 ## Firmware-level findings (v1.9.0, read-only RE)
 
