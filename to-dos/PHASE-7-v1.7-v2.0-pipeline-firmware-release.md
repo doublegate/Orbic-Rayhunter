@@ -1,4 +1,4 @@
-# Phase 7: Host pipeline, firmware level, soak, release (v1.8.0..v2.0.0)
+# Phase 7: API auth, host pipeline, firmware level, soak, release (v1.7.0..v2.0.0)
 
 Goal: a host-side data pipeline for captures, the aggressive firmware-level tier (only with a
 verified backup and a documented reversal for every write), a rebase onto current upstream with a

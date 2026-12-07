@@ -80,19 +80,26 @@ cargo run -p orx-cli -- status
   init scripts' handling of charge mode.
 - Upstream `daemon/src/display/orbic.rs`, `generic_framebuffer`, `daemon/web`.
 
-## Sprint 6.4: API authentication and exposure (v1.6.0, part 1)
+## Sprint 6.4: API authentication and exposure (planned for v1.6.0; shipped across v1.5.0-v1.7.0)
 
 - [x] T-OR-081: authentication for the HTTP API and web UI -- **done (v1.7.0, patch 0033):** optional
       HTTP Basic Auth via an `[api_auth]` config section, off by default; axum middleware on all API +
-      UI routes with an `Origin`-based CSRF check; config-file-only (never settable via the
-      unauthenticated config API); password redacted from `GET /api/config` and from `Debug`; `orx`
+      UI routes with an `Origin`-based CSRF check; config-file-only (never settable via
+      `POST /api/config`); password redacted from `GET /api/config` and from `Debug`; `orx`
       authenticates from `ORX_API_PASSWORD_FILE`/`ORX_API_PASSWORD` (never argv). Bearer-token
       alternative deferred to T-OR-125. Released + installed on the device 2026-12-06.
-- [x] T-OR-082: configurable bind address and interface restriction -- **done (patch 0028):**
-      `bind_address` config, default `0.0.0.0`, unparsable falls back with a warning.
-- [x] T-OR-083: no port 24/8081 listener and no setuid `/bin/rootshell` -- **done (v1.6.0):**
-      `orx check` asserts `:24`/`:8081` closed over TCP; `orx harden` adds the shell-side view and
-      `--apply` clears the setuid bit (symlink-safe, backup-gated).
+- [~] T-OR-082: configurable bind address and interface restriction -- **bind address done (v1.5.0,
+      patch 0028):** `bind_address` config, default `0.0.0.0`, unparsable falls back with a warning.
+      **Interface restriction not done:** binding selects the destination address only; under
+      Linux's weak host model a packet for that address is accepted on any interface unless a
+      firewall rule or `SO_BINDTODEVICE` restricts it (see docs/CONFIGURATION.md `bind_address`).
+- [x] T-OR-083: no port 24/8081 listener and no setuid `/bin/rootshell` -- **done (v1.6.0).** The
+      original wording asked `orx install` and `orx verify` to assert this on network installs, with
+      a removal path for USB installs; it was met differently: `orx check` asserts `:24`/`:8081`
+      closed over TCP after any install (the listeners are transient, so a post-install check is
+      where the assertion belongs), and `orx harden` adds the shell-side view and its `--apply`
+      clears the setuid bit (symlink-safe, backup-gated) -- the removal path for a USB-installed
+      `rootshell`.
 - [x] T-OR-087: file permissions for `config.toml` and `wpa_sta.conf`; secrets omitted from
       `GET /api/config` -- **done (patch 0029 + install):** `config.toml` written 0600 by install and
       re-tightened to 0600 by the daemon on load -- **best-effort**: if the `chmod` fails it logs a
