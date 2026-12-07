@@ -838,7 +838,13 @@ pub fn pull_logs_at(
             manifest_lines.push(format!("{sha}  {name}"));
         }
     }
-    manifest_lines.sort();
+    // By file name (each line is `<sha256>  <name>`), not by digest, so the
+    // manifest reads in the same order as the directory.
+    manifest_lines.sort_by(|a, b| {
+        a.split_once("  ")
+            .map(|x| x.1)
+            .cmp(&b.split_once("  ").map(|x| x.1))
+    });
     let mut manifest = format!(
         "# orx pull-logs manifest\n# {} file(s) held locally\n",
         manifest_lines.len()

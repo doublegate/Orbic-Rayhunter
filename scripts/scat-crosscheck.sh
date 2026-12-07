@@ -127,9 +127,10 @@ fi
 qmdls=()
 if [ -d "$target" ]; then
   # -L: follow a symlinked directory and symlinked recordings; NUL-delimited so
-  # an unusual filename cannot split.
+  # an unusual filename cannot split. A file named just `.qmdl` (no stem) is not a
+  # recording, as in orx's own scan.
   while IFS= read -r -d '' f; do qmdls+=("$f"); done \
-    < <(find -L "$target" -maxdepth 1 -type f -name '*.qmdl' -print0 | sort -z)
+    < <(find -L "$target" -maxdepth 1 -type f -name '?*.qmdl' -print0 | sort -z)
 elif [ -f "$target" ]; then
   qmdls+=("$target")
 else

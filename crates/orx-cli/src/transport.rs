@@ -263,7 +263,7 @@ fn listener_command(
          (s=''; trap '[ -n \"$s\" ] && kill $s 2>/dev/null; exit' TERM; sleep {listen_secs} & s=$!; wait $s; kill $p 2>/dev/null) </dev/null >/dev/null 2>&1 & w=$!; \
          wait $p; st=$?; kill $w 2>/dev/null; \
          if [ $st -ne 0 ]; then st=2; \
-         elif [ \"$(wc -c < {part} 2>/dev/null | tr -d ' ')\" != \"{len}\" ]; then st=3; \
+         elif [ \"$(wc -c < {part} 2>/dev/null | tr -dc '0-9')\" != \"{len}\" ]; then st=3; \
          elif mv {part} {remote}; then st=0; else st=4; fi; \
          [ $st -eq 0 ] || rm -f {part}; \
          printf '{marker} %s.' \"$st\"\n"

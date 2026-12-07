@@ -692,6 +692,53 @@ mod tests {
         );
     }
 
+    /// A config with non-null coordinates (positive and negative floats), a nested
+    /// `webdav` object and a JSON-escaped string survives `--apply` unchanged apart
+    /// from `ntfy_url`.
+    const RICH_CONFIG: &str = r#"{"qmdl_store_path":"/data/rayhunter/qmdl","port":8080,"enabled_notifications":["Warning"],"ntfy_url":"https://ntfy.sh/old?x=\"q\"","gps_fixed_latitude":45.5231,"gps_fixed_longitude":-122.6765,"webdav":{"url":"https://dav.example/r","username":"u","enabled":true},"note":"tab\there é"}"#;
+
+    #[test]
+    fn set_apply_round_trips_floats_nested_objects_and_escapes() {
+        let (addr, posts) = serve_set(RICH_CONFIG, 202);
+        let td = tmpdir();
+        let o = set_at(
+            addr,
+            NtfyTarget::Url("https://ntfy.sh/foo".to_string()),
+            true,
+            &td,
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert!(o.written);
+        let posts = posts.lock().unwrap();
+        let parsed = crate::json::parse(&posts[0].1).unwrap();
+        assert_eq!(
+            parsed.get("gps_fixed_latitude").and_then(Json::as_f64),
+            Some(45.5231)
+        );
+        assert_eq!(
+            parsed.get("gps_fixed_longitude").and_then(Json::as_f64),
+            Some(-122.6765)
+        );
+        let dav = parsed.get("webdav").expect("webdav kept");
+        assert_eq!(
+            dav.get("url").and_then(Json::as_str),
+            Some("https://dav.example/r")
+        );
+        assert_eq!(dav.get("username").and_then(Json::as_str), Some("u"));
+        assert_eq!(dav.get("enabled").and_then(Json::as_bool), Some(true));
+        assert_eq!(
+            parsed.get("note").and_then(Json::as_str),
+            Some("tab\there \u{e9}")
+        );
+        assert_eq!(
+            parsed.get("ntfy_url").and_then(Json::as_str),
+            Some("https://ntfy.sh/foo")
+        );
+        // The prior value (with its escaped quotes) is what the snapshot holds.
+        assert_eq!(o.previous.as_deref(), Some("https://ntfy.sh/old?x=\"q\""));
+    }
+
     #[test]
     fn set_clear_writes_null_url() {
         let cfg = r#"{"qmdl_store_path":"/d","port":8080,"ntfy_url":"https://ntfy.sh/old","enabled_notifications":[]}"#;
