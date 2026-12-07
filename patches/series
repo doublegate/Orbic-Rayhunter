@@ -36,5 +36,6 @@
 0033-UPSTREAM-daemon-optional-HTTP-Basic-Auth-for-API-and.patch
 0034-UPSTREAM-display-yield-the-screen-to-the-device-UI-a.patch
 0035-UPSTREAM-display-live-status-screens-and-glyph-rain-.patch
-0036-UPSTREAM-display-button-pages-the-technical-screen-2.patch
+0036-UPSTREAM-display-button-pages-the-technical-screen-w.patch
 0037-UPSTREAM-web-Auto-Light-Dark-theme-toggle.patch
+0038-UPSTREAM-web-don-t-poll-api-gps-while-GPS-is-disable.patch

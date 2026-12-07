@@ -1,0 +1,36 @@
+From be3c0d71dfaa707aa2aeda830e36bd7c0fc13fca Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Sun, 6 Dec 2026 19:06:14 -0500
+Subject: [PATCH] [UPSTREAM] web: don't poll /api/gps while GPS is disabled
+
+The main page fetched /api/gps every second regardless of gps_mode. With
+GPS disabled the daemon has no data and answers 404, so the browser
+logged an error every second. The page already reads gps_mode from the
+config in the same loop; skip the request when it is Disabled. With GPS
+enabled but no fix yet, the 404 is still a meaningful "no data" answer,
+so the API is unchanged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: DoubleGate <parobek@gmail.com>
+---
+ daemon/web/src/routes/+page.svelte | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/daemon/web/src/routes/+page.svelte b/daemon/web/src/routes/+page.svelte
+index 6c44bd9..0746369 100644
+--- a/daemon/web/src/routes/+page.svelte
++++ b/daemon/web/src/routes/+page.svelte
+@@ -66,7 +66,9 @@
+                 }
+                 const config = await get_config();
+                 gps_mode = config.gps_mode;
+-                gps_data = await get_gps();
++                // With GPS disabled there is never data: skip the request rather than
++                // poll a 404 every second.
++                gps_data = gps_mode === GpsMode.Disabled ? null : await get_gps();
+                 update_error = undefined;
+                 loaded = true;
+             } catch (error) {
+-- 
+2.56.1
+

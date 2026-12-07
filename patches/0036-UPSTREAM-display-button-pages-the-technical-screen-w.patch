@@ -1,33 +1,37 @@
-From 200527b446bb570203661b6d3793d04b5034d4ab Mon Sep 17 00:00:00 2001
+From 95127797ce6df2e7c3e32e6968d55dfe87f58418 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 6 Dec 2026 18:48:21 -0500
-Subject: [PATCH] [UPSTREAM] display: button pages the technical screen; 2 s
- refresh; 10 fps rain
+Subject: [PATCH] [UPSTREAM] display: button pages the technical screen; wake
+ press; faster live redraw; 10 fps rain
 
 - Technical status (ui_level 7): a button press advances to the next page
   at once and holds it for 30 s before auto-rotation (every 5 s) resumes.
   This screen no longer yields to the device's menu, since the button is
-  used for paging; the other full-screen levels still yield.
-- Live status and technical screens redraw every 2 s (was 1 s) and re-read
-  battery, disk and uptime every 2 s (was 5 s); a button press wakes the
-  loop and redraws immediately.
-- Glyph rain runs at a steady 10 fps. The battery-rate 4 fps step is
-  dropped: on the Orbic RC400L the daemon uses about 2% of one core in
-  every display mode, and the battery driver reports "not plugged in"
-  even on USB, so the powered rate was never used there.
-
-Watchers count key-down events (EV_KEY value 1) separately from all key
-events and wake the display through a tokio Notify.
+  used for paging; the other full-screen levels still yield. The device's
+  own UI still receives the presses underneath.
+- A press while the screen is dark only wakes it: where the panel reports
+  its backlight (/sys/class/graphics/fb0/device/bl_gpio on the Orbic
+  RC400L's ST7735S driver; 1 = lit, 0 = dark, measured), such a press
+  neither yields to the device's home screen nor turns a page, and our
+  screen is redrawn at once. Only key-down events count; key-up and
+  auto-repeat no longer restart the yield. Without the node, behaviour is
+  unchanged.
+- Live status and technical screens redraw every 1 s (and at once on a
+  press) so a frame drawn by the device's UI is covered quickly, and
+  re-read battery, disk and uptime every 2 s. Running times show as
+  H:MM:SS and the clock with seconds, so the screen visibly updates.
+- Glyph rain runs at a steady 10 fps: on the RC400L the daemon uses about
+  2% of one core in every display mode.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Signed-off-by: DoubleGate <parobek@gmail.com>
 ---
- daemon/src/display/generic_framebuffer.rs | 157 +++++++++++++++-------
- daemon/src/display/screens.rs             |  73 ++++++++--
- 2 files changed, 173 insertions(+), 57 deletions(-)
+ daemon/src/display/generic_framebuffer.rs | 181 ++++++++++++++++------
+ daemon/src/display/screens.rs             |  94 +++++++++--
+ 2 files changed, 216 insertions(+), 59 deletions(-)
 
 diff --git a/daemon/src/display/generic_framebuffer.rs b/daemon/src/display/generic_framebuffer.rs
-index ff4fffe..eb7a8d2 100644
+index ff4fffe..d29c7c1 100644
 --- a/daemon/src/display/generic_framebuffer.rs
 +++ b/daemon/src/display/generic_framebuffer.rs
 @@ -13,6 +13,7 @@ use crate::display::screens;
@@ -38,7 +42,7 @@ index ff4fffe..eb7a8d2 100644
  use tokio::sync::mpsc::Receiver;
  use tokio_util::{sync::CancellationToken, task::TaskTracker};
  
-@@ -26,21 +27,17 @@ const REFRESH_RATE: u64 = 1000; //how often in milliseconds to refresh the displ
+@@ -26,21 +27,36 @@ const REFRESH_RATE: u64 = 1000; //how often in milliseconds to refresh the displ
  /// device's menu within a second of each press.
  const INPUT_YIELD: Duration = Duration::from_secs(20);
  
@@ -55,11 +59,28 @@ index ff4fffe..eb7a8d2 100644
 -        RAIN_FPS_POWERED
 -    } else {
 -        RAIN_FPS_BATTERY
--    }
--}
-+/// How often the status screens redraw, and re-read battery, disk and uptime. A button
-+/// press redraws at once.
-+const LIVE_REFRESH: Duration = Duration::from_secs(2);
++/// How often the status screens redraw (so a frame drawn by the device's own UI is
++/// covered quickly), and how often they re-read battery, disk and uptime. A button press
++/// redraws at once.
++const LIVE_REDRAW: Duration = Duration::from_secs(1);
++const SYS_POLL: Duration = Duration::from_secs(2);
++
++/// The ST7735S panel driver on the Orbic RC400L exposes its backlight GPIO here: "1" while
++/// the screen is lit, "0" while it is dark (measured). Elsewhere it does not exist.
++const BACKLIGHT_GPIO: &str = "/sys/class/graphics/fb0/device/bl_gpio";
++
++/// Whether the backlight is on, if the device reports it.
++fn backlight_on() -> Option<bool> {
++    parse_backlight(&std::fs::read_to_string(BACKLIGHT_GPIO).ok()?)
++}
++
++fn parse_backlight(value: &str) -> Option<bool> {
++    match value.trim() {
++        "1" => Some(true),
++        "0" => Some(false),
++        _ => None,
+     }
+ }
 +/// Rain animation rate. One pass of the update loop draws about one second of frames.
 +/// Measured on the RC400L: the daemon's CPU use is about 2% of one core in every display
 +/// mode, so a steady 10 fps is used on battery too.
@@ -71,7 +92,7 @@ index ff4fffe..eb7a8d2 100644
  
  /// Levels drawn by `screens` from the live status snapshot rather than from images.
  fn is_live_screen(level: UiLevel) -> bool {
-@@ -66,6 +63,27 @@ fn is_key_event(event: &[u8]) -> bool {
+@@ -66,6 +82,27 @@ fn is_key_event(event: &[u8]) -> bool {
          ]) == EV_KEY
  }
  
@@ -99,7 +120,7 @@ index ff4fffe..eb7a8d2 100644
  /// True for input devices that report key events but are not buttons a person presses:
  /// SAR/proximity sensors (matched by "proximity", a "sar" word, or a Semtech SX93xx/SX95xx
  /// part number; "cap touch" alone is not used, as it would also match real touchscreens).
-@@ -89,9 +107,18 @@ fn ev_caps_have_key(caps: &str) -> Option<bool> {
+@@ -89,9 +126,18 @@ fn ev_caps_have_key(caps: &str) -> Option<bool> {
  }
  
  /// Whether this display level paints over the whole screen, and so needs to step aside for
@@ -120,7 +141,7 @@ index ff4fffe..eb7a8d2 100644
  }
  
  /// True while the screen belongs to the device's own UI: within `INPUT_YIELD` of the last
-@@ -111,15 +138,16 @@ fn should_yield(
+@@ -111,15 +157,16 @@ fn should_yield(
      yields_on_buttons(level) && !warning_active && yielding_to_device_ui(last_key, now)
  }
  
@@ -140,7 +161,7 @@ index ff4fffe..eb7a8d2 100644
  ) {
      let entries = match std::fs::read_dir("/dev/input") {
          Ok(entries) => entries,
-@@ -171,7 +199,8 @@ fn spawn_input_watchers(
+@@ -171,7 +218,8 @@ fn spawn_input_watchers(
              }
          };
          let token = shutdown_token.clone();
@@ -150,7 +171,7 @@ index ff4fffe..eb7a8d2 100644
          task_tracker.spawn(async move {
              // Read interest only: an input device is never written.
              let device = match AsyncFd::with_interest(file, tokio::io::Interest::READABLE) {
-@@ -206,14 +235,15 @@ fn spawn_input_watchers(
+@@ -206,15 +254,21 @@ fn spawn_input_watchers(
                      }
                      Err(_would_block) => continue,
                  };
@@ -160,21 +181,26 @@ index ff4fffe..eb7a8d2 100644
 -                    .iter()
 -                    .any(|event| is_key_event(event))
 -                    && let Ok(mut last) = last_key.lock()
--                {
--                    *last = Some(Instant::now());
 +                let events = buffer[..read].as_chunks::<INPUT_EVENT_SIZE>().0;
-+                let any_key = events.iter().any(|event| is_key_event(event));
 +                let presses = events.iter().filter(|event| is_key_down(*event)).count() as u64;
-+                if any_key && let Ok(mut state) = buttons.lock() {
++                if presses == 0 {
++                    // Key-up and auto-repeat events neither yield nor turn pages.
++                    continue;
++                }
++                // A press while the screen is dark only wakes it: show our screen at once
++                // instead of yielding to the device's home screen or turning a page.
++                if backlight_on() != Some(false)
++                    && let Ok(mut state) = buttons.lock()
+                 {
+-                    *last = Some(Instant::now());
 +                    state.last_event = Some(Instant::now());
 +                    state.presses += presses;
-+                }
-+                if presses > 0 {
-+                    wake.notify_one();
                  }
++                wake.notify_one();
              }
          });
-@@ -389,9 +419,15 @@ pub fn update_ui(
+     }
+@@ -389,9 +443,15 @@ pub fn update_ui(
      let colorblind_mode = config.colorblind_mode;
      let mut display_style = display_style_from_state(DisplayState::Recording, colorblind_mode);
  
@@ -193,7 +219,7 @@ index ff4fffe..eb7a8d2 100644
      }
      let mut warning_active = false;
      let device = config.device.clone();
-@@ -406,7 +442,7 @@ pub fn update_ui(
+@@ -406,7 +466,7 @@ pub fn update_ui(
              .map(|d| d.as_nanos() as u64)
              .unwrap_or(0x9E37_79B9);
          let mut rain = screens::Rain::new(dims.width / CELL_W, dims.height / CELL_H, seed);
@@ -202,7 +228,7 @@ index ff4fffe..eb7a8d2 100644
          let mut sys = screens::SysInfo::default();
          let mut sys_polled: Option<Instant> = None;
          // this feels wrong, is there a more rusty way to do this?
-@@ -446,11 +482,14 @@ pub fn update_ui(
+@@ -446,7 +506,10 @@ pub fn update_ui(
  
              // Leave the screen to the device's own UI while its buttons are in use; the next
              // repaint after the window restores our image with the latest state.
@@ -214,12 +240,7 @@ index ff4fffe..eb7a8d2 100644
              let yielding = should_yield(display_level, warning_active, last, Instant::now());
              if !yielding && is_live_screen(display_level) {
                  let now = Instant::now();
--                if sys_polled.is_none_or(|t| now.saturating_duration_since(t) >= SYS_POLL) {
-+                if sys_polled.is_none_or(|t| now.saturating_duration_since(t) >= LIVE_REFRESH) {
-                     sys = screens::poll_sys(&device, &qmdl_path).await;
-                     sys_polled = Some(now);
-                 }
-@@ -463,9 +502,8 @@ pub fn update_ui(
+@@ -463,9 +526,8 @@ pub fn update_ui(
                      UiLevel::Rain => {
                          let color = screens::severity_color(live.max_severity(), colorblind_mode);
                          // About one second of animation, then re-check state and buttons.
@@ -231,7 +252,7 @@ index ff4fffe..eb7a8d2 100644
                              rain.step();
                              rain.render(
                                  &mut Canvas {
-@@ -500,11 +538,18 @@ pub fn update_ui(
+@@ -500,11 +562,18 @@ pub fn update_ui(
                          &live,
                          &sys,
                          now,
@@ -241,9 +262,9 @@ index ff4fffe..eb7a8d2 100644
                      ),
                  }
                  fb.write_buffer(frame.clone()).await;
-+                // Redraw every LIVE_REFRESH, or at once when a button is pressed.
++                // Redraw every LIVE_REDRAW, or at once when a button is pressed.
 +                tokio::select! {
-+                    _ = tokio::time::sleep(LIVE_REFRESH) => {}
++                    _ = tokio::time::sleep(LIVE_REDRAW) => {}
 +                    _ = wake.notified() => {}
 +                    _ = shutdown_token.cancelled() => {}
 +                }
@@ -251,7 +272,7 @@ index ff4fffe..eb7a8d2 100644
              } else if !yielding {
                  let mut status_bar_height = 2;
                  match display_level {
-@@ -566,19 +611,33 @@ mod tests {
+@@ -566,19 +635,41 @@ mod tests {
          )); // short
      }
  
@@ -271,6 +292,16 @@ index ff4fffe..eb7a8d2 100644
 -            RAIN_FPS_BATTERY,
 -            "unknown power state saves battery"
 -        );
++    fn reads_the_backlight_gpio() {
++        assert_eq!(parse_backlight("1\n"), Some(true));
++        assert_eq!(parse_backlight("0\n"), Some(false));
++        assert_eq!(parse_backlight(""), None);
++        assert_eq!(parse_backlight("on"), None);
+     }
+ 
+-    // Frame times are whole milliseconds.
+-    const _: () = assert!(1000 % RAIN_FPS_POWERED == 0 && 1000 % RAIN_FPS_BATTERY == 0);
++    #[test]
 +    fn counts_only_key_down_as_a_press() {
 +        assert!(is_key_down(&key_event(1)));
 +        assert!(!is_key_down(&key_event(0)), "key up");
@@ -279,10 +310,8 @@ index ff4fffe..eb7a8d2 100644
 +        syn[INPUT_EVENT_TYPE_OFFSET..INPUT_EVENT_TYPE_OFFSET + 2]
 +            .copy_from_slice(&0u16.to_ne_bytes());
 +        assert!(!is_key_down(&syn), "not EV_KEY");
-     }
- 
--    // Frame times are whole milliseconds.
--    const _: () = assert!(1000 % RAIN_FPS_POWERED == 0 && 1000 % RAIN_FPS_BATTERY == 0);
++    }
++
 +    #[test]
 +    fn technical_screen_pages_instead_of_yielding() {
 +        assert!(!yields_on_buttons(UiLevel::TechStatus));
@@ -296,10 +325,47 @@ index ff4fffe..eb7a8d2 100644
      #[test]
      fn proximity_sensors_are_not_buttons() {
 diff --git a/daemon/src/display/screens.rs b/daemon/src/display/screens.rs
-index ec0bda7..9bbcdfc 100644
+index ec0bda7..32be0e4 100644
 --- a/daemon/src/display/screens.rs
 +++ b/daemon/src/display/screens.rs
-@@ -379,9 +379,49 @@ pub fn render_status(
+@@ -59,7 +59,7 @@ pub async fn poll_sys(device: &rayhunter::Device, qmdl_path: &str) -> SysInfo {
+             .ok()
+             .and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok())
+             .map(|s| s as u64),
+-        clock: chrono::Local::now().format("%H:%M").to_string(),
++        clock: chrono::Local::now().format("%H:%M:%S").to_string(),
+     }
+ }
+ 
+@@ -97,6 +97,12 @@ fn short_severity(severity: EventType) -> &'static str {
+     }
+ }
+ 
++/// A running time that visibly ticks: "2:14:05", or "999:59:59" at most per hour count.
++pub fn fmt_hms(d: Duration) -> String {
++    let s = d.as_secs();
++    format!("{}:{:02}:{:02}", s / 3600, (s % 3600) / 60, s % 60)
++}
++
+ /// "02h14m", "14m05s" or "45s".
+ pub fn fmt_duration(d: Duration) -> String {
+     let s = d.as_secs();
+@@ -295,7 +301,7 @@ pub fn render_status(
+             canvas.draw_str(
+                 VALUE_X,
+                 y,
+-                &fmt_duration(now.saturating_duration_since(since)),
++                &fmt_hms(now.saturating_duration_since(since)),
+                 WHITE,
+                 1,
+             );
+@@ -374,14 +380,54 @@ pub fn render_status(
+         1,
+     );
+     if let Some(up) = sys.uptime_secs {
+-        let text = format!("up {}", fmt_duration(Duration::from_secs(up)));
++        let text = format!("up {}", fmt_hms(Duration::from_secs(up)));
+         canvas.draw_str_right(w - MARGIN, 116, &text, DIM);
      }
  }
  
@@ -352,7 +418,44 @@ index ec0bda7..9bbcdfc 100644
  }
  
  /// The technical screen: page 0 the DIAG stream, page 1 the detectors, page 2 the latest
-@@ -823,12 +863,29 @@ mod tests {
+@@ -444,7 +490,7 @@ fn tech_stream(canvas: &mut Canvas, live: &LiveStatus, sys: &SysInfo, now: Insta
+         "QMDL",
+         fmt_bytes(live.qmdl_bytes),
+         live.recording_since
+-            .map(|s| fmt_duration(now.saturating_duration_since(s))),
++            .map(|s| fmt_hms(now.saturating_duration_since(s))),
+     );
+     row(
+         canvas,
+@@ -462,7 +508,7 @@ fn tech_stream(canvas: &mut Canvas, live: &LiveStatus, sys: &SysInfo, now: Insta
+         canvas,
+         "UP",
+         sys.uptime_secs
+-            .map_or("--".into(), |u| fmt_duration(Duration::from_secs(u))),
++            .map_or("--".into(), |u| fmt_hms(Duration::from_secs(u))),
+         sys.battery_percent.map(|p| format!("BAT {p}%")),
+     );
+ }
+@@ -775,7 +821,7 @@ mod tests {
+             plugged_in: Some(true),
+             disk_free_bytes: Some(183 * 1024 * 1024),
+             uptime_secs: Some(9_000),
+-            clock: "23:41".into(),
++            clock: "23:41:07".into(),
+         }
+     }
+ 
+@@ -784,6 +830,9 @@ mod tests {
+         assert_eq!(fmt_duration(Duration::from_secs(8040)), "02h14m");
+         assert_eq!(fmt_duration(Duration::from_secs(845)), "14m05s");
+         assert_eq!(fmt_duration(Duration::from_secs(45)), "45s");
++        assert_eq!(fmt_hms(Duration::from_secs(8_045)), "2:14:05");
++        assert_eq!(fmt_hms(Duration::from_secs(59)), "0:00:59");
++        assert_eq!(fmt_hms(Duration::from_secs(100 * 3600)), "100:00:00");
+         assert_eq!(fmt_bytes(1_258_291), "1.2MB");
+         assert_eq!(fmt_bytes(183 * 1024 * 1024), "183MB");
+         assert_eq!(fmt_bytes(850_000), "830KB");
+@@ -823,12 +872,29 @@ mod tests {
      }
  
      #[test]
