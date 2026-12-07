@@ -89,12 +89,15 @@
     confirmed closed; a recording that stops growing for 3 consecutive samples fails the run;
     SIGTERM and SIGHUP are handled like Ctrl-C.
   - **Daemon (patches 0005-0036, 0039):** a malformed `config.toml` no longer makes the
-    daemon print the whole file, `[api_auth]` password included (the parse error is sanitised),
-    and the config's `Debug` output redacts every secret. The web/API Origin check fails closed
+    daemon print the whole file, `[api_auth]` password included (the parse error now reports only
+    a category with line and column, never the offending text), and the config's `Debug` output
+    redacts every secret and reduces `ntfy_url`/`gotify_url`/`webdav.url` to their origin. The web/API Origin check fails closed
     on a repeated or non-UTF-8 Origin, a non-`http://` scheme or a missing/duplicate Host.
     Config mistakes never stop recording: an unparsable `bind_address` logs an error and falls
     back to all interfaces; a retention cap too large to represent is disabled with a warning.
-    Retention prunes before the low-space check and continues past a failed delete. The init
+    Retention prunes before the low-space check, continues past a failed delete, writes the
+    manifest once per prune (rolled back if that write fails) and scans reports line by line
+    instead of loading them whole. The init
     script's supervisor now waits for the daemon on stop (KILL after 8 s), caps its backoff,
     rotates an oversized log and removes its pidfile; `stop` always resumes the stock UI.
     `tests/supervise-respawn.sh` fails in CI instead of skipping.
