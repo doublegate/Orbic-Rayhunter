@@ -315,6 +315,18 @@ cp "$init" "$work/rayhunter_daemon"
 grep -q -- "--startas /bin/sh -- $work/./rayhunter_daemon __supervise" "$ssd_args" \
     || fail "start must use an absolute script path: $(cat "$ssd_args")"
 
+# 9b. start rotates the previous session's log at the RH_LOG override, not at
+#     the hard-coded /data/rayhunter/rayhunter.log (agy #67 round 6).
+rlog="$work/override.log"
+echo "previous session" >"$rlog"
+rm -f "$rlog.1"
+: >"$ssd_args"
+PATH="$work/bin:$PATH" SSD_ARGS="$ssd_args" RH_LOG="$rlog" \
+    RH_PIDFILE="$pidfile" sh "$init" start >/dev/null
+[ ! -e "$rlog" ] || fail "start must rotate RH_LOG away: $rlog still exists"
+[ "$(cat "$rlog.1" 2>/dev/null)" = "previous session" ] \
+    || fail "start must rotate RH_LOG to RH_LOG.1"
+
 # 10. restart runs stop then start through sh, so it works when the script is
 #     not executable (the installed copy need not carry the x bit).
 #     A fake supervisor (its command line carries __supervise, like the real
