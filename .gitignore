@@ -73,3 +73,7 @@ orx-config-before-*.json
 
 # stray bkerler/edl runtime config written to CWD
 edl_config.json
+
+# Browser-automation output (screenshots, page snapshots, console logs of the
+# device web UI) written by the Playwright MCP tool: local only
+/.playwright-mcp/

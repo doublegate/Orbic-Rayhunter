@@ -165,10 +165,28 @@ lsusb -d 05c6:9008
 
 ## Sprint 7.4: Upstream sync and soak (v1.10.0)
 
-- [ ] T-OR-100: `scripts/sync-upstream.sh <latest>`; re-create failing patches on the new tag
-- [ ] T-OR-101: drop `[UPSTREAM]` patches merged upstream; CHANGELOG entry per dropped patch
+- [x] T-OR-100: `scripts/sync-upstream.sh <latest>`; re-create failing patches on the new tag
+      (**checked 2026-12-06: upstream latest is still the pinned v0.13.0, nothing to rebase**;
+      re-check before v2.0.0-rc.1)
+- [x] T-OR-101: drop `[UPSTREAM]` patches merged upstream; CHANGELOG entry per dropped patch
+      (**none merged upstream as of 2026-12-06**)
 - [ ] T-OR-102: 72 h continuous recording soak; hourly samples into the PERFORMANCE.md soak table
 - [ ] T-OR-103: v2.0.0-rc.1; full uninstall/restore rehearsal on the RC
+
+Added to v1.10.0 during the sprint (user requests and v1.9.0 review follow-ups):
+
+- [x] T-OR-176/177/178: three new display modes (glyph rain, live status, technical status),
+      patch 0035; layouts unit-tested with PNG previews; installed and checked on the unit
+- [x] Display follow-ups, patch 0036: the button pages the technical screen (30 s hold); a press
+      on a dark screen only wakes it (backlight GPIO, measured); live screens redraw every 1 s
+      and re-read system data every 2 s; H:MM:SS times; 10 fps rain
+- [x] Web UI Auto / Light / Dark theme, patch 0037 (verified in a browser against the unit)
+- [x] T-OR-182: stop polling `/api/gps` while GPS is disabled, patch 0038
+- [x] T-OR-180: seven validated detectors on by default in the shipped config (0 false
+      positives across all 25 recordings with every detector on)
+- [~] T-OR-179: v1.9.0 review deferrals: `AsyncFd` read interest and shutdown-biased `select!`
+      done (patch 0034); single gate check, CLI flag test and `.bak` cleanup still open
+- [x] Measured display-mode CPU cost (docs/PERFORMANCE.md)
 
 Acceptance criteria: soak with no daemon exit, no storage exhaustion, hotspot reachable
 throughout; restore rehearsal passes.

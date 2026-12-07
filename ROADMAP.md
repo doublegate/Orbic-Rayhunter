@@ -340,16 +340,20 @@ consolidate/harden this work under the proven restore rather than re-doing it.
 
 | ID | Ticket | Tag | Status |
 |---|---|---|---|
-| T-OR-100 | Rebase the series onto the latest upstream tag | host | open |
-| T-OR-101 | Drop `[UPSTREAM]` patches merged upstream; record in CHANGELOG | host | open |
+| T-OR-100 | Rebase the series onto the latest upstream tag. **Checked 2026-12-06: upstream latest is still the pinned v0.13.0; re-check before v2.0.0-rc.1** | host | done (no-op) |
+| T-OR-101 | Drop `[UPSTREAM]` patches merged upstream; record in CHANGELOG. **None merged as of 2026-12-06** | host | done (no-op) |
 | T-OR-102 | 72 h continuous recording soak with PERFORMANCE.md metrics sampled hourly | device | open |
 | T-OR-103 | Release candidate v2.0.0-rc.1 with full uninstall/restore rehearsal | device | open |
-| T-OR-176 | `ui_level` 5: falling-glyph rain (katakana-style symbols drawn for the project, mirrored at random), coloured by severity; 10/4 fps powered/battery. **Done (patch 0035)** | [UPSTREAM] | done |
-| T-OR-177 | `ui_level` 6: live status card (state, recording, disk, battery gauge, alert counts, last alert). **Done (patch 0035)** | [UPSTREAM] | done |
-| T-OR-178 | `ui_level` 7: technical status, three rotating pages (DIAG stream, per-detector hits, last event). **Done (patch 0035)** | [UPSTREAM] | done |
-| T-OR-179 | v1.9.0 review deferrals: single boot-hook gate check (no double warning), `AsyncFd` read-interest/`select!` polish in patch 0034, CLI test for `--allow-unverified-hook`, remove the `[api_auth]` `.bak` after a confirmed edit | host [UPSTREAM] doc | open |
+| T-OR-176 | `ui_level` 5: falling-glyph rain (katakana-style symbols drawn for the project, mirrored at random), coloured by severity; 10 fps. **Done (patches 0035-0036)** | [UPSTREAM] | done |
+| T-OR-177 | `ui_level` 6: live status card (state, recording, disk, battery gauge, alert counts, last alert); redraw 1 s, data 2 s, H:MM:SS times. **Done (patches 0035-0036)** | [UPSTREAM] | done |
+| T-OR-178 | `ui_level` 7: technical status, three pages (DIAG stream, per-detector hits, last event); the device button turns the page (30 s hold). **Done (patches 0035-0036)** | [UPSTREAM] | done |
+| T-OR-179 | v1.9.0 review deferrals. **`AsyncFd` read interest + shutdown-biased `select!` done (patch 0034).** Open: single boot-hook gate check (no double warning), CLI test for `--allow-unverified-hook`, remove the `[api_auth]` `.bak` after a confirmed edit | host doc | in progress |
 | T-OR-180 | Detector defaults: enable the seven project detectors with zero false positives on all recordings in the shipped config template. **Done (v1.10.0)** | config | done |
 | T-OR-181 | Technical screen radio fields: serving cell (PLMN, ECGI/TAC, PCI, EARFCN) and RSRP/RSRQ from the analysis harness's cell and ML1 measurement data | [UPSTREAM] | open |
+| T-OR-182 | Web UI: stop polling `/api/gps` every second while GPS is disabled (it logged a 404 console error each time). **Done (patch 0038)** | [UPSTREAM] | done |
+| T-OR-183 | Daemon shutdown logs `failed to update QMDL entry size while closing it: NoCurrentEntry`: the entry is closed before the final size update (present in upstream v0.13.0) | [UPSTREAM] | open |
+| T-OR-184 | Display: a press on a dark screen only wakes it (Orbic backlight GPIO), so the stock home screen no longer takes over the screen's lit period. **Done (patch 0036)** | [UPSTREAM] | done |
+| T-OR-185 | Web UI Auto / Light / Dark theme toggle. **Done (patch 0037)** | [UPSTREAM] | done |
 
 Exit criteria: soak completes with no daemon exit, no storage exhaustion, hotspot reachable
 throughout.

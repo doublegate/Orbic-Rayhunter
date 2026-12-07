@@ -43,7 +43,10 @@ back to EFForg/rayhunter.
 > firmware-level findings: boot-image signatures are enforced and stock recovery cannot repair the
 > root filesystem, so firmware writes stay spare-only until the EDL restore path is proven (see
 > [docs/FIRMWARE-MODIFICATION.md](docs/FIRMWARE-MODIFICATION.md)). It also fixes the on-device
-> display covering the stock button menu in the full-screen `ui_level` modes. Carried forward: signed release artifacts
+> display covering the stock button menu in the full-screen `ui_level` modes. **v1.10.0 (in
+> progress)** adds three on-device display modes (falling-glyph rain, a live status card, and a
+> three-page technical status the device button pages through), an Auto / Light / Dark theme
+> for the web UI, and seven more detectors on by default. Carried forward: signed release artifacts
 > (T-OR-085) and a Bearer-token auth alternative (T-OR-125).
 
 ## Support matrix

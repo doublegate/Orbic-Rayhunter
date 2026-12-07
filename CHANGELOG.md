@@ -10,13 +10,15 @@
     when clear, then yellow, orange, red. 10 fps.
   - **Live status** (`ui_level = 6`): a summary card with a header and clock, the state as a large
     word (CLEAR / LOW / MEDIUM / HIGH) and the detector that caused it, recording time and size,
-    free disk, a battery gauge, per-severity alert counts and time since the last alert. Updates
-    every 2 s.
+    free disk, a battery gauge, per-severity alert counts and time since the last alert. The clock
+    and running times tick in seconds (H:MM:SS).
   - **Technical status** (`ui_level = 7`): three pages: the DIAG stream (message counts by type,
     rate, skipped and failed analyses, QMDL size, uptime), every enabled detector with its hit
     count (hits first), and the last event with its full message. **The device's button turns the
-    page** (and holds it for 30 s); otherwise pages rotate every 5 s. Updates every 2 s, and at
-    once on a button press.
+    page** (and holds it for 30 s); otherwise pages rotate every 5 s. The stock UI still receives
+    the presses underneath, so use short presses here and switch modes to use the stock menu.
+  - Both status screens redraw every 1 s (at once on a button press) and re-read battery, disk
+    and uptime every 2 s.
   - Data comes from a live snapshot fed by the recording loop and the recording's analysis; the
     screens show counts, sizes, times and detector messages only, never identifiers. Rain and
     live status keep the button yield (the stock menu stays usable); the technical screen uses
@@ -25,7 +27,21 @@
 - **Web UI theme: Auto / Light / Dark** (patch 0037, `[UPSTREAM]`). A button in the header cycles
   the theme; Auto (the default) follows the operating system's light/dark setting and tracks
   changes. The choice is remembered per browser, applied before first paint (no flash), and the
-  dark palette covers every surface, status tint, form field and icon.
+  dark palette covers every surface, status tint, form field and icon (including the dialogs'
+  close button).
+
+### Fixed
+
+- **Waking the screen no longer shows the stock home screen** (patch 0036, T-OR-184). A button
+  press used to hand the screen to the device's own UI for 20 s, including the press that only
+  lights a dark screen, so the stock "NO SERVICE / Retrieving data usage info" screen covered
+  most of the ~25 s the screen stays lit. On the Orbic the panel driver reports the backlight
+  (`bl_gpio`, measured: 1 lit, 0 dark); a press on a dark screen now only wakes it and Rayhunter's
+  screen is redrawn at once. Key-up and auto-repeat events no longer restart the yield.
+- **The web UI no longer polls `/api/gps` while GPS is disabled** (patch 0038, T-OR-182). It
+  requested it every second and logged a 404 error each time.
+- Patch 0034: input watchers register read-only interest and check for shutdown first
+  (T-OR-179).
 
 ### Changed
 
