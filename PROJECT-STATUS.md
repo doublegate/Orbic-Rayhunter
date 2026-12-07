@@ -3,15 +3,17 @@
 Single source of truth for the current state of Orbic-Rayhunter. Other files point here instead
 of restating status. Updated at every sprint and phase boundary.
 
-- Last updated: 2026-12-07 (v1.10.0 in progress on `feat/v1.10.0-ui-screens`, PR #66; development
-  build with patches 0001-0039 installed on the unit, `orx check` healthy). The
-  review-backlog PR #67 (T-OR-193), which fixes or answers every open bot finding on PRs #1-#66
-  and the #66 rounds 3-5 takeover hardening, is merged into #66 (976e6cd, 2026-12-07); its
-  last two review rounds' non-blocking items are T-OR-195. Remaining for v1.10.0: merge PR #66, install the merged build, re-run the 72 h soak
-  (T-OR-102; the 2026-12-06 run tested firmware the hardening has since changed) with the
-  on-device takeover checks, then the release. Earlier states are in
+- Last updated: 2026-12-07 (v1.10.0 **merged to `main`** as d104378, PR #66, which carries the
+  review-backlog PR #67, T-OR-193; not yet released). The merged firmware build (daemon sha256
+  `06c7833b...`) is **installed on the unit** with the device's own `config.toml` (`--config`),
+  from a verified backup; `orx check` healthy, stock-UI takeover active, `:24`/`:8081` closed.
+  **The 72 h soak (T-OR-102) on that build is running**, started 2026-12-07 08:29 EST, due
+  about 2026-12-10 08:29 EST. Remaining for v1.10.0: the soak verdict; then confirm
+  technical-screen paging after the press debounce on the device (it needs `ui_level` 7, a
+  daemon restart, so it waits for the soak to end); then the release. Non-blocking review
+  leftovers are T-OR-195. Earlier states are in
   [Status history](#status-history) below; full release notes in [CHANGELOG.md](CHANGELOG.md).
-- Version: 1.10.0 on the release branch (`Cargo.toml` `workspace.package.version = "1.10.0"`, PR #66, not yet released); latest release v1.9.0 -- v1.9.0 released 2026-12-06 (tag v1.9.0, firmware tier first pass + display menu fix); v1.8.0 released 2026-12-06 (tag v1.8.0, host data pipeline T-OR-089/090/093; scrub/bundle T-OR-091/092 deferred to T-OR-145)
+- Version: 1.10.0 on `main` (`Cargo.toml` `workspace.package.version = "1.10.0"`, merged in PR #66, not yet released); latest release v1.9.0 -- v1.9.0 released 2026-12-06 (tag v1.9.0, firmware tier first pass + display menu fix); v1.8.0 released 2026-12-06 (tag v1.8.0, host data pipeline T-OR-089/090/093; scrub/bundle T-OR-091/092 deferred to T-OR-145)
 - Upstream pin: EFForg/rayhunter v0.13.0 (cd462a1)
 - Target: Orbic RC400L, `ORB400L_V1.2.0_BVZRT`
 
@@ -20,6 +22,9 @@ of restating status. Updated at every sprint and phase boundary.
 Dated snapshots of the "Last updated" line, newest first. They record what was true on that date
 and are not updated afterwards.
 
+- **2026-12-07, v1.10.0 in review**: development build with patches 0001-0039 installed, `orx check`
+  healthy; the review-backlog PR #67 (T-OR-193) merged into #66 (976e6cd). Remaining then: merge
+  #66, install the merged build, re-run the 72 h soak.
 - **2026-12-06, v1.10.0 in progress** on `feat/v1.10.0-ui-screens`: development build installed on
   the unit (patches 0001-0039, `orx check` healthy; stock-UI takeover T-OR-186, patch 0039, verified
   on hardware). Three new display modes, glyph rain / live status / three-page technical status
@@ -109,8 +114,8 @@ and are not updated afterwards.
 
 Phases 0-6 are released, and Phase 7 is under way: v1.7.0 (API auth), v1.8.0 (host data
 pipeline) and v1.9.0 (firmware-level tier, first pass) are released, and v1.10.0 (display modes,
-web theme, detector defaults, stock-UI takeover) is in progress on PR #66 with its development
-build installed on the unit. Our reproducible build has run on the real `ORB400L_V1.2.0_BVZRT`
+web theme, detector defaults, stock-UI takeover, review backlog) is merged to `main` with its
+build installed on the unit and the 72 h soak running. Our reproducible build has run on the real `ORB400L_V1.2.0_BVZRT`
 since v1.0.0 (2026-11-23), behind a verified device backup with an encrypted off-repo copy and a
 reversible OTA block. The detectors are validated on the false-positive side only: the built-in
 SIM is inactive, so true-positive calibration waits for an active SIM or the Phase 13 lab
@@ -129,7 +134,7 @@ write-restore proof (T-OR-147). Phases 8-14 (v2.1.0-v3.0.0) are planned in
 | 4 | v0.5.0..v1.0.0 | orx tooling + v1.0.0 baseline | **v1.0.0 released 2026-11-23** (install milestone: our build installed + validated on the unit); core orx ops done (doctor, transport, backup, verify, install, uninstall); the follow-ups `check`/`pull-logs`/`purge`/`rescue` (T-OR-037..T-OR-041) landed in v1.0.x; purge selection policies (T-OR-188, formerly cited as T-OR-040b) and rescue delete (T-OR-189, formerly T-OR-041b) stay open | [to-dos/PHASE-4-orx-tooling.md](to-dos/PHASE-4-orx-tooling.md) |
 | 5 | v1.1.0..v1.3.0 | Alerting, analyzers, storage | v1.1.x alerting + v1.2.x detectors/calibration + v1.3.0 storage & retention all RELEASED (patches 0001-0026); remaining Phase-5 items are calibration-gated follow-ups (T-OR-061 active-SIM, detector follow-ups) | [to-dos/PHASE-5-v1.1-v1.3-features.md](to-dos/PHASE-5-v1.1-v1.3-features.md) |
 | 6 | v1.4.0..v1.6.0 | Performance, UI/UX, security | v1.4.0 (perf profiling + supervision), v1.5.0 (UI/UX: `orx status`, framebuffer probe, charge-boot display; + early security: bind_address, config 0600), and **v1.6.0 (security hardening: `orx harden`, STOCK-HARDENING.md, threat-model review, LTE-MAC skip fix) released 2026-11-28**; T-OR-081/085 carried forward | [to-dos/PHASE-6-v1.4-v1.6-performance-hardening.md](to-dos/PHASE-6-v1.4-v1.6-performance-hardening.md) |
-| 7 | v1.7.0..v2.0.0 | API auth, host pipeline, firmware RE, soak, release | **v1.7.0 released + installed** (API auth, T-OR-081); **v1.8.0 released** (host data pipeline, T-OR-089/090/093; scrub/bundle T-OR-091/092 deferred to T-OR-145); **v1.9.0 released + installed** (firmware RE tier first pass, T-OR-094/095/096/097/099/170, plus the display menu fix T-OR-172); **v1.10.0 in progress** (PR #66: display modes, web theme, detector defaults, stock-UI takeover, 72 h soak); v2.0.0 (stable release, T-OR-104/105) planned | [to-dos/PHASE-7-v1.7-v2.0-pipeline-firmware-release.md](to-dos/PHASE-7-v1.7-v2.0-pipeline-firmware-release.md) |
+| 7 | v1.7.0..v2.0.0 | API auth, host pipeline, firmware RE, soak, release | **v1.7.0 released + installed** (API auth, T-OR-081); **v1.8.0 released** (host data pipeline, T-OR-089/090/093; scrub/bundle T-OR-091/092 deferred to T-OR-145); **v1.9.0 released + installed** (firmware RE tier first pass, T-OR-094/095/096/097/099/170, plus the display menu fix T-OR-172); **v1.10.0 merged to main** (PR #66 with #67: display modes, web theme, detector defaults, stock-UI takeover, review backlog; build installed, 72 h soak running since 2026-12-07); v2.0.0 (stable release, T-OR-104/105) planned | [to-dos/PHASE-7-v1.7-v2.0-pipeline-firmware-release.md](to-dos/PHASE-7-v1.7-v2.0-pipeline-firmware-release.md) |
 | 8-14 | v2.1.0..v3.0.0 | Advanced detection, host platform, firmware tier, lab+ML, fleet/UX | **planned** (research-backed arc; T-OR-126..169 plus T-OR-171 in Phase 9; T-OR-170, minted with them, belongs to Phase 7): reject-cause/Marlin detection, signal/cell-identity, host data platform, firmware tier (the v2.5.0 high-risk tier is gated on the T-OR-147 write-restore proof on a spare unit and carries only the net-new scope beyond the v1.9.0 low/medium firmware rather than re-doing it), shielded lab + true-positive calibration + ML, fleet + power-user UX, v3.0.0 | [to-dos/](to-dos/) PHASE-8..14 |
 
 ## Capability matrix
@@ -137,7 +142,7 @@ write-restore proof (T-OR-147). Phases 8-14 (v2.1.0-v3.0.0) are planned in
 | Capability | Status | Ticket | Notes |
 |---|---|---|---|
 | Upstream pinned as submodule | present | T-OR-001 | v0.13.0 |
-| Patch series pipeline | present; 39 patches on the v1.10.0 branch (see Metrics snapshot) | T-OR-004 | `scripts/apply-patches.sh` |
+| Patch series pipeline | present; 39 patches on `main` (see Metrics snapshot) | T-OR-004 | `scripts/apply-patches.sh` |
 | armv7 daemon build | present, built locally and in CI | T-OR-004 | `scripts/build.sh devel` produced `dist/` |
 | `orx doctor` | present | T-OR-003, T-OR-106 | USB f626/f601/9008 with the serial read from the `_SN:` product suffix, TCP :80 and :8080; f622 not classified |
 | CI workflows | green on `main` | T-OR-002, T-OR-010 | ci, docs, security, upstream-watch, release (has published every tag since v0.1.0) |
