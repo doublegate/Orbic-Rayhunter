@@ -10,9 +10,9 @@
     when clear, then yellow, orange, red. 10 fps.
   - **Live status** (`ui_level = 6`): a summary card with a header and clock, the state as a large
     word (CLEAR / LOW / MEDIUM / HIGH) and the detector that caused it, recording time and size,
-    free disk, a battery gauge, per-severity alert counts and time since the last alert. The clock
-    shows `HH:MM` with its colon blinking each second; running times tick in seconds (`H:MM:SS`,
-    then `12h05m` and `4d04h` as they grow).
+    free disk, a battery gauge, per-severity alert counts and time since the last alert. Running
+    times tick in seconds (`H:MM:SS`, then `12h05m` and `4d04h` as they grow). On the Orbic, the
+    clock shows `HH:MM` with its colon blinking each second (the local takeover patch 0039).
   - **Technical status** (`ui_level = 7`): three pages: the DIAG stream (message counts by type,
     rate, skipped and failed analyses, QMDL size, uptime), every enabled detector with its hit
     count (hits first), and the last event with its full message. **The device's button turns the
@@ -110,7 +110,9 @@
     symlink when writing a transcript; `calib-run.sh` no longer chmods an existing capture
     directory (it warns if it is group/world-readable); `soak.py` fails a soak in which no
     recording ever grew, even when every recording rolled over after two samples, and does not
-    pass a soak in which every sample landed on a different recording. A
+    pass a soak in which every sample landed on a different recording; a malformed HTTP reply
+    is a failed sample rather than a crash, redirects are refused, API replies are capped at
+    4 MiB, and the root-shell close check reads `ps w` (untruncated command lines). A
     `PULL-MANIFEST.txt` entry with leading spaces is refreshed by `reanalyze` like any other.
   - **soak.py:** an interrupted sample still fails the run if the `:24` shell could not be
     confirmed closed; a recording that stops growing for 3 consecutive samples fails the run;

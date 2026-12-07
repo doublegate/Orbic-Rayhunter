@@ -35,6 +35,7 @@ from __future__ import annotations
 import argparse
 import base64
 import csv
+import http.client
 import ipaddress
 import json
 import math
@@ -167,6 +168,15 @@ def auth_header(env: dict[str, str]) -> str | None:
     return f"Basic {token}"
 
 
+# The daemon's JSON replies are a few KiB; a bigger one is refused, not buffered.
+MAX_API_BYTES = 4 * 1024 * 1024
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def get_json(ip: str, path: str, auth: str | None) -> dict:
     req = urllib.request.Request(f"http://{ip}:8080{path}")
     if auth:
@@ -174,9 +184,14 @@ def get_json(ip: str, path: str, auth: str | None) -> dict:
         req.add_unredirected_header("Authorization", auth)
     # No proxy: the unit is on a direct USB link, and an ambient HTTP_PROXY would
     # otherwise receive the Basic credential.
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    # No redirects either: the daemon never sends one, so a 3xx is refused (an
+    # HTTPError, i.e. an OSError) instead of followed somewhere else.
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
     with opener.open(req, timeout=15) as r:
-        data = json.load(r)
+        body = r.read(MAX_API_BYTES + 1)
+    if len(body) > MAX_API_BYTES:
+        raise ValueError(f"{path}: response larger than {MAX_API_BYTES} bytes")
+    data = json.loads(body)
     if not isinstance(data, dict):
         raise TypeError(f"{path}: expected a JSON object")
     return data
@@ -240,7 +255,8 @@ def close_shell(ip: str) -> bool:
 def _close_shell(ip: str) -> bool:
     if not shell_port_open(ip):
         return True
-    for line in shell(ip, "ps").splitlines():
+    # `ps w`: BusyBox `ps` cuts the command line at 80 columns.
+    for line in shell(ip, "ps w").splitlines():
         if "nc -ll -p 24" in line and "grep" not in line:
             pid = parse_pid(line)
             if pid is None:
@@ -259,7 +275,9 @@ def sample_api(ip: str, s: Sample, auth: str | None) -> None:
     try:
         stats = get_json(ip, "/api/system-stats", auth)
         manifest = get_json(ip, "/api/qmdl-manifest", auth)
-    except (OSError, ValueError, TypeError) as e:
+    # http.client errors (BadStatusLine, IncompleteRead, ...) are not OSErrors: a
+    # malformed reply must count as a failed sample, never end the soak.
+    except (OSError, ValueError, TypeError, http.client.HTTPException) as e:
         s.notes.append(f"{NOTE_API}: {type(e).__name__}")
         return
     s.api_ok = True
