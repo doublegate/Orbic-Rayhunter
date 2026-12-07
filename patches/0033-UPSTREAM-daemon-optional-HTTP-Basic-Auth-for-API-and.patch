@@ -1,4 +1,4 @@
-From 33587bffe400dd8ab88a50c3b11a623fae134184 Mon Sep 17 00:00:00 2001
+From c791a8e19c4ad4fc887b545a493f700b1ab102f3 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 5 Dec 2026 19:38:26 -0500
 Subject: [PATCH] [UPSTREAM] daemon: optional HTTP Basic Auth for API and web
@@ -38,12 +38,13 @@ Signed-off-by: DoubleGate <parobek@gmail.com>
 ---
  Cargo.lock            |   2 +
  daemon/Cargo.toml     |   2 +
- daemon/src/auth.rs    | 284 ++++++++++++++++++++++++++++++++++++++++++
- daemon/src/config.rs  | 110 ++++++++++++++++
- daemon/src/main.rs    |  24 +++-
- daemon/src/server.rs  | 124 ++++++++++++++++++
- daemon/tests/smoke.rs | 171 +++++++++++++++++++++++--
- 7 files changed, 708 insertions(+), 9 deletions(-)
+ daemon/src/auth.rs    | 356 ++++++++++++++++++++++++++++++++++++++++++
+ daemon/src/config.rs  | 236 +++++++++++++++++++++++++++-
+ daemon/src/error.rs   |   5 +-
+ daemon/src/main.rs    |  24 ++-
+ daemon/src/server.rs  | 124 +++++++++++++++
+ daemon/tests/smoke.rs | 171 +++++++++++++++++++-
+ 8 files changed, 908 insertions(+), 12 deletions(-)
  create mode 100644 daemon/src/auth.rs
 
 diff --git a/Cargo.lock b/Cargo.lock
@@ -81,11 +82,11 @@ index 7c0387c..0d12bbb 100644
  log = "0.4.20"
 diff --git a/daemon/src/auth.rs b/daemon/src/auth.rs
 new file mode 100644
-index 0000000..7d17d87
+index 0000000..60c8540
 --- /dev/null
 +++ b/daemon/src/auth.rs
-@@ -0,0 +1,284 @@
-+//! HTTP Basic Auth middleware for the Rayhunter API and web UI (T-OR-081).
+@@ -0,0 +1,356 @@
++//! HTTP Basic Auth middleware for the Rayhunter API and web UI.
 +//!
 +//! Authentication is enforced only when `config.api_auth` carries a non-empty
 +//! password (see [`crate::config::ApiAuthConfig::is_enabled`]). When it is unset
@@ -136,16 +137,18 @@ index 0000000..7d17d87
 +    // for this origin, so a malicious LAN page could drive a state-changing call
 +    // (delete recordings, rewrite config) using the victim's logged-in session.
 +    // Reject a cross-origin mutating request (its `Origin` is present and does
-+    // not match our `Host`). Non-browser clients like `orx` send no `Origin`
++    // not match our `Host`). Non-browser clients (CLI tools) send no `Origin`
 +    // and are unaffected; same-origin requests from our own UI match. Safe
 +    // methods (GET/HEAD/OPTIONS) are not CSRF-sensitive and pass.
 +    if is_cross_origin_write(req.method(), req.headers()) {
 +        return forbidden();
 +    }
 +
-+    // is_enabled() guarantees a non-empty password; default to "" defensively
-+    // so a logic change can never turn into an accept-anything path.
-+    let expected_pw = auth.password.as_deref().unwrap_or_default();
++    // is_enabled() guarantees a password; refuse outright if that ever stops
++    // holding, so a logic change can never turn into an accept-anything path.
++    let Some(expected_pw) = auth.password.as_deref() else {
++        return unauthorized();
++    };
 +
 +    let presented = req
 +        .headers()
@@ -160,26 +163,36 @@ index 0000000..7d17d87
 +    unauthorized()
 +}
 +
-+/// True iff this is a state-changing request whose `Origin` header is present
-+/// and does not match the `Host` (a cross-origin write => CSRF). A missing
-+/// `Origin` (non-browser clients, or same-origin GET-driven navigations) is
-+/// treated as same-origin and allowed; safe methods are never blocked.
++/// True iff this is a state-changing request that is not provably same-origin
++/// (a cross-origin write => CSRF). Only a request with NO `Origin` header at all
++/// (non-browser clients) is let through without comparison; safe methods are
++/// never blocked. Everything else fails closed: an `Origin` that is repeated,
++/// not valid UTF-8, not `http://` (this server speaks plain HTTP), or whose
++/// authority does not match a single valid `Host` (compared ASCII
++/// case-insensitively) is treated as cross-origin.
 +fn is_cross_origin_write(method: &Method, headers: &HeaderMap) -> bool {
 +    if matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS) {
 +        return false;
 +    }
-+    let origin = match headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-+        Some(o) => o,
-+        None => return false,
++    let mut origins = headers.get_all(header::ORIGIN).iter();
++    let Some(origin) = origins.next() else {
++        return false;
 +    };
-+    // Compare the Origin's authority (host[:port], after the scheme) to Host.
-+    let origin_authority = origin.split_once("://").map(|(_, rest)| rest);
-+    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
-+    match (origin_authority, host) {
-+        // Both present and equal -> same origin. Anything else (mismatch, a
-+        // schemeless/"null" Origin, or a missing Host) is treated as cross-origin.
-+        (Some(o), Some(h)) => o != h,
-+        _ => true,
++    if origins.next().is_some() {
++        return true;
++    }
++    let Some(origin_authority) = origin.to_str().ok().and_then(|o| o.strip_prefix("http://"))
++    else {
++        return true;
++    };
++    let mut hosts = headers.get_all(header::HOST).iter();
++    let host = match (hosts.next(), hosts.next()) {
++        (Some(h), None) => h.to_str().ok(),
++        _ => None,
++    };
++    match host {
++        Some(h) => !origin_authority.eq_ignore_ascii_case(h),
++        None => true,
 +    }
 +}
 +
@@ -334,7 +347,7 @@ index 0000000..7d17d87
 +                ("host", "192.168.1.1:8080")
 +            ])
 +        ));
-+        // No Origin (orx / non-browser) -> allowed.
++        // No Origin (non-browser client) -> allowed.
 +        assert!(!is_cross_origin_write(
 +            &Method::POST,
 +            &hdrs(&[("host", "192.168.1.1:8080")])
@@ -360,6 +373,66 @@ index 0000000..7d17d87
 +            &Method::POST,
 +            &hdrs(&[("origin", "null"), ("host", "192.168.1.1:8080")])
 +        ));
++        // Host names compare case-insensitively.
++        assert!(!is_cross_origin_write(
++            &Method::POST,
++            &hdrs(&[
++                ("origin", "http://Rayhunter.LAN:8080"),
++                ("host", "rayhunter.lan:8080")
++            ])
++        ));
++    }
++
++    #[test]
++    fn ambiguous_origins_fail_closed() {
++        let host = header::HeaderValue::from_static("192.168.1.1:8080");
++        // Another scheme on the same authority is a different origin.
++        for origin in ["https://192.168.1.1:8080", "file://192.168.1.1:8080"] {
++            assert!(
++                is_cross_origin_write(
++                    &Method::POST,
++                    &hdrs(&[("origin", origin), ("host", "192.168.1.1:8080")])
++                ),
++                "{origin}"
++            );
++        }
++        // A non-UTF-8 Origin is not "absent": reject it.
++        let mut h = HeaderMap::new();
++        h.insert(
++            header::ORIGIN,
++            header::HeaderValue::from_bytes(b"http://192.168.1.1:8080\xff").unwrap(),
++        );
++        h.insert(header::HOST, host.clone());
++        assert!(is_cross_origin_write(&Method::POST, &h));
++        // Two Origin headers, even if one matches: reject.
++        let mut h = HeaderMap::new();
++        h.append(
++            header::ORIGIN,
++            header::HeaderValue::from_static("http://192.168.1.1:8080"),
++        );
++        h.append(
++            header::ORIGIN,
++            header::HeaderValue::from_static("http://evil.example"),
++        );
++        h.insert(header::HOST, host.clone());
++        assert!(is_cross_origin_write(&Method::DELETE, &h));
++        // Two Host headers: reject.
++        let mut h = HeaderMap::new();
++        h.insert(
++            header::ORIGIN,
++            header::HeaderValue::from_static("http://192.168.1.1:8080"),
++        );
++        h.append(header::HOST, host.clone());
++        h.append(
++            header::HOST,
++            header::HeaderValue::from_static("evil.example"),
++        );
++        assert!(is_cross_origin_write(&Method::POST, &h));
++        // Origin present but no Host: reject.
++        assert!(is_cross_origin_write(
++            &Method::POST,
++            &hdrs(&[("origin", "http://192.168.1.1:8080")])
++        ));
 +    }
 +
 +    #[test]
@@ -370,10 +443,22 @@ index 0000000..7d17d87
 +    }
 +}
 diff --git a/daemon/src/config.rs b/daemon/src/config.rs
-index 13f6bec..0cee6d5 100644
+index a0e0a5f..72a89c7 100644
 --- a/daemon/src/config.rs
 +++ b/daemon/src/config.rs
-@@ -176,6 +176,12 @@ pub struct Config {
+@@ -84,7 +84,10 @@ pub enum KeyInputMode {
+ use crate::notifications::NotificationType;
+ 
+ /// The structure of a valid rayhunter configuration
+-#[derive(Debug, Clone, Deserialize, Serialize)]
++///
++/// `Debug` is implemented by hand (see below) so that secrets never reach a
++/// log line, an error context or a panic message.
++#[derive(Clone, Deserialize, Serialize)]
+ #[serde(default)]
+ #[cfg_attr(feature = "apidocs", derive(utoipa::ToSchema))]
+ pub struct Config {
+@@ -180,6 +183,43 @@ pub struct Config {
      pub dns_servers: Option<Vec<String>>,
      /// WebDAV upload configuration. The upload worker runs whenever `webdav.url` is non-empty.
      pub webdav: WebdavConfig,
@@ -381,12 +466,43 @@ index 13f6bec..0cee6d5 100644
 +    /// when `api_auth.password` is set and non-empty; otherwise the API and web
 +    /// UI are unauthenticated (upstream default). Over plaintext LAN HTTP this
 +    /// guards against casual same-network clients, not a network attacker; the
-+    /// Wi-Fi key remains the primary boundary (T-OR-081).
++    /// Wi-Fi key remains the primary boundary.
 +    pub api_auth: ApiAuthConfig,
++}
++
++/// Config keys (`/`-separated paths) whose values are secrets and must never
++/// appear in a `Debug` rendering.
++const SECRET_CONFIG_KEYS: &[&str] = &[
++    "ntfy_auth",
++    "webhook_url",
++    "gotify_token",
++    "wifi_password",
++    "webdav/password",
++    "api_auth/password",
++];
++
++impl std::fmt::Debug for Config {
++    /// Renders the config as JSON with every key in `SECRET_CONFIG_KEYS`
++    /// replaced by `"<redacted>"`. Going through serde means a newly added
++    /// field is shown without touching this impl, while a secret field has to
++    /// be listed explicitly.
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        let Ok(mut value) = serde_json::to_value(self) else {
++            return f.write_str("Config { <unrenderable> }");
++        };
++        for key in SECRET_CONFIG_KEYS {
++            if let Some(field) = value.pointer_mut(&format!("/{key}"))
++                && !field.is_null()
++            {
++                *field = serde_json::Value::String("<redacted>".to_string());
++            }
++        }
++        write!(f, "Config {value}")
++    }
  }
  
  /// Configuration for uploading finished QMDL recordings to a WebDAV server.
-@@ -199,6 +205,56 @@ pub struct WebdavConfig {
+@@ -203,6 +243,56 @@ pub struct WebdavConfig {
      pub delete_on_upload: bool,
  }
  
@@ -443,7 +559,7 @@ index 13f6bec..0cee6d5 100644
  impl Default for WebdavConfig {
      fn default() -> Self {
          WebdavConfig {
-@@ -248,6 +304,7 @@ impl Default for Config {
+@@ -252,6 +342,7 @@ impl Default for Config {
              wifi_enabled: false,
              dns_servers: None,
              webdav: WebdavConfig::default(),
@@ -451,7 +567,62 @@ index 13f6bec..0cee6d5 100644
          }
      }
  }
-@@ -428,6 +485,59 @@ mod tests {
+@@ -327,6 +418,43 @@ async fn tighten_secret_file<P: AsRef<std::path::Path>>(path: P) {
+     }
+ }
+ 
++/// A config parse error described without any of the document's content: the
++/// parser's message with every quoted or backticked value replaced, plus the
++/// line and column. `toml::de::Error`'s own `Display` quotes the offending
++/// source line and its `Debug` carries the whole document, either of which can
++/// hold a secret (a password, a token, a webhook URL).
++fn describe_toml_error(e: &toml::de::Error, src: &str) -> String {
++    let mut message = String::new();
++    let mut quote: Option<char> = None;
++    for c in e.message().chars() {
++        match quote {
++            Some(q) if c == q => {
++                message.push_str("<redacted>");
++                message.push(c);
++                quote = None;
++            }
++            Some(_) => {}
++            None => {
++                message.push(c);
++                if c == '"' || c == '`' {
++                    quote = Some(c);
++                }
++            }
++        }
++    }
++    if quote.is_some() {
++        message.push_str("<redacted>");
++    }
++    match e.span().and_then(|span| src.get(..span.start)) {
++        Some(before) => {
++            let line = before.matches('\n').count() + 1;
++            let column = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
++            format!("{message} (line {line}, column {column})")
++        }
++        None => message,
++    }
++}
++
+ pub async fn parse_config<P>(path: P) -> Result<Config, RayhunterError>
+ where
+     P: AsRef<std::path::Path>,
+@@ -336,7 +464,9 @@ where
+         // it to owner-only best-effort on load -- a config left world-readable
+         // by an older installer does not keep leaking.
+         tighten_secret_file(&path).await;
+-        toml::from_str(&config_file).map_err(RayhunterError::ConfigFileParsingError)?
++        toml::from_str(&config_file).map_err(|e| {
++            RayhunterError::ConfigFileParsingError(describe_toml_error(&e, &config_file))
++        })?
+     } else {
+         warn!("unable to read config file, using default config");
+         Config::default()
+@@ -448,6 +578,108 @@ mod tests {
          assert_eq!(cfg.bind_address, "127.0.0.1");
      }
  
@@ -508,11 +679,77 @@ index 13f6bec..0cee6d5 100644
 +        assert!(!format!("{full:?}").contains("super-secret-pw"));
 +    }
 +
++    #[tokio::test]
++    async fn config_parse_errors_never_echo_the_document() {
++        let dir = tempfile::tempdir().unwrap();
++        let path = dir.path().join("config.toml");
++        let cases = [
++            // A syntax error on the secret's own line.
++            "port = 8080\n[api_auth]\npassword = \"hunter2-sekrit\" trailing junk\n",
++            // A type error whose message would quote the offending value.
++            "port = 8080\nntfy_auth = 12345678\n[api_auth]\npassword = \"hunter2-sekrit\"\n",
++            "port = \"hunter2-sekrit\"\n",
++        ];
++        for doc in cases {
++            std::fs::write(&path, doc).unwrap();
++            let err = parse_config(&path).await.expect_err(doc);
++            for rendered in [format!("{err}"), format!("{err:?}")] {
++                assert!(!rendered.contains("hunter2-sekrit"), "{rendered}");
++                assert!(!rendered.contains("12345678"), "{rendered}");
++                assert!(rendered.contains("line "), "no location: {rendered}");
++            }
++        }
++    }
++
++    #[test]
++    fn config_debug_redacts_every_secret() {
++        let mut cfg = Config {
++            ntfy_url: Some("https://ntfy.example/topic".to_string()),
++            ntfy_auth: Some("Bearer sekrit-ntfy".to_string()),
++            webhook_url: Some("https://hook.example/sekrit-hook".to_string()),
++            gotify_url: Some("https://gotify.example".to_string()),
++            gotify_token: Some("sekrit-gotify".to_string()),
++            wifi_password: Some("sekrit-wifi".to_string()),
++            ..Config::default()
++        };
++        cfg.webdav.password = Some("sekrit-webdav".to_string());
++        cfg.api_auth.password = Some("sekrit-api".to_string());
++        let dbg = format!("{cfg:?}");
++        assert!(
++            !dbg.contains("sekrit"),
++            "Config Debug leaked a secret: {dbg}"
++        );
++        // Non-secret fields are still shown.
++        assert!(dbg.contains("https://ntfy.example/topic"), "{dbg}");
++        assert!(dbg.contains("https://gotify.example"), "{dbg}");
++        assert!(dbg.contains("<redacted>"), "{dbg}");
++        // An unset secret stays null rather than suggesting one is configured.
++        let dbg = format!("{:?}", Config::default());
++        assert!(dbg.contains("\"gotify_token\":null"), "{dbg}");
++    }
++
      #[test]
      fn config_without_capture_profile_loads_and_defaults_to_full() {
          // Backwards compatibility: an existing on-device config.toml predates
+diff --git a/daemon/src/error.rs b/daemon/src/error.rs
+index 1f606f8..367b1e0 100644
+--- a/daemon/src/error.rs
++++ b/daemon/src/error.rs
+@@ -4,8 +4,11 @@ use crate::qmdl_store::RecordingStoreError;
+ 
+ #[derive(Error, Debug)]
+ pub enum RayhunterError {
++    /// Holds only a sanitized description (see `config::describe_toml_error`):
++    /// a `toml::de::Error` carries the raw document, secrets included, and
++    /// `main` prints the error's `Debug` form on exit.
+     #[error("Config file parsing error: {0}")]
+-    ConfigFileParsingError(#[from] toml::de::Error),
++    ConfigFileParsingError(String),
+     #[error("Tokio error: {0}")]
+     TokioError(#[from] tokio::io::Error),
+     #[error("QmdlStore error: {0}")]
 diff --git a/daemon/src/main.rs b/daemon/src/main.rs
-index c7124f7..a0ae622 100644
+index 30e2eee..07cb968 100644
 --- a/daemon/src/main.rs
 +++ b/daemon/src/main.rs
 @@ -1,4 +1,5 @@
@@ -521,8 +758,8 @@ index c7124f7..a0ae622 100644
  mod battery;
  mod config;
  mod crypto_provider;
-@@ -108,8 +109,29 @@ async fn run_server(
-     });
+@@ -116,8 +117,29 @@ async fn run_server(
+     let ip = resolve_bind_ip(&state.config.bind_address);
      let addr = SocketAddr::new(ip, state.config.port);
      info!("binding HTTP server to {addr}");
 +    if state.config.api_auth.is_enabled() {
@@ -538,7 +775,7 @@ index c7124f7..a0ae622 100644
 +        warn!(
 +            "API/web UI on {addr} has NO authentication: any client that can reach it \
 +             can download/delete recordings and change config. Set [api_auth] \
-+             username/password in config.toml to require a login (T-OR-081)."
++             username/password in config.toml to require a login."
 +        );
 +    }
      let listener = TcpListener::bind(&addr).await.unwrap();
@@ -553,7 +790,7 @@ index c7124f7..a0ae622 100644
      task_tracker.spawn(async move {
          info!("The orca is hunting for stingrays...");
 diff --git a/daemon/src/server.rs b/daemon/src/server.rs
-index 636ae8a..1699b88 100644
+index 5e2c990..6f5c015 100644
 --- a/daemon/src/server.rs
 +++ b/daemon/src/server.rs
 @@ -152,6 +152,8 @@ pub async fn get_config(
@@ -565,7 +802,7 @@ index 636ae8a..1699b88 100644
      // A webhook URL can embed a credential (e.g. a Slack/Discord token in the
      // path), so treat it as a secret too.
      config.webhook_url = None;
-@@ -277,6 +279,15 @@ pub async fn set_config(
+@@ -291,6 +293,15 @@ pub async fn set_config(
          config.webhook_url.clone(),
          state.config.webhook_url.as_deref(),
      );
@@ -581,7 +818,7 @@ index 636ae8a..1699b88 100644
      let mut config_to_write = config.clone();
      config_to_write.wifi_ssid = None;
      config_to_write.wifi_password = None;
-@@ -849,6 +860,10 @@ mod tests {
+@@ -863,6 +874,10 @@ mod tests {
              ntfy_auth: Some("Bearer tk_secret".to_string()),
              webhook_url: Some("https://hooks.example/T/B/secret".to_string()),
              gotify_token: Some("A-app-token".to_string()),
@@ -592,7 +829,7 @@ index 636ae8a..1699b88 100644
              ..Config::default()
          };
          let state = create_test_server_state_with_config(store_lock, config);
-@@ -866,6 +881,115 @@ mod tests {
+@@ -880,6 +895,115 @@ mod tests {
              returned.gotify_token, None,
              "gotify_token must be redacted from GET /api/config"
          );

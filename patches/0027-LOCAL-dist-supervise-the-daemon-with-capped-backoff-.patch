@@ -1,4 +1,4 @@
-From b10514375b0d6dbd5ef795f1230c91e82181ab6c Mon Sep 17 00:00:00 2001
+From 77793e958d48a69e664053238a46d341ac45ec1f Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 12:11:59 -0500
 Subject: [PATCH] [LOCAL] dist: supervise the daemon with capped-backoff
@@ -17,14 +17,14 @@ works cleanly. Paths and the backoff are RH_* env overrides so
 tests/supervise-respawn.sh can exercise the shipped logic with a fake
 daemon (restart, give-up-after-cap, and clean-exit cases).
 ---
- dist/scripts/rayhunter_daemon | 78 +++++++++++++++++++++++++++++++++--
- 1 file changed, 75 insertions(+), 3 deletions(-)
+ dist/scripts/rayhunter_daemon | 131 ++++++++++++++++++++++++++++++++--
+ 1 file changed, 124 insertions(+), 7 deletions(-)
 
 diff --git a/dist/scripts/rayhunter_daemon b/dist/scripts/rayhunter_daemon
-index 4520d86..2d8f7d8 100644
+index 4520d86..ee1380b 100644
 --- a/dist/scripts/rayhunter_daemon
 +++ b/dist/scripts/rayhunter_daemon
-@@ -2,19 +2,30 @@
+@@ -2,29 +2,146 @@
  
  set -e
  
@@ -33,8 +33,21 @@ index 4520d86..2d8f7d8 100644
 +: "${RH_DAEMON:=/data/rayhunter/rayhunter-daemon}"
 +: "${RH_CONFIG:=/data/rayhunter/config.toml}"
 +: "${RH_LOG:=/data/rayhunter/rayhunter.log}"
++: "${RH_PIDFILE:=/tmp/rayhunter.pid}"
 +: "${RH_BACKOFF:=2}"
++: "${RH_MAX_DELAY:=60}"
 +: "${RH_MAX_FAILS:=5}"
++: "${RH_HEALTHY_SECS:=60}"
++: "${RH_STOP_TIMEOUT:=8}"
++: "${RH_LOG_MAX_BYTES:=10485760}"
++
++# start-stop-daemon -b changes to / before it runs the supervisor, so the
++# supervisor must be started by an absolute path (and via sh, so the script
++# need not be executable).
++case "$0" in
++/*) self="$0" ;;
++*) self="$(pwd)/$0" ;;
++esac
 +
  case "$1" in
  start)
@@ -49,25 +62,36 @@ index 4520d86..2d8f7d8 100644
      fi
      # Below line may be replaced by the installer with device-specific startup commands, such as mounting the SD card.
      #RAYHUNTER-PRESTART
+-    start-stop-daemon -S -b --make-pidfile --pidfile /tmp/rayhunter.pid \
+-    --startas /bin/sh -- -c "RUST_LOG=info exec /data/rayhunter/rayhunter-daemon /data/rayhunter/config.toml > /data/rayhunter/rayhunter.log 2>&1"
 +    # Run the daemon under a supervisor (this script's __supervise mode) so a
 +    # crash is auto-restarted with capped backoff instead of silently stopping
 +    # recording until the next reboot -- upstream ships no supervision (T-OR-074).
-     start-stop-daemon -S -b --make-pidfile --pidfile /tmp/rayhunter.pid \
--    --startas /bin/sh -- -c "RUST_LOG=info exec /data/rayhunter/rayhunter-daemon /data/rayhunter/config.toml > /data/rayhunter/rayhunter.log 2>&1"
-+        --startas "$0" -- __supervise
++    start-stop-daemon -S -b --make-pidfile --pidfile "$RH_PIDFILE" \
++        --startas /bin/sh -- "$self" __supervise
      echo "done"
      ;;
    stop)
-@@ -26,6 +37,67 @@ start)
-     $0 stop
-     $0 start
+     echo -n "Stopping rayhunter: "
+-    start-stop-daemon -K -p /tmp/rayhunter.pid
++    start-stop-daemon -K -p "$RH_PIDFILE"
+     echo "done"
      ;;
+   restart)
+-    $0 stop
+-    $0 start
++    "$self" stop
++    "$self" start
++    ;;
 +  __supervise)
 +    # Internal: supervise the daemon. Restart on a non-zero exit with quadratic
-+    # backoff (RH_BACKOFF * n^2 seconds); reset the failure count after a run of
-+    # >= 60 s (a healthy run, not a crash loop); give up after RH_MAX_FAILS rapid
-+    # failures. A clean exit (0) or a TERM/INT (stop) ends supervision. The
-+    # pidfile tracks this supervisor; the trap forwards the stop to the daemon.
++    # backoff (RH_BACKOFF * n^2 seconds, at most RH_MAX_DELAY); a crash after a
++    # run of >= RH_HEALTHY_SECS (a healthy run, not a crash loop) counts as the
++    # first failure again; give up after RH_MAX_FAILS consecutive rapid failures.
++    # A clean exit (0) or a TERM/INT (stop) ends supervision. The pidfile tracks
++    # this supervisor; the trap forwards the stop to the daemon, and the
++    # supervisor exits only once the daemon has (escalating to KILL after
++    # RH_STOP_TIMEOUT seconds), so a restart can never overlap two daemons.
 +    #
 +    # The supervisor handles its own non-zero exits, so turn off errexit here.
 +    set +e
@@ -79,35 +103,63 @@ index 4520d86..2d8f7d8 100644
 +    stopping=0
 +    child=
 +    trap 'stopping=1; if [ -n "$child" ]; then kill "$child" 2>/dev/null; fi' TERM INT
++    # Remove the pidfile on the way out if it is still ours, so a stale pid can
++    # never be reused to block or misdirect a later start/stop.
++    trap 'if [ "$(cat "$RH_PIDFILE" 2>/dev/null)" = "$$" ]; then rm -f "$RH_PIDFILE"; fi' EXIT
++    # Wait for the signalled child to exit; KILL it if it outlives the timeout.
++    reap_child() {
++        if [ -z "$child" ]; then
++            return 0
++        fi
++        (
++            sleep "$RH_STOP_TIMEOUT"
++            kill -KILL "$child" 2>/dev/null
++        ) >/dev/null 2>&1 &
++        watchdog=$!
++        wait "$child" 2>/dev/null
++        kill "$watchdog" 2>/dev/null
++        child=
++    }
 +    fails=0
 +    while :; do
++        # The daemon only appends; bound the log across a long crash loop.
++        if [ -f "$RH_LOG" ] && [ "$(($(wc -c <"$RH_LOG")))" -gt "$RH_LOG_MAX_BYTES" ]; then
++            mv -f "$RH_LOG" "$RH_LOG.1"
++        fi
 +        start=$(cut -d. -f1 /proc/uptime)
 +        RUST_LOG=info "$RH_DAEMON" "$RH_CONFIG" >>"$RH_LOG" 2>&1 &
 +        child=$!
 +        if [ "$stopping" -eq 1 ]; then
 +            kill "$child" 2>/dev/null
++            reap_child
 +            exit 0
 +        fi
-+        code=0
 +        wait "$child"
 +        code=$?
 +        if [ "$stopping" -eq 1 ]; then
++            # wait returned because the trap ran: the daemon has been sent TERM
++            # but may still be shutting down. Wait for it before exiting.
++            reap_child
 +            exit 0
 +        fi
++        child=
 +        if [ "$code" -eq 0 ]; then
 +            break
 +        fi
 +        ran=$(($(cut -d. -f1 /proc/uptime) - start))
-+        if [ "$ran" -ge 60 ]; then
-+            fails=0
++        if [ "$ran" -ge "$RH_HEALTHY_SECS" ]; then
++            fails=1
 +        else
 +            fails=$((fails + 1))
 +        fi
 +        if [ "$fails" -ge "$RH_MAX_FAILS" ]; then
-+            echo "rayhunter: daemon exited $code; $RH_MAX_FAILS rapid restarts, giving up" >>"$RH_LOG"
++            echo "rayhunter: daemon exited $code; $fails consecutive rapid failures, giving up" >>"$RH_LOG"
 +            exit 1
 +        fi
 +        delay=$((fails * fails * RH_BACKOFF))
++        if [ "$delay" -gt "$RH_MAX_DELAY" ]; then
++            delay=$RH_MAX_DELAY
++        fi
 +        echo "rayhunter: daemon exited $code after ${ran}s; restart #$fails in ${delay}s" >>"$RH_LOG"
 +        # Interruptible backoff: run sleep in the background and wait on it, so a
 +        # stop during the wait is handled at once rather than after the full delay.
@@ -118,14 +170,14 @@ index 4520d86..2d8f7d8 100644
 +            exit 0
 +        fi
 +        wait "$child"
++        child=
 +        if [ "$stopping" -eq 1 ]; then
 +            exit 0
 +        fi
 +    done
-+    ;;
+     ;;
    *)
      echo "Usage rayhunter_daemon { start | stop | restart }" >&2
-     exit 1
 -- 
 2.56.1
 

@@ -1,4 +1,4 @@
-From 7679bcb92a913a05ce60f439ae0a74fc399548bd Mon Sep 17 00:00:00 2001
+From 6ca2b08a9426cd823938312258330b39149dcf04 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 13:18:14 -0500
 Subject: [PATCH] [UPSTREAM] daemon: configurable HTTP bind address (T-OR-082)
@@ -10,28 +10,32 @@ AP gateway 192.168.1.1, or 127.0.0.1 for local-only. An unparsable value
 falls back to 0.0.0.0 with a warning rather than failing to start. serde
 default keeps existing config.toml files loading.
 ---
- daemon/src/config.rs | 18 ++++++++++++++++++
- daemon/src/main.rs   | 10 +++++++++-
- 2 files changed, 27 insertions(+), 1 deletion(-)
+ daemon/src/config.rs | 22 ++++++++++++++++++++++
+ daemon/src/main.rs   | 42 +++++++++++++++++++++++++++++++++++++++++-
+ 2 files changed, 63 insertions(+), 1 deletion(-)
 
 diff --git a/daemon/src/config.rs b/daemon/src/config.rs
-index 045f2ed..cb8959a 100644
+index 81ecc0a..10b1c4e 100644
 --- a/daemon/src/config.rs
 +++ b/daemon/src/config.rs
-@@ -92,6 +92,12 @@ pub struct Config {
+@@ -92,6 +92,16 @@ pub struct Config {
      pub qmdl_store_path: String,
      /// Listening port
      pub port: u16,
 +    /// IP address the HTTP API/UI binds to. Defaults to `0.0.0.0` (all
 +    /// interfaces, upstream behavior). Set to a specific interface IP (e.g. the
-+    /// AP gateway `192.168.1.1`) to keep the API off other interfaces, or
-+    /// `127.0.0.1` to expose it only locally. An unparsable value falls back to
-+    /// `0.0.0.0` with a warning rather than failing to start.
++    /// AP gateway `192.168.1.1`) to accept only connections addressed to that
++    /// IP, or `127.0.0.1` to expose it only locally. Linux uses the weak host
++    /// model, so a packet for that IP arriving on another interface is still
++    /// accepted unless the firewall or routing drops it; this narrows exposure
++    /// but is not an interface filter. Surrounding whitespace is ignored; an
++    /// unparsable value is logged as an error and falls back to `0.0.0.0` so
++    /// the daemon keeps starting and recording.
 +    pub bind_address: String,
      /// Debug mode
      pub debug_mode: bool,
      /// Internal device name
-@@ -212,6 +218,7 @@ impl Default for Config {
+@@ -212,6 +222,7 @@ impl Default for Config {
          Config {
              qmdl_store_path: "/data/rayhunter/qmdl".to_string(),
              port: 8080,
@@ -39,7 +43,7 @@ index 045f2ed..cb8959a 100644
              debug_mode: false,
              device: Device::Orbic,
              ui_level: UiLevel::Subtle,
-@@ -388,6 +395,17 @@ mod tests {
+@@ -394,6 +405,17 @@ mod tests {
          );
      }
  
@@ -58,26 +62,70 @@ index 045f2ed..cb8959a 100644
      fn config_without_capture_profile_loads_and_defaults_to_full() {
          // Backwards compatibility: an existing on-device config.toml predates
 diff --git a/daemon/src/main.rs b/daemon/src/main.rs
-index ee185f7..c7124f7 100644
+index ee185f7..30e2eee 100644
 --- a/daemon/src/main.rs
 +++ b/daemon/src/main.rs
-@@ -99,7 +99,15 @@ async fn run_server(
+@@ -90,6 +90,20 @@ fn get_router() -> AppRouter {
+         .route("/{*path}", get(serve_static))
+ }
+ 
++/// Parse `bind_address`, ignoring surrounding whitespace. An unparsable value
++/// is logged and falls back to `0.0.0.0` (all interfaces, the upstream
++/// default) so a config typo never stops the daemon from starting and
++/// recording.
++fn resolve_bind_ip(raw: &str) -> std::net::IpAddr {
++    raw.trim().parse().unwrap_or_else(|_| {
++        error!(
++            "invalid bind_address {raw:?} in config.toml; falling back to 0.0.0.0 \
++             (ALL interfaces). Fix the value to restrict the API to one address."
++        );
++        std::net::IpAddr::from([0, 0, 0, 0])
++    })
++}
++
+ // Runs the axum server, taking all the elements needed to build up our
+ // ServerState and a oneshot Receiver that'll fire when it's time to shutdown
+ // (i.e. user hit ctrl+c)
+@@ -99,7 +113,9 @@ async fn run_server(
      shutdown_token: CancellationToken,
  ) -> JoinHandle<()> {
      info!("spinning up server");
 -    let addr = SocketAddr::from(([0, 0, 0, 0], state.config.port));
-+    let ip: std::net::IpAddr = state.config.bind_address.parse().unwrap_or_else(|_| {
-+        warn!(
-+            "invalid bind_address {:?}, falling back to 0.0.0.0",
-+            state.config.bind_address
-+        );
-+        std::net::IpAddr::from([0, 0, 0, 0])
-+    });
++    let ip = resolve_bind_ip(&state.config.bind_address);
 +    let addr = SocketAddr::new(ip, state.config.port);
 +    info!("binding HTTP server to {addr}");
      let listener = TcpListener::bind(&addr).await.unwrap();
      let app = get_router().with_state(state);
  
+@@ -386,4 +402,28 @@ mod test {
+         // assert that creating the router does not panic from invalid route patterns.
+         let _ = get_router();
+     }
++
++    #[test]
++    fn bind_address_is_trimmed() {
++        assert_eq!(
++            resolve_bind_ip(" 127.0.0.1\n"),
++            std::net::IpAddr::from([127, 0, 0, 1])
++        );
++        assert_eq!(
++            resolve_bind_ip("\t::1 "),
++            "::1".parse::<std::net::IpAddr>().unwrap()
++        );
++    }
++
++    #[test]
++    fn invalid_bind_address_falls_back_to_all_interfaces() {
++        // The daemon must keep starting (and recording) on a bad value.
++        for bad in ["", "localhost", "192.168.1.300", "1.2.3.4:80"] {
++            assert_eq!(
++                resolve_bind_ip(bad),
++                std::net::IpAddr::from([0, 0, 0, 0]),
++                "{bad:?}"
++            );
++        }
++    }
+ }
 -- 
 2.56.1
 

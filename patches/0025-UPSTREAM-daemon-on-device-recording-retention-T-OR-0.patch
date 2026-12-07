@@ -1,4 +1,4 @@
-From e8239c9d6637b41a1489381d49c8478b51a2582a Mon Sep 17 00:00:00 2001
+From 6cf640ed30e9681913daf5999ceac4760f70cfce Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 10:45:10 -0500
 Subject: [PATCH] [UPSTREAM] daemon: on-device recording retention (T-OR-065)
@@ -32,13 +32,13 @@ current protection, the analysis-file-warning protection, the can't-meet-cap
 case, age eviction, and the caps-disabled no-op.
 ---
  daemon/src/config.rs     |  10 ++
- daemon/src/diag.rs       |  50 +++++++--
+ daemon/src/diag.rs       | 128 ++++++++++++++-
  daemon/src/main.rs       |   2 +
- daemon/src/qmdl_store.rs | 235 +++++++++++++++++++++++++++++++++++++++
- 4 files changed, 290 insertions(+), 7 deletions(-)
+ daemon/src/qmdl_store.rs | 336 +++++++++++++++++++++++++++++++++++++++
+ 4 files changed, 469 insertions(+), 7 deletions(-)
 
 diff --git a/daemon/src/config.rs b/daemon/src/config.rs
-index caa200f..045f2ed 100644
+index b554179..81ecc0a 100644
 --- a/daemon/src/config.rs
 +++ b/daemon/src/config.rs
 @@ -144,6 +144,14 @@ pub struct Config {
@@ -66,7 +66,7 @@ index caa200f..045f2ed 100644
              gps_fixed_latitude: None,
              gps_fixed_longitude: None,
 diff --git a/daemon/src/diag.rs b/daemon/src/diag.rs
-index b671146..8d1f41b 100644
+index b671146..c027e08 100644
 --- a/daemon/src/diag.rs
 +++ b/daemon/src/diag.rs
 @@ -8,6 +8,7 @@ use axum::extract::{Path, State};
@@ -77,16 +77,59 @@ index b671146..8d1f41b 100644
  use futures::{StreamExt, TryStreamExt, future};
  use log::{debug, error, info, warn};
  use rayhunter::Device;
-@@ -65,6 +66,8 @@ pub struct DiagTask {
+@@ -65,6 +66,10 @@ pub struct DiagTask {
      notification_channel: tokio::sync::mpsc::Sender<Notification>,
      min_space_to_start_mb: u64,
      min_space_to_continue_mb: u64,
-+    max_recording_store_size_mb: u64,
-+    max_recording_age_days: u64,
++    /// Retention size cap in bytes; `None` when disabled (0) or unrepresentable.
++    max_recording_store_bytes: Option<u64>,
++    /// Retention age cap; `None` when disabled (0) or unrepresentable.
++    max_recording_age: Option<TimeDelta>,
      gps_mode: GpsMode,
      gps_fixed_coords: Option<(f64, f64)>,
      state: DiagState,
-@@ -118,6 +121,8 @@ impl DiagTask {
+@@ -108,6 +113,40 @@ fn check_disk_space(path: &std::path::Path, warning_mb: u64, critical_mb: u64) -
+     }
+ }
+ 
++/// Resolve `max_recording_store_size_mb` to a byte cap. `0` disables the cap; a
++/// value whose byte count does not fit in a `u64` also disables it, with a
++/// warning, rather than wrapping to a tiny cap that would prune every
++/// unflagged recording.
++fn retention_size_cap(max_mb: u64) -> Option<u64> {
++    if max_mb == 0 {
++        return None;
++    }
++    let bytes = max_mb.checked_mul(1024 * 1024);
++    if bytes.is_none() {
++        warn!(
++            "max_recording_store_size_mb = {max_mb} is too large to represent in bytes; \
++             the retention size cap is disabled"
++        );
++    }
++    bytes
++}
++
++/// Resolve `max_recording_age_days` to an age cap. `0` disables the cap; a value
++/// outside the range `TimeDelta` can represent also disables it, with a
++/// warning, rather than panicking or wrapping to a negative age.
++fn retention_age_cap(max_days: u64) -> Option<TimeDelta> {
++    if max_days == 0 {
++        return None;
++    }
++    let age = i64::try_from(max_days).ok().and_then(TimeDelta::try_days);
++    if age.is_none() {
++        warn!(
++            "max_recording_age_days = {max_days} is out of range; the retention age cap is disabled"
++        );
++    }
++    age
++}
++
+ impl DiagTask {
+     #[allow(clippy::too_many_arguments)]
+     fn new(
+@@ -118,6 +157,8 @@ impl DiagTask {
          notification_channel: tokio::sync::mpsc::Sender<Notification>,
          min_space_to_start_mb: u64,
          min_space_to_continue_mb: u64,
@@ -95,36 +138,34 @@ index b671146..8d1f41b 100644
          gps_mode: GpsMode,
          gps_fixed_coords: Option<(f64, f64)>,
      ) -> Self {
-@@ -129,6 +134,8 @@ impl DiagTask {
+@@ -129,6 +170,8 @@ impl DiagTask {
              notification_channel,
              min_space_to_start_mb,
              min_space_to_continue_mb,
-+            max_recording_store_size_mb,
-+            max_recording_age_days,
++            max_recording_store_bytes: retention_size_cap(max_recording_store_size_mb),
++            max_recording_age: retention_age_cap(max_recording_age_days),
              gps_mode,
              gps_fixed_coords,
              state: DiagState::Stopped,
-@@ -386,6 +393,19 @@ impl DiagTask {
-                     }
-                     _ => {}
-                 }
-+
-+                // Retention (T-OR-065): same cadence as the disk check. No-op
-+                // unless a cap is configured; never deletes the current or a
-+                // flagged recording.
-+                let max_bytes = (self.max_recording_store_size_mb > 0)
-+                    .then(|| self.max_recording_store_size_mb * 1024 * 1024);
-+                let max_age = (self.max_recording_age_days > 0)
-+                    .then(|| TimeDelta::days(self.max_recording_age_days as i64));
+@@ -348,6 +391,17 @@ impl DiagTask {
+         {
+             if self.bytes_since_space_check >= DISK_CHECK_BYTES_INTERVAL {
+                 self.bytes_since_space_check = 0;
++                // Retention runs first, at the same cadence, so the space it
++                // frees counts before the low-space checks below can stop the
++                // recording. No-op unless a cap is configured; never deletes the
++                // current or a flagged recording.
++                let max_bytes = self.max_recording_store_bytes;
++                let max_age = self.max_recording_age;
 +                if (max_bytes.is_some() || max_age.is_some())
 +                    && let Err(e) = qmdl_store.prune_recordings(max_bytes, max_age).await
 +                {
 +                    warn!("retention prune failed: {e}");
 +                }
-             }
- 
-             if let Err(e) = qmdl_writer.write_container(&container).await {
-@@ -423,13 +443,14 @@ impl DiagTask {
+                 match check_disk_space(
+                     &qmdl_store.path,
+                     self.min_space_to_start_mb,
+@@ -423,13 +477,14 @@ impl DiagTask {
  
              let container_bytes: usize = container.messages.iter().map(|m| m.data.len()).sum();
              self.bytes_since_space_check += container_bytes;
@@ -146,7 +187,7 @@ index b671146..8d1f41b 100644
  
              if max_type > EventType::Informational {
                  info!("a heuristic triggered on this run!");
-@@ -454,6 +475,17 @@ impl DiagTask {
+@@ -454,6 +509,17 @@ impl DiagTask {
                          .expect("couldn't send ui update message: {}");
                  }
              }
@@ -164,7 +205,7 @@ index b671146..8d1f41b 100644
          } else {
              debug!("no qmdl_writer set, continuing...");
          }
-@@ -473,6 +505,8 @@ pub fn run_diag_read_thread(
+@@ -473,6 +539,8 @@ pub fn run_diag_read_thread(
      notification_channel: tokio::sync::mpsc::Sender<Notification>,
      min_space_to_start_mb: u64,
      min_space_to_continue_mb: u64,
@@ -173,7 +214,7 @@ index b671146..8d1f41b 100644
      gps_mode: GpsMode,
      gps_fixed_coords: Option<(f64, f64)>,
      capture_profile: CaptureProfile,
-@@ -498,6 +532,8 @@ pub fn run_diag_read_thread(
+@@ -498,6 +566,8 @@ pub fn run_diag_read_thread(
              notification_channel,
              min_space_to_start_mb,
              min_space_to_continue_mb,
@@ -182,6 +223,54 @@ index b671146..8d1f41b 100644
              gps_mode,
              gps_fixed_coords,
          );
+@@ -789,3 +859,47 @@ pub async fn get_analysis_report(
+     let body = Body::from_stream(normalized_stream);
+     Ok((headers, body).into_response())
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn retention_size_cap_zero_disables() {
++        assert_eq!(retention_size_cap(0), None);
++    }
++
++    #[test]
++    fn retention_size_cap_converts_mb_to_bytes() {
++        assert_eq!(retention_size_cap(1), Some(1024 * 1024));
++        assert_eq!(retention_size_cap(2048), Some(2048 * 1024 * 1024));
++    }
++
++    #[test]
++    fn retention_size_cap_disables_on_overflow_instead_of_wrapping() {
++        // u64::MAX MB does not fit in bytes: the cap must be disabled, never
++        // wrapped to a small value that would prune every unflagged recording.
++        let largest = u64::MAX / (1024 * 1024);
++        assert_eq!(retention_size_cap(u64::MAX), None);
++        assert_eq!(retention_size_cap(largest + 1), None);
++        assert_eq!(retention_size_cap(largest), Some(largest * 1024 * 1024));
++    }
++
++    #[test]
++    fn retention_age_cap_zero_disables() {
++        assert_eq!(retention_age_cap(0), None);
++    }
++
++    #[test]
++    fn retention_age_cap_converts_days() {
++        assert_eq!(retention_age_cap(30), Some(TimeDelta::days(30)));
++    }
++
++    #[test]
++    fn retention_age_cap_disables_out_of_range_values_without_panicking() {
++        // Above i64::MAX an `as` cast would wrap negative; above the TimeDelta
++        // range TimeDelta::days would panic. Both must disable the cap instead.
++        assert_eq!(retention_age_cap(u64::MAX), None);
++        assert_eq!(retention_age_cap(i64::MAX as u64), None);
++    }
++}
 diff --git a/daemon/src/main.rs b/daemon/src/main.rs
 index 8eca177..ee185f7 100644
 --- a/daemon/src/main.rs
@@ -196,10 +285,10 @@ index 8eca177..ee185f7 100644
              gps_fixed_coords,
              config.capture_profile,
 diff --git a/daemon/src/qmdl_store.rs b/daemon/src/qmdl_store.rs
-index d33c82f..5712112 100644
+index d33c82f..144a96a 100644
 --- a/daemon/src/qmdl_store.rs
 +++ b/daemon/src/qmdl_store.rs
-@@ -125,6 +125,37 @@ pub struct ManifestEntry {
+@@ -125,6 +125,59 @@ pub struct ManifestEntry {
      pub gps_mode: Option<GpsMode>,
      #[serde(default)]
      pub compressed: bool,
@@ -222,22 +311,44 @@ index d33c82f..5712112 100644
 +/// Whether an analysis NDJSON file records any event above Informational (i.e.
 +/// a warning). Returns `true` on any read error -- retention must fail closed
 +/// and never delete a recording whose analysis it cannot confirm warning-free.
-+/// The NDJSON is written compact (no spaces), so the exact-key match is sound;
-+/// "Informational" rows never match the warning event-type values.
++/// Each line is parsed as JSON and every `event_type` value other than
++/// "Informational" counts as a warning (an unknown severity fails closed). A
++/// line that does not parse (e.g. truncated by a power loss) falls back to a
++/// text match, so it can only protect a recording, never expose one.
 +async fn analysis_file_has_warning(path: &Path) -> bool {
 +    match tokio::fs::read_to_string(path).await {
-+        Ok(contents) => {
-+            contents.contains(r#""event_type":"Low""#)
-+                || contents.contains(r#""event_type":"Medium""#)
-+                || contents.contains(r#""event_type":"High""#)
-+        }
++        Ok(contents) => contents.lines().any(analysis_line_has_warning),
 +        Err(e) if e.kind() == ErrorKind::NotFound => false,
 +        Err(_) => true,
++    }
++}
++
++fn analysis_line_has_warning(line: &str) -> bool {
++    fn has_warning(value: &serde_json::Value) -> bool {
++        match value {
++            serde_json::Value::Object(map) => map.iter().any(|(key, v)| {
++                (key == "event_type" && v.as_str() != Some("Informational")) || has_warning(v)
++            }),
++            serde_json::Value::Array(items) => items.iter().any(has_warning),
++            _ => false,
++        }
++    }
++    if line.trim().is_empty() {
++        return false;
++    }
++    match serde_json::from_str::<serde_json::Value>(line) {
++        Ok(value) => has_warning(&value),
++        Err(_) => {
++            line.contains("\"event_type\"")
++                && ["\"Low\"", "\"Medium\"", "\"High\""]
++                    .iter()
++                    .any(|sev| line.contains(sev))
++        }
 +    }
  }
  
  impl ManifestEntry {
-@@ -143,6 +174,7 @@ impl ManifestEntry {
+@@ -143,6 +196,7 @@ impl ManifestEntry {
              upload_time: None,
              gps_mode: Some(gps_mode),
              compressed: true,
@@ -245,7 +356,7 @@ index d33c82f..5712112 100644
          }
      }
  
-@@ -272,6 +304,9 @@ impl RecordingStore {
+@@ -272,6 +326,9 @@ impl RecordingStore {
                  stop_reason: None,
                  upload_time: None,
                  gps_mode: None,
@@ -255,7 +366,7 @@ index d33c82f..5712112 100644
              });
          }
  
-@@ -493,6 +528,100 @@ impl RecordingStore {
+@@ -493,6 +550,123 @@ impl RecordingStore {
          }
      }
  
@@ -270,7 +381,14 @@ index d33c82f..5712112 100644
 +            return Ok(());
 +        }
 +        self.manifest.entries[idx].flagged = true;
-+        self.write_manifest().await
++        if let Err(e) = self.write_manifest().await {
++            // Roll back so the next detection retries the write; otherwise the
++            // idempotency check above would skip it forever and the flag would
++            // never reach disk. (Retention still re-checks the analysis file.)
++            self.manifest.entries[idx].flagged = false;
++            return Err(e);
++        }
++        Ok(())
 +    }
 +
 +    /// Enforce retention: delete the oldest *unflagged* completed recordings
@@ -329,8 +447,9 @@ index d33c82f..5712112 100644
 +            .iter()
 +            .enumerate()
 +            .filter(|(idx, _)| self.current_entry != Some(*idx))
-+            .map(|(_, e)| e.qmdl_size_bytes as u64)
-+            .sum();
++            .fold(0u64, |acc, (_, e)| {
++                acc.saturating_add(e.qmdl_size_bytes as u64)
++            });
 +
 +        let mut to_delete: Vec<String> = Vec::new();
 +        for (name, size, start) in candidates {
@@ -346,17 +465,32 @@ index d33c82f..5712112 100644
 +            }
 +        }
 +
-+        for name in &to_delete {
-+            self.delete_entry(name).await?;
-+            info!("retention: deleted recording {name}");
++        // One failed delete must not stop the rest: keep pruning, report the
++        // first error only if nothing at all could be deleted.
++        let mut deleted = Vec::with_capacity(to_delete.len());
++        let mut first_err = None;
++        for name in to_delete {
++            match self.delete_entry(&name).await {
++                Ok(()) => {
++                    info!("retention: deleted recording {name}");
++                    deleted.push(name);
++                }
++                Err(e) => {
++                    warn!("retention: could not delete recording {name}: {e}");
++                    first_err.get_or_insert(e);
++                }
++            }
 +        }
-+        Ok(to_delete)
++        match first_err {
++            Some(e) if deleted.is_empty() => Err(e),
++            _ => Ok(deleted),
++        }
 +    }
 +
      pub async fn delete_entry(&mut self, name: &str) -> Result<(), RecordingStoreError> {
          let entry_to_delete_idx = self
              .manifest
-@@ -725,4 +854,110 @@ mod tests {
+@@ -725,4 +899,166 @@ mod tests {
              .unwrap();
          assert_eq!(store.get_next_unuploaded_entry(TimeDelta::seconds(3)), None);
      }
@@ -465,6 +599,62 @@ index d33c82f..5712112 100644
 +            .unwrap();
 +        assert_eq!(deleted.len(), 3);
 +        assert!(store.is_current_entry("rec-3"));
++    }
++
++    #[tokio::test]
++    async fn prune_continues_after_a_failed_delete() {
++        let dir = make_temp_dir();
++        let mut store = store_with_recordings(&dir, 3, 1024).await;
++        // rec-0's QMDL path is a non-empty directory, so removing it fails. The
++        // remaining expired recordings must still be pruned.
++        let blocked = store.manifest.entries[0].get_filepath(FileKind::Qmdl, &store.path);
++        tokio::fs::create_dir_all(blocked.join("keep"))
++            .await
++            .unwrap();
++        let deleted = store
++            .prune_recordings(None, Some(TimeDelta::days(1)))
++            .await
++            .unwrap();
++        assert_eq!(deleted, vec!["rec-1".to_string(), "rec-2".to_string()]);
++        assert!(store.is_current_entry("rec-3"));
++    }
++
++    #[test]
++    fn analysis_line_warning_detection_parses_json() {
++        // Compact and pretty-spaced JSON are both recognised.
++        assert!(analysis_line_has_warning(
++            r#"{"events":[{"event_type":"High","message":"x"}]}"#
++        ));
++        assert!(analysis_line_has_warning(
++            r#"{"events": [ {"event_type" : "Medium", "message": "x"} ]}"#
++        ));
++        // Informational only, empty events, null events and blank lines are not
++        // warnings.
++        assert!(!analysis_line_has_warning(
++            r#"{"events":[null,{"event_type":"Informational","message":"High"}]}"#
++        ));
++        assert!(!analysis_line_has_warning(r#"{"events":[]}"#));
++        assert!(!analysis_line_has_warning("   "));
++        // An unknown severity fails closed (protects the recording).
++        assert!(analysis_line_has_warning(
++            r#"{"events":[{"event_type":"Critical","message":"x"}]}"#
++        ));
++        // A message that merely mentions a severity word is not a warning.
++        assert!(!analysis_line_has_warning(
++            r#"{"events":[{"event_type":"Informational","message":"\"event_type\":\"Low\""}]}"#
++        ));
++    }
++
++    #[test]
++    fn analysis_line_warning_detection_falls_back_on_truncated_lines() {
++        // A line cut short by a power loss cannot be parsed; the text fallback
++        // still protects it when it names a warning severity.
++        assert!(analysis_line_has_warning(
++            r#"{"events":[{"event_type": "Low","mess"#
++        ));
++        assert!(!analysis_line_has_warning(
++            r#"{"events":[{"event_type":"Inform"#
++        ));
 +    }
  }
 -- 

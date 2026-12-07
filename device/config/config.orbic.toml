@@ -6,11 +6,12 @@
 
 qmdl_store_path = "/data/rayhunter/qmdl"
 port = 8080
-# ORX: v1.6.0 T-OR-082. IP the HTTP API/UI binds to. "0.0.0.0" (default) =
+# ORX: v1.5.0 T-OR-082. IP the HTTP API/UI binds to. "0.0.0.0" (default) =
 # all interfaces (upstream behavior). The API is unauthenticated unless you set
 # [api_auth] below (T-OR-081), so also restrict it where the network topology
 # allows: "192.168.1.1" binds only the AP gateway, "127.0.0.1" the device only.
-# An unparsable value falls back to 0.0.0.0 with a warning. Shipped as
+# Surrounding whitespace is ignored; an unparsable value is logged as an error
+# and falls back to 0.0.0.0 so the daemon keeps recording. Shipped as
 # 0.0.0.0 to keep USB/RNDIS access working out of the box.
 bind_address = "0.0.0.0"
 debug_mode = false
@@ -68,8 +69,9 @@ wifi_enabled = false
 # subscriber identifiers (IMSI/IMEI/GUTI) and NAS SMS, so a signalling capture is
 # still sensitive. Applied at daemon start -- restart the daemon to change it.
 # The shipped default stays "full" to match upstream behavior out of the box;
-# switch to "signalling" for smaller, lower-exposure captures unless you need the
-# ML1 measurement stream (its consumer is not yet built).
+# switch to "signalling" (the US spelling "signaling" is accepted too) for
+# smaller, lower-exposure captures unless you need the ML1 measurement stream
+# (its consumer is not yet built).
 # capture_profile = "signalling"
 capture_profile = "full"
 

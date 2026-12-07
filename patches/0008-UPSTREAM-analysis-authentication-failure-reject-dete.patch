@@ -1,4 +1,4 @@
-From 8a687852d13403e3eb9c87e680ead5a018325e40 Mon Sep 17 00:00:00 2001
+From b4455d0071476ad4344c4d9872da33f6fd4d0764 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Thu, 26 Nov 2026 03:28:51 -0500
 Subject: [PATCH] [UPSTREAM] analysis: authentication failure / reject detector
@@ -28,29 +28,30 @@ exact analyzer name) in analyzer.rs.
 Ref: Orbic-Rayhunter T-OR-053; ref-docs/lte-imsi-catcher-detection.md 3.3.
 Signed-off-by: DoubleGate <parobek@gmail.com>
 ---
- dist/config.toml.in              |   6 +
- lib/src/analysis/analyzer.rs     |  32 +++++
- lib/src/analysis/auth_failure.rs | 204 +++++++++++++++++++++++++++++++
+ dist/config.toml.in              |   7 ++
+ lib/src/analysis/analyzer.rs     |  34 +++++
+ lib/src/analysis/auth_failure.rs | 206 +++++++++++++++++++++++++++++++
  lib/src/analysis/mod.rs          |   1 +
- 4 files changed, 243 insertions(+)
+ 4 files changed, 248 insertions(+)
  create mode 100644 lib/src/analysis/auth_failure.rs
 
 diff --git a/dist/config.toml.in b/dist/config.toml.in
-index 4a1fc05..20d8546 100644
+index 4a1fc05..d2fb13c 100644
 --- a/dist/config.toml.in
 +++ b/dist/config.toml.in
-@@ -117,3 +117,9 @@ no_nas_messages = false
+@@ -117,3 +117,10 @@ no_nas_messages = false
  # the reject was unprotected or that an IMSI re-attach followed). Off by default:
  # #9/#10 also occur benignly, so this needs false-positive calibration first.
  nas_reject_identity = false
-+# Flags a NAS Authentication Failure (#20 MAC failure / #21 synch / #26) or an
-+# Authentication Reject -- a false base station that cannot produce a valid AUTN.
++# Flags a NAS Authentication Failure (#20 MAC failure / #21 synch failure / #26
++# non-EPS authentication unacceptable) or an Authentication Reject -- a false
++# base station that cannot produce a valid AUTN.
 +# Off by default: a genuine SQN resync or SIM swap triggers #21, and an
 +# inactive/unprovisioned SIM draws a legitimate Authentication Reject on every
 +# attach/auth retry.
 +auth_failure = false
 diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
-index 8b09a7f..b99a83c 100644
+index 8b09a7f..621f185 100644
 --- a/lib/src/analysis/analyzer.rs
 +++ b/lib/src/analysis/analyzer.rs
 @@ -11,6 +11,7 @@ use crate::gsmtap::{GsmtapHeader, GsmtapMessage, GsmtapType, parser as gsmtap_pa
@@ -69,17 +70,19 @@ index 8b09a7f..b99a83c 100644
  }
  
  impl Default for AnalyzerConfig {
-@@ -52,6 +54,9 @@ impl Default for AnalyzerConfig {
+@@ -52,6 +54,11 @@ impl Default for AnalyzerConfig {
              // GUTI/MME-pool mismatch, idle-timer implicit detach), so the
              // severity needs per-network false-positive calibration before use.
              nas_reject_identity: false,
 +            // Off by default: #21 (synch failure) fires on a genuine SQN resync
-+            // or a SIM swap, so the severity needs calibration first.
++            // or a SIM swap, and an inactive or unprovisioned SIM draws a
++            // legitimate Authentication Reject on every attach/auth retry, so the
++            // severity needs calibration first.
 +            auth_failure: false,
          }
      }
  }
-@@ -397,6 +402,10 @@ impl Harness {
+@@ -397,6 +404,10 @@ impl Harness {
              harness.add_analyzer(Box::new(NasRejectAnalyzer))
          }
  
@@ -90,7 +93,7 @@ index 8b09a7f..b99a83c 100644
          if analyzer_config.diagnostic_analyzer {
              harness.add_analyzer(Box::new(DiagnosticAnalyzer {}));
          }
-@@ -595,11 +604,13 @@ mod tests {
+@@ -595,11 +606,13 @@ mod tests {
          // in-place config upgrade never silently enables an uncalibrated detector.
          let config: AnalyzerConfig = serde_json::from_value(json!({})).unwrap();
          assert!(!config.nas_reject_identity);
@@ -104,7 +107,7 @@ index 8b09a7f..b99a83c 100644
      }
  
      #[test]
-@@ -622,6 +633,27 @@ mod tests {
+@@ -622,6 +635,27 @@ mod tests {
          }));
      }
  
@@ -134,10 +137,10 @@ index 8b09a7f..b99a83c 100644
          let row: AnalysisRow = serde_json::from_value(json!({
 diff --git a/lib/src/analysis/auth_failure.rs b/lib/src/analysis/auth_failure.rs
 new file mode 100644
-index 0000000..09a7338
+index 0000000..b146c4d
 --- /dev/null
 +++ b/lib/src/analysis/auth_failure.rs
-@@ -0,0 +1,204 @@
+@@ -0,0 +1,206 @@
 +//! Flags authentication failures and rejects that indicate the network could
 +//! not run a valid EPS-AKA exchange -- the signature of a false base station
 +//! that has no access to the subscriber's home keys (HSS) and therefore cannot
@@ -237,6 +240,8 @@ index 0000000..09a7338
 +                        EventType::Medium,
 +                        "#26 (non-EPS authentication unacceptable)",
 +                    ),
++                    // Any other cause (e.g. #71 ngKSI already in use) is not a
++                    // false-base-station signal this detector claims.
 +                    _ => return None,
 +                };
 +                Some(Event {

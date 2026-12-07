@@ -1,4 +1,4 @@
-From 7eea730db5688e436529aadafe0e7b7780548466 Mon Sep 17 00:00:00 2001
+From 03c1789d7e2a9335f8f902409842d164a8650597 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 05:34:54 -0500
 Subject: [PATCH] [UPSTREAM] check: recording-level permanent-identity-exposure
@@ -28,11 +28,11 @@ count); seeding and an Informational-severity case are covered.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- check/src/main.rs | 207 +++++++++++++++++++++++++++++++++++++++-------
- 1 file changed, 176 insertions(+), 31 deletions(-)
+ check/src/main.rs | 378 ++++++++++++++++++++++++++++++++++------------
+ 1 file changed, 283 insertions(+), 95 deletions(-)
 
 diff --git a/check/src/main.rs b/check/src/main.rs
-index 94c3429..23a004f 100644
+index 39497e0..51d6294 100644
 --- a/check/src/main.rs
 +++ b/check/src/main.rs
 @@ -10,7 +10,10 @@ use rayhunter::{
@@ -52,7 +52,7 @@ index 94c3429..23a004f 100644
  }
  
 +/// Analyzers whose firing means the network obtained or targeted a UE's
-+/// PERMANENT identity (IMSI/IMEI), the exposure T-OR-060 summarises per
++/// PERMANENT identity (IMSI/IMEI), the exposure the report summarises per
 +/// recording. Matched by analyzer name (`Analyzer::get_name`).
 +const IDENTITY_EXPOSURE_ANALYZERS: &[&str] = &[
 +    "Identity (IMSI or IMEI) requested in suspicious manner",
@@ -68,7 +68,7 @@ index 94c3429..23a004f 100644
      warnings: u32,
      skipped: u32,
 +    /// Per-recording count of permanent-identity-exposure events, keyed by
-+    /// analyzer name (T-OR-060). `seed_identity_exposure` inserts a `0` entry for
++    /// analyzer name. `seed_identity_exposure` inserts a `0` entry for
 +    /// every exposure analyzer ENABLED in the run, so a clean monitored recording
 +    /// has explicit `0`s and the map is empty only when NO exposure analyzer was
 +    /// active -- do not read `is_empty()` as "no exposure". The count sums
@@ -109,7 +109,7 @@ index 94c3429..23a004f 100644
              self.events.push(EventWithTimestamp {
                  timestamp,
                  analyzer,
-@@ -122,36 +159,23 @@ impl Report {
+@@ -122,100 +159,29 @@ impl Report {
              "{}: {} messages analyzed, {} warnings, {} messages skipped",
              self.file_path, self.total_messages, self.warnings, self.skipped
          );
@@ -120,6 +120,70 @@ index 94c3429..23a004f 100644
 -mod tests {
 -    use super::*;
 -    use chrono::DateTime;
+-
+-    /// A fresh, empty scratch directory for one test (no tempfile dependency).
+-    fn scratch_dir(test: &str) -> std::path::PathBuf {
+-        let dir =
+-            std::env::temp_dir().join(format!("rayhunter-check-{test}-{}", std::process::id()));
+-        let _ = std::fs::remove_dir_all(&dir);
+-        std::fs::create_dir_all(&dir).unwrap();
+-        dir
+-    }
+-
+-    fn config_file(test: &str, text: &str) -> std::path::PathBuf {
+-        let path = scratch_dir(test).join("config.toml");
+-        std::fs::write(&path, text).unwrap();
+-        path
+-    }
+-
+-    #[test]
+-    fn load_analyzer_config_defaults_without_a_file() {
+-        let config = load_analyzer_config(None).unwrap();
+-        assert_eq!(
+-            config.imsi_requested,
+-            AnalyzerConfig::default().imsi_requested
+-        );
+-    }
+-
+-    #[test]
+-    fn load_analyzer_config_reads_a_full_device_config() {
+-        // Unknown top-level keys (the rest of a device config.toml) are fine.
+-        let f = config_file(
+-            "full",
+-            "port = 8080\nui_level = 1\n[analyzers]\nnas_reject_identity = true\n",
+-        );
+-        let config = load_analyzer_config(Some(&f)).unwrap();
+-        assert!(config.nas_reject_identity);
+-        // Keys not given keep their defaults.
+-        assert_eq!(config.null_cipher, AnalyzerConfig::default().null_cipher);
+-    }
+-
+-    #[test]
+-    fn load_analyzer_config_fails_closed() {
+-        // No [analyzers] table: an error, not a silent fall-back to defaults.
+-        let f = config_file("no-table", "port = 8080\n");
+-        let err = load_analyzer_config(Some(&f)).unwrap_err();
+-        assert!(err.contains("[analyzers]"), "{err}");
+-        // A misspelled analyzer key: an error naming it, not a silently-off analyzer.
+-        let f = config_file("typo", "[analyzers]\nnas_reject_identty = true\n");
+-        let err = load_analyzer_config(Some(&f)).unwrap_err();
+-        assert!(err.contains("nas_reject_identty"), "{err}");
+-        // An unreadable path is an error too.
+-        assert!(load_analyzer_config(Some(std::path::Path::new("/nonexistent/x.toml"))).is_err());
+-    }
+-
+-    #[test]
+-    fn a_pcap_next_to_its_qmdl_is_skipped() {
+-        let dir = scratch_dir("sibling");
+-        let pcap = dir.join("1700000000.pcapng");
+-        std::fs::write(&pcap, b"").unwrap();
+-        assert!(!has_sibling_qmdl(&pcap));
+-        std::fs::write(dir.join("1700000000.qmdl"), b"").unwrap();
+-        assert!(has_sibling_qmdl(&pcap));
+-        let gz_pcap = dir.join("1700000001.pcap");
+-        std::fs::write(dir.join("1700000001.qmdl.gz"), b"").unwrap();
+-        assert!(has_sibling_qmdl(&gz_pcap));
+-    }
 -
 -    #[test]
 -    fn process_row_records_skip_reason_and_event() {
@@ -143,8 +207,14 @@ index 94c3429..23a004f 100644
 -        assert_eq!(report.warnings, 1);
 -        assert_eq!(report.events.len(), 1);
 -        assert_eq!(report.events[0].analyzer, "TestAnalyzer");
-+        if !self.identity_exposure.is_empty() {
-+            let total: u32 = self.identity_exposure.values().sum();
++        if self.identity_exposure.is_empty() {
++            info!(
++                "{}: permanent-identity exposure: not monitored (no identity analyzer enabled; \
++                 several are off by default -- pass --config to enable them)",
++                self.file_path
++            );
++        } else {
++            let total: u64 = self.identity_exposure.values().map(|&c| u64::from(c)).sum();
 +            let breakdown = self
 +                .identity_exposure
 +                .iter()
@@ -163,7 +233,7 @@ index 94c3429..23a004f 100644
      }
  }
  
-@@ -209,6 +233,7 @@ async fn analyze_pcap(
+@@ -304,6 +270,7 @@ async fn analyze_pcap(
          .await
          .expect("failed to read PCAP file");
      let mut report = Report::new(pcap_path);
@@ -171,7 +241,7 @@ index 94c3429..23a004f 100644
      while let Some(Ok(block)) = pcap_reader.next_block().await {
          let row = match block {
              Block::EnhancedPacket(packet) => harness.analyze_pcap_packet(packet),
-@@ -241,6 +266,7 @@ async fn analyze_qmdl(
+@@ -336,6 +303,7 @@ async fn analyze_qmdl(
          .await
          .expect("failed to open QmdlReader");
      let mut report = Report::new(qmdl_path);
@@ -179,7 +249,7 @@ index 94c3429..23a004f 100644
      while let Some(maybe_message) = qmdl_reader
          .get_next_message()
          .await
-@@ -377,3 +403,122 @@ async fn main() {
+@@ -477,3 +445,223 @@ async fn main() {
              .expect("failed to finish writing to JSON file");
      }
  }
@@ -188,6 +258,70 @@ index 94c3429..23a004f 100644
 +mod tests {
 +    use super::*;
 +    use chrono::DateTime;
++
++    /// A fresh, empty scratch directory for one test (no tempfile dependency).
++    fn scratch_dir(test: &str) -> std::path::PathBuf {
++        let dir =
++            std::env::temp_dir().join(format!("rayhunter-check-{test}-{}", std::process::id()));
++        let _ = std::fs::remove_dir_all(&dir);
++        std::fs::create_dir_all(&dir).unwrap();
++        dir
++    }
++
++    fn config_file(test: &str, text: &str) -> std::path::PathBuf {
++        let path = scratch_dir(test).join("config.toml");
++        std::fs::write(&path, text).unwrap();
++        path
++    }
++
++    #[test]
++    fn load_analyzer_config_defaults_without_a_file() {
++        let config = load_analyzer_config(None).unwrap();
++        assert_eq!(
++            config.imsi_requested,
++            AnalyzerConfig::default().imsi_requested
++        );
++    }
++
++    #[test]
++    fn load_analyzer_config_reads_a_full_device_config() {
++        // Unknown top-level keys (the rest of a device config.toml) are fine.
++        let f = config_file(
++            "full",
++            "port = 8080\nui_level = 1\n[analyzers]\nnas_reject_identity = true\n",
++        );
++        let config = load_analyzer_config(Some(&f)).unwrap();
++        assert!(config.nas_reject_identity);
++        // Keys not given keep their defaults.
++        assert_eq!(config.null_cipher, AnalyzerConfig::default().null_cipher);
++    }
++
++    #[test]
++    fn load_analyzer_config_fails_closed() {
++        // No [analyzers] table: an error, not a silent fall-back to defaults.
++        let f = config_file("no-table", "port = 8080\n");
++        let err = load_analyzer_config(Some(&f)).unwrap_err();
++        assert!(err.contains("[analyzers]"), "{err}");
++        // A misspelled analyzer key: an error naming it, not a silently-off analyzer.
++        let f = config_file("typo", "[analyzers]\nnas_reject_identty = true\n");
++        let err = load_analyzer_config(Some(&f)).unwrap_err();
++        assert!(err.contains("nas_reject_identty"), "{err}");
++        // An unreadable path is an error too.
++        assert!(load_analyzer_config(Some(std::path::Path::new("/nonexistent/x.toml"))).is_err());
++    }
++
++    #[test]
++    fn a_pcap_next_to_its_qmdl_is_skipped() {
++        let dir = scratch_dir("sibling");
++        let pcap = dir.join("1700000000.pcapng");
++        std::fs::write(&pcap, b"").unwrap();
++        assert!(!has_sibling_qmdl(&pcap));
++        std::fs::write(dir.join("1700000000.qmdl"), b"").unwrap();
++        assert!(has_sibling_qmdl(&pcap));
++        let gz_pcap = dir.join("1700000001.pcap");
++        std::fs::write(dir.join("1700000001.qmdl.gz"), b"").unwrap();
++        assert!(has_sibling_qmdl(&gz_pcap));
++    }
 +
 +    #[test]
 +    fn process_row_records_skip_reason_and_event() {
@@ -300,6 +434,43 @@ index 94c3429..23a004f 100644
 +        report.process_row(row, &["IMSI paging".to_string()]);
 +        assert_eq!(report.identity_exposure["IMSI paging"], 1);
 +        assert_eq!(report.warnings, 0, "Informational is not a warning");
++    }
++
++    #[test]
++    fn identity_exposure_names_match_real_analyzers() {
++        // Seeding and counting match on analyzer NAMES; a renamed analyzer
++        // would silently drop out of the summary. Every listed name must be
++        // produced by a real analyzer when all of them are enabled.
++        let all = AnalyzerConfig {
++            imsi_requested: true,
++            identity_disclosure: true,
++            imsi_paging: true,
++            ..AnalyzerConfig::default()
++        };
++        let harness = Harness::new_with_config(&all, &DeviceMetadata::default());
++        let names = analyzer_names(&harness);
++        for wanted in IDENTITY_EXPOSURE_ANALYZERS {
++            assert!(
++                names.iter().any(|n| n == wanted),
++                "{wanted:?} not in {names:?}"
++            );
++        }
++        let mut report = Report::new("test");
++        report.seed_identity_exposure(&names);
++        assert_eq!(
++            report.identity_exposure.len(),
++            IDENTITY_EXPOSURE_ANALYZERS.len()
++        );
++    }
++
++    #[test]
++    fn a_report_without_identity_exposure_still_deserializes() {
++        // Reports written before the field existed must still load.
++        let old = r#"{"skipped_reasons":{},"events":[],"total_messages":3,
++            "warnings":0,"skipped":0,"file_path":"x.qmdl"}"#;
++        let report: Report = serde_json::from_str(old).unwrap();
++        assert!(report.identity_exposure.is_empty());
++        assert_eq!(report.total_messages, 3);
 +    }
 +}
 -- 

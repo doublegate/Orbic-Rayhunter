@@ -1,4 +1,4 @@
-From fe6fd622192233d3e225509e08b9a2fdda63ba22 Mon Sep 17 00:00:00 2001
+From 28813b88fcc5350be3adbdf4290c5b4ce60f07c4 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 6 Dec 2026 21:02:41 -0500
 Subject: [PATCH] [LOCAL] display: take the Orbic screen and buttons over from
@@ -49,21 +49,21 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Signed-off-by: DoubleGate <parobek@gmail.com>
 ---
  daemon/src/config.rs                          |   6 +
- daemon/src/display/generic_framebuffer.rs     | 382 +++++++++++-
+ daemon/src/display/generic_framebuffer.rs     | 516 +++++++++++++++-
  daemon/src/display/mod.rs                     |   1 +
  daemon/src/display/screens.rs                 |  17 +-
- daemon/src/display/stock_ui.rs                | 561 ++++++++++++++++++
+ daemon/src/display/stock_ui.rs                | 565 ++++++++++++++++++
  .../web/src/lib/components/ConfigForm.svelte  |   6 +
  daemon/web/src/lib/utils.svelte.ts            |   1 +
- dist/scripts/rayhunter_daemon                 |  28 +
- 8 files changed, 972 insertions(+), 30 deletions(-)
+ dist/scripts/rayhunter_daemon                 |  34 +-
+ 8 files changed, 1114 insertions(+), 32 deletions(-)
  create mode 100644 daemon/src/display/stock_ui.rs
 
 diff --git a/daemon/src/config.rs b/daemon/src/config.rs
-index bd2ee5e..4c259a4 100644
+index a187c6e..e104a58 100644
 --- a/daemon/src/config.rs
 +++ b/daemon/src/config.rs
-@@ -114,6 +114,11 @@ pub struct Config {
+@@ -121,6 +121,11 @@ pub struct Config {
      pub colorblind_mode: bool,
      /// Key input mode
      pub key_input_mode: KeyInputMode,
@@ -75,7 +75,7 @@ index bd2ee5e..4c259a4 100644
      /// ntfy.sh URL
      pub ntfy_url: Option<String>,
      /// Enrich ntfy notifications with Title/Priority/Tags headers derived from
-@@ -286,6 +291,7 @@ impl Default for Config {
+@@ -324,6 +329,7 @@ impl Default for Config {
              ui_level: UiLevel::Subtle,
              colorblind_mode: false,
              key_input_mode: KeyInputMode::Disabled,
@@ -84,7 +84,7 @@ index bd2ee5e..4c259a4 100644
              capture_profile: CaptureProfile::default(),
              ntfy_url: None,
 diff --git a/daemon/src/display/generic_framebuffer.rs b/daemon/src/display/generic_framebuffer.rs
-index 5004ed7..34d17f4 100644
+index 30e302e..e6e54df 100644
 --- a/daemon/src/display/generic_framebuffer.rs
 +++ b/daemon/src/display/generic_framebuffer.rs
 @@ -1,7 +1,9 @@
@@ -109,7 +109,19 @@ index 5004ed7..34d17f4 100644
  use tokio::sync::Notify;
  use tokio::sync::mpsc::Receiver;
  use tokio_util::{sync::CancellationToken, task::TaskTracker};
-@@ -84,7 +87,26 @@ fn is_key_event(event: &[u8]) -> bool {
+@@ -34,6 +37,11 @@ const INPUT_YIELD: Duration = Duration::from_secs(8);
+ const LIVE_REDRAW: Duration = Duration::from_secs(1);
+ const SYS_POLL: Duration = Duration::from_secs(2);
+ 
++/// Stock-UI takeover: how long to keep looking for the device's screen program after the
++/// display starts (it may not be up yet at a cold boot), and how often to look.
++const STOCK_UI_WAIT: Duration = Duration::from_secs(20);
++const STOCK_UI_RETRY: Duration = Duration::from_secs(2);
++
+ /// The ST7735S panel driver on the Orbic RC400L exposes its backlight GPIO here: "1" while
+ /// the screen is lit, "0" while it is dark (measured). Elsewhere it does not exist.
+ const BACKLIGHT_GPIO: &str = "/sys/class/graphics/fb0/device/bl_gpio";
+@@ -84,7 +92,26 @@ fn is_key_event(event: &[u8]) -> bool {
          ]) == EV_KEY
  }
  
@@ -136,7 +148,7 @@ index 5004ed7..34d17f4 100644
  fn is_key_down(event: &[u8]) -> bool {
      let value_at = INPUT_EVENT_TYPE_OFFSET + 4;
      is_key_event(event)
-@@ -107,8 +129,24 @@ struct Buttons {
+@@ -107,8 +134,28 @@ struct Buttons {
      /// reference, so the second report of a wake press is not counted as a new press after
      /// the backlight has come on.
      last_key: Option<Instant>,
@@ -152,6 +164,10 @@ index 5004ed7..34d17f4 100644
 +    /// True while a warning is showing (set by the display loop). The device's UI is never
 +    /// handed the screen over a warning, so presses must not open a handover then either.
 +    warning: bool,
++    /// Takeover: the current handover was opened by a long hold of the main button. That
++    /// is the one handover a warning does not cancel, so power-off stays reachable. Cleared
++    /// by the display loop once the handover window ends.
++    hold_handover: bool,
  }
  
 +/// Holding the main button this long hands the device back to its own UI (as the menu
@@ -161,7 +177,7 @@ index 5004ed7..34d17f4 100644
  /// Key-down events closer together than this are one physical press: a single button can
  /// report on more than one input device (the RC400L has both a `qpnp_pon` power key and a
  /// `powerkey` device), and contacts can bounce.
-@@ -144,6 +182,56 @@ impl Buttons {
+@@ -147,6 +194,84 @@ impl Buttons {
          true
      }
  
@@ -179,7 +195,9 @@ index 5004ed7..34d17f4 100644
 +            return false;
 +        }
 +        self.last_key = Some(now);
-+        if yielding_to_device_ui(self.last_event, now) {
++        // A press during the handover keeps it open -- except over a warning, where only a
++        // hold-opened handover survives; otherwise the press falls through and pages.
++        if yielding_to_device_ui(self.last_event, now) && (!self.warning || self.hold_handover) {
 +            self.last_event = Some(now);
 +            return true;
 +        }
@@ -201,24 +219,50 @@ index 5004ed7..34d17f4 100644
 +    }
 +
 +    /// The main button released while taken over: a long hold opens the handover without
-+    /// re-sending anything, so the next hold (power-off) reaches the device's own UI.
++    /// re-sending anything, so the next hold (power-off) reaches the device's own UI. This
++    /// works even over a warning (`hold_handover`), so power-off is always reachable.
 +    fn main_key_up(&mut self, now: Instant) -> bool {
 +        let held = self
 +            .main_down
 +            .take()
 +            .is_some_and(|t| now.saturating_duration_since(t) >= LONG_PRESS);
-+        if held && !yielding_to_device_ui(self.last_event, now) {
-+            self.last_event = Some(now);
-+            self.menu_code = None;
-+            return true;
++        if !held {
++            return false;
 +        }
-+        false
++        if self.takeover_handover(now) {
++            // Already handed over: nothing more to do.
++            return false;
++        }
++        self.last_event = Some(now);
++        self.menu_code = None;
++        self.hold_handover = true;
++        true
++    }
++
++    /// Display loop bookkeeping, once per iteration: record whether a warning is showing,
++    /// end a finished hold handover, and cancel any other handover while a warning shows,
++    /// so presses go back to paging instead of keeping a handover that cannot be shown.
++    fn sync_warning(&mut self, warning_active: bool, now: Instant) {
++        self.warning = warning_active;
++        if !yielding_to_device_ui(self.last_event, now) {
++            self.hold_handover = false;
++        }
++        if self.takeover && warning_active && !self.hold_handover {
++            self.last_event = None;
++            self.menu_code = None;
++        }
++    }
++
++    /// Whether the device's own UI should have the screen at `now` under the takeover: a
++    /// handover is open, and either no warning is showing or it was opened by a hold.
++    fn takeover_handover(&self, now: Instant) -> bool {
++        yielding_to_device_ui(self.last_event, now) && (!self.warning || self.hold_handover)
 +    }
 +
      /// Classify one key-down: debounce first, then (only for a new press) read whether the
      /// screen was dark. Runs under the `Buttons` lock, so the two input devices that report
      /// one physical press are judged in order. Returns true if the press was accepted.
-@@ -218,17 +306,24 @@ fn should_yield(
+@@ -227,17 +352,24 @@ fn should_yield(
  /// each event, so the device's own UI still receives every press. Devices are opened
  /// non-blocking and polled through `AsyncFd`, so cancellation is immediate and no blocking
  /// thread is left inside `read(2)` at shutdown.
@@ -245,7 +289,7 @@ index 5004ed7..34d17f4 100644
          }
      };
      for entry in entries.flatten() {
-@@ -253,14 +348,19 @@ fn spawn_input_watchers(
+@@ -262,14 +394,19 @@ fn spawn_input_watchers(
          // Skip sensors that report keys but are not buttons (see is_proximity_sensor). A
          // device whose name cannot be read is watched: it is most likely a button.
          let name_path = format!("/sys/class/input/{event}/device/name");
@@ -271,7 +315,7 @@ index 5004ed7..34d17f4 100644
          }
          let file = match std::fs::OpenOptions::new()
              .read(true)
-@@ -273,6 +373,10 @@ fn spawn_input_watchers(
+@@ -282,6 +419,10 @@ fn spawn_input_watchers(
                  continue;
              }
          };
@@ -282,7 +326,7 @@ index 5004ed7..34d17f4 100644
          let token = shutdown_token.clone();
          let buttons = buttons.clone();
          let wake = wake.clone();
-@@ -311,22 +415,33 @@ fn spawn_input_watchers(
+@@ -320,22 +461,33 @@ fn spawn_input_watchers(
                      Err(_would_block) => continue,
                  };
                  let events = buffer[..read].as_chunks::<INPUT_EVENT_SIZE>().0;
@@ -325,7 +369,7 @@ index 5004ed7..34d17f4 100644
  }
  
  #[derive(Copy, Clone)]
-@@ -481,6 +596,54 @@ pub trait GenericFramebuffer: Send + 'static {
+@@ -493,6 +645,54 @@ pub trait GenericFramebuffer: Send + 'static {
      }
  }
  
@@ -380,20 +424,21 @@ index 5004ed7..34d17f4 100644
  pub fn update_ui(
      task_tracker: &TaskTracker,
      config: &config::Config,
-@@ -500,19 +663,48 @@ pub fn update_ui(
+@@ -512,19 +712,40 @@ pub fn update_ui(
  
      let buttons: Arc<Mutex<Buttons>> = Arc::new(Mutex::new(Buttons::default()));
      let wake = Arc::new(Notify::new());
 -    if watches_buttons(display_level) {
 +    // The stock-UI takeover applies to the full-screen levels on the Orbic, and only when
 +    // its screen program is actually running.
-+    let stock_pid = (config.stock_ui_takeover
++    // At a cold boot the daemon can start before that program (or before it has opened its
++    // input devices), so the display task keeps looking for it for a while, without ever
++    // delaying the display or recording.
++    let takeover_eligible = config.stock_ui_takeover
 +        && config.device == rayhunter::Device::Orbic
-+        && watches_buttons(display_level))
-+    .then(|| stock_ui::find_process(stock_ui::STOCK_UI_COMM))
-+    .flatten();
-+    if config.stock_ui_takeover && stock_pid.is_none() {
-+        info!("stock_ui_takeover: not taking over (not a full-screen level, or no stock UI)");
++        && watches_buttons(display_level);
++    if config.stock_ui_takeover && !takeover_eligible {
++        info!("stock_ui_takeover: not taking over (not a full-screen level on the Orbic)");
 +    }
 +    let watched = if watches_buttons(display_level) {
          spawn_input_watchers(
@@ -403,12 +448,12 @@ index 5004ed7..34d17f4 100644
              wake.clone(),
 -        );
 -    }
-+            stock_pid.is_some(),
++            takeover_eligible,
 +        )
 +    } else {
 +        Vec::new()
 +    };
-+    let takeover_plan = stock_pid.map(|pid| takeover_plan(pid, watched));
++    let mut pending_takeover = takeover_eligible.then_some(watched);
      let mut warning_active = false;
 +    // Counts the warnings received, so the takeover can light the screen for each new one.
 +    let mut warning_seq: u64 = 0;
@@ -417,22 +462,50 @@ index 5004ed7..34d17f4 100644
  
      task_tracker.spawn(async move {
 +        // Owned by this task: dropped (stock UI resumed, grab released) when the task ends.
-+        let mut takeover = takeover_plan.and_then(|plan| {
-+            stock_ui::Takeover::start(
-+                plan.pid,
-+                &plan.stock_devices,
-+                plan.grabs,
-+                plan.menu_device,
-+                Instant::now(),
-+            )
-+        });
-+        if let Ok(mut b) = buttons.lock() {
-+            b.takeover = takeover.is_some();
-+        }
++        let mut takeover: Option<stock_ui::Takeover> = None;
++        let takeover_deadline = Instant::now() + STOCK_UI_WAIT;
++        let mut takeover_next_try = Instant::now();
          // State for the text and rain screens (UiLevel::Rain/Status/TechStatus).
+         // Allocated only for the levels that draw them.
          let dims = fb.dimensions();
-         let mut frame = vec![(0u8, 0u8, 0u8); (dims.width * dims.height) as usize];
-@@ -553,19 +745,70 @@ pub fn update_ui(
+@@ -565,6 +786,36 @@ pub fn update_ui(
+                 info!("received UI shutdown");
+                 break;
+             }
++            // Look for the device's screen program every STOCK_UI_RETRY until it is up
++            // with its input devices open, or until STOCK_UI_WAIT has passed.
++            let now = Instant::now();
++            if pending_takeover.is_some() && now >= takeover_next_try {
++                let ready = stock_ui::find_process(stock_ui::STOCK_UI_COMM)
++                    .filter(|&pid| !stock_ui::input_devices_of(pid).is_empty());
++                if let Some(pid) = ready {
++                    let plan = takeover_plan(pid, pending_takeover.take().unwrap_or_default());
++                    takeover = stock_ui::Takeover::start(
++                        plan.pid,
++                        &plan.stock_devices,
++                        plan.grabs,
++                        plan.menu_device,
++                        now,
++                    );
++                    if let Ok(mut b) = buttons.lock() {
++                        b.takeover = takeover.is_some();
++                    }
++                } else if now >= takeover_deadline {
++                    pending_takeover = None;
++                    info!(
++                        "stock_ui_takeover: {} not running with its inputs open after {}s; \
++                         using the ordinary button handling",
++                        stock_ui::STOCK_UI_COMM,
++                        STOCK_UI_WAIT.as_secs()
++                    );
++                } else {
++                    takeover_next_try = now + STOCK_UI_RETRY;
++                }
++            }
+             match ui_update_rx.try_recv() {
+                 Ok(state) => {
+                     warning_active = matches!(
+@@ -572,19 +823,73 @@ pub fn update_ui(
                          DisplayState::WarningDetected { event_type }
                              if !matches!(event_type, EventType::Informational)
                      );
@@ -452,27 +525,30 @@ index 5004ed7..34d17f4 100644
 +            }
 +            if let Ok(mut b) = buttons.lock() {
 +                b.takeover = takeover.is_some();
-+                b.warning = warning_active;
++                b.sync_warning(warning_active, Instant::now());
 +            }
  
              // Leave the screen to the device's own UI while its buttons are in use; the next
              // repaint after the window restores our image with the latest state.
 -            let (last, presses) = buttons
-+            let (last, presses, last_key, menu_code) = buttons
++            let (last, presses, last_key, menu_code, handover) = buttons
                  .lock()
 -                .map(|b| (b.last_event, b.presses))
 -                .unwrap_or((None, 0));
 -            let yielding = should_yield(display_level, warning_active, last, Instant::now());
-+                .map(|b| (b.last_event, b.presses, b.last_key, b.menu_code))
-+                .unwrap_or((None, 0, None, None));
++                .map(|b| {
++                    let handover = b.takeover_handover(Instant::now());
++                    (b.last_event, b.presses, b.last_key, b.menu_code, handover)
++                })
++                .unwrap_or((None, 0, None, None, false));
 +            let yielding = match takeover.as_mut() {
 +                // Taken over: we yield only during the menu handover, and own the backlight
 +                // the rest of the time; a dark screen needs no drawing.
 +                Some(t) => {
 +                    let now = Instant::now();
-+                    // Never hand over while a warning is showing: the device's UI would
-+                    // draw over it.
-+                    let handover = !warning_active && yielding_to_device_ui(last, now);
++                    // Never hand over while a warning is showing (the device's UI would
++                    // draw over it) -- unless the handover was opened by a long hold of the
++                    // main button, which must always reach power-off.
 +                    t.tick(
 +                        now,
 +                        handover,
@@ -480,7 +556,7 @@ index 5004ed7..34d17f4 100644
 +                        warning_active.then_some(warning_seq),
 +                        menu_code,
 +                    );
-+                    if t.stock_ui_active() && !warning_active {
++                    if t.stock_ui_active() && (!warning_active || handover) {
 +                        // Handover (or takeover abandoned): leave the screen alone.
 +                        tokio::select! {
 +                            biased;
@@ -507,13 +583,18 @@ index 5004ed7..34d17f4 100644
              if !yielding && is_live_screen(display_level) {
                  let now = Instant::now();
                  // The rain shows no system data, so it never polls.
-@@ -577,7 +820,12 @@ pub fn update_ui(
+@@ -595,8 +900,16 @@ pub fn update_ui(
+                     sys_polled = Some(now);
                  }
                  // A press that arrived during the poll hands the screen over before we draw.
-                 let last = buttons.lock().map(|b| b.last_event).unwrap_or(None);
+-                let last = buttons.lock().map(|b| b.last_event).unwrap_or(None);
 -                if should_yield(display_level, warning_active, last, Instant::now()) {
++                let (last, handover) = buttons
++                    .lock()
++                    .map(|b| (b.last_event, b.takeover_handover(Instant::now())))
++                    .unwrap_or((None, false));
 +                let yield_now = if takeover.is_some() {
-+                    !warning_active && yielding_to_device_ui(last, Instant::now())
++                    handover
 +                } else {
 +                    should_yield(display_level, warning_active, last, Instant::now())
 +                };
@@ -521,7 +602,7 @@ index 5004ed7..34d17f4 100644
                      continue;
                  }
                  let Some(live) = crate::live_status::snapshot() else {
-@@ -676,7 +924,14 @@ pub fn update_ui(
+@@ -698,7 +1011,14 @@ pub fn update_ui(
                  fb.draw_patterned_line(color, status_bar_height, pattern)
                      .await;
              }
@@ -537,7 +618,7 @@ index 5004ed7..34d17f4 100644
          }
      });
  }
-@@ -736,6 +991,79 @@ mod tests {
+@@ -758,6 +1078,146 @@ mod tests {
          assert_eq!(b.presses, 2);
      }
  
@@ -598,6 +679,73 @@ index 5004ed7..34d17f4 100644
 +        assert_eq!((b.last_event, b.presses), (None, 1));
 +    }
 +
++    fn taken_over() -> Buttons {
++        Buttons {
++            takeover: true,
++            ..Buttons::default()
++        }
++    }
++
++    #[test]
++    fn takeover_ok_press_over_a_warning_pages() {
++        let t0 = Instant::now();
++        let mut b = taken_over();
++        b.sync_warning(true, t0);
++        for i in 0..3u64 {
++            let t = t0 + Duration::from_secs(i + 1);
++            assert!(b.takeover_key(t, false, 116, || false));
++            assert!(
++                !b.main_key_up(t + Duration::from_millis(100)),
++                "short press"
++            );
++        }
++        assert_eq!((b.presses, b.last_event), (3, None));
++        assert!(!b.takeover_handover(t0 + Duration::from_secs(4)));
++    }
++
++    #[test]
++    fn takeover_warning_mid_handover_stops_it_and_ok_pages_again() {
++        let t0 = Instant::now();
++        let mut b = taken_over();
++        // Menu opens a handover with no warning showing.
++        assert!(b.takeover_key(t0, true, 0x99, || false));
++        assert!(b.takeover_handover(t0));
++        // A warning arrives mid-handover: the handover ends at once...
++        let t1 = t0 + Duration::from_secs(1);
++        b.sync_warning(true, t1);
++        assert!(!b.takeover_handover(t1));
++        assert_eq!((b.last_event, b.menu_code), (None, None));
++        // ...and the next OK press turns a page instead of extending a handover.
++        let t2 = t1 + Duration::from_secs(1);
++        assert!(b.takeover_key(t2, false, 116, || false));
++        assert_eq!((b.presses, b.last_event), (1, None));
++        assert!(!b.takeover_handover(t2));
++    }
++
++    #[test]
++    fn takeover_long_hold_over_a_warning_still_hands_over() {
++        let t0 = Instant::now();
++        let mut b = taken_over();
++        b.sync_warning(true, t0);
++        // A 2 s hold of OK hands over even while the warning shows (power-off must stay
++        // reachable), and the display loop keeps it open across iterations.
++        assert!(b.takeover_key(t0, false, 116, || false));
++        let up = t0 + LONG_PRESS;
++        assert!(b.main_key_up(up));
++        assert!(b.hold_handover);
++        b.sync_warning(true, up + Duration::from_millis(500));
++        assert!(b.takeover_handover(up + Duration::from_millis(500)));
++        // A press during it keeps it open (the follow-up power-off hold).
++        let t2 = up + Duration::from_secs(1);
++        assert!(b.takeover_key(t2, false, 116, || false));
++        assert_eq!(b.last_event, Some(t2));
++        // Once the window ends the hold flag clears and the warning owns the screen.
++        let end = t2 + INPUT_YIELD;
++        b.sync_warning(true, end);
++        assert!(!b.hold_handover);
++        assert!(!b.takeover_handover(end));
++    }
++
 +    #[test]
 +    fn decodes_key_events() {
 +        let event = |kind: u16, code: u16, value: i32| {
@@ -630,7 +778,7 @@ index a90250d..d9a416e 100644
  pub mod headless;
  pub mod orbic;
 diff --git a/daemon/src/display/screens.rs b/daemon/src/display/screens.rs
-index 43d223b..5f28edb 100644
+index e11e0e2..b70c138 100644
 --- a/daemon/src/display/screens.rs
 +++ b/daemon/src/display/screens.rs
 @@ -64,9 +64,17 @@ pub async fn poll_sys(device: &rayhunter::Device, qmdl_path: &str) -> SysInfo {
@@ -653,7 +801,7 @@ index 43d223b..5f28edb 100644
  }
  
  /// The accent colour for a severity: clear is green (blue in colorblind mode).
-@@ -865,12 +873,15 @@ mod tests {
+@@ -864,12 +872,15 @@ mod tests {
              plugged_in: Some(true),
              disk_free_bytes: Some(183 * 1024 * 1024),
              uptime_secs: Some(9_000),
@@ -672,10 +820,10 @@ index 43d223b..5f28edb 100644
          assert_eq!(fmt_ago(Duration::from_secs(8_040)), "2h14m");
 diff --git a/daemon/src/display/stock_ui.rs b/daemon/src/display/stock_ui.rs
 new file mode 100644
-index 0000000..872e148
+index 0000000..7991e3c
 --- /dev/null
 +++ b/daemon/src/display/stock_ui.rs
-@@ -0,0 +1,561 @@
+@@ -0,0 +1,565 @@
 +//! Taking the screen and buttons over from the device's own UI (`stock_ui_takeover`).
 +//!
 +//! On the Orbic RC400L the stock screen program, `qt_daemon`, draws its own screens (the
@@ -907,10 +1055,12 @@ index 0000000..872e148
 +            abandoned: false,
 +            policy: Policy::new(now),
 +        };
-+        // On failure both calls abandon the takeover: grabs released, program resumed if
-+        // it was paused, panel lit. Drop then has nothing left to do.
++        // A failed grab_all has already released every grab, and the program was never
++        // paused, so there is nothing to undo: mark it abandoned so Drop does nothing. A
++        // failed SIGSTOP abandons the takeover itself (grabs released, program resumed,
++        // panel lit).
 +        if !takeover.grab_all() {
-+            takeover.abandon();
++            takeover.abandoned = true;
 +            return None;
 +        }
 +        if !takeover.signal(libc::SIGSTOP) {
@@ -930,7 +1080,9 @@ index 0000000..872e148
 +    }
 +
 +    /// Run one policy step and apply it. `handover` must already be false while a warning
-+    /// is showing, so the device's UI is never resumed over one. `menu_code` is the key code
++    /// is showing (except for a handover opened by a long hold of the main button, which
++    /// keeps power-off reachable), so the device's UI is not resumed over one by an
++    /// ordinary press. `menu_code` is the key code
 +    /// to re-send on a handover, so the device's menu opens.
 +    pub fn tick(
 +        &mut self,
@@ -1267,12 +1419,12 @@ index b6d2c76..113509e 100644
      ntfy_url: string | null;
      ntfy_headers: boolean;
 diff --git a/dist/scripts/rayhunter_daemon b/dist/scripts/rayhunter_daemon
-index 2d8f7d8..d75b052 100644
+index ee1380b..6d38268 100644
 --- a/dist/scripts/rayhunter_daemon
 +++ b/dist/scripts/rayhunter_daemon
-@@ -10,6 +10,23 @@ set -e
- : "${RH_BACKOFF:=2}"
- : "${RH_MAX_FAILS:=5}"
+@@ -23,6 +23,24 @@ case "$0" in
+ *) self="$(pwd)/$0" ;;
+ esac
  
 +# With stock_ui_takeover the daemon pauses the device's own screen program and resumes
 +# it when it exits. If the daemon dies without running its cleanup (SIGKILL, a crash),
@@ -1281,7 +1433,8 @@ index 2d8f7d8..d75b052 100644
 +    for pid in $(pidof qt_daemon 2>/dev/null || true); do
 +        # Only a program left stopped (State T) needs resuming, and then the panel the
 +        # daemon may have switched off is lit again for it.
-+        if grep -q '^State:[[:space:]]*T' "/proc/$pid/status" 2>/dev/null; then
++        state=$(awk '/^State:/ { print $2; exit }' "/proc/$pid/status" 2>/dev/null || true)
++        if [ "$state" = T ]; then
 +            # The group's stderr redirect also covers a failed open of the sysfs node.
 +            { echo 1 > /sys/class/graphics/fb0/device/sleep_mode; } 2>/dev/null || true
 +            { echo 1 > /sys/class/graphics/fb0/device/bl_gpio; } 2>/dev/null || true
@@ -1294,12 +1447,15 @@ index 2d8f7d8..d75b052 100644
  case "$1" in
  start)
      echo -n "Starting rayhunter: "
-@@ -30,7 +47,17 @@ start)
+@@ -43,7 +61,19 @@ start)
      ;;
    stop)
      echo -n "Stopping rayhunter: "
-+    supervisor=$(cat /tmp/rayhunter.pid 2>/dev/null || true)
-     start-stop-daemon -K -p /tmp/rayhunter.pid
+-    start-stop-daemon -K -p "$RH_PIDFILE"
++    supervisor=$(cat "$RH_PIDFILE" 2>/dev/null || true)
++    # A missing or stale pidfile makes -K fail; that must not skip the stock-UI
++    # resume below (this script runs under set -e).
++    start-stop-daemon -K -p "$RH_PIDFILE" || true
 +    # -K only sends the signal. Wait (up to 10 s) for the supervisor to exit: it waits
 +    # for the daemon, which releases its input grab on the way out, so the stock UI is
 +    # resumed only after the grab is gone.
@@ -1312,13 +1468,17 @@ index 2d8f7d8..d75b052 100644
      echo "done"
      ;;
    restart)
-@@ -66,6 +93,7 @@ start)
-         code=0
-         wait "$child"
-         code=$?
-+        resume_stock_ui
-         if [ "$stopping" -eq 1 ]; then
+@@ -107,9 +137,11 @@ start)
+             # wait returned because the trap ran: the daemon has been sent TERM
+             # but may still be shutting down. Wait for it before exiting.
+             reap_child
++            resume_stock_ui
              exit 0
+         fi
+         child=
++        resume_stock_ui
+         if [ "$code" -eq 0 ]; then
+             break
          fi
 -- 
 2.56.1
