@@ -229,47 +229,21 @@ impl PulledDir {
             )
         })?;
         // Both files are the authority for an irreversible delete: a line that
-        // does not parse means the file is not what `orx pull-logs` wrote, so
-        // the whole directory is refused rather than the line skipped.
-        let mut state = std::collections::BTreeMap::new();
-        for (i, l) in state_text.lines().enumerate() {
-            if l.trim().is_empty() || l.starts_with('#') {
-                continue;
-            }
-            let parsed = l.split_once('\t').and_then(|(n, s)| {
-                let s = s.trim();
-                (!n.is_empty() && !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
-                    .then(|| s.parse::<u64>().ok().map(|sz| (n, sz)))
-                    .flatten()
-            });
-            let Some((n, sz)) = parsed else {
-                return Err(format!(
-                    "{} line {} is malformed; refusing to trust this pull directory",
-                    state_path.display(),
-                    i + 1
-                ));
-            };
-            state.insert(n.to_string(), sz);
-        }
+        // does not parse (or repeats a name) means the file is not what `orx
+        // pull-logs` wrote, so the whole directory is refused rather than the
+        // line skipped. The loaders are the ones pull-logs itself uses.
+        let refuse = |p: &std::path::Path, e: String| {
+            format!(
+                "{}: {e}; refusing to trust this pull directory",
+                p.display()
+            )
+        };
+        let state = pull::parse_pull_state(&state_text).map_err(|e| refuse(&state_path, e))?;
         let manifest_path = dir.join("PULL-MANIFEST.txt");
         let manifest_text = std::fs::read_to_string(&manifest_path)
             .map_err(|e| format!("read {}: {e}", manifest_path.display()))?;
-        let mut hashes = std::collections::BTreeMap::new();
-        for (i, l) in manifest_text.lines().enumerate() {
-            // Lines are "<sha256>  <filename>"; comment lines start with '#'.
-            if l.trim().is_empty() || l.starts_with('#') {
-                continue;
-            }
-            // The same grammar pull-logs reads and writes (one shared parser).
-            let Some((h, f)) = crate::pull::parse_manifest_line(l) else {
-                return Err(format!(
-                    "{} line {} is malformed; refusing to trust this pull directory",
-                    manifest_path.display(),
-                    i + 1
-                ));
-            };
-            hashes.insert(f.trim().to_string(), h.to_string());
-        }
+        let hashes =
+            pull::parse_pull_manifest(&manifest_text).map_err(|e| refuse(&manifest_path, e))?;
         Ok(PulledDir {
             dir: dir.to_path_buf(),
             state,
@@ -293,8 +267,10 @@ impl PulledDir {
     /// (We cannot compare the local byte length to `qmdl_size_bytes`: the
     /// manifest size is COMPRESSED while the pulled file is decompressed.)
     fn verifies(&self, name: &str, current_size: u64) -> Result<bool, String> {
+        // Symlinks are never trusted as the local copy (a link could point at
+        // anything that happens to hash right): regular files only.
         let qmdl = self.dir.join(format!("{name}.qmdl"));
-        if !qmdl.is_file() {
+        if !pull::is_regular_file(&qmdl) {
             return Ok(false);
         }
         if self.state.get(name) != Some(&current_size) {
@@ -305,7 +281,7 @@ impl PulledDir {
                 return Ok(false);
             };
             let path = self.dir.join(file);
-            if !path.is_file() {
+            if !pull::is_regular_file(&path) {
                 return Ok(false);
             }
             Ok(pull::file_sha256(&path)?.eq_ignore_ascii_case(want))
@@ -386,6 +362,44 @@ mod tests {
         assert_eq!(out.deleted, 1);
         assert_eq!(out.events, vec![PurgeEvent::Deleted("1795".into())]);
         assert_eq!(deleted.lock().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duplicate_pull_metadata_entries_are_refused() {
+        let (addr, deleted) =
+            serve(r#"{"entries":[{"name":"1795","qmdl_size_bytes":100}],"current_entry":null}"#);
+        let dir = pulled_dir("dupes", "1795", b"AAAAA", 100);
+        let gate = PurgeGate::VerifiedPull(dir.clone());
+        // A second state line for the same recording (last-wins would decide).
+        std::fs::write(dir.join(".orx-pull-state"), "1795\t7\n1795\t100\n").unwrap();
+        let err = apply_at(addr, &gate, Duration::from_secs(2)).err().unwrap();
+        assert!(err.contains("repeats"), "{err}");
+        // A second manifest hash for the same file.
+        std::fs::write(dir.join(".orx-pull-state"), "1795\t100\n").unwrap();
+        let good = std::fs::read_to_string(dir.join("PULL-MANIFEST.txt")).unwrap();
+        let other = format!("{}  1795.qmdl\n", "0".repeat(64));
+        std::fs::write(dir.join("PULL-MANIFEST.txt"), format!("{other}{good}")).unwrap();
+        let err = apply_at(addr, &gate, Duration::from_secs(2)).err().unwrap();
+        assert!(err.contains("repeats"), "{err}");
+        assert!(deleted.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_symlinked_local_copy_is_not_trusted() {
+        let (addr, deleted) =
+            serve(r#"{"entries":[{"name":"1795","qmdl_size_bytes":100}],"current_entry":null}"#);
+        let dir = pulled_dir("symlink", "1795", b"AAAAA", 100);
+        // Move the real bytes aside and point the capture name at them: the hash
+        // would match through the link, but a link is not a verified copy.
+        let real = dir.join("elsewhere.bin");
+        std::fs::rename(dir.join("1795.qmdl"), &real).unwrap();
+        std::os::unix::fs::symlink(&real, dir.join("1795.qmdl")).unwrap();
+        let gate = PurgeGate::VerifiedPull(dir.clone());
+        let out = apply_at(addr, &gate, Duration::from_secs(2)).unwrap();
+        assert_eq!((out.deleted, out.skipped), (0, 1));
+        assert!(deleted.lock().unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
