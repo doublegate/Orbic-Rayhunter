@@ -882,13 +882,6 @@ pub(crate) fn is_regular_file(p: &Path) -> bool {
     std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_file())
 }
 
-/// Create a fresh, unique temp file beside `path` for an atomic replace: pid +
-/// a process-local counter + a clock nonce in the name, so repeated or
-/// concurrent writers (two `pull-logs` runs on one directory) and a shared dir
-/// never collide; created with O_EXCL (never follows or clobbers a planted
-/// symlink, fails closed if the name is pre-created; a collision is retried
-/// under a new name) and mode 0600 (the data may be sensitive -- captures hold
-/// IMSI/IMEI, a config snapshot a private topic URL).
 /// Create `<dir>/<stem>.<ext>` exclusively (`O_CREAT|O_EXCL`, mode 0600), write
 /// `body` and fsync it. A record file is never overwritten -- an earlier one may be
 /// the only copy of an older state -- so on a name collision a pid + attempt suffix
@@ -932,6 +925,13 @@ pub(crate) fn create_exclusive(
     ))
 }
 
+/// Create a fresh, unique temp file beside `path` for an atomic replace: pid +
+/// a process-local counter + a clock nonce in the name, so repeated or
+/// concurrent writers (two `pull-logs` runs on one directory) and a shared dir
+/// never collide; created with O_EXCL (never follows or clobbers a planted
+/// symlink, fails closed if the name is pre-created; a collision is retried
+/// under a new name) and mode 0600 (the data may be sensitive -- captures hold
+/// IMSI/IMEI, a config snapshot a private topic URL).
 pub(crate) fn create_temp_beside(path: &Path) -> Result<(PathBuf, std::fs::File), String> {
     use std::os::unix::fs::OpenOptionsExt;
     use std::sync::atomic::{AtomicU64, Ordering};

@@ -183,8 +183,21 @@ where
             ));
         }
     }
-    crate::pull::refresh_pull_manifest(dir, &replaced(analyzed))?;
-    let entries = crate::archive::update(dir)?;
+    // Every report is committed: refresh the index even when the manifest refresh
+    // fails, so one error never leaves the other stale, and say all were replaced.
+    let manifest = crate::pull::refresh_pull_manifest(dir, &replaced(analyzed));
+    let entries = crate::archive::update(dir);
+    if let Err(me) = manifest {
+        let index = match &entries {
+            Ok(_) => "the index was refreshed".to_string(),
+            Err(ie) => format!("the index could not be refreshed: {ie}"),
+        };
+        return Err(format!(
+            "all {analyzed} report(s) were replaced ({index}), but PULL-MANIFEST.txt \
+             could not be updated: {me}"
+        ));
+    }
+    let entries = entries?;
     let total_alerts = entries
         .iter()
         .fold(0u32, |acc, e| acc.saturating_add(e.alerts.total()));
@@ -485,7 +498,6 @@ mod tests {
         // Existing reports untouched, and no staged .part left behind.
         assert_eq!(std::fs::read(dir.join("a.ndjson")).unwrap(), b"old-a");
         assert_eq!(std::fs::read(dir.join("b.ndjson")).unwrap(), b"old-b");
-        assert!(no_temps_left(&dir));
         assert!(no_temps_left(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -93,9 +93,17 @@ fn ntfy_url_of(v: &Json) -> Result<Option<String>, String> {
 /// write such a URL, but one configured through the web UI or by hand is shown
 /// by `status`/`test`/`set` and must not print the credential.
 pub fn redact_url(url: &str) -> String {
+    // Split off a scheme only when the text before `://` IS one (RFC 3986:
+    // ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )). A `://` later in a schemeless
+    // URL -- e.g. `?click=https://...` -- must not swallow the userinfo and query.
+    let is_scheme = |s: &str| {
+        let mut b = s.bytes();
+        b.next().is_some_and(|c| c.is_ascii_alphabetic())
+            && b.all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'-' | b'.'))
+    };
     let (scheme, rest) = match url.find("://") {
-        Some(i) => url.split_at(i + 3),
-        None => ("", url),
+        Some(i) if is_scheme(&url[..i]) => url.split_at(i + 3),
+        _ => ("", url),
     };
     // The query/fragment go first: everything from the first '?' or '#' on.
     let (pre, redacted_tail) = match rest.find(['?', '#']) {
@@ -928,6 +936,21 @@ mod tests {
 
     #[test]
     fn redact_url_hides_userinfo() {
+        // A `://` inside a schemeless URL's query or path is not a scheme
+        // separator: userinfo and query must still be hidden.
+        let s = redact_url("ntfy.sh/topic?auth=SECRET&click=https://example.org/x");
+        assert!(!s.contains("SECRET"), "{s}");
+        assert_eq!(s, "ntfy.sh/topic?(redacted)");
+        let s = redact_url("user:pw@ntfy.sh/topic?auth=SECRET&icon=https://e.org/i.png");
+        assert!(!s.contains("pw") && !s.contains("SECRET"), "{s}");
+        assert_eq!(s, "(redacted)@ntfy.sh/topic?(redacted)");
+        let s = redact_url("ntfy.sh/a://b?auth=SECRET");
+        assert!(!s.contains("SECRET"), "{s}");
+        // A real scheme with the allowed punctuation is still recognised.
+        assert_eq!(
+            redact_url("svn+ssh://u:p@host/r?t=1"),
+            "svn+ssh://(redacted)@host/r?(redacted)"
+        );
         assert_eq!(
             redact_url("https://user:pass@ntfy.sh/topic"),
             "https://(redacted)@ntfy.sh/topic"

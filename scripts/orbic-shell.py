@@ -204,7 +204,9 @@ def _raw_flash_path(tok: str) -> bool:
         if "=" in tok:
             candidates.append(tok.split("=", 1)[1])
         if not tok.startswith("--") and len(tok) > 2:
-            candidates.append(tok[2:])
+            # A cluster (`-ifdev/ubi0`) may carry any number of flags before the
+            # one that takes the value: try every split point before the first `/`.
+            candidates.extend(tok[i:] for i in range(2, tok.index("/") + 1))
     for cand in candidates:
         if not cand:
             continue
@@ -219,8 +221,20 @@ def _raw_flash_path(tok: str) -> bool:
                 d in ("root", "cwd", "fd", "map_files") for d in comps[i + 1 :]
             ):
                 return True
-    norm = posixpath.normpath(tok)
-    return bool(_GLOB.search(tok)) and not norm.startswith("/sys/")
+            # /proc/kmsg drains the kernel log (and blocks); /proc/kcore and
+            # /proc/mem-style nodes expose raw memory.
+            if c == "proc" and any(
+                d in ("kmsg", "kcore", "mem") for d in comps[i + 1 :]
+            ):
+                return True
+    if not _GLOB.search(tok):
+        return False
+    # A glob is allowed only under /sys/, and only without `..`: lexical
+    # normalisation would turn `/sys/x/*/../../../d*/m*` into `/sys/d*/m*` while
+    # the device shell climbs out of /sys/ before expanding it.
+    if ".." in tok.split("/"):
+        return True
+    return not posixpath.normpath(tok).startswith("/sys/")
 
 
 def _split_simple(tokens: list[str]) -> list[list[str]] | None:
@@ -316,18 +330,33 @@ def _simple_ok(tokens: list[str], depth: int = 0) -> bool:
     if prog in _CONTENT_READERS:
         if any(_raw_flash_path(a) for a in args):
             return False  # a raw MTD read wedges the NAND
+
         # Recursion (`grep -r x /`, `diff -r`) would walk into /dev and read
         # device nodes that no operand names.
+        # getopt_long accepts any unambiguous prefix (`--rec`, `--der`, `--dir`), so
+        # a long option is refused when its name is a prefix of a recursing one.
+        def long_recurses(a: str) -> bool:
+            name = a[2:].split("=", 1)[0]
+            return bool(name) and any(
+                full.startswith(name)
+                for full in ("recursive", "dereference-recursive", "directories")
+            )
+
         if prog in ("grep", "egrep", "fgrep", "diff") and any(
-            a in ("--recursive", "--dereference-recursive")
+            (a.startswith("--") and long_recurses(a))
             or (a.startswith("-") and not a.startswith("--") and ("r" in a or "R" in a))
             for a in args
         ):
             return False
-        # grep also recurses with `-d recurse` / `-drecurse` / `--directories[=]recurse`.
-        # Fail closed on any argument naming it (a pattern containing the word is
-        # refused too, which a read-only inventory never needs).
-        if prog in ("grep", "egrep", "fgrep") and any("recurse" in a for a in args):
+        # grep also recurses with `-d recurse` (any abbreviation of the value is
+        # accepted): refuse `-d` in any form, and any argument naming "recurse"
+        # (a pattern containing the word is refused too, which a read-only
+        # inventory never needs).
+        if prog in ("grep", "egrep", "fgrep") and any(
+            "recurse" in a
+            or (a.startswith("-") and not a.startswith("--") and "d" in a[1:])
+            for a in args
+        ):
             return False
     return True
 
@@ -588,6 +617,19 @@ def selftest() -> int:
         "grep --file=dev/block/bootdevice/by-name/modem x",
         "grep -fdev/ubi0 x",
         "cat dev/mtd0",
+        # Clustered short options and abbreviated long ones (agy #66).
+        "grep -ifdev/ubi0 x",
+        "grep -ifdev/block/bootdevice/by-name/modem x",
+        "grep -ifproc/1/fd/3 x",
+        "grep --rec x /",
+        "grep --der x /",
+        "grep --dir=rec x /",
+        "diff --rec /etc /data",
+        "grep -d rec x /",
+        "grep -idrec x /",
+        "cat /proc/kmsg",
+        "head -c 64 /proc/kcore",
+        "cat /sys/class/net/*/../../../d*/m*",
         "grep -Ri x /etc",
         "grep --recursive x /",
         "diff -r /etc /data",

@@ -434,6 +434,12 @@ def verdict(samples: list[Sample], min_free_mb: float, use_shell: bool) -> list[
             # each escape the per-segment test, but if NONE of them ever grew, the
             # writer was stalled for the whole soak.
             problems.append("the recording did not grow during the soak")
+        elif not measurable and sum(len(seg) for seg in segments) >= 2:
+            # Every sample landed on a different recording: growth was never
+            # observed, so the soak cannot certify continuous recording.
+            problems.append(
+                "growth could not be verified: the recording changed between every sample"
+            )
         elif any(
             seg[i + STALL_SAMPLES - 1] <= seg[i]
             for seg in segments
@@ -743,6 +749,15 @@ def selftest() -> int:
     # Same rollover pattern with growth in one segment: tolerated.
     flat[1].qmdl_bytes = 300
     assert verdict(flat, 32, False) == []
+    # A different recording at every sample: nothing measurable, so not a pass.
+    singles = [rec(h, 0) for h in range(3)]
+    for h, s in enumerate(singles):
+        s.entry = str(h)
+    assert verdict(singles, 32, False) == [
+        "growth could not be verified: the recording changed between every sample"
+    ]
+    # A single sample alone is not judged.
+    assert verdict(singles[:1], 32, False) == []
     # An interrupted (partial) sample counts only for a shell left open.
     cut = Sample(hour=1, partial=True, notes=[NOTE_OPEN_SHELL, "interrupted"])
     assert verdict([ok, cut], 32, True) == [PROBLEM_OPEN_SHELL]
