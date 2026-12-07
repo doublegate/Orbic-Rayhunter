@@ -608,9 +608,9 @@ mod tests {
     /// with `is_connect_error` (rescue's ":24 must be open" hint).
     #[test]
     fn error_contract_connect_failure_is_a_connect_error() {
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = l.local_addr().unwrap();
-        drop(l); // nothing listens there now
+        // Port 0 can never accept a connection, so the connect fails deterministically
+        // (a freed ephemeral port could be reused by a test running in parallel).
+        let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
         let mut sh = TcpShell::new(addr, Duration::from_secs(2));
         let e = sh.run("true").unwrap_err();
         assert!(is_connect_error(&e), "{e}");
