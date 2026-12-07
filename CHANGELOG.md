@@ -95,12 +95,18 @@
     on a repeated or non-UTF-8 Origin, a non-`http://` scheme or a missing/duplicate Host.
     Config mistakes never stop recording: an unparsable `bind_address` logs an error and falls
     back to all interfaces; a retention cap too large to represent is disabled with a warning.
-    Retention prunes before the low-space check, continues past a failed delete, writes the
+    Retention prunes before the low-space check, continues past a failed delete (a recording
+    whose files could not be deleted stays listed and is retried on the next pass), writes the
     manifest once per prune (rolled back if that write fails) and scans reports line by line
-    instead of loading them whole. The init
-    script's supervisor now waits for the daemon on stop (KILL after 8 s), caps its backoff,
-    rotates an oversized log and removes its pidfile; `stop` always resumes the stock UI.
-    `tests/supervise-respawn.sh` fails in CI instead of skipping.
+    instead of loading them whole. The init script's supervisor now waits for the daemon on
+    stop (KILL after 8 s), including through a second stop signal, caps its backoff, rotates an
+    oversized log and removes its pidfile; `stop` waits for it and always resumes the stock UI.
+    `tests/supervise-respawn.sh` fails in CI instead of skipping. WebDAV settings are redacted
+    in `Debug` output too, and an `Origin: http://` with no host is rejected. The framebuffer
+    probe reads the active mode (`fb0/mode`) first.
+  - **rayhunter-check:** a `.pcap` named explicitly is analysed even when a `.qmdl` of the same
+    name sits beside it (only a directory walk skips such duplicates); `--config` errors give
+    only a category with line and column, never the offending line.
   - **Detectors:** `nas_reject` no longer calls cause #10 identity-forcing; `rat_downgrade`
     (v2) reports a bare SIB8 advert once per run instead of on every broadcast repeat;
     `imsi_paging` (v1) counts repeats and reports the CN domain; `null_integrity` names the

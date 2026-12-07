@@ -55,8 +55,9 @@ it after a crash. Knobs (environment variables read by the init script, defaults
 | `RH_LOG_MAX_BYTES` | `10485760` (10 MiB) | before each (re)start, a larger `rayhunter.log` is rotated to `.1`, bounding the log across a crash loop |
 | `RH_PIDFILE` | `/tmp/rayhunter.pid` | records the **supervisor's** PID, not the daemon's |
 
-A clean exit (0) or a stop ends supervision. `stop` waits for the supervisor, which exits only after
-the daemon has (KILL after `RH_STOP_TIMEOUT`), so a restart never overlaps two daemons; the
+A clean exit (0) or a stop ends supervision. `stop` waits (up to 10 s, with or without the stock-UI
+takeover) for the supervisor, which exits only after the daemon has (KILL after `RH_STOP_TIMEOUT`),
+even if a second stop signal arrives meanwhile, so a restart never overlaps two daemons; the
 supervisor removes its pidfile on the way out. The log cap is checked only when the daemon (re)starts,
 so it does not bound a single long-running session (see the log-rotation note above).
 `tests/supervise-respawn.sh` exercises the shipped script; under CI (or with `--require`) a missing
