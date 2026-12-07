@@ -1,4 +1,4 @@
-From ab616943475e244deb179447a039e514b0fdea38 Mon Sep 17 00:00:00 2001
+From d9965a859498bda390ab484325e0a5028251f74c Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 6 Dec 2026 18:48:22 -0500
 Subject: [PATCH] [UPSTREAM] web: Auto / Light / Dark theme toggle
@@ -25,9 +25,9 @@ Signed-off-by: DoubleGate <parobek@gmail.com>
  daemon/web/src/lib/colorTheme.spec.ts         |  27 +++
  daemon/web/src/lib/colorTheme.ts              |  81 ++++++++
  daemon/web/src/lib/components/Modal.svelte    |   7 +-
- .../web/src/lib/components/ThemeToggle.svelte |  69 +++++++
+ .../web/src/lib/components/ThemeToggle.svelte |  70 +++++++
  daemon/web/src/routes/+page.svelte            |   2 +
- 7 files changed, 379 insertions(+), 3 deletions(-)
+ 7 files changed, 380 insertions(+), 3 deletions(-)
  create mode 100644 daemon/web/src/lib/colorTheme.spec.ts
  create mode 100644 daemon/web/src/lib/colorTheme.ts
  create mode 100644 daemon/web/src/lib/components/ThemeToggle.svelte
@@ -396,10 +396,10 @@ index b5bb265..2a15372 100644
              </button>
 diff --git a/daemon/web/src/lib/components/ThemeToggle.svelte b/daemon/web/src/lib/components/ThemeToggle.svelte
 new file mode 100644
-index 0000000..08ab231
+index 0000000..e9fbd39
 --- /dev/null
 +++ b/daemon/web/src/lib/components/ThemeToggle.svelte
-@@ -0,0 +1,69 @@
+@@ -0,0 +1,70 @@
 +<script lang="ts">
 +    import { onMount } from 'svelte';
 +    import {
@@ -434,6 +434,7 @@ index 0000000..08ab231
 +</script>
 +
 +<button
++    type="button"
 +    onclick={cycle}
 +    class="flex flex-row items-center gap-1 group"
 +    aria-label={`Theme: ${label}. Activate to change.`}

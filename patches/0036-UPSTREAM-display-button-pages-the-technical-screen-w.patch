@@ -1,4 +1,4 @@
-From 037b0ff3bf87c9ea1cc1a9125bd8bbfd836211e6 Mon Sep 17 00:00:00 2001
+From 4492bbfd09c034d90bd406b72f249684803ba05d Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 6 Dec 2026 18:48:21 -0500
 Subject: [PATCH] [UPSTREAM] display: button pages the technical screen; wake
@@ -42,15 +42,23 @@ Review fixes (PR #66):
   rate counts the first batch and falls to zero when the stream stops;
   messages are tallied without a per-container allocation.
 - Event text cut short on the technical screen ends in "...".
+- Menu handover after a press on a lit screen is 8 s (was 20 s).
+- The power-button double-tap (key_input_mode = 1) is off while
+  ui_level is the technical status screen, whose page turns use the same
+  button; two quick page turns no longer restart the recording.
+- The backlight is read under the button lock, after the debounce, and
+  only an accepted press wakes the display loop; the rain skips the
+  system poll; the live-screen wait is biased toward shutdown.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Signed-off-by: DoubleGate <parobek@gmail.com>
 ---
  daemon/src/diag.rs                        |  10 +-
- daemon/src/display/generic_framebuffer.rs | 280 ++++++++++++++++++----
- daemon/src/display/screens.rs             | 278 ++++++++++++++++-----
- daemon/src/live_status.rs                 | 118 +++++++--
- 4 files changed, 554 insertions(+), 132 deletions(-)
+ daemon/src/display/generic_framebuffer.rs | 308 ++++++++++++++++++----
+ daemon/src/display/screens.rs             | 280 +++++++++++++++-----
+ daemon/src/key_input.rs                   |  19 ++
+ daemon/src/live_status.rs                 | 128 +++++++--
+ 5 files changed, 608 insertions(+), 137 deletions(-)
 
 diff --git a/daemon/src/diag.rs b/daemon/src/diag.rs
 index 9e46428..4120f2c 100644
@@ -99,7 +107,7 @@ index 9e46428..4120f2c 100644
                  self.latest_packet_timestamp = Some(ts);
              }
 diff --git a/daemon/src/display/generic_framebuffer.rs b/daemon/src/display/generic_framebuffer.rs
-index ff4fffe..4148fe5 100644
+index ff4fffe..5004ed7 100644
 --- a/daemon/src/display/generic_framebuffer.rs
 +++ b/daemon/src/display/generic_framebuffer.rs
 @@ -13,6 +13,7 @@ use crate::display::screens;
@@ -110,10 +118,13 @@ index ff4fffe..4148fe5 100644
  use tokio::sync::mpsc::Receiver;
  use tokio_util::{sync::CancellationToken, task::TaskTracker};
  
-@@ -26,21 +27,37 @@ const REFRESH_RATE: u64 = 1000; //how often in milliseconds to refresh the displ
- /// device's menu within a second of each press.
- const INPUT_YIELD: Duration = Duration::from_secs(20);
- 
+@@ -23,24 +24,41 @@ const REFRESH_RATE: u64 = 1000; //how often in milliseconds to refresh the displ
+ /// After a button press, leave the screen to the device's own UI for this long (counted from
+ /// the most recent press) so its menu can be read and navigated. Without it, a full-screen
+ /// mode (EFF logo, demo GIF, high visibility) is repainted every `REFRESH_RATE` and covers the
+-/// device's menu within a second of each press.
+-const INPUT_YIELD: Duration = Duration::from_secs(20);
+-
 -/// How often the text screens re-read battery, disk and uptime.
 -const SYS_POLL: Duration = Duration::from_secs(5);
 -/// Rain animation rate: 10 fps on external power, 4 fps on battery (or when the power
@@ -127,6 +138,10 @@ index ff4fffe..4148fe5 100644
 -        RAIN_FPS_POWERED
 -    } else {
 -        RAIN_FPS_BATTERY
++/// device's menu within a second of each press. 8 s (from 20 s in v1.9.0) is long enough to
++/// read and step through the menu, short enough that "Back Home" returns quickly.
++const INPUT_YIELD: Duration = Duration::from_secs(8);
++
 +/// How often the status screens redraw (so a frame drawn by the device's own UI is
 +/// covered quickly), and how often they re-read battery, disk and uptime. A button press
 +/// redraws at once.
@@ -161,7 +176,7 @@ index ff4fffe..4148fe5 100644
  
  /// Levels drawn by `screens` from the live status snapshot rather than from images.
  fn is_live_screen(level: UiLevel) -> bool {
-@@ -66,6 +83,64 @@ fn is_key_event(event: &[u8]) -> bool {
+@@ -66,6 +84,81 @@ fn is_key_event(event: &[u8]) -> bool {
          ]) == EV_KEY
  }
  
@@ -215,10 +230,27 @@ index ff4fffe..4148fe5 100644
 +    }
 +
 +    /// Record a press that only wakes a dark screen: it neither yields nor turns a page,
-+    /// but later reports of the same press are debounced against it.
-+    fn wake(&mut self, now: Instant) {
-+        if !self.is_repeat(now) {
-+            self.last_key = Some(now);
++    /// but later reports of the same press are debounced against it. Returns false for a
++    /// repeat.
++    fn wake(&mut self, now: Instant) -> bool {
++        if self.is_repeat(now) {
++            return false;
++        }
++        self.last_key = Some(now);
++        true
++    }
++
++    /// Classify one key-down: debounce first, then (only for a new press) read whether the
++    /// screen was dark. Runs under the `Buttons` lock, so the two input devices that report
++    /// one physical press are judged in order. Returns true if the press was accepted.
++    fn key_down(&mut self, now: Instant, screen_dark: impl FnOnce() -> bool) -> bool {
++        if self.is_repeat(now) {
++            return false;
++        }
++        if screen_dark() {
++            self.wake(now)
++        } else {
++            self.press(now)
 +        }
 +    }
 +}
@@ -226,7 +258,7 @@ index ff4fffe..4148fe5 100644
  /// True for input devices that report key events but are not buttons a person presses:
  /// SAR/proximity sensors (matched by "proximity", a "sar" word, or a Semtech SX93xx/SX95xx
  /// part number; "cap touch" alone is not used, as it would also match real touchscreens).
-@@ -89,9 +164,18 @@ fn ev_caps_have_key(caps: &str) -> Option<bool> {
+@@ -89,9 +182,18 @@ fn ev_caps_have_key(caps: &str) -> Option<bool> {
  }
  
  /// Whether this display level paints over the whole screen, and so needs to step aside for
@@ -247,7 +279,7 @@ index ff4fffe..4148fe5 100644
  }
  
  /// True while the screen belongs to the device's own UI: within `INPUT_YIELD` of the last
-@@ -111,15 +195,16 @@ fn should_yield(
+@@ -111,15 +213,16 @@ fn should_yield(
      yields_on_buttons(level) && !warning_active && yielding_to_device_ui(last_key, now)
  }
  
@@ -267,7 +299,7 @@ index ff4fffe..4148fe5 100644
  ) {
      let entries = match std::fs::read_dir("/dev/input") {
          Ok(entries) => entries,
-@@ -171,7 +256,8 @@ fn spawn_input_watchers(
+@@ -171,7 +274,8 @@ fn spawn_input_watchers(
              }
          };
          let token = shutdown_token.clone();
@@ -277,7 +309,7 @@ index ff4fffe..4148fe5 100644
          task_tracker.spawn(async move {
              // Read interest only: an input device is never written.
              let device = match AsyncFd::with_interest(file, tokio::io::Interest::READABLE) {
-@@ -206,15 +292,23 @@ fn spawn_input_watchers(
+@@ -206,14 +310,19 @@ fn spawn_input_watchers(
                      }
                      Err(_would_block) => continue,
                  };
@@ -297,19 +329,15 @@ index ff4fffe..4148fe5 100644
 +                }
 +                // A press while the screen is dark only wakes it: show our screen at once
 +                // instead of yielding to the device's home screen or turning a page.
-+                let dark = backlight_on() == Some(false);
-+                if let Ok(mut state) = buttons.lock() {
-+                    if dark {
-+                        state.wake(Instant::now());
-+                    } else {
-+                        state.press(Instant::now());
-+                    }
++                let accepted = buttons.lock().is_ok_and(|mut state| {
++                    state.key_down(Instant::now(), || backlight_on() == Some(false))
++                });
++                if accepted {
++                    wake.notify_one();
                  }
-+                wake.notify_one();
              }
          });
-     }
-@@ -389,9 +483,15 @@ pub fn update_ui(
+@@ -389,9 +498,15 @@ pub fn update_ui(
      let colorblind_mode = config.colorblind_mode;
      let mut display_style = display_style_from_state(DisplayState::Recording, colorblind_mode);
  
@@ -328,7 +356,7 @@ index ff4fffe..4148fe5 100644
      }
      let mut warning_active = false;
      let device = config.device.clone();
-@@ -406,7 +506,7 @@ pub fn update_ui(
+@@ -406,7 +521,7 @@ pub fn update_ui(
              .map(|d| d.as_nanos() as u64)
              .unwrap_or(0x9E37_79B9);
          let mut rain = screens::Rain::new(dims.width / CELL_W, dims.height / CELL_H, seed);
@@ -337,7 +365,7 @@ index ff4fffe..4148fe5 100644
          let mut sys = screens::SysInfo::default();
          let mut sys_polled: Option<Instant> = None;
          // this feels wrong, is there a more rusty way to do this?
-@@ -446,7 +546,10 @@ pub fn update_ui(
+@@ -446,26 +561,44 @@ pub fn update_ui(
  
              // Leave the screen to the device's own UI while its buttons are in use; the next
              // repaint after the window restores our image with the latest state.
@@ -349,7 +377,11 @@ index ff4fffe..4148fe5 100644
              let yielding = should_yield(display_level, warning_active, last, Instant::now());
              if !yielding && is_live_screen(display_level) {
                  let now = Instant::now();
-@@ -454,18 +557,30 @@ pub fn update_ui(
+-                if sys_polled.is_none_or(|t| now.saturating_duration_since(t) >= SYS_POLL) {
++                // The rain shows no system data, so it never polls.
++                if display_level != UiLevel::Rain
++                    && sys_polled.is_none_or(|t| now.saturating_duration_since(t) >= SYS_POLL)
++                {
                      sys = screens::poll_sys(&device, &qmdl_path).await;
                      sys_polled = Some(now);
                  }
@@ -384,7 +416,7 @@ index ff4fffe..4148fe5 100644
                              rain.step();
                              rain.render(
                                  &mut Canvas {
-@@ -476,7 +591,15 @@ pub fn update_ui(
+@@ -476,7 +609,15 @@ pub fn update_ui(
                                  color,
                              );
                              fb.write_buffer(frame.clone()).await;
@@ -401,7 +433,7 @@ index ff4fffe..4148fe5 100644
                          }
                          continue;
                      }
-@@ -487,7 +610,7 @@ pub fn update_ui(
+@@ -487,7 +628,7 @@ pub fn update_ui(
                              height,
                          },
                          &live,
@@ -410,7 +442,7 @@ index ff4fffe..4148fe5 100644
                          now,
                          colorblind_mode,
                      ),
-@@ -498,13 +621,20 @@ pub fn update_ui(
+@@ -498,13 +639,21 @@ pub fn update_ui(
                              height,
                          },
                          &live,
@@ -425,15 +457,16 @@ index ff4fffe..4148fe5 100644
                  fb.write_buffer(frame.clone()).await;
 +                // Redraw every LIVE_REDRAW, or at once when a button is pressed.
 +                tokio::select! {
-+                    _ = tokio::time::sleep(LIVE_REDRAW) => {}
-+                    _ = wake.notified() => {}
++                    biased;
 +                    _ = shutdown_token.cancelled() => {}
++                    _ = wake.notified() => {}
++                    _ = tokio::time::sleep(LIVE_REDRAW) => {}
 +                }
 +                continue;
              } else if !yielding {
                  let mut status_bar_height = 2;
                  match display_level {
-@@ -566,19 +696,73 @@ mod tests {
+@@ -566,19 +715,74 @@ mod tests {
          )); // short
      }
  
@@ -466,7 +499,8 @@ index ff4fffe..4148fe5 100644
 +        let t0 = Instant::now();
 +        let mut b = Buttons::default();
 +        // First report: screen dark, so only a wake.
-+        b.wake(t0);
++        assert!(b.wake(t0));
++        assert!(!b.wake(t0 + Duration::from_millis(5)), "repeat of the wake");
 +        // Second report of the same press, after the backlight came on.
 +        assert!(!b.press(t0 + Duration::from_millis(20)));
          assert_eq!(
@@ -516,7 +550,7 @@ index ff4fffe..4148fe5 100644
      #[test]
      fn proximity_sensors_are_not_buttons() {
 diff --git a/daemon/src/display/screens.rs b/daemon/src/display/screens.rs
-index ec0bda7..a2c5399 100644
+index ec0bda7..f198e97 100644
 --- a/daemon/src/display/screens.rs
 +++ b/daemon/src/display/screens.rs
 @@ -55,14 +55,20 @@ pub async fn poll_sys(device: &rayhunter::Device, qmdl_path: &str) -> SysInfo {
@@ -772,7 +806,7 @@ index ec0bda7..a2c5399 100644
              let x0 = if i == 0 { MARGIN } else { mid + 3 };
 -            let right = if i == 0 { mid - 4 } else { w - MARGIN };
 +            let right = if i == 0 {
-+                mid - 4
++                mid.saturating_sub(4)
 +            } else {
 +                w.saturating_sub(MARGIN)
 +            };
@@ -794,12 +828,19 @@ index ec0bda7..a2c5399 100644
          }
          y += 10;
      };
-@@ -444,7 +534,7 @@ fn tech_stream(canvas: &mut Canvas, live: &LiveStatus, sys: &SysInfo, now: Insta
+@@ -444,13 +534,13 @@ fn tech_stream(canvas: &mut Canvas, live: &LiveStatus, sys: &SysInfo, now: Insta
          "QMDL",
          fmt_bytes(live.qmdl_bytes),
          live.recording_since
 -            .map(|s| fmt_duration(now.saturating_duration_since(s))),
 +            .map(|s| fmt_hms(now.saturating_duration_since(s))),
+     );
+     row(
+         canvas,
+         "SKIP",
+         fmt_count(live.skipped),
+-        Some(format!("ERR {}", live.analysis_errors)),
++        Some(format!("ERR {}", fmt_count(live.analysis_errors))),
      );
      row(
          canvas,
@@ -1017,8 +1058,52 @@ index ec0bda7..a2c5399 100644
          let mut rain = Rain::new(W / CELL_W, H / CELL_H, 7);
          for _ in 0..40 {
              rain.step();
+diff --git a/daemon/src/key_input.rs b/daemon/src/key_input.rs
+index 0cea6ab..266fa45 100644
+--- a/daemon/src/key_input.rs
++++ b/daemon/src/key_input.rs
+@@ -26,6 +26,12 @@ pub fn run_key_input_thread(
+     if config.key_input_mode == KeyInputMode::Disabled {
+         return;
+     }
++    if !double_tap_allowed(config.ui_level) {
++        // The technical status screen turns a page on every press of this button; two
++        // quick page turns would otherwise restart the recording being inspected.
++        info!("power-button double-tap is off while ui_level is the technical status screen");
++        return;
++    }
+ 
+     task_tracker.spawn(async move {
+         // Open the input device
+@@ -100,6 +106,12 @@ pub fn run_key_input_thread(
+     });
+ }
+ 
++/// The power-button double-tap restarts the recording; it is off on the technical status
++/// screen, where the same button turns pages.
++fn double_tap_allowed(ui_level: config::UiLevel) -> bool {
++    ui_level != config::UiLevel::TechStatus
++}
++
+ fn parse_event(input: [u8; INPUT_EVENT_SIZE]) -> Event {
+     if input[12] == 0 {
+         Event::KeyUp
+@@ -112,6 +124,13 @@ fn parse_event(input: [u8; INPUT_EVENT_SIZE]) -> Event {
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn double_tap_is_off_only_on_the_technical_screen() {
++        assert!(!double_tap_allowed(config::UiLevel::TechStatus));
++        assert!(double_tap_allowed(config::UiLevel::Status));
++        assert!(double_tap_allowed(config::UiLevel::EffLogo));
++    }
++
+     #[test]
+     fn test_parse_event_keydown_m7350_v5() {
+         let input = [
 diff --git a/daemon/src/live_status.rs b/daemon/src/live_status.rs
-index 1c4996e..8cbc91a 100644
+index 1c4996e..31e3696 100644
 --- a/daemon/src/live_status.rs
 +++ b/daemon/src/live_status.rs
 @@ -80,6 +80,9 @@ pub struct LiveStatus {
@@ -1056,7 +1141,7 @@ index 1c4996e..8cbc91a 100644
              return 0.0;
          };
          let secs = now.saturating_duration_since(t0).as_secs_f64();
-@@ -136,17 +145,37 @@ impl LiveStatus {
+@@ -136,17 +145,42 @@ impl LiveStatus {
          while self
              .rate_samples
              .front()
@@ -1068,8 +1153,13 @@ index 1c4996e..8cbc91a 100644
      }
  
 +    fn add_counts(&mut self, now: Instant, counts: &KindCounts) {
-+        if self.rate_samples.is_empty() {
-+            // Anchor the window before the first batch so it counts toward the rate.
++        if self
++            .rate_samples
++            .back()
++            .is_none_or(|(t, _)| now.saturating_duration_since(*t) > RATE_WINDOW)
++        {
++            // Anchor the window before the first batch (at start, or after a quiet spell
++            // longer than the window) so it counts toward the rate.
 +            self.rate_samples.push_back((now, self.messages));
 +        }
 +        for (total, n) in self.by_kind.iter_mut().zip(counts.0) {
@@ -1095,7 +1185,7 @@ index 1c4996e..8cbc91a 100644
          for (_, hits) in &mut self.analyzers {
              *hits = 0;
          }
-@@ -167,12 +196,29 @@ impl LiveStatus {
+@@ -167,12 +201,29 @@ impl LiveStatus {
              }
              None => format!("analyzer {index}"),
          };
@@ -1127,7 +1217,7 @@ index 1c4996e..8cbc91a 100644
      }
  }
  
-@@ -203,16 +249,23 @@ pub fn set_qmdl_bytes(bytes: u64) {
+@@ -203,16 +254,23 @@ pub fn set_qmdl_bytes(bytes: u64) {
      with(|s| s.qmdl_bytes = bytes);
  }
  
@@ -1160,7 +1250,7 @@ index 1c4996e..8cbc91a 100644
  }
  
  pub fn add_skipped(n: u64) {
-@@ -254,21 +307,52 @@ mod tests {
+@@ -254,21 +312,57 @@ mod tests {
          assert_eq!(s.analyzers[1].1, 1);
          assert_eq!(s.max_severity(), Some(EventType::Medium));
          assert_eq!(s.last_warning.as_ref().unwrap().analyzer, "analyzer 7");
@@ -1201,6 +1291,11 @@ index 1c4996e..8cbc91a 100644
 +            s.message_rate(t0 + RATE_WINDOW + Duration::from_secs(1)),
 +            0.0
 +        );
++        // Traffic resumes after the quiet spell: the first new batch counts at once.
++        let t1 = t0 + RATE_WINDOW + Duration::from_secs(5);
++        s.add_counts(t1, &batch(40, 0xB0C0));
++        let r = s.message_rate(t1 + Duration::from_secs(2));
++        assert!((r - 20.0).abs() < 0.01, "{r}");
 +    }
 +
 +    #[test]
