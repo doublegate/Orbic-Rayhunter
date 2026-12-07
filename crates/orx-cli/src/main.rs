@@ -868,6 +868,33 @@ fn cmd_harden(ip: &str, apply: bool, backup_dir: Option<&Path>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // Every local refusal happens BEFORE the device is contacted, so a bad
+    // invocation fails fast with no :24 traffic (and no 120 s probe timeouts).
+    let backup_dir = if apply {
+        let Some(d) = backup_dir else {
+            eprintln!(
+                "error: `orx harden --apply` writes to the device and requires \
+                 --backup-dir <dir> pointing at a verified device backup"
+            );
+            return ExitCode::from(2);
+        };
+        // Verified-backup gate: the same check `orx install` uses. `--backup-dir`
+        // must contain a checksummed backup whose rootfs archive verifies; any
+        // writable directory is NOT sufficient. Fail closed before any write.
+        if let Err(e) = verify::gate(d) {
+            eprintln!(
+                "error: --apply requires a verified device backup in {} \
+                 (run `orx backup --out {} --ip {}` first): {e}",
+                d.display(),
+                d.display(),
+                ip
+            );
+            return ExitCode::from(1);
+        }
+        Some(d)
+    } else {
+        None
+    };
     let mut shell = transport::TcpShell::new(addr, Duration::from_secs(120));
 
     // Exit non-zero unless every item is Ok (fail closed on Warn and Fail).
@@ -878,73 +905,26 @@ fn cmd_harden(ip: &str, apply: bool, backup_dir: Option<&Path>) -> ExitCode {
         println!("{} {msg}", lvl.tag());
     }
 
-    if apply {
-        let backup_dir = match backup_dir {
-            Some(d) => d,
-            None => {
-                eprintln!(
-                    "error: `orx harden --apply` writes to the device and requires \
-                     --backup-dir <dir> pointing at a verified device backup"
-                );
-                return ExitCode::from(2);
-            }
-        };
-        // Verified-backup gate: the same check `orx install` uses. `--backup-dir`
-        // must contain a checksummed backup whose rootfs archive verifies; any
-        // writable directory is NOT sufficient. Fail closed before any write.
-        if let Err(e) = verify::gate(backup_dir) {
-            eprintln!(
-                "error: --apply requires a verified device backup in {} \
-                 (run `orx backup {}` first): {e}",
-                backup_dir.display(),
-                ip
-            );
-            return ExitCode::from(1);
-        }
-        // Capture the pre-remediation state as the undo record. Fail closed: if
-        // the device cannot be read, abort rather than write an unusable record
-        // and then mutate the device anyway.
-        // Capture the pre-state for the undo record. The command exits 0 for BOTH
-        // a present file (`ls -ld`) and a confirmed-absent one (so an absent
-        // rootshell -- normal on network/already-clean installs -- is NOT treated
-        // as an error); only a genuine tooling failure gives a non-zero exit, on
-        // which we fail closed and abort before any write.
-        let pre_cmd = "if [ -e /bin/rootshell ] || [ -L /bin/rootshell ]; then \
-                       ls -ld /bin/rootshell 2>&1; else echo '(/bin/rootshell absent)'; fi";
-        let pre = match shell.run(pre_cmd) {
-            Ok(r) if r.status == 0 => r.output,
-            Ok(r) => {
-                eprintln!(
-                    "error: cannot capture pre-remediation state (exit {}: {}); aborting before any write",
-                    r.status,
-                    r.output.trim()
-                );
-                return ExitCode::from(2);
-            }
+    if let Some(backup_dir) = backup_dir {
+        // Capture the pre-remediation state as the undo record. A present and a
+        // confirmed-absent rootshell both succeed (absent is normal on network or
+        // already-clean installs); any tooling failure aborts before any write.
+        let pre = match harden::capture_pre_state(&mut shell) {
+            Ok(p) => p,
             Err(e) => {
                 eprintln!(
-                    "error: cannot capture pre-remediation state (aborting before any write): {e}"
+                    "error: cannot capture pre-remediation state ({e}); aborting before any write"
                 );
                 return ExitCode::from(2);
             }
         };
-        let ts = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let snap = backup_dir.join(format!("harden-before-{ts}.txt"));
-        let undo = format!(
-            "orx harden --apply undo record ({ts})\n\
-             pre-remediation `ls -ld /bin/rootshell`:\n{pre}\n\
-             if the setuid bit was cleared, restore it over the :24 shell: chmod u+s /bin/rootshell\n"
-        );
-        if let Err(e) = fs::write(&snap, undo) {
-            eprintln!(
-                "error: cannot write undo snapshot to {}: {e}",
-                snap.display()
-            );
-            return ExitCode::from(2);
-        }
+        let snap = match harden::write_undo_record(backup_dir, &pre) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("error: cannot write the undo snapshot: {e}; aborting before any write");
+                return ExitCode::from(2);
+            }
+        };
         println!("\nundo snapshot: {}", snap.display());
 
         println!("--- applying removal path (writes to the device) ---");
@@ -1032,8 +1012,10 @@ fn doctor(ip: &str, json: bool) -> ExitCode {
                 )
             })
             .collect();
+        // `ota` mirrors the text-mode advisory: doctor has no device shell, so
+        // it reports the updater model, not the live block state.
         println!(
-            "{{\"usb\":[{}],\"stock_ui\":{{\"addr\":\"{stock}\",\"reachable\":{stock_up}}},\"rayhunter\":{{\"addr\":\"{rh}\",\"reachable\":{rh_up},\"version\":{}}}}}",
+            "{{\"usb\":[{}],\"stock_ui\":{{\"addr\":\"{stock}\",\"reachable\":{stock_up}}},\"rayhunter\":{{\"addr\":\"{rh}\",\"reachable\":{rh_up},\"version\":{}}},\"ota\":{{\"model\":\"web-ui-driven\",\"block_state\":null,\"verify_with\":\"orx harden\"}}}}",
             devs.join(","),
             opt_json(rh_version.as_deref()),
         );
