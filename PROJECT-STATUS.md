@@ -4,9 +4,12 @@ Single source of truth for the current state of Orbic-Rayhunter. Other files poi
 of restating status. Updated at every sprint and phase boundary.
 
 - Last updated: 2026-12-07 (v1.10.0 in progress on `feat/v1.10.0-ui-screens`, PR #66; development
-  build with patches 0001-0039 installed on the unit, `orx check` healthy). Remaining for v1.10.0:
-  the 72 h soak (T-OR-102, running since 2026-12-06 21:11), the on-device check of the agy round-4
-  takeover hardening, then the merge of PR #66 and the release. Earlier states are in
+  build with patches 0001-0039 installed on the unit, `orx check` healthy). In review: the
+  review-backlog PR (T-OR-193, branch `fix/agy-review-backlog`, stacked on #66), which fixes or
+  answers every open bot finding on PRs #1-#66 and the #66 rounds 3-5 takeover hardening.
+  Remaining for v1.10.0: merge it and PR #66, install the merged build, re-run the 72 h soak
+  (T-OR-102; the 2026-12-06 run tested firmware the hardening has since changed) with the
+  on-device takeover checks, then the release. Earlier states are in
   [Status history](#status-history) below; full release notes in [CHANGELOG.md](CHANGELOG.md).
 - Version: 1.10.0 on the release branch (`Cargo.toml` `workspace.package.version = "1.10.0"`, PR #66, not yet released); latest release v1.9.0 -- v1.9.0 released 2026-12-06 (tag v1.9.0, firmware tier first pass + display menu fix); v1.8.0 released 2026-12-06 (tag v1.8.0, host data pipeline T-OR-089/090/093; scrub/bundle T-OR-091/092 deferred to T-OR-145)
 - Upstream pin: EFForg/rayhunter v0.13.0 (cd462a1)

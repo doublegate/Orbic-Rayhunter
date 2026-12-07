@@ -193,6 +193,12 @@ Added to v1.10.0 during the sprint (user requests and v1.9.0 review follow-ups):
       (patch 0034); boot-hook gate warns once; CLI tests for `--allow-unverified-hook`;
       `[api_auth]` `.bak` cleanup documented
 - [x] Measured display-mode CPU cost (docs/PERFORMANCE.md)
+- [ ] T-OR-193: review-backlog remediation (all open bot findings on PRs #1-#66, one PR stacked
+      on #66): scripts and CI hardening, orx-cli fail-closed fixes, daemon/lib patch fixes,
+      docs/roadmap reconciliation with dated ref-docs errata, reviewer re-sync; comments on every
+      original PR
+- [ ] Re-run the 72 h soak (T-OR-102) on the merged build: the takeover hardening of review
+      rounds 3-5 changed the firmware the 2026-12-06 soak was testing
 
 Acceptance criteria: soak with no daemon exit, no storage exhaustion, hotspot reachable
 throughout; restore rehearsal passes.

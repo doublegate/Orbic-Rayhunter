@@ -42,7 +42,9 @@ back to EFForg/rayhunter.
 > display covering the stock button menu in the full-screen `ui_level` modes. **v1.10.0 (in
 > progress)** adds three on-device display modes (falling-glyph rain, a live status card, and a
 > three-page technical status the device button pages through), an Auto / Light / Dark theme for
-> the web UI, seven more detectors on by default, and an optional stock-UI takeover.
+> the web UI, seven more detectors on by default, and an optional stock-UI takeover. It also
+> clears the review backlog of every earlier PR (T-OR-193): fail-closed fixes across the `orx`
+> tool, the device scripts and the daemon patches, and dated errata for the research notes.
 > The `orx` tooling covers doctor, backup, verify, install, uninstall, pull-logs, check, purge,
 > rescue, alert, status, harden and reanalyze. The commands that **write to the device** are gated:
 > `install`, `uninstall` and `harden --apply` on a verified backup, `purge --apply` on a verified
@@ -163,7 +165,7 @@ Details, ticket IDs and exit criteria: [ROADMAP.md](ROADMAP.md).
 | `upstream/` | EFForg/rayhunter submodule, pinned to `v0.13.0`; never edited |
 | `patches/` | `series` plus `NNNN-*.patch` files tagged `[UPSTREAM]` or `[LOCAL]` |
 | `crates/orx-cli/` | the `orx` host tool |
-| `scripts/` | `apply-patches.sh`, `build.sh`, `sync-upstream.sh`, `gen-assets.sh` |
+| `scripts/` | build: `apply-patches.sh`, `build.sh`, `sync-upstream.sh`, `gen-assets.sh`; device (read-only, gated): `orbic-open-shell.py`, `orbic-shell.py`, `orbic-backup.py`, `orbic-ui-read.py`, `orbic-ota-block.py`, `recon/*.cmds`; analysis: `soak.py`, `calib-run.sh`, `calib-snapshot.py`, `scat-crosscheck.sh`; the vendored PR reviewer `agy-review*.sh` |
 | `device/` | on-device configuration (`config/config.orbic.toml`) |
 | `re/` | reverse-engineering notes (no firmware binaries) |
 | `backups/` | local-only device backups (gitignored) |
