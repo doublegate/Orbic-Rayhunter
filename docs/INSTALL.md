@@ -388,7 +388,8 @@ store is missing. It does not delete anything.
 
 The `:24` root shell is not reboot-persistent. Re-open it before using `orx rescue`. The
 secret-safe way reads the password from a mode-600 file, never argv (default
-`~/.claude-secrets/orbic-admin.txt`, or `--password-file PATH`):
+`~/.claude-secrets/orbic-admin.txt`). Set `$ORBIC_PASSWORD_FILE` (or pass `--password-file PATH`)
+to use another location; the file must be a regular file owned by you, mode 600:
 
 ```sh
 scripts/orbic-open-shell.py

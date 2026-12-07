@@ -205,9 +205,11 @@ seconds, the daemon's PID, CPU share between two counter reads, RSS and `MemAvai
 `[api_auth]` set on the device, the sampler takes the credential from the same environment as
 `orx` (`ORX_API_PASSWORD_FILE` or `ORX_API_PASSWORD`, plus `ORX_API_USER`). The run lasts at
 least `--hours`, and it ends with PASS only if every sample reached the API, saw an active
-recording, kept free space at or above `--min-free-mb` (32 MiB), saw no daemon restart (PID
-compared with the last sample that read it) and, unless `--no-shell`, read the daemon's figures
-and closed the root shell every time. Anything else is a FAIL that names the reason.
+recording, saw that recording grow (no growth across 3 consecutive samples fails), kept free space
+at or above `--min-free-mb` (32 MiB), saw no daemon restart (PID compared with the last sample that
+read it) and, unless `--no-shell`, read the daemon's figures and closed the root shell every time;
+a `:24` close that cannot be confirmed fails the run. Ctrl-C, SIGTERM and SIGHUP end the run but
+keep the partial sample. Anything else is a FAIL that names the reason.
 
 | Hour | CPU | RSS | Free RAM | `/data` free | QMDL | Battery | Notes |
 |---|---|---|---|---|---|---|---|

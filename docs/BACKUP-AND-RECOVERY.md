@@ -67,7 +67,8 @@ writes `/bin/rootshell` and changes the USB composition.
 scripts/orbic-open-shell.py     # reads ~/.claude-secrets/orbic-admin.txt (mode 600), nothing in argv
 ```
 
-Pass `--password-file PATH` to use a different mode-600 file.
+Set `$ORBIC_PASSWORD_FILE` (or pass `--password-file PATH`) to use another location; the file must
+be a regular file owned by you, mode 600.
 
 The upstream installer does the same injection but takes the password as an argument, so it
 appears in the host process list:
@@ -80,8 +81,9 @@ unset ORX_ADMIN_PW
 
 The password appears in the host process list while the installer runs. The Python tools in
 this repo that need it (`orbic-open-shell.py`, `orbic-ui-read.py`) avoid that by reading it from
-a mode-600 file (`--password-file`, default `~/.claude-secrets/orbic-admin.txt`) rather than the
-command line; `orbic-shell.py` and `orbic-backup.py` need no password (they talk to the already
+a mode-600 file (default `~/.claude-secrets/orbic-admin.txt`; set `$ORBIC_PASSWORD_FILE` or pass
+`--password-file PATH` to use another location; the file must be a regular file owned by you, mode
+600) rather than the command line; `orbic-shell.py` and `orbic-backup.py` need no password (they talk to the already
 open port-24 shell). Only the upstream `installer` above takes it as an argument. Measured on this unit (2026-11-23): the port-24
 listener is a backgrounded process and **does not survive a reboot** (`nmap -Pn -p 24
 192.168.1.1` shows it closed after boot); re-run the command to reopen it. The exploit persists
@@ -96,16 +98,19 @@ T-OR-020).
 Capture the layout to `layout/*.txt` in the backup directory with the read-only driver (it
 refuses any writer, so nothing touches flash). Use `--out-dir`, not a `>` redirect: the tool
 creates each transcript mode 0600 (the recon captures `/proc/cmdline` with the device serial and
-`/etc/passwd`), whereas a shell redirect would create a world-readable file:
+`/etc/passwd`), whereas a shell redirect would create a world-readable file. With `--out-dir`,
+`orbic-shell.py` prints only `== [status] cmd -> file`; the output goes only to the 0600
+transcript. The recon list `scripts/recon/phase1-inventory.cmds` is a non-executable command list
+read by `--script`, not a shell script:
 
 ```sh
 mkdir -p backups/<date>-V1.2.0/layout
-scripts/orbic-shell.py --script scripts/recon/phase1-inventory.sh --out-dir backups/<date>-V1.2.0/layout
+scripts/orbic-shell.py --script scripts/recon/phase1-inventory.cmds --out-dir backups/<date>-V1.2.0/layout
 scripts/orbic-shell.py --command 'cat /proc/mounts' --out-dir backups/<date>-V1.2.0/layout
 ```
 
 The second invocation is a one-command run, so it writes `001-cat-proc-mounts.txt` (distinct
-from the `phase1-inventory.sh` run, whose first file is `001-cat-proc-mtd.txt`); pass that file
+from the `phase1-inventory.cmds` run, whose first file is `001-cat-proc-mtd.txt`); pass that file
 to the backup tool's `--proc-mounts` in step 3. Its `$ ...` / `# exit=` transcript lines are not
 mount entries, so the mount parser ignores them. This unit's writable `ubifs` volumes are `/`
 (rootfs), `/data` (usrfs, the install target), `/usrdata`, `/cache`; `/firmware` is read-only

@@ -59,3 +59,6 @@ A regression check: decodes each QMDL with [SCAT](https://github.com/fgsect/scat
 count, flagging a divergence beyond a tolerance (default 5%) as a possible parser regression. It
 auto-detects SCAT, `rayhunter-check`, and a pcap counter (`tshark`/`capinfos`) and **skips cleanly**
 (exit 0) when any is absent, so it is safe to run in CI where the external tools are unavailable.
+It never falls back to `$PATH` for `rayhunter-check`. Exit 1 covers either a divergence or a
+per-recording tool error (SCAT or the pcap counter failing on a file); the two are reported
+separately, so a tool error is never presented as a divergence.

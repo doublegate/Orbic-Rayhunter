@@ -182,7 +182,9 @@ The loop:
    (**T-OR-113**; that config enables all eight v1.2.0 default-off NAS/RRC detectors plus the
    upstream ones, leaving only `test_analyzer` and `no_nas_messages` off), then prints a per-detector
    false-positive table (`scripts/calib-snapshot.py`). It needs the patched tree staged
-   (`scripts/apply-patches.sh`).
+   (`scripts/apply-patches.sh` into `build/rayhunter`), and it refuses `.pcap`/`.pcapng` files in
+   the captures directory. `calib-snapshot` exits 0 only when every tracked detector is covered and
+   none fired; partial coverage is `verdict: PARTIAL`, exit 2.
 
    Offline re-scoring is used rather than the daemon's live analysis NDJSON because the daemon only
    writes an analysis row for a *skipped* or *firing* message (`if !row.is_empty()`), so its NDJSON
