@@ -222,7 +222,9 @@ unless `--allow-unverified-hook` is passed, which is for rehearsal on a spare un
 `--allow-unstripped` -- so a stale ~16 MB debug build cannot be pushed where the ~6 MB firmware
 release was meant. These checks run on the exact bytes that will be pushed. The backup -- not a
 `.prev` copy -- is the rollback; `orx uninstall` (section 6)
-uses it. On a stock unit, run upstream's `installer orbic` (step 3) first if you prefer, then
+uses it. **Install overwrites the device's `config.toml`** with the repo template (or the file given
+to `--config`), including on a re-install, so a hand-made device change such as `[api_auth]` is lost
+unless you pass your edited file (T-OR-173; see [CONFIGURATION.md](CONFIGURATION.md)). On a stock unit, run upstream's `installer orbic` (step 3) first if you prefer, then
 `orx install --apply` to replace its build with ours.
 
 ## 5. Post-install health check
@@ -253,7 +255,9 @@ orx status [--ip <addr>]
 
 It reads the daemon API and prints the running version, the current recording (size and the number
 of warnings on it), the enabled detectors and `capture_profile`, the retention caps, storage and
-battery -- a quick "what is it doing right now" view. It does not probe ports or exit non-zero.
+battery -- a quick "what is it doing right now" view. It does not probe ports and does not judge
+health (use `orx check` for that), but it exits `1` when it cannot build the snapshot (for example
+the daemon API is unreachable or returns an error), `0` otherwise.
 
 Checks it does NOT cover yet (manual equivalents in parentheses) -- these need the `:24` root shell,
 which is not reboot-persistent:
@@ -359,13 +363,17 @@ orx purge [--apply --pulled <dir>|--force] [--ip <addr>]   # T-OR-040 (v1.0.5)
 `orx purge` deletes COMPLETED recordings from the device (`POST /api/delete-recording/{name}`) and
 never the active recording. It is dry-run by default: it lists the recordings that would be deleted
 and reminds you to pull them first. To delete, add `--apply` with a safety gate: `--pulled <dir>` deletes only recordings verified
-present in that `orx pull-logs` directory (SHA-256 matched against its `PULL-MANIFEST.txt`), or
-`--force` to delete without keeping a local copy. `--apply` on its own is refused.
+present in that `orx pull-logs` directory (SHA-256 matched against its `PULL-MANIFEST.txt`, and its
+`.orx-pull-state` recording the pull at the recording's current size, so a recording pulled while
+it was still active, or whose size changed since, is skipped), or `--force` to delete without
+keeping a local copy. A `--pulled` directory missing either file is a hard error. `--apply` on its
+own is refused; it always needs exactly one of `--pulled <dir>` or `--force`.
 
 Captures hold real identifiers (IMSI/IMEI/ICCID), so pull anything you want to keep with
 `orx pull-logs --to <dir>` before purging. If the daemon is in debug mode it refuses deletes with a
 `403`; `orx purge` reports that explicitly. Disk-pressure retention policies (by age, size or count)
-are a planned follow-up (T-OR-040b).
+are a planned follow-up (T-OR-188). Recordings the daemon has flagged with warnings get no extra
+protection from `orx purge` until then (the on-device retention of T-OR-065 is separate).
 
 ## 9. Rescue a wedged device
 
@@ -404,7 +412,7 @@ API is genuinely down and `orx purge` cannot run.
 > a `.qmdl.gz` by hand leaves a dangling manifest entry whose Rayhunter v0.13.0 startup tolerance is
 > **unverified**. So the one thing you CAN undo — the daemon's bookkeeping — is backed up first
 > (step 1), and a safe tooled version that reconciles the manifest is the deferred `orx rescue
-> --apply` (T-OR-041b).
+> --apply` (T-OR-189).
 
 Over the `:24` shell, in this order:
 
@@ -416,7 +424,7 @@ Over the `:24` shell, in this order:
 #    it to tmpfs (/var/volatile is RAM, independent of the full /data) and VERIFY
 #    the copy is non-empty before deleting -- a copy onto the full /data could be
 #    a 0-byte ENOSPC file that would wipe the manifest if later restored:
-/etc/init.d/rayhunter_daemon stop; ps | grep rayhunter-daemon
+/etc/init.d/rayhunter_daemon stop; ps | grep '[r]ayhunter-daemon'
 cp /data/rayhunter/qmdl/manifest.toml /var/volatile/manifest.toml.bak && \
   test -s /var/volatile/manifest.toml.bak && echo "manifest backed up" || \
   echo "BACKUP FAILED -- do not delete anything"

@@ -11,7 +11,7 @@ Host-side enablement shipped first (no firmware rebuild needed): upstream v0.13.
 `Warning`/`LowBattery` notifications to `ntfy_url` with debounce + backoff, so these just surface and
 drive that path over `:8080`.
 
-- [x] T-OR-044 (v1.1.0): `orx alert status`/`test` -- show the configured `ntfy_url` + enabled types
+- [x] T-OR-187 (v1.1.0; first minted as a duplicate T-OR-044): `orx alert status`/`test` -- show the configured `ntfy_url` + enabled types
       and send a test notification.
 - [x] T-OR-107 (v1.1.1): `orx alert set --ntfy-url <url>|--clear [--apply]` -- write/clear `ntfy_url`
       via a faithful read-modify-write of `/api/config` (dry-run unless `--apply`; validated live

@@ -34,10 +34,9 @@ v0.13.0 (`upstream/`, commit cd462a1).
 | v0.8.0 | `orx pull-logs` and `orx restore` / uninstall | 4 | T-OR-038 .. T-OR-039 |
 | v0.9.0 | Retention and purge for disk-full | 4 | T-OR-040 .. T-OR-041 |
 | v1.0.0 | Baseline release | 4 | T-OR-042 .. T-OR-044 |
-| v1.1.0 | Alerting (host enablement: orx alert status/test) | 5 | T-OR-044 |
+| v1.1.0 | Alerting (host enablement: orx alert status/test) | 5 | T-OR-187 (first minted as a duplicate T-OR-044) |
 | v1.1.1 | `orx alert set` (host-side ntfy_url write) | 5 | T-OR-107 |
-| v1.2.0 | Alerting daemon sinks + analyzers | 5 | T-OR-045 .. T-OR-064 |
-| v1.2.0 | Analyzers | 5 | T-OR-051 .. T-OR-064 |
+| v1.2.0 | Alerting daemon sinks (T-OR-045 .. T-OR-050) + analyzers (T-OR-051 .. T-OR-064) | 5 | T-OR-045 .. T-OR-064 |
 | v1.3.0 | Storage and retention | 5 | T-OR-065 .. T-OR-068 |
 | v1.4.0 | Performance and battery | 6 | T-OR-069 .. T-OR-074 |
 | v1.5.0 | UI/UX | 6 | T-OR-075 .. T-OR-080 |
@@ -141,16 +140,19 @@ Goal: every manual procedure from Phases 1-3 is a fail-closed `orx` subcommand.
 
 | ID | Release | Ticket | Tag | Status |
 |---|---|---|---|---|
-| T-OR-032 | v0.5.0 | `orx doctor` v2: f622 and all known PIDs, interface list, firmware string, Rayhunter `/api/system-stats`, JSON output | host | open |
-| T-OR-033 | v0.5.0 | Device transport layer: shell session and checksummed file transfer (network shell; ADB only with explicit serial) | host | open |
-| T-OR-034 | v0.6.0 | `orx backup`: stream every MTD partition and file-level archives, SHA-256 both ends, manifest | host | open |
-| T-OR-035 | v0.6.0 | `orx backup verify` and the backup gate consumed by every write command | host | open |
-| T-OR-036 | v0.7.0 | `orx install`: run upstream `installer orbic`, then install `dist/` daemon and our config, refuse without verified backup | host | open |
-| T-OR-037 | v1.0.4 | `orx check`: device health from :8080 (version, disk/mem/battery, recording) + port posture | host | done |
+| T-OR-032 | v0.5.0 | `orx doctor` v2: f622 and all known PIDs, interface list, firmware string, Rayhunter `/api/system-stats`, JSON output | host | partial (v0.5.0: JSON output + Rayhunter version; f622 classification and the interface list not done) |
+| T-OR-033 | v0.5.0 | Device transport layer: shell session and checksummed file transfer (network shell; ADB only with explicit serial) | host | done |
+| T-OR-034 | v0.6.0 | `orx backup`: stream every MTD partition and file-level archives, SHA-256 both ends, manifest | host | done (file-level archives only; raw MTD reads deadlock the NAND, see [docs/BACKUP-AND-RECOVERY.md](docs/BACKUP-AND-RECOVERY.md); raw NAND came later via EDL, T-OR-098) |
+| T-OR-035 | v0.6.0 | `orx backup verify` and the backup gate consumed by every write command | host | done (`orx verify`) |
+| T-OR-036 | v0.7.0 | `orx install`: run upstream `installer orbic`, then install `dist/` daemon and our config, refuse without verified backup | host | done |
+| T-OR-037 | v1.0.4 | `orx check`: device health from :8080 (version, disk/mem/battery, recording) + port posture | host | done (installed-hash and init-hook checks deferred to T-OR-190) |
 | T-OR-038 | v1.0.3 | `orx pull-logs`: download recordings (QMDL, ndjson; GPS follow-up) with manifest and hashes | host | done |
-| T-OR-039 | v0.8.0 | `orx restore` / `orx uninstall`: remove Rayhunter, restore stock `misc-daemon` and other replaced files, verify against backup | host | open |
+| T-OR-039 | v0.8.0 | `orx restore` / `orx uninstall`: remove Rayhunter, restore stock `misc-daemon` and other replaced files, verify against backup | host | done (`orx uninstall`) |
 | T-OR-040 | v1.0.5 | `orx purge`: delete completed recordings (dry-run default, --apply); keeps active | host | done |
-| T-OR-041 | v1.0.6 | `orx rescue`: free `/data` over the network shell when the daemon and web UI are down (#1192 failure mode) | host | done |
+| T-OR-041 | v1.0.6 | `orx rescue`: free `/data` over the network shell when the daemon and web UI are down (#1192 failure mode). **Shipped read-only** (reports free space and recordings); the deleting half is T-OR-189 | host | done (read-only) |
+| T-OR-188 | -- | `orx purge` selection policies (age / size / count) and a "keep flagged" guard -- the T-OR-040 follow-up earlier cited as "T-OR-040b", never minted until 2026-12-07. On-device retention already ships in T-OR-065 (v1.3.0); this is host-side purge selection only | host | open |
+| T-OR-189 | -- | `orx rescue --apply`: delete the oldest recordings over `:24` when `:8080` is down -- stop the daemon, remove the file set, reconcile `manifest.toml`, restart, close `:24`; validated on a genuinely wedged device. Earlier cited as "T-OR-041b", never minted until 2026-12-07. Manual steps: [docs/INSTALL.md](docs/INSTALL.md) section 9 | host | open |
+| T-OR-190 | -- | `orx check` checks deferred from T-OR-037: installed-daemon hash against `dist/SHA256SUMS` and the `misc-daemon` init-hook check, which need the `:24` shell (not reboot-persistent) rather than `:8080`. Minted 2026-12-07 from the PR #11 review | host | open |
 
 Exit criteria per release: subcommand has unit tests on fake sysfs/fake shell, fails closed on
 missing backup or hash mismatch, and is documented in [docs/INSTALL.md](docs/INSTALL.md) or
@@ -179,7 +181,7 @@ existing path; the sink-type and queue extensions below (all `[UPSTREAM]`) move 
 
 | ID | Ticket | Tag | Status |
 |---|---|---|---|
-| T-OR-044 | `orx alert status`/`test`: surface the daemon's ntfy config and send a test via `:8080` (host-side enablement; `set` is T-OR-107/v1.1.1) | host | done (v1.1.0) |
+| T-OR-187 | `orx alert status`/`test`: surface the daemon's ntfy config and send a test via `:8080` (host-side enablement; `set` is T-OR-107/v1.1.1). Re-minted 2026-12-07: this ticket was first minted as a second T-OR-044 (which is the v1.0.0 docs sweep); the v1.1.0 CHANGELOG entry and older commits cite it as T-OR-044 | host | done (v1.1.0) |
 | T-OR-107 | `orx alert set --ntfy-url <url>\|--clear [--apply]`: write the daemon's `ntfy_url` via a faithful read-modify-write of `/api/config` (host-side; dry-run unless `--apply`) | host | done (v1.1.1) |
 | T-OR-045 | ntfy title, priority and tags headers mapped from event severity | [UPSTREAM] (v1.2.0) | done (patch 0001) |
 | T-OR-046 | Notification endpoint authentication (bearer token or basic auth) | [UPSTREAM] | done (patch 0002) |
