@@ -1,4 +1,4 @@
-From 02af4122fb3f5067cd388668a333c6660dc92ede Mon Sep 17 00:00:00 2001
+From e5b2becd8f803859f36550f05373fd3195ad6c7f Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 10:45:10 -0500
 Subject: [PATCH] [UPSTREAM] daemon: on-device recording retention (T-OR-065)
@@ -32,10 +32,10 @@ current protection, the analysis-file-warning protection, the can't-meet-cap
 case, age eviction, and the caps-disabled no-op.
 ---
  daemon/src/config.rs     |  10 +
- daemon/src/diag.rs       | 128 ++++++++++-
+ daemon/src/diag.rs       | 128 +++++++++-
  daemon/src/main.rs       |   2 +
- daemon/src/qmdl_store.rs | 457 +++++++++++++++++++++++++++++++++++++++
- 4 files changed, 590 insertions(+), 7 deletions(-)
+ daemon/src/qmdl_store.rs | 526 +++++++++++++++++++++++++++++++++++++++
+ 4 files changed, 659 insertions(+), 7 deletions(-)
 
 diff --git a/daemon/src/config.rs b/daemon/src/config.rs
 index b554179..81ecc0a 100644
@@ -285,7 +285,7 @@ index 8eca177..ee185f7 100644
              gps_fixed_coords,
              config.capture_profile,
 diff --git a/daemon/src/qmdl_store.rs b/daemon/src/qmdl_store.rs
-index d33c82f..a2ef921 100644
+index d33c82f..ddbd3e4 100644
 --- a/daemon/src/qmdl_store.rs
 +++ b/daemon/src/qmdl_store.rs
 @@ -125,6 +125,75 @@ pub struct ManifestEntry {
@@ -382,7 +382,7 @@ index d33c82f..a2ef921 100644
              });
          }
  
-@@ -493,6 +566,169 @@ impl RecordingStore {
+@@ -493,6 +566,220 @@ impl RecordingStore {
          }
      }
  
@@ -519,6 +519,7 @@ index d33c82f..a2ef921 100644
 +        // entries are returned oldest first, as `to_delete` was ordered.
 +        removed.sort_by_key(|e| e.start_time);
 +        let mut deleted = Vec::with_capacity(removed.len());
++        let mut failed: Vec<ManifestEntry> = Vec::new();
 +        let mut first_err = None;
 +        for entry in removed {
 +            match self.remove_entry_files(&entry).await {
@@ -529,12 +530,62 @@ index d33c82f..a2ef921 100644
 +                Err(e) => {
 +                    warn!("retention: could not delete recording {}: {e}", entry.name);
 +                    first_err.get_or_insert(e);
++                    failed.push(entry);
 +                }
 +            }
++        }
++        if !failed.is_empty() {
++            self.restore_failed_prunes(&saved_entries, &deleted, &failed)
++                .await;
 +        }
 +        match first_err {
 +            Some(e) if deleted.is_empty() => Err(e),
 +            _ => Ok(deleted),
++        }
++    }
++
++    /// Put recordings whose files could not be removed back into the manifest,
++    /// in their original order, and persist it, so they are not orphaned (on
++    /// disk but unlisted) and the next retention pass retries them. A file that
++    /// was already removed is tolerated on the retry (`remove_file_if_exists`),
++    /// and a missing analysis file reads as warning-free. If this second
++    /// manifest write fails too, the in-memory manifest keeps them listed (the
++    /// next successful write persists them) and the exact paths are logged for
++    /// manual cleanup should the daemon stop first.
++    async fn restore_failed_prunes(
++        &mut self,
++        saved_entries: &[ManifestEntry],
++        deleted: &[String],
++        failed: &[ManifestEntry],
++    ) {
++        let current_name = self
++            .current_entry
++            .and_then(|idx| self.manifest.entries.get(idx))
++            .map(|e| e.name.clone());
++        self.manifest.entries = saved_entries
++            .iter()
++            .filter(|e| !deleted.contains(&e.name))
++            .cloned()
++            .collect();
++        self.current_entry =
++            current_name.and_then(|name| self.manifest.entries.iter().position(|e| e.name == name));
++        if let Err(e) = self.write_manifest().await {
++            for entry in failed {
++                let paths: Vec<String> = FileKind::ALL
++                    .iter()
++                    .map(|kind| {
++                        kind.get_filepath(&entry.name, &self.path, entry.compressed)
++                            .display()
++                            .to_string()
++                    })
++                    .collect();
++                warn!(
++                    "retention: could not re-list recording {} after a failed delete ({e}); \
++                     if it is not listed after a restart, remove its files by hand: {}",
++                    entry.name,
++                    paths.join(", ")
++                );
++            }
 +        }
 +    }
 +
@@ -552,7 +603,7 @@ index d33c82f..a2ef921 100644
      pub async fn delete_entry(&mut self, name: &str) -> Result<(), RecordingStoreError> {
          let entry_to_delete_idx = self
              .manifest
-@@ -725,4 +961,225 @@ mod tests {
+@@ -725,4 +1012,243 @@ mod tests {
              .unwrap();
          assert_eq!(store.get_next_unuploaded_entry(TimeDelta::seconds(3)), None);
      }
@@ -678,6 +729,24 @@ index d33c82f..a2ef921 100644
 +            .await
 +            .unwrap();
 +        assert_eq!(deleted, vec!["rec-1".to_string(), "rec-2".to_string()]);
++        assert!(store.is_current_entry("rec-3"));
++        // rec-0 could not be deleted, so it stays listed (in memory and on
++        // disk) rather than being orphaned, in its original position.
++        let names = |entries: &[ManifestEntry]| -> Vec<String> {
++            entries.iter().map(|e| e.name.clone()).collect()
++        };
++        let expected = vec!["rec-0".to_string(), "rec-3".to_string()];
++        assert_eq!(names(&store.manifest.entries), expected);
++        let on_disk = RecordingStore::read_manifest(dir.path()).await.unwrap();
++        assert_eq!(names(&on_disk.entries), expected);
++        // Once the obstruction is gone, the next pass retries and deletes it.
++        tokio::fs::remove_dir_all(&blocked).await.unwrap();
++        let deleted = store
++            .prune_recordings(None, Some(TimeDelta::days(1)))
++            .await
++            .unwrap();
++        assert_eq!(deleted, vec!["rec-0".to_string()]);
++        assert_eq!(names(&store.manifest.entries), vec!["rec-3".to_string()]);
 +        assert!(store.is_current_entry("rec-3"));
 +    }
 +
