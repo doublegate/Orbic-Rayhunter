@@ -59,6 +59,12 @@
 
 ### Changed
 
+- **Optional stock-UI takeover** (`stock_ui_takeover`, patch 0039, T-OR-186, off by default):
+  on the Orbic, for the full-screen Device UI Levels, the daemon pauses the device's own screen
+  program so its "NO SERVICE" screen never breaks in, switches the screen on and off itself,
+  lets OK turn pages without switching the screen off, and opens the device's menu for 8 s on
+  Menu. Switchable in the web UI's config form. The status screen clock now shows `HH:MM` with a
+  blinking colon.
 - **The display hands the screen to the device's menu for 8 s after a press** (was 20 s), so
   "Back Home" returns to the selected Device UI Level quickly (patch 0036).
 - **The power-button double-tap is off on the technical status screen** (`ui_level = 7`): that
