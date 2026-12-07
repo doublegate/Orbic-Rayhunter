@@ -11,7 +11,8 @@
   - **Live status** (`ui_level = 6`): a summary card with a header and clock, the state as a large
     word (CLEAR / LOW / MEDIUM / HIGH) and the detector that caused it, recording time and size,
     free disk, a battery gauge, per-severity alert counts and time since the last alert. The clock
-    and running times tick in seconds (H:MM:SS).
+    shows `HH:MM` with its colon blinking each second; running times tick in seconds (`H:MM:SS`,
+    then `12h05m` and `4d04h` as they grow).
   - **Technical status** (`ui_level = 7`): three pages: the DIAG stream (message counts by type,
     rate, skipped and failed analyses, QMDL size, uptime), every enabled detector with its hit
     count (hits first), and the last event with its full message. **The device's button turns the
@@ -59,7 +60,8 @@
 
 ### Changed
 
-- **Optional stock-UI takeover** (`stock_ui_takeover`, patch 0039, T-OR-186, off by default):
+- **Stock-UI takeover** (`stock_ui_takeover`, patch 0039, T-OR-186; off in the daemon's code
+  default, on in our Orbic config template after a hardware check):
   on the Orbic, for the full-screen Device UI Levels, the daemon pauses the device's own screen
   program so its "NO SERVICE" screen never breaks in, switches the screen on and off itself,
   lets OK turn pages without switching the screen off, and opens the device's menu for 8 s on

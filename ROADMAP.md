@@ -354,7 +354,7 @@ consolidate/harden this work under the proven restore rather than re-doing it.
 | T-OR-183 | Daemon shutdown logs `failed to update QMDL entry size while closing it: NoCurrentEntry`: the entry is closed before the final size update (present in upstream v0.13.0) | [UPSTREAM] | open |
 | T-OR-184 | Display: a press on a dark screen only wakes it (Orbic backlight GPIO), so the stock home screen no longer takes over the screen's lit period. **Done (patch 0036)** | [UPSTREAM] | done |
 | T-OR-185 | Web UI Auto / Light / Dark theme toggle. **Done (patch 0037)** | [UPSTREAM] | done |
-| T-OR-186 | `stock_ui_takeover`: grab the stock screen program's buttons, pause it, own the backlight; Menu hands its menu back for 8 s, a 2 s OK hold hands over for power-off (patch 0039). Implemented and installed; on-hardware confirmation of power-off pending before it is on by default | [LOCAL] | in progress |
+| T-OR-186 | `stock_ui_takeover`: grab the stock screen program's buttons, pause it, own the backlight; Menu hands its menu back for 8 s, a 2 s OK hold hands over for power-off (patch 0039). **Done (v1.10.0):** verified on hardware (menu, 30 s sleep/wake, power-off on the second hold); on in the Orbic template | [LOCAL] | done |
 
 Exit criteria: soak completes with no daemon exit, no storage exhaustion, hotspot reachable
 throughout.

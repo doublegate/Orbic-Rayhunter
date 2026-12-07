@@ -25,8 +25,9 @@ key_input_mode = 1
 # ORX: T-OR-186 (patch 0039). Full-screen ui_level only: pause the stock screen
 # program (qt_daemon) and take its buttons, so its "NO SERVICE" screens never
 # break in. OK pages/wakes, Menu opens the stock menu for 8 s, holding OK 2 s
-# hands over too. Off until confirmed on hardware (power-off via long press).
-stock_ui_takeover = false
+# hands over too. Confirmed on this unit 2026-12-06: menu opens and closes,
+# screen sleeps after 30 s and wakes on OK, a second OK hold powers off.
+stock_ui_takeover = true
 
 # Notifications (upstream supports ntfy). Set a private, unguessable topic.
 # Uncomment ntfy_url here to deliver alerts at install, or set it later on a

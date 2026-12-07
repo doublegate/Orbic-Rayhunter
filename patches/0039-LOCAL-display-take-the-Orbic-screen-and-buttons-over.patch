@@ -1,6 +1,6 @@
-From 9305b633f3e92c2fc6ec392385db2692bc73d944 Mon Sep 17 00:00:00 2001
+From 8d906aa54eee90a055988d7f97d1e96150838705 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
-Date: Sun, 6 Dec 2026 20:45:17 -0500
+Date: Sun, 6 Dec 2026 21:02:41 -0500
 Subject: [PATCH] [LOCAL] display: take the Orbic screen and buttons over from
  the stock UI; blinking clock
 
@@ -33,18 +33,30 @@ Also: the status screen clock shows HH:MM with the colon blinking each
 second (user request), and the web config form gains a checkbox for the
 option.
 
+Hardening (PR #66 review): the takeover fails closed (no devices, or any
+grab failing, means no pause); a later grab failure, a failed signal or
+the program restarting under a new PID abandons the takeover and leaves
+the screen to it; handover never starts while a warning is showing; the
+grab is released before resuming and the panel is lit on handover and on
+release; EVIOCGRAB's argument is passed at full register width; the init
+script resumes only a program left stopped, relights the panel for it,
+and cannot abort under set -e.
+
+Verified on the RC400L: the menu opens and closes after 8 s, the screen
+sleeps after 30 s and wakes on OK, and power-off takes two OK holds.
+
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Signed-off-by: DoubleGate <parobek@gmail.com>
 ---
  daemon/src/config.rs                          |   6 +
- daemon/src/display/generic_framebuffer.rs     | 282 ++++++++++--
+ daemon/src/display/generic_framebuffer.rs     | 295 ++++++++++-
  daemon/src/display/mod.rs                     |   1 +
  daemon/src/display/screens.rs                 |  17 +-
- daemon/src/display/stock_ui.rs                | 414 ++++++++++++++++++
+ daemon/src/display/stock_ui.rs                | 492 ++++++++++++++++++
  .../web/src/lib/components/ConfigForm.svelte  |   6 +
  daemon/web/src/lib/utils.svelte.ts            |   1 +
- dist/scripts/rayhunter_daemon                 |  12 +
- 8 files changed, 710 insertions(+), 29 deletions(-)
+ dist/scripts/rayhunter_daemon                 |  18 +
+ 8 files changed, 807 insertions(+), 29 deletions(-)
  create mode 100644 daemon/src/display/stock_ui.rs
 
 diff --git a/daemon/src/config.rs b/daemon/src/config.rs
@@ -72,7 +84,7 @@ index bd2ee5e..4c259a4 100644
              capture_profile: CaptureProfile::default(),
              ntfy_url: None,
 diff --git a/daemon/src/display/generic_framebuffer.rs b/daemon/src/display/generic_framebuffer.rs
-index 5004ed7..d64b2e0 100644
+index 5004ed7..ffa9aaf 100644
 --- a/daemon/src/display/generic_framebuffer.rs
 +++ b/daemon/src/display/generic_framebuffer.rs
 @@ -1,7 +1,9 @@
@@ -371,13 +383,13 @@ index 5004ed7..d64b2e0 100644
  
      task_tracker.spawn(async move {
 +        // Owned by this task: dropped (stock UI resumed, grab released) when the task ends.
-+        let mut takeover = takeover_plan.map(|plan| {
++        let mut takeover = takeover_plan.and_then(|plan| {
 +            stock_ui::Takeover::start(plan.pid, plan.grabs, plan.menu_device, Instant::now())
 +        });
          // State for the text and rain screens (UiLevel::Rain/Status/TechStatus).
          let dims = fb.dimensions();
          let mut frame = vec![(0u8, 0u8, 0u8); (dims.width * dims.height) as usize];
-@@ -561,11 +710,30 @@ pub fn update_ui(
+@@ -561,11 +710,43 @@ pub fn update_ui(
  
              // Leave the screen to the device's own UI while its buttons are in use; the next
              // repaint after the window restores our image with the latest state.
@@ -394,8 +406,20 @@ index 5004ed7..d64b2e0 100644
 +                // the rest of the time; a dark screen needs no drawing.
 +                Some(t) => {
 +                    let now = Instant::now();
-+                    let handover = yielding_to_device_ui(last, now);
++                    // Never hand over while a warning is showing: the device's UI would
++                    // draw over it.
++                    let handover = !warning_active && yielding_to_device_ui(last, now);
 +                    t.tick(now, handover, last_key, warning_active, menu_code);
++                    if t.stock_ui_active() && !warning_active {
++                        // Handover (or takeover abandoned): leave the screen alone.
++                        tokio::select! {
++                            biased;
++                            _ = shutdown_token.cancelled() => {}
++                            _ = wake.notified() => {}
++                            _ = tokio::time::sleep(LIVE_REDRAW) => {}
++                        }
++                        continue;
++                    }
 +                    if t.screen_off() {
 +                        tokio::select! {
 +                            biased;
@@ -405,14 +429,15 @@ index 5004ed7..d64b2e0 100644
 +                        }
 +                        continue;
 +                    }
-+                    handover && !warning_active
++                    // Ours (or a warning is showing): draw.
++                    false
 +                }
 +                None => should_yield(display_level, warning_active, last, Instant::now()),
 +            };
              if !yielding && is_live_screen(display_level) {
                  let now = Instant::now();
                  // The rain shows no system data, so it never polls.
-@@ -577,7 +745,12 @@ pub fn update_ui(
+@@ -577,7 +758,12 @@ pub fn update_ui(
                  }
                  // A press that arrived during the poll hands the screen over before we draw.
                  let last = buttons.lock().map(|b| b.last_event).unwrap_or(None);
@@ -426,7 +451,7 @@ index 5004ed7..d64b2e0 100644
                      continue;
                  }
                  let Some(live) = crate::live_status::snapshot() else {
-@@ -736,6 +909,63 @@ mod tests {
+@@ -736,6 +922,63 @@ mod tests {
          assert_eq!(b.presses, 2);
      }
  
@@ -545,10 +570,10 @@ index f198e97..a0d24fd 100644
          assert_eq!(fmt_ago(Duration::from_secs(8_040)), "2h14m");
 diff --git a/daemon/src/display/stock_ui.rs b/daemon/src/display/stock_ui.rs
 new file mode 100644
-index 0000000..dda13dd
+index 0000000..3914e4e
 --- /dev/null
 +++ b/daemon/src/display/stock_ui.rs
-@@ -0,0 +1,414 @@
+@@ -0,0 +1,492 @@
 +//! Taking the screen and buttons over from the device's own UI (`stock_ui_takeover`).
 +//!
 +//! On the Orbic RC400L the stock screen program, `qt_daemon`, draws its own screens (the
@@ -561,13 +586,15 @@ index 0000000..dda13dd
 +//! 2. pauses it (`SIGSTOP`), so it draws nothing; and
 +//! 3. switches the backlight itself: on at a press, off after `SCREEN_TIMEOUT` idle.
 +//!
-+//! The menu button hands the device back: release the grab, resume the program, and re-send
-+//! the menu press so its menu opens. After the handover window passes with no press, the
-+//! grab and the pause are taken again. Whenever the takeover ends (daemon shutdown, or this
-+//! value dropped) the program is resumed and the grab released. Nothing is written to flash.
++//! The menu button hands the device back once it is released: release the grab, resume the
++//! program, light the panel, and re-send the menu press so its menu opens. After the handover
++//! window passes with no press, the grab and the pause are taken again. Whenever the takeover
++//! ends (daemon shutdown, a failed grab, the program restarting, or this value dropped) the
++//! grab is released, the program resumed and the panel lit. Nothing is written to flash.
 +//!
-+//! Grab first, pause second matters: a program paused while still receiving events would
-+//! act on all of them at once when resumed.
++//! Grab first, pause second, and never pause without every grab: a program paused while still
++//! receiving events acts on all of them at once when resumed (observed: a resumed `qt_daemon`
++//! powered the unit off).
 +
 +use std::os::fd::{AsRawFd, OwnedFd};
 +use std::path::{Path, PathBuf};
@@ -724,26 +751,43 @@ index 0000000..dda13dd
 +    grabs: Vec<(PathBuf, OwnedFd)>,
 +    /// The menu device, for re-sending the press that opens the menu.
 +    menu_device: Option<PathBuf>,
++    /// Set once the takeover had to be abandoned (a grab failed, or the program restarted):
++    /// the device's own UI keeps the screen from then on.
++    abandoned: bool,
 +    pub policy: Policy,
 +}
 +
 +impl Takeover {
-+    /// Grab `grabs`, pause `pid`, light the screen. `grabs` must be the devices the stock
-+    /// program has open; grabbing comes first so no press queues up for it while paused.
++    /// Grab every device in `grabs`, then pause `pid` and light the screen. Fails closed:
++    /// with no devices, or any grab failing, nothing is paused and `None` is returned.
 +    pub fn start(
 +        pid: i32,
 +        grabs: Vec<(PathBuf, OwnedFd)>,
 +        menu_device: Option<PathBuf>,
 +        now: Instant,
-+    ) -> Self {
-+        let takeover = Self {
++    ) -> Option<Self> {
++        if grabs.is_empty() {
++            warn!(
++                "stock_ui_takeover: {STOCK_UI_COMM} has no input device to grab; not taking over"
++            );
++            return None;
++        }
++        let mut takeover = Self {
 +            pid,
 +            grabs,
 +            menu_device,
++            abandoned: false,
 +            policy: Policy::new(now),
 +        };
-+        takeover.set_grab(true);
-+        takeover.signal(libc::SIGSTOP);
++        if !takeover.grab_all() {
++            takeover.abandoned = true; // Drop then only releases; nothing was paused.
++            return None;
++        }
++        if !takeover.signal(libc::SIGSTOP) {
++            takeover.abandoned = true;
++            takeover.set_grab(false);
++            return None;
++        }
 +        set_backlight(true);
 +        info!(
 +            "took the screen over from {STOCK_UI_COMM} (pid {pid}); grabbed {}",
@@ -754,11 +798,12 @@ index 0000000..dda13dd
 +                .collect::<Vec<_>>()
 +                .join(", ")
 +        );
-+        takeover
++        Some(takeover)
 +    }
 +
-+    /// Run one policy step and apply it. `menu_code` is the key code to re-send on a
-+    /// handover, so the device's menu opens.
++    /// Run one policy step and apply it. `handover` must already be false while a warning
++    /// is showing, so the device's UI is never resumed over one. `menu_code` is the key code
++    /// to re-send on a handover, so the device's menu opens.
 +    pub fn tick(
 +        &mut self,
 +        now: Instant,
@@ -767,19 +812,32 @@ index 0000000..dda13dd
 +        warning_active: bool,
 +        menu_code: Option<u16>,
 +    ) {
++        if self.abandoned {
++            return;
++        }
 +        match self.policy.next(now, handover, activity, warning_active) {
 +            Action::None => {}
 +            Action::Resume => {
 +                self.set_grab(false);
-+                self.signal(libc::SIGCONT);
++                if !self.signal(libc::SIGCONT) {
++                    return;
++                }
++                set_backlight(true);
 +                if let Some(code) = menu_code {
 +                    self.inject_menu_press(code);
 +                }
 +                info!("menu: handed the screen to {STOCK_UI_COMM}");
 +            }
 +            Action::Pause => {
-+                self.set_grab(true);
-+                self.signal(libc::SIGSTOP);
++                if !self.grab_all() {
++                    warn!("stock_ui_takeover: grab failed; leaving the screen to {STOCK_UI_COMM}");
++                    self.abandoned = true;
++                    return;
++                }
++                if !self.signal(libc::SIGSTOP) {
++                    self.set_grab(false);
++                    return;
++                }
 +                set_backlight(true);
 +                info!("menu closed: took the screen back from {STOCK_UI_COMM}");
 +            }
@@ -790,15 +848,34 @@ index 0000000..dda13dd
 +
 +    /// True while the daemon owns a dark screen: nothing needs drawing.
 +    pub fn screen_off(&self) -> bool {
-+        self.policy.paused && !self.policy.lit
++        !self.abandoned && self.policy.paused && !self.policy.lit
 +    }
 +
-+    fn set_grab(&self, on: bool) {
++    /// True while the device's own UI has the screen (handover, or takeover abandoned).
++    pub fn stock_ui_active(&self) -> bool {
++        self.abandoned || !self.policy.paused
++    }
++
++    /// Grab every device; on any failure release them all and return false.
++    fn grab_all(&mut self) -> bool {
++        if self.set_grab(true) {
++            return true;
++        }
++        self.set_grab(false);
++        false
++    }
++
++    /// `EVIOCGRAB` each device; true only if every call succeeded.
++    fn set_grab(&self, on: bool) -> bool {
++        let mut all = true;
 +        for (path, fd) in &self.grabs {
-+            // SAFETY: `fd` is an open input-device descriptor owned by `self.grabs`;
-+            // EVIOCGRAB takes an int by value and does not retain any pointer.
-+            let rc = unsafe { libc::ioctl(fd.as_raw_fd(), EVIOCGRAB as _, i32::from(on)) };
++            // SAFETY: `fd` is an open input-device descriptor owned by `self.grabs` for the
++            // life of `self`; EVIOCGRAB reads its argument by value (passed at full register
++            // width) and retains no pointer.
++            let rc =
++                unsafe { libc::ioctl(fd.as_raw_fd(), EVIOCGRAB as _, libc::c_ulong::from(on)) };
 +            if rc != 0 {
++                all = false;
 +                warn!(
 +                    "EVIOCGRAB({on}) on {}: {}",
 +                    path.display(),
@@ -806,16 +883,19 @@ index 0000000..dda13dd
 +                );
 +            }
 +        }
++        all
 +    }
 +
-+    fn signal(&self, signal: i32) {
-+        // Re-check the target is still the stock program before signalling the PID.
++    /// Signal the stock program; false (and the takeover abandoned, grab released) if it is
++    /// no longer the same process or the signal failed.
++    fn signal(&mut self, signal: i32) -> bool {
 +        if find_process(STOCK_UI_COMM) != Some(self.pid) {
 +            warn!(
-+                "{STOCK_UI_COMM} is no longer pid {}; not signalling",
++                "{STOCK_UI_COMM} is no longer pid {}; leaving the screen to it",
 +                self.pid
 +            );
-+            return;
++            self.abandon();
++            return false;
 +        }
 +        // SAFETY: kill(2) with a PID and signal number; no memory is shared.
 +        if unsafe { libc::kill(self.pid, signal) } != 0 {
@@ -823,6 +903,17 @@ index 0000000..dda13dd
 +                "signal {signal} to {STOCK_UI_COMM}: {}",
 +                std::io::Error::last_os_error()
 +            );
++            self.abandon();
++            return false;
++        }
++        true
++    }
++
++    fn abandon(&mut self) {
++        if !self.abandoned {
++            self.abandoned = true;
++            self.set_grab(false);
++            set_backlight(true);
 +        }
 +    }
 +
@@ -848,10 +939,17 @@ index 0000000..dda13dd
 +}
 +
 +impl Drop for Takeover {
-+    /// Always hand the device back: resume the program and release the grab.
++    /// Always hand the device back: release the grab, resume the program, light the panel.
 +    fn drop(&mut self) {
-+        self.signal(libc::SIGCONT);
++        if self.abandoned {
++            return;
++        }
 +        self.set_grab(false);
++        if find_process(STOCK_UI_COMM) == Some(self.pid) {
++            // SAFETY: kill(2) with a PID and signal number; no memory is shared.
++            unsafe { libc::kill(self.pid, libc::SIGCONT) };
++        }
++        set_backlight(true);
 +        info!("released the screen to {STOCK_UI_COMM}");
 +    }
 +}
@@ -901,6 +999,11 @@ index 0000000..dda13dd
 +            i32::from_ne_bytes([e[off + 4], e[off + 5], e[off + 6], e[off + 7]]),
 +            1
 +        );
++    }
++
++    #[test]
++    fn start_fails_closed_without_devices() {
++        assert!(Takeover::start(1, Vec::new(), None, Instant::now()).is_none());
 +    }
 +
 +    #[test]
@@ -993,10 +1096,10 @@ index b6d2c76..113509e 100644
      ntfy_url: string | null;
      ntfy_headers: boolean;
 diff --git a/dist/scripts/rayhunter_daemon b/dist/scripts/rayhunter_daemon
-index 2d8f7d8..c638210 100644
+index 2d8f7d8..2e473c1 100644
 --- a/dist/scripts/rayhunter_daemon
 +++ b/dist/scripts/rayhunter_daemon
-@@ -10,6 +10,16 @@ set -e
+@@ -10,6 +10,22 @@ set -e
  : "${RH_BACKOFF:=2}"
  : "${RH_MAX_FAILS:=5}"
  
@@ -1004,8 +1107,14 @@ index 2d8f7d8..c638210 100644
 +# it when it exits. If the daemon dies without running its cleanup (SIGKILL, a crash),
 +# resume it here, so the device's own UI is never left frozen. Harmless when not paused.
 +resume_stock_ui() {
-+    for pid in $(pidof qt_daemon 2>/dev/null); do
-+        kill -CONT "$pid" 2>/dev/null
++    for pid in $(pidof qt_daemon 2>/dev/null || true); do
++        # Only a program left stopped (State T) needs resuming, and then the panel the
++        # daemon may have switched off is lit again for it.
++        if grep -q '^State:[[:space:]]*T' "/proc/$pid/status" 2>/dev/null; then
++            echo 1 > /sys/class/graphics/fb0/device/sleep_mode 2>/dev/null || true
++            echo 1 > /sys/class/graphics/fb0/device/bl_gpio 2>/dev/null || true
++            kill -CONT "$pid" 2>/dev/null || true
++        fi
 +    done
 +    return 0
 +}
@@ -1013,7 +1122,7 @@ index 2d8f7d8..c638210 100644
  case "$1" in
  start)
      echo -n "Starting rayhunter: "
-@@ -31,6 +41,7 @@ start)
+@@ -31,6 +47,7 @@ start)
    stop)
      echo -n "Stopping rayhunter: "
      start-stop-daemon -K -p /tmp/rayhunter.pid
@@ -1021,7 +1130,7 @@ index 2d8f7d8..c638210 100644
      echo "done"
      ;;
    restart)
-@@ -66,6 +77,7 @@ start)
+@@ -66,6 +83,7 @@ start)
          code=0
          wait "$child"
          code=$?
