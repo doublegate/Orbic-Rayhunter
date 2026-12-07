@@ -1,4 +1,4 @@
-From 059a46c62ef90d23ec9df06a01936f630be65847 Mon Sep 17 00:00:00 2001
+From a75ddc7ccc2653fcfa194bd87c187fd19c5d8429 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Fri, 27 Nov 2026 21:42:04 -0500
 Subject: [PATCH] [UPSTREAM] deps: decode mobile identities via pycrate-rs
@@ -79,10 +79,10 @@ index 0466724..4d106a6 100644
  telcom-parser = { path = "../telcom-parser" }
  tokio = { version = "1.44.2", default-features = false, features = ["time", "rt", "macros", "fs", "io-util"] }
 diff --git a/lib/src/analysis/test_util.rs b/lib/src/analysis/test_util.rs
-index 0db3e7b..33ce369 100644
+index efaa34b..a3e691e 100644
 --- a/lib/src/analysis/test_util.rs
 +++ b/lib/src/analysis/test_util.rs
-@@ -275,6 +275,296 @@ mod tests {
+@@ -276,6 +276,296 @@ mod tests {
          );
      }
  

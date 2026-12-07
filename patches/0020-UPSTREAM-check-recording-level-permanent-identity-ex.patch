@@ -1,4 +1,4 @@
-From 03c1789d7e2a9335f8f902409842d164a8650597 Mon Sep 17 00:00:00 2001
+From 951f18cfaeffb5c46c5e438d47e65dac9b4f5f4c Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 05:34:54 -0500
 Subject: [PATCH] [UPSTREAM] check: recording-level permanent-identity-exposure
@@ -28,11 +28,11 @@ count); seeding and an Informational-severity case are covered.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- check/src/main.rs | 378 ++++++++++++++++++++++++++++++++++------------
- 1 file changed, 283 insertions(+), 95 deletions(-)
+ check/src/main.rs | 405 ++++++++++++++++++++++++++++++++++------------
+ 1 file changed, 298 insertions(+), 107 deletions(-)
 
 diff --git a/check/src/main.rs b/check/src/main.rs
-index 39497e0..51d6294 100644
+index 511e18e..7f53b81 100644
 --- a/check/src/main.rs
 +++ b/check/src/main.rs
 @@ -10,7 +10,10 @@ use rayhunter::{
@@ -109,7 +109,7 @@ index 39497e0..51d6294 100644
              self.events.push(EventWithTimestamp {
                  timestamp,
                  analyzer,
-@@ -122,100 +159,29 @@ impl Report {
+@@ -122,112 +159,29 @@ impl Report {
              "{}: {} messages analyzed, {} warnings, {} messages skipped",
              self.file_path, self.total_messages, self.warnings, self.skipped
          );
@@ -154,8 +154,12 @@ index 39497e0..51d6294 100644
 -        );
 -        let config = load_analyzer_config(Some(&f)).unwrap();
 -        assert!(config.nas_reject_identity);
--        // Keys not given keep their defaults.
+-        // Keys not given keep their defaults -- every one of them, read from
+-        // TOML (the format a device config.toml actually uses).
 -        assert_eq!(config.null_cipher, AnalyzerConfig::default().null_cipher);
+-        let mut expected = toml::Table::try_from(AnalyzerConfig::default()).unwrap();
+-        expected.insert("nas_reject_identity".to_string(), toml::Value::Boolean(true));
+-        assert_eq!(toml::Table::try_from(&config).unwrap(), expected);
 -    }
 -
 -    #[test]
@@ -183,6 +187,14 @@ index 39497e0..51d6294 100644
 -        let gz_pcap = dir.join("1700000001.pcap");
 -        std::fs::write(dir.join("1700000001.qmdl.gz"), b"").unwrap();
 -        assert!(has_sibling_qmdl(&gz_pcap));
+-        // A dotted stem: `capture.v1.pcap` pairs with `capture.v1.qmdl`, never
+-        // with `capture.qmdl`.
+-        let dotted = dir.join("capture.v1.pcap");
+-        std::fs::write(&dotted, b"").unwrap();
+-        std::fs::write(dir.join("capture.qmdl"), b"").unwrap();
+-        assert!(!has_sibling_qmdl(&dotted));
+-        std::fs::write(dir.join("capture.v1.qmdl"), b"").unwrap();
+-        assert!(has_sibling_qmdl(&dotted));
 -    }
 -
 -    #[test]
@@ -233,7 +245,7 @@ index 39497e0..51d6294 100644
      }
  }
  
-@@ -304,6 +270,7 @@ async fn analyze_pcap(
+@@ -318,6 +272,7 @@ async fn analyze_pcap(
          .await
          .expect("failed to read PCAP file");
      let mut report = Report::new(pcap_path);
@@ -241,7 +253,7 @@ index 39497e0..51d6294 100644
      while let Some(Ok(block)) = pcap_reader.next_block().await {
          let row = match block {
              Block::EnhancedPacket(packet) => harness.analyze_pcap_packet(packet),
-@@ -336,6 +303,7 @@ async fn analyze_qmdl(
+@@ -350,6 +305,7 @@ async fn analyze_qmdl(
          .await
          .expect("failed to open QmdlReader");
      let mut report = Report::new(qmdl_path);
@@ -249,7 +261,7 @@ index 39497e0..51d6294 100644
      while let Some(maybe_message) = qmdl_reader
          .get_next_message()
          .await
-@@ -477,3 +445,223 @@ async fn main() {
+@@ -491,3 +447,238 @@ async fn main() {
              .expect("failed to finish writing to JSON file");
      }
  }
@@ -292,8 +304,15 @@ index 39497e0..51d6294 100644
 +        );
 +        let config = load_analyzer_config(Some(&f)).unwrap();
 +        assert!(config.nas_reject_identity);
-+        // Keys not given keep their defaults.
++        // Keys not given keep their defaults -- every one of them, read from
++        // TOML (the format a device config.toml actually uses).
 +        assert_eq!(config.null_cipher, AnalyzerConfig::default().null_cipher);
++        let mut expected = toml::Table::try_from(AnalyzerConfig::default()).unwrap();
++        expected.insert(
++            "nas_reject_identity".to_string(),
++            toml::Value::Boolean(true),
++        );
++        assert_eq!(toml::Table::try_from(&config).unwrap(), expected);
 +    }
 +
 +    #[test]
@@ -321,6 +340,14 @@ index 39497e0..51d6294 100644
 +        let gz_pcap = dir.join("1700000001.pcap");
 +        std::fs::write(dir.join("1700000001.qmdl.gz"), b"").unwrap();
 +        assert!(has_sibling_qmdl(&gz_pcap));
++        // A dotted stem: `capture.v1.pcap` pairs with `capture.v1.qmdl`, never
++        // with `capture.qmdl`.
++        let dotted = dir.join("capture.v1.pcap");
++        std::fs::write(&dotted, b"").unwrap();
++        std::fs::write(dir.join("capture.qmdl"), b"").unwrap();
++        assert!(!has_sibling_qmdl(&dotted));
++        std::fs::write(dir.join("capture.v1.qmdl"), b"").unwrap();
++        assert!(has_sibling_qmdl(&dotted));
 +    }
 +
 +    #[test]

@@ -1,4 +1,4 @@
-From cd73311fba141ed97037264cd727246b60c623bc Mon Sep 17 00:00:00 2001
+From d73a0819d112c01898ba17144151673f3e5eb997 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Thu, 26 Nov 2026 13:59:50 -0500
 Subject: [PATCH] [UPSTREAM] analysis: RRC golden-vector test harness
@@ -24,7 +24,7 @@ analyzers T-OR-056/T-OR-057 and the RRC half of T-OR-111.
  1 file changed, 106 insertions(+), 1 deletion(-)
 
 diff --git a/lib/src/analysis/test_util.rs b/lib/src/analysis/test_util.rs
-index 652fae6..0db3e7b 100644
+index 60d3159..efaa34b 100644
 --- a/lib/src/analysis/test_util.rs
 +++ b/lib/src/analysis/test_util.rs
 @@ -8,7 +8,7 @@ use chrono::{DateTime, FixedOffset, TimeDelta};
@@ -36,7 +36,7 @@ index 652fae6..0db3e7b 100644
  
  /// A fixed, deterministic base time plus `seconds`, for sequencing packets
  /// within a test without depending on the wall clock.
-@@ -52,6 +52,33 @@ pub(crate) fn emm_message(message_type: u8, body: &[u8]) -> InformationElement {
+@@ -53,6 +53,33 @@ pub(crate) fn emm_message(message_type: u8, body: &[u8]) -> InformationElement {
      nas_plain(&payload)
  }
  
@@ -70,7 +70,7 @@ index 652fae6..0db3e7b 100644
  /// Run `analyzer` over a sequence of `(information element, timestamp)` pairs and
  /// collect every [`Event`] it emits, each paired with the 0-based index of the
  /// element that produced it. Returning the index (rather than a bare
-@@ -107,6 +134,84 @@ mod tests {
+@@ -108,6 +135,84 @@ mod tests {
          }
      }
  
