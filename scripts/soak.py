@@ -1,21 +1,26 @@
 #!/usr/bin/env python3
 """Soak sampler for the T-OR-102 continuous-recording soak.
 
-Samples the device once per interval (default hourly) for a given duration and appends one
-row per sample to a CSV, plus a Markdown table for docs/PERFORMANCE.md at the end.
+Samples the device once per interval (default hourly) for at least the given duration and
+appends one row per sample to a CSV, plus a Markdown table for docs/PERFORMANCE.md at the end.
 
 Per sample:
 
 - from the daemon's HTTP API (no shell): reachability, the current recording entry and its
-  QMDL size, free space on the recording partition, battery level;
-- through a short root-shell window: the daemon's PID (a change means it restarted), its CPU
-  share over the interval and RSS, and MemAvailable. The :24 shell is an unauthenticated root
-  shell, so it is opened with scripts/orbic-open-shell.py (password from the secrets file,
-  never argv), used only for `cat`/`pidof`, and closed again (its `nc` listener killed) before
-  the sample ends. Use --no-shell to sample from the API only.
+  QMDL size, free space on the recording partition, battery level. With `[api_auth]` set on
+  the device, the credential comes from the same environment as `orx`: ORX_API_PASSWORD_FILE
+  (preferred) or ORX_API_PASSWORD, and ORX_API_USER (default "admin"); never argv;
+- through a short root-shell window: the daemon's PID (a change from the last known PID means
+  it restarted), its CPU share between two counter reads, RSS, and MemAvailable. The :24 shell
+  is an unauthenticated root shell, so it is opened with scripts/orbic-open-shell.py (password
+  from the secrets file, never argv), used only for `cat`/`pidof`/`ps`, and closed again (its
+  `nc` listener killed, then verified closed) in a `finally` before the sample ends. Use
+  --no-shell to sample from the API only.
 
-Exit criteria checked at the end: no daemon restart, no failed API sample, free space never
-below --min-free-mb. Output never contains identifiers (only counts, sizes, times, PIDs).
+The run PASSES only if every sample reached the API, saw an active recording, never left free
+space below --min-free-mb, never saw the daemon restart, and (unless --no-shell) read the
+daemon's figures and closed the root shell every time. Anything else is a FAIL with reasons.
+Output never contains identifiers (only counts, sizes, times, PIDs).
 
     scripts/soak.py --hours 72 --out backups/<date>-soak
     scripts/soak.py --selftest
@@ -24,8 +29,12 @@ below --min-free-mb. Output never contains identifiers (only counts, sizes, time
 from __future__ import annotations
 
 import argparse
+import base64
 import csv
+import ipaddress
 import json
+import math
+import os
 import socket
 import subprocess
 import sys
@@ -36,6 +45,14 @@ from pathlib import Path
 
 CLK_TCK = 100  # Linux USER_HZ on the RC400L kernel
 SCRIPTS = Path(__file__).resolve().parent
+SHELL_PORT = 24
+
+# Notes that make a sample a failure for the verdict.
+NOTE_API = "API failed"
+NOTE_NOT_RECORDING = "not recording"
+NOTE_RESTART = "daemon restarted"
+NOTE_SHELL = "shell sample failed"
+NOTE_OPEN_SHELL = ":24 left open"
 
 
 @dataclass
@@ -48,6 +65,8 @@ class Sample:
     battery: int | None = None
     pid: int | None = None
     cpu_ticks: int | None = None
+    # time.monotonic() when cpu_ticks was read, for the CPU share between two reads.
+    cpu_read_at: float | None = None
     cpu_pct: float | None = None
     rss_kb: int | None = None
     mem_available_kb: int | None = None
@@ -74,21 +93,68 @@ def parse_meminfo_available_kb(meminfo: str) -> int | None:
     return None
 
 
+def parse_pid(text: str) -> int | None:
+    """The first token of `pidof`/`ps` output, only if it is a plain decimal PID."""
+    token = text.split()[0] if text.split() else ""
+    return int(token) if token.isdigit() and 0 < int(token) < 4_194_304 else None
+
+
 def cpu_percent(prev_ticks: int, ticks: int, seconds: float) -> float | None:
     if seconds <= 0 or ticks < prev_ticks:
         return None
     return 100.0 * (ticks - prev_ticks) / CLK_TCK / seconds
 
 
-def get_json(ip: str, path: str) -> dict:
-    with urllib.request.urlopen(f"http://{ip}:8080{path}", timeout=15) as r:
-        return json.load(r)
+def valid_ip(ip: str) -> str:
+    """argparse type: an IP address literal, nothing else (it is used in URLs and sockets)."""
+    try:
+        return str(ipaddress.ip_address(ip))
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(f"not an IP address: {ip!r}") from e
+
+
+def auth_header(env: dict[str, str]) -> str | None:
+    """HTTP Basic credential from orx's environment variables, or None when unset."""
+    password = None
+    path = env.get("ORX_API_PASSWORD_FILE")
+    if path:
+        with open(path, encoding="utf-8") as f:
+            password = f.readline().rstrip("\r\n")
+        if not password:
+            raise ValueError("ORX_API_PASSWORD_FILE has an empty first line")
+    elif env.get("ORX_API_PASSWORD"):
+        password = env["ORX_API_PASSWORD"]
+    if password is None:
+        return None
+    user = env.get("ORX_API_USER", "admin")
+    token = base64.b64encode(f"{user}:{password}".encode()).decode()
+    return f"Basic {token}"
+
+
+def get_json(ip: str, path: str, auth: str | None) -> dict:
+    req = urllib.request.Request(f"http://{ip}:8080{path}")
+    if auth:
+        req.add_header("Authorization", auth)
+    with urllib.request.urlopen(req, timeout=15) as r:
+        data = json.load(r)
+    if not isinstance(data, dict):
+        raise TypeError(f"{path}: expected a JSON object")
+    return data
+
+
+def obj(value: object) -> dict:
+    """A JSON object field, treating null or a wrong type as empty."""
+    return value if isinstance(value, dict) else {}
+
+
+def int_or_none(value: object) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def shell(ip: str, cmd: str) -> str:
     """Run one read-only command on the :24 shell and return its output."""
     marker = "__SOAK_END__"
-    with socket.create_connection((ip, 24), timeout=10) as s:
+    with socket.create_connection((ip, SHELL_PORT), timeout=10) as s:
         s.sendall(f"{cmd}; echo {marker}\n".encode())
         out = b""
         while marker.encode() not in out:
@@ -99,72 +165,113 @@ def shell(ip: str, cmd: str) -> str:
     return out.decode(errors="replace").replace(marker, "").strip()
 
 
-def close_shell(ip: str) -> None:
-    """Kill the :24 `nc` listener so the root shell does not stay open."""
-    ps = shell(ip, "ps")
-    for line in ps.splitlines():
+def shell_port_open(ip: str) -> bool:
+    try:
+        with socket.create_connection((ip, SHELL_PORT), timeout=3):
+            return True
+    except OSError:
+        return False
+
+
+def close_shell(ip: str) -> bool:
+    """Kill the :24 `nc` listener; True only once the port is verified closed."""
+    if not shell_port_open(ip):
+        return True
+    for line in shell(ip, "ps").splitlines():
         if "nc -ll -p 24" in line and "grep" not in line:
-            pid = line.split()[0]
+            pid = parse_pid(line)
+            if pid is None:
+                continue
             try:
-                with socket.create_connection((ip, 24), timeout=10) as s:
+                with socket.create_connection((ip, SHELL_PORT), timeout=10) as s:
                     s.sendall(f"kill {pid}\n".encode())
                     time.sleep(1)
             except OSError:
                 pass
+    time.sleep(1)
+    return not shell_port_open(ip)
 
 
-def sample(
-    ip: str, hour: float, use_shell: bool, prev: Sample | None, elapsed: float
-) -> Sample:
-    s = Sample(hour=hour)
+def sample_api(ip: str, s: Sample, auth: str | None) -> None:
     try:
-        stats = get_json(ip, "/api/system-stats")
-        manifest = get_json(ip, "/api/qmdl-manifest")
-        s.api_ok = True
-        s.disk_free_bytes = stats.get("disk_stats", {}).get("available_bytes")
-        s.battery = stats.get("battery_status", {}).get("level")
-        current = manifest.get("current_entry") or {}
-        s.entry = str(current.get("name", ""))
-        s.qmdl_bytes = current.get("qmdl_size_bytes")
-        if not current:
-            s.notes.append("not recording")
-    except (OSError, ValueError) as e:
-        s.notes.append(f"API failed: {type(e).__name__}")
-    if not use_shell:
-        return s
-    opened = subprocess.run(
-        [sys.executable, str(SCRIPTS / "orbic-open-shell.py"), "--ip", ip],
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
-    if opened.returncode != 0:
-        s.notes.append("shell open failed")
-        return s
+        stats = get_json(ip, "/api/system-stats", auth)
+        manifest = get_json(ip, "/api/qmdl-manifest", auth)
+    except (OSError, ValueError, TypeError) as e:
+        s.notes.append(f"{NOTE_API}: {type(e).__name__}")
+        return
+    s.api_ok = True
+    s.disk_free_bytes = int_or_none(obj(stats.get("disk_stats")).get("available_bytes"))
+    s.battery = int_or_none(obj(stats.get("battery_status")).get("level"))
+    current = obj(manifest.get("current_entry"))
+    s.entry = str(current.get("name", ""))
+    s.qmdl_bytes = int_or_none(current.get("qmdl_size_bytes"))
+    if not current:
+        s.notes.append(NOTE_NOT_RECORDING)
+
+
+def sample_shell(ip: str, s: Sample) -> None:
     try:
-        pid = int(shell(ip, "pidof rayhunter-daemon").split()[0])
+        opened = subprocess.run(
+            [sys.executable, str(SCRIPTS / "orbic-open-shell.py"), "--ip", ip],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if opened.returncode != 0:
+            s.notes.append(f"{NOTE_SHELL}: could not open :24")
+            return
+        pid = parse_pid(shell(ip, "pidof rayhunter-daemon"))
+        if pid is None:
+            s.notes.append(f"{NOTE_SHELL}: daemon not running")
+            return
         s.pid = pid
         s.cpu_ticks = parse_proc_stat_ticks(shell(ip, f"cat /proc/{pid}/stat"))
+        s.cpu_read_at = time.monotonic()
         s.rss_kb = parse_status_rss_kb(shell(ip, f"cat /proc/{pid}/status"))
         s.mem_available_kb = parse_meminfo_available_kb(shell(ip, "cat /proc/meminfo"))
-        if prev and prev.pid is not None:
-            if prev.pid != pid:
-                s.notes.append(f"daemon restarted (pid {prev.pid} -> {pid})")
-            elif prev.cpu_ticks is not None:
-                s.cpu_pct = cpu_percent(prev.cpu_ticks, s.cpu_ticks, elapsed)
-    except (OSError, ValueError, IndexError) as e:
-        s.notes.append(f"shell sample failed: {type(e).__name__}")
+    except (OSError, ValueError, IndexError, subprocess.TimeoutExpired) as e:
+        s.notes.append(f"{NOTE_SHELL}: {type(e).__name__}")
     finally:
         try:
-            close_shell(ip)
+            closed = close_shell(ip)
         except OSError:
-            s.notes.append("could not close :24")
-    return s
+            closed = False
+        if not closed:
+            s.notes.append(NOTE_OPEN_SHELL)
+
+
+def compare(s: Sample, last: Sample | None) -> None:
+    """Restart detection and CPU share against the last sample that read the daemon."""
+    if last is None or s.pid is None:
+        return
+    if last.pid != s.pid:
+        s.notes.append(f"{NOTE_RESTART} (pid {last.pid} -> {s.pid})")
+    elif (
+        last.cpu_ticks is not None
+        and s.cpu_ticks is not None
+        and last.cpu_read_at is not None
+        and s.cpu_read_at is not None
+    ):
+        s.cpu_pct = cpu_percent(
+            last.cpu_ticks, s.cpu_ticks, s.cpu_read_at - last.cpu_read_at
+        )
 
 
 def mb(v: int | None, unit: int) -> str:
     return "" if v is None else f"{v / unit:.1f}"
+
+
+HEADER = [
+    "Hour",
+    "CPU",
+    "RSS (MiB)",
+    "Free RAM (MiB)",
+    "/data free (MiB)",
+    "QMDL (MiB)",
+    "Battery",
+    "Notes",
+]
 
 
 def row(s: Sample) -> list[str]:
@@ -174,20 +281,10 @@ def row(s: Sample) -> list[str]:
         mb(s.rss_kb, 1024),
         mb(s.mem_available_kb, 1024),
         mb(s.disk_free_bytes, 1024 * 1024),
+        mb(s.qmdl_bytes, 1024 * 1024),
         "" if s.battery is None else f"{s.battery}%",
         "; ".join(s.notes),
     ]
-
-
-HEADER = [
-    "Hour",
-    "CPU",
-    "RSS (MiB)",
-    "Free RAM (MiB)",
-    "/data free (MiB)",
-    "Battery",
-    "Notes",
-]
 
 
 def markdown(samples: list[Sample]) -> str:
@@ -196,30 +293,47 @@ def markdown(samples: list[Sample]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def verdict(samples: list[Sample], min_free_mb: float) -> list[str]:
-    """Exit-criteria failures; empty means the soak passed."""
+def verdict(samples: list[Sample], min_free_mb: float, use_shell: bool) -> list[str]:
+    """Exit-criteria failures; empty means the soak passed. Fails closed."""
+    if not samples:
+        return ["no samples taken"]
     problems = []
+
+    def any_note(prefix: str) -> bool:
+        return any(n.startswith(prefix) for s in samples for n in s.notes)
+
     if any(not s.api_ok for s in samples):
         problems.append("daemon API unreachable in at least one sample")
-    if any(any(n.startswith("daemon restarted") for n in s.notes) for s in samples):
+    if any_note(NOTE_NOT_RECORDING):
+        problems.append("not recording in at least one sample")
+    if any_note(NOTE_RESTART):
         problems.append("daemon restarted during the soak")
-    low = [
-        s
+    if any(
+        s.disk_free_bytes is not None and s.disk_free_bytes / 2**20 < min_free_mb
         for s in samples
-        if s.disk_free_bytes is not None and s.disk_free_bytes / 2**20 < min_free_mb
-    ]
-    if low:
+    ):
         problems.append(f"free space fell below {min_free_mb} MiB")
+    if use_shell and any_note(NOTE_SHELL):
+        problems.append("daemon figures could not be read in at least one sample")
+    if any_note(NOTE_OPEN_SHELL):
+        problems.append("the :24 root shell could not be confirmed closed")
     return problems
 
 
+def sample_count(hours: float, interval: float) -> int:
+    """Samples at t = 0, interval, ... up to and including the first at or past `hours`."""
+    return math.ceil(hours * 3600 / interval) + 1
+
+
 def run(args: argparse.Namespace) -> int:
+    auth = auth_header(dict(os.environ))
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     csv_path = out / "soak.csv"
     samples: list[Sample] = []
+    last_daemon: Sample | None = None
     start = time.monotonic()
-    count = int(args.hours * 3600 // args.interval) + 1
+    count = sample_count(args.hours, args.interval)
     with csv_path.open("a", newline="") as f:
         writer = csv.writer(f)
         if f.tell() == 0:
@@ -227,16 +341,19 @@ def run(args: argparse.Namespace) -> int:
         for i in range(count):
             if i:
                 time.sleep(max(0.0, start + i * args.interval - time.monotonic()))
-            now = time.monotonic()
-            prev = samples[-1] if samples else None
-            elapsed = now - start - (i - 1) * args.interval if prev else 0.0
-            s = sample(args.ip, (now - start) / 3600, not args.no_shell, prev, elapsed)
+            s = Sample(hour=(time.monotonic() - start) / 3600)
+            sample_api(args.ip, s, auth)
+            if not args.no_shell:
+                sample_shell(args.ip, s)
+                compare(s, last_daemon)
+                if s.pid is not None:
+                    last_daemon = s
             samples.append(s)
             writer.writerow(row(s))
             f.flush()
             print(" | ".join(row(s)), flush=True)
     (out / "soak.md").write_text(markdown(samples))
-    problems = verdict(samples, args.min_free_mb)
+    problems = verdict(samples, args.min_free_mb, not args.no_shell)
     print("PASS" if not problems else "FAIL: " + "; ".join(problems))
     return 0 if not problems else 1
 
@@ -253,25 +370,80 @@ def selftest() -> int:
     )
     assert cpu_percent(0, 100, 10.0) == 10.0
     assert cpu_percent(100, 50, 10.0) is None
-    ok = Sample(hour=0, api_ok=True, disk_free_bytes=180 * 2**20, pid=5)
-    restarted = Sample(
-        hour=1,
-        api_ok=True,
-        disk_free_bytes=180 * 2**20,
-        pid=6,
-        notes=["daemon restarted (pid 5 -> 6)"],
-    )
-    assert verdict([ok], 32) == []
-    assert verdict([ok, restarted], 32) == ["daemon restarted during the soak"]
+    # PIDs from device output are validated before they reach a shell command.
+    assert parse_pid("3106 root 0:00 nc -ll -p 24") == 3106
     assert (
-        "fell below"
-        in verdict([Sample(hour=0, api_ok=True, disk_free_bytes=10 * 2**20)], 32)[0]
+        parse_pid("12;reboot") is None
+        and parse_pid("") is None
+        and parse_pid("0") is None
     )
-    assert verdict([Sample(hour=0)], 32)[0].startswith("daemon API unreachable")
+    # IP literals only.
+    assert valid_ip("192.168.1.1") == "192.168.1.1"
+    for bad in ("192.168.1.1/x", "host:8080", "a b"):
+        try:
+            valid_ip(bad)
+        except argparse.ArgumentTypeError:
+            continue
+        raise AssertionError(bad)
+    # Credentials follow orx's environment variables.
+    assert auth_header({}) is None
+    assert (
+        auth_header({"ORX_API_PASSWORD": "pw"})
+        == "Basic " + base64.b64encode(b"admin:pw").decode()
+    )
+    assert (auth_header({"ORX_API_PASSWORD": "pw", "ORX_API_USER": ""}) or "").endswith(
+        base64.b64encode(b":pw").decode()
+    )
+    # JSON nulls are empty, not crashes.
+    assert obj(None) == {} and int_or_none(None) is None and int_or_none(True) is None
+    # Restart detection compares with the last sample that read the daemon, even across a
+    # sample whose shell failed.
+    a = Sample(hour=0, api_ok=True, pid=5, cpu_ticks=0, cpu_read_at=0.0)
+    b = Sample(hour=2, api_ok=True, pid=6, cpu_ticks=10, cpu_read_at=7200.0)
+    compare(b, a)
+    assert any(n.startswith(NOTE_RESTART) for n in b.notes)
+    c = Sample(hour=1, api_ok=True, pid=5, cpu_ticks=3600, cpu_read_at=3600.0)
+    compare(c, a)
+    assert c.cpu_pct == 1.0 and not c.notes
+    # Verdict fails closed.
+    ok = Sample(hour=0, api_ok=True, disk_free_bytes=180 * 2**20, pid=5)
+    assert verdict([ok], 32, True) == []
+    assert verdict([], 32, True) == ["no samples taken"]
+    assert verdict([ok, b], 32, True) == ["daemon restarted during the soak"]
+    low = Sample(hour=0, api_ok=True, disk_free_bytes=10 * 2**20)
+    assert "fell below" in verdict([low], 32, False)[0]
+    assert verdict([Sample(hour=0, notes=[f"{NOTE_API}: URLError"])], 32, False)[
+        0
+    ].startswith("daemon API unreachable")
+    paused = Sample(hour=0, api_ok=True, notes=[NOTE_NOT_RECORDING])
+    assert verdict([paused], 32, False) == ["not recording in at least one sample"]
+    shell_failed = Sample(hour=0, api_ok=True, notes=[f"{NOTE_SHELL}: OSError"])
+    assert verdict([shell_failed], 32, True) == [
+        "daemon figures could not be read in at least one sample"
+    ]
+    assert verdict([shell_failed], 32, False) == []
+    left_open = Sample(hour=0, api_ok=True, notes=[NOTE_OPEN_SHELL])
+    assert verdict([left_open], 32, False) == [
+        "the :24 root shell could not be confirmed closed"
+    ]
+    # The run lasts at least the requested duration.
+    assert sample_count(72, 3600) == 73
+    assert sample_count(1.5, 3600) == 3
     table = markdown([ok])
-    assert table.startswith("| Hour | CPU |") and table.count("\n") == 3
+    assert (
+        table.startswith("| Hour | CPU |")
+        and "QMDL" in table
+        and table.count("\n") == 3
+    )
     print("soak.py selftest: ok")
     return 0
+
+
+def positive(value: str) -> float:
+    v = float(value)
+    if not math.isfinite(v) or v <= 0:
+        raise argparse.ArgumentTypeError("must be a positive number")
+    return v
 
 
 def main() -> int:
@@ -279,10 +451,10 @@ def main() -> int:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     ap.add_argument("--selftest", action="store_true")
-    ap.add_argument("--ip", default="192.168.1.1")
-    ap.add_argument("--hours", type=float, default=72.0)
+    ap.add_argument("--ip", type=valid_ip, default="192.168.1.1")
+    ap.add_argument("--hours", type=positive, default=72.0)
     ap.add_argument(
-        "--interval", type=float, default=3600.0, help="seconds between samples"
+        "--interval", type=positive, default=3600.0, help="seconds between samples"
     )
     ap.add_argument(
         "--out", help="output directory (keep it under backups/, gitignored)"
