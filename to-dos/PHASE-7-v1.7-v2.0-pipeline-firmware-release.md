@@ -184,8 +184,9 @@ Added to v1.10.0 during the sprint (user requests and v1.9.0 review follow-ups):
 - [x] T-OR-182: stop polling `/api/gps` while GPS is disabled, patch 0038
 - [x] T-OR-180: seven validated detectors on by default in the shipped config (0 false
       positives across all 25 recordings with every detector on)
-- [~] T-OR-179: v1.9.0 review deferrals: `AsyncFd` read interest and shutdown-biased `select!`
-      done (patch 0034); single gate check, CLI flag test and `.bak` cleanup still open
+- [x] T-OR-179: v1.9.0 review deferrals: `AsyncFd` read interest and shutdown-biased `select!`
+      (patch 0034); boot-hook gate warns once; CLI tests for `--allow-unverified-hook`;
+      `[api_auth]` `.bak` cleanup documented
 - [x] Measured display-mode CPU cost (docs/PERFORMANCE.md)
 
 Acceptance criteria: soak with no daemon exit, no storage exhaustion, hotspot reachable

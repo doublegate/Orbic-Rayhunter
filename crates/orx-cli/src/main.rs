@@ -689,13 +689,20 @@ fn cmd_install(o: &InstallOpts) -> ExitCode {
         }
     };
     // Safety gate (exit 1, like the backup gate): only a boot-verified hook is
-    // written. install_plan re-checks it as a backstop.
-    if let Ok(hooked) = install::insert_hook(&stock_misc)
-        && let Err(e) =
-            install::check_boot_verified_hook(&stock_misc, &hooked, allow_unverified_hook)
-    {
-        eprintln!("error: {e}");
-        return ExitCode::from(1);
+    // written. install_plan re-checks it silently as a backstop; the warning for an
+    // explicitly allowed unverified hook is printed here, once.
+    if let Ok(hooked) = install::insert_hook(&stock_misc) {
+        match install::check_boot_verified_hook(&stock_misc, &hooked, allow_unverified_hook) {
+            Ok(verification) => {
+                if let Some(warning) = verification.warning() {
+                    eprintln!("{warning}");
+                }
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::from(1);
+            }
+        }
     }
     let init = dist.join("scripts/rayhunter_daemon");
     let steps =

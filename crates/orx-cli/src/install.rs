@@ -442,16 +442,42 @@ pub const BOOT_VERIFIED_STOCK_MISC_SHA256: &str =
 pub const BOOT_VERIFIED_HOOKED_MISC_SHA256: &str =
     "dc8a6e9982ed320cda2b774432db57283f1900691d6c5b75173700f069e577bd";
 
+/// Outcome of `check_boot_verified_hook` when the hook may be written.
+#[derive(Debug, PartialEq, Eq)]
+pub enum HookVerification {
+    /// Stock and derived scripts are the boot-verified ORB400L pair.
+    BootVerified,
+    /// Allowed by `--allow-unverified-hook`; these bytes were never booted.
+    Unverified { stock_sha: String },
+}
+
+impl HookVerification {
+    /// The operator warning for an unverified hook, if any.
+    pub fn warning(&self) -> Option<String> {
+        match self {
+            HookVerification::BootVerified => None,
+            HookVerification::Unverified { stock_sha } => Some(format!(
+                "warning: stock misc-daemon {stock_sha} is not the boot-verified \
+                 ORB400L_V1.2.0_BVZRT script; the hooked result has never been booted \
+                 (--allow-unverified-hook: spare units only)"
+            )),
+        }
+    }
+}
+
 /// Pre-apply gate for the derived `misc-daemon`: it may be written only when the
 /// stock script is the boot-verified one AND the derived bytes are the boot-verified
 /// hooked script. Any other stock script yields bytes never booted on hardware, so it
 /// is refused unless `allow_unverified` is set (spare units only; a boot failure there
 /// needs EDL, as stock recovery cannot repair the root filesystem).
+///
+/// Returns whether the hook was allowed although never boot-verified, so the caller can
+/// warn once; this function prints nothing.
 pub fn check_boot_verified_hook(
     stock: &[u8],
     hooked: &[u8],
     allow_unverified: bool,
-) -> Result<(), String> {
+) -> Result<HookVerification, String> {
     let stock_sha = crate::sha256::hex(stock);
     if stock_sha == BOOT_VERIFIED_STOCK_MISC_SHA256 {
         let hooked_sha = crate::sha256::hex(hooked);
@@ -461,15 +487,10 @@ pub fn check_boot_verified_hook(
                  {BOOT_VERIFIED_HOOKED_MISC_SHA256}; refusing to write it"
             ));
         }
-        return Ok(());
+        return Ok(HookVerification::BootVerified);
     }
     if allow_unverified {
-        eprintln!(
-            "warning: stock misc-daemon {stock_sha} is not the boot-verified \
-             ORB400L_V1.2.0_BVZRT script; the hooked result has never been booted \
-             (--allow-unverified-hook: spare units only)"
-        );
-        return Ok(());
+        return Ok(HookVerification::Unverified { stock_sha });
     }
     Err(format!(
         "stock misc-daemon {stock_sha} is not the boot-verified ORB400L_V1.2.0_BVZRT script \
@@ -1213,7 +1234,7 @@ mod tests {
         let stock = std::fs::read(s).unwrap();
         let hooked = std::fs::read(h).unwrap();
         assert!(
-            check_boot_verified_hook(&stock, &hooked, false).is_ok(),
+            check_boot_verified_hook(&stock, &hooked, false) == Ok(HookVerification::BootVerified),
             "real scripts must pass the boot-verified gate"
         );
         assert_eq!(
@@ -1324,7 +1345,10 @@ mod tests {
         let stock = sample_stock();
         let hooked = insert_hook(&stock).unwrap();
         assert!(check_boot_verified_hook(&stock, &hooked, false).is_err());
-        assert!(check_boot_verified_hook(&stock, &hooked, true).is_ok());
+        let allowed = check_boot_verified_hook(&stock, &hooked, true).unwrap();
+        assert!(matches!(allowed, HookVerification::Unverified { .. }));
+        assert!(allowed.warning().unwrap().contains("spare units only"));
+        assert_eq!(HookVerification::BootVerified.warning(), None);
         let _ = std::fs::remove_dir_all(&d);
     }
 

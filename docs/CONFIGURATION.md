@@ -94,7 +94,9 @@ through the root shell:
 3. On the device, copy the config aside
    (`cp /data/rayhunter/config.toml /data/rayhunter/config.toml.bak`), add the section above, then
    restart the daemon (`/etc/init.d/rayhunter_daemon restart`) and confirm the API asks for the
-   login. If it does not come back, restore the `.bak` and restart again.
+   login. If it does not come back, restore the `.bak` and restart again. Once the login works,
+   delete the copy (`rm /data/rayhunter/config.toml.bak`): it keeps the 0600 mode of the original,
+   but it is a second file holding your settings and secrets.
 4. **Close the `:24` listener**: it is an unauthenticated root shell. Reboot, or kill its
    `nc -ll -p 24` process, then confirm with `orx check` that `:24` is closed.
 
@@ -128,7 +130,7 @@ Re-add it after any install until install preserves an existing config (T-OR-173
      Rayhunter API), or use the stock firmware's own recovery.
   3. On the device, copy the config aside (`cp /data/rayhunter/config.toml
      /data/rayhunter/config.toml.bak`), edit `[api_auth]`, restart the daemon, and confirm the API
-     responds (restore the `.bak` if the edit was wrong).
+     responds (restore the `.bak` if the edit was wrong; delete it once the API works).
   4. **Close the `:24` listener again** -- it is an unauthenticated root shell, so leaving it open
      undoes the hardening. `pkill` it or reboot, then verify with `orx check` that `:24` is closed.
 

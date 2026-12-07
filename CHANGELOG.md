@@ -42,6 +42,10 @@
   requested it every second and logged a 404 error each time.
 - Patch 0034: input watchers register read-only interest and check for shutdown first
   (T-OR-179).
+- `orx install --allow-unverified-hook` prints its "never booted" warning once instead of twice;
+  the flag's handling is covered by tests against the built `orx` binary (T-OR-179).
+- CONFIGURATION: delete the `[api_auth]` `config.toml.bak` once the edited config works
+  (T-OR-179).
 
 ### Changed
 
