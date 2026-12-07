@@ -1,4 +1,4 @@
-From c791a8e19c4ad4fc887b545a493f700b1ab102f3 Mon Sep 17 00:00:00 2001
+From ca5f6f5747c1d9d6a418ee77573156b28afc206e Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 5 Dec 2026 19:38:26 -0500
 Subject: [PATCH] [UPSTREAM] daemon: optional HTTP Basic Auth for API and web
@@ -39,12 +39,12 @@ Signed-off-by: DoubleGate <parobek@gmail.com>
  Cargo.lock            |   2 +
  daemon/Cargo.toml     |   2 +
  daemon/src/auth.rs    | 356 ++++++++++++++++++++++++++++++++++++++++++
- daemon/src/config.rs  | 236 +++++++++++++++++++++++++++-
+ daemon/src/config.rs  | 328 +++++++++++++++++++++++++++++++++++++-
  daemon/src/error.rs   |   5 +-
  daemon/src/main.rs    |  24 ++-
  daemon/src/server.rs  | 124 +++++++++++++++
  daemon/tests/smoke.rs | 171 +++++++++++++++++++-
- 8 files changed, 908 insertions(+), 12 deletions(-)
+ 8 files changed, 1000 insertions(+), 12 deletions(-)
  create mode 100644 daemon/src/auth.rs
 
 diff --git a/Cargo.lock b/Cargo.lock
@@ -443,7 +443,7 @@ index 0000000..60c8540
 +    }
 +}
 diff --git a/daemon/src/config.rs b/daemon/src/config.rs
-index a0e0a5f..72a89c7 100644
+index a0e0a5f..c430093 100644
 --- a/daemon/src/config.rs
 +++ b/daemon/src/config.rs
 @@ -84,7 +84,10 @@ pub enum KeyInputMode {
@@ -458,7 +458,7 @@ index a0e0a5f..72a89c7 100644
  #[serde(default)]
  #[cfg_attr(feature = "apidocs", derive(utoipa::ToSchema))]
  pub struct Config {
-@@ -180,6 +183,43 @@ pub struct Config {
+@@ -180,6 +183,77 @@ pub struct Config {
      pub dns_servers: Option<Vec<String>>,
      /// WebDAV upload configuration. The upload worker runs whenever `webdav.url` is non-empty.
      pub webdav: WebdavConfig,
@@ -481,11 +481,37 @@ index a0e0a5f..72a89c7 100644
 +    "api_auth/password",
 +];
 +
++/// Config keys holding URLs that can carry a credential (an ntfy topic, which
++/// is itself the secret, an `?auth=` query, or `user:pass@` userinfo). `Debug`
++/// shows only their origin (scheme, host and port).
++const URL_CONFIG_KEYS: &[&str] = &["ntfy_url", "gotify_url", "webdav/url"];
++
++/// `url` reduced to its origin, with `/<redacted>` appended when anything
++/// (userinfo, path, query or fragment) was dropped. A value that does not
++/// parse as a URL is redacted whole.
++fn redact_url(url: &str) -> String {
++    let Ok(parsed) = url::Url::parse(url) else {
++        return "<redacted>".to_string();
++    };
++    let origin = parsed.origin();
++    if !origin.is_tuple() {
++        return "<redacted>".to_string();
++    }
++    let origin = origin.ascii_serialization();
++    let trimmed = url.trim_end_matches('/');
++    if trimmed.eq_ignore_ascii_case(&origin) {
++        origin
++    } else {
++        format!("{origin}/<redacted>")
++    }
++}
++
 +impl std::fmt::Debug for Config {
 +    /// Renders the config as JSON with every key in `SECRET_CONFIG_KEYS`
-+    /// replaced by `"<redacted>"`. Going through serde means a newly added
-+    /// field is shown without touching this impl, while a secret field has to
-+    /// be listed explicitly.
++    /// replaced by `"<redacted>"` and every key in `URL_CONFIG_KEYS` reduced to
++    /// its origin. Going through serde means a newly added field is shown
++    /// without touching this impl, while a secret field has to be listed
++    /// explicitly.
 +    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 +        let Ok(mut value) = serde_json::to_value(self) else {
 +            return f.write_str("Config { <unrenderable> }");
@@ -497,12 +523,20 @@ index a0e0a5f..72a89c7 100644
 +                *field = serde_json::Value::String("<redacted>".to_string());
 +            }
 +        }
++        for key in URL_CONFIG_KEYS {
++            if let Some(field) = value.pointer_mut(&format!("/{key}"))
++                && let Some(url) = field.as_str()
++                && !url.is_empty()
++            {
++                *field = serde_json::Value::String(redact_url(url));
++            }
++        }
 +        write!(f, "Config {value}")
 +    }
  }
  
  /// Configuration for uploading finished QMDL recordings to a WebDAV server.
-@@ -203,6 +243,56 @@ pub struct WebdavConfig {
+@@ -203,6 +277,56 @@ pub struct WebdavConfig {
      pub delete_on_upload: bool,
  }
  
@@ -559,7 +593,7 @@ index a0e0a5f..72a89c7 100644
  impl Default for WebdavConfig {
      fn default() -> Self {
          WebdavConfig {
-@@ -252,6 +342,7 @@ impl Default for Config {
+@@ -252,6 +376,7 @@ impl Default for Config {
              wifi_enabled: false,
              dns_servers: None,
              webdav: WebdavConfig::default(),
@@ -567,51 +601,46 @@ index a0e0a5f..72a89c7 100644
          }
      }
  }
-@@ -327,6 +418,43 @@ async fn tighten_secret_file<P: AsRef<std::path::Path>>(path: P) {
+@@ -327,6 +452,38 @@ async fn tighten_secret_file<P: AsRef<std::path::Path>>(path: P) {
      }
  }
  
-+/// A config parse error described without any of the document's content: the
-+/// parser's message with every quoted or backticked value replaced, plus the
-+/// line and column. `toml::de::Error`'s own `Display` quotes the offending
-+/// source line and its `Debug` carries the whole document, either of which can
-+/// hold a secret (a password, a token, a webhook URL).
++/// A config parse error described without any of the document's content: a
++/// fixed category chosen from the parser's message, plus the line and column.
++/// No text from the parser's message is forwarded. `toml::de::Error`'s own
++/// `Display` quotes the offending source line, its `Debug` carries the whole
++/// document, and its message quotes offending values with escapes the parser
++/// chooses (`\"`, `'`, backticks), any of which can hold a secret (a password,
++/// a token, a webhook URL), so filtering the message is not safe.
 +fn describe_toml_error(e: &toml::de::Error, src: &str) -> String {
-+    let mut message = String::new();
-+    let mut quote: Option<char> = None;
-+    for c in e.message().chars() {
-+        match quote {
-+            Some(q) if c == q => {
-+                message.push_str("<redacted>");
-+                message.push(c);
-+                quote = None;
-+            }
-+            Some(_) => {}
-+            None => {
-+                message.push(c);
-+                if c == '"' || c == '`' {
-+                    quote = Some(c);
-+                }
-+            }
-+        }
-+    }
-+    if quote.is_some() {
-+        message.push_str("<redacted>");
-+    }
++    let raw = e.message();
++    let message = if raw.starts_with("invalid type") {
++        "a value has the wrong type"
++    } else if raw.starts_with("missing field") {
++        "a required key is missing"
++    } else if raw.starts_with("unknown field") {
++        "unknown key"
++    } else if raw.starts_with("duplicate key") {
++        "duplicate key"
++    } else if raw.starts_with("invalid value") || raw.starts_with("unknown variant") {
++        "a value is not one of the accepted values"
++    } else {
++        "syntax error"
++    };
 +    match e.span().and_then(|span| src.get(..span.start)) {
 +        Some(before) => {
 +            let line = before.matches('\n').count() + 1;
 +            let column = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
 +            format!("{message} (line {line}, column {column})")
 +        }
-+        None => message,
++        None => message.to_string(),
 +    }
 +}
 +
  pub async fn parse_config<P>(path: P) -> Result<Config, RayhunterError>
  where
      P: AsRef<std::path::Path>,
-@@ -336,7 +464,9 @@ where
+@@ -336,7 +493,9 @@ where
          // it to owner-only best-effort on load -- a config left world-readable
          // by an older installer does not keep leaking.
          tighten_secret_file(&path).await;
@@ -622,7 +651,7 @@ index a0e0a5f..72a89c7 100644
      } else {
          warn!("unable to read config file, using default config");
          Config::default()
-@@ -448,6 +578,108 @@ mod tests {
+@@ -448,6 +607,171 @@ mod tests {
          assert_eq!(cfg.bind_address, "127.0.0.1");
      }
  
@@ -720,12 +749,75 @@ index a0e0a5f..72a89c7 100644
 +            "Config Debug leaked a secret: {dbg}"
 +        );
 +        // Non-secret fields are still shown.
-+        assert!(dbg.contains("https://ntfy.example/topic"), "{dbg}");
++        // The ntfy topic is the subscription secret: only the origin shows.
++        assert!(!dbg.contains("topic"), "{dbg}");
++        assert!(dbg.contains("https://ntfy.example/<redacted>"), "{dbg}");
 +        assert!(dbg.contains("https://gotify.example"), "{dbg}");
 +        assert!(dbg.contains("<redacted>"), "{dbg}");
 +        // An unset secret stays null rather than suggesting one is configured.
 +        let dbg = format!("{:?}", Config::default());
 +        assert!(dbg.contains("\"gotify_token\":null"), "{dbg}");
++    }
++
++    #[test]
++    fn redact_url_keeps_only_the_origin() {
++        assert_eq!(redact_url("https://ntfy.sh"), "https://ntfy.sh");
++        assert_eq!(redact_url("https://ntfy.sh/"), "https://ntfy.sh");
++        assert_eq!(
++            redact_url("https://ntfy.sh/mytopic?auth=c2VrcmV0"),
++            "https://ntfy.sh/<redacted>"
++        );
++        assert_eq!(
++            redact_url("https://user:sekrit@ntfy.example:8443"),
++            "https://ntfy.example:8443/<redacted>"
++        );
++        assert_eq!(
++            redact_url("https://ntfy.sh#sekrit"),
++            "https://ntfy.sh/<redacted>"
++        );
++        assert_eq!(redact_url("not a url sekrit"), "<redacted>");
++        let cfg = Config {
++            ntfy_url: Some("https://ntfy.sh/topic?auth=sekrit".to_string()),
++            ..Config::default()
++        };
++        let dbg = format!("{cfg:?}");
++        assert!(!dbg.contains("sekrit"), "{dbg}");
++        assert!(
++            dbg.contains("\"ntfy_url\":\"https://ntfy.sh/<redacted>\""),
++            "{dbg}"
++        );
++    }
++
++    #[tokio::test]
++    async fn config_parse_errors_never_echo_quoted_or_escaped_secrets() {
++        let dir = tempfile::tempdir().unwrap();
++        let path = dir.path().join("config.toml");
++        // Each secret holds the delimiters a message filter could trip on: an
++        // escaped double quote, a backslash, a single quote and backticks.
++        let cases = [
++            // Type error: the parser quotes the string value in its message.
++            "port = \"a\\\"SUPERSECRET\\\\x'y`z`\"\n",
++            // Literal string with a double quote inside, wrong type.
++            "port = 'a\"SUPERSECRET`'\n",
++            // A bare key holding the delimiters: a syntax error at the key.
++            "SUPERSECRET`\\\"' = 1\n",
++            // Invalid enum value carrying a secret.
++            "capture_profile = \"SUPERSECRET\\\"`'\"\n",
++            // Syntax error on the secret's line.
++            "port = 8080\nntfy_auth = \"SUPERSECRET\\\" \n",
++        ];
++        for doc in cases {
++            std::fs::write(&path, doc).unwrap();
++            let err = parse_config(&path).await.expect_err(doc);
++            for rendered in [format!("{err}"), format!("{err:?}")] {
++                assert!(!rendered.contains("SUPERSECRET"), "{rendered}");
++                assert!(
++                    rendered.contains("line 1") || rendered.contains("line 2"),
++                    "{rendered}"
++                );
++                assert!(rendered.contains("column "), "{rendered}");
++            }
++        }
 +    }
 +
      #[test]

@@ -1,4 +1,4 @@
-From 77793e958d48a69e664053238a46d341ac45ec1f Mon Sep 17 00:00:00 2001
+From 575fcf95d8b0737a91e3b26e988711b263d0e672 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 12:11:59 -0500
 Subject: [PATCH] [LOCAL] dist: supervise the daemon with capped-backoff
@@ -17,14 +17,14 @@ works cleanly. Paths and the backoff are RH_* env overrides so
 tests/supervise-respawn.sh can exercise the shipped logic with a fake
 daemon (restart, give-up-after-cap, and clean-exit cases).
 ---
- dist/scripts/rayhunter_daemon | 131 ++++++++++++++++++++++++++++++++--
- 1 file changed, 124 insertions(+), 7 deletions(-)
+ dist/scripts/rayhunter_daemon | 146 ++++++++++++++++++++++++++++++++--
+ 1 file changed, 139 insertions(+), 7 deletions(-)
 
 diff --git a/dist/scripts/rayhunter_daemon b/dist/scripts/rayhunter_daemon
-index 4520d86..ee1380b 100644
+index 4520d86..df42024 100644
 --- a/dist/scripts/rayhunter_daemon
 +++ b/dist/scripts/rayhunter_daemon
-@@ -2,29 +2,146 @@
+@@ -2,29 +2,161 @@
  
  set -e
  
@@ -111,9 +111,17 @@ index 4520d86..ee1380b 100644
 +        if [ -z "$child" ]; then
 +            return 0
 +        fi
++        # The watchdog runs its sleep in the background and kills it when it is
++        # itself stopped, so a clean stop does not leave a stray sleep behind
++        # for RH_STOP_TIMEOUT seconds.
 +        (
-+            sleep "$RH_STOP_TIMEOUT"
-+            kill -KILL "$child" 2>/dev/null
++            sleeper=
++            trap 'if [ -n "$sleeper" ]; then kill "$sleeper" 2>/dev/null; fi; exit 0' TERM
++            sleep "$RH_STOP_TIMEOUT" &
++            sleeper=$!
++            if wait "$sleeper"; then
++                kill -KILL "$child" 2>/dev/null
++            fi
 +        ) >/dev/null 2>&1 &
 +        watchdog=$!
 +        wait "$child" 2>/dev/null
@@ -123,7 +131,14 @@ index 4520d86..ee1380b 100644
 +    fails=0
 +    while :; do
 +        # The daemon only appends; bound the log across a long crash loop.
-+        if [ -f "$RH_LOG" ] && [ "$(($(wc -c <"$RH_LOG")))" -gt "$RH_LOG_MAX_BYTES" ]; then
++        # A failed `wc` (log vanished or unreadable) counts as size 0 rather
++        # than an arithmetic error that would end the supervisor.
++        size=$(wc -c 2>/dev/null <"$RH_LOG") || size=0
++        size=${size#"${size%%[! ]*}"}
++        case $size in
++            '' | *[!0-9]*) size=0 ;;
++        esac
++        if [ "$size" -gt "$RH_LOG_MAX_BYTES" ]; then
 +            mv -f "$RH_LOG" "$RH_LOG.1"
 +        fi
 +        start=$(cut -d. -f1 /proc/uptime)

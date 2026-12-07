@@ -1,4 +1,4 @@
-From 8005fb9571243a9f673fc797834140368beef868 Mon Sep 17 00:00:00 2001
+From c6dc37364297e12f566676d103a564118c37a1ef Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Thu, 26 Nov 2026 13:28:39 -0500
 Subject: [PATCH] [UPSTREAM] check: --config to select analyzers; attribute
@@ -26,8 +26,8 @@ dependency to the check crate (already in the workspace lockfile via the daemon)
  Cargo.lock        |   1 +
  check/Cargo.toml  |   3 +-
  check/src/json.rs |   1 +
- check/src/main.rs | 232 +++++++++++++++++++++++++++++++++++++++++-----
- 4 files changed, 213 insertions(+), 24 deletions(-)
+ check/src/main.rs | 246 +++++++++++++++++++++++++++++++++++++++++-----
+ 4 files changed, 227 insertions(+), 24 deletions(-)
 
 diff --git a/Cargo.lock b/Cargo.lock
 index 627b379..c20d9bb 100644
@@ -66,7 +66,7 @@ index 5ad0cd9..847d2c9 100644
          });
          report
 diff --git a/check/src/main.rs b/check/src/main.rs
-index cee1933..39497e0 100644
+index cee1933..511e18e 100644
 --- a/check/src/main.rs
 +++ b/check/src/main.rs
 @@ -33,6 +33,14 @@ struct Args {
@@ -132,7 +132,7 @@ index cee1933..39497e0 100644
          }
      }
  
-@@ -110,34 +130,175 @@ mod tests {
+@@ -110,34 +130,189 @@ mod tests {
      use super::*;
      use chrono::DateTime;
  
@@ -169,8 +169,12 @@ index cee1933..39497e0 100644
 +        );
 +        let config = load_analyzer_config(Some(&f)).unwrap();
 +        assert!(config.nas_reject_identity);
-+        // Keys not given keep their defaults.
++        // Keys not given keep their defaults -- every one of them, read from
++        // TOML (the format a device config.toml actually uses).
 +        assert_eq!(config.null_cipher, AnalyzerConfig::default().null_cipher);
++        let mut expected = toml::Table::try_from(AnalyzerConfig::default()).unwrap();
++        expected.insert("nas_reject_identity".to_string(), toml::Value::Boolean(true));
++        assert_eq!(toml::Table::try_from(&config).unwrap(), expected);
 +    }
 +
 +    #[test]
@@ -198,6 +202,14 @@ index cee1933..39497e0 100644
 +        let gz_pcap = dir.join("1700000001.pcap");
 +        std::fs::write(dir.join("1700000001.qmdl.gz"), b"").unwrap();
 +        assert!(has_sibling_qmdl(&gz_pcap));
++        // A dotted stem: `capture.v1.pcap` pairs with `capture.v1.qmdl`, never
++        // with `capture.qmdl`.
++        let dotted = dir.join("capture.v1.pcap");
++        std::fs::write(&dotted, b"").unwrap();
++        std::fs::write(dir.join("capture.qmdl"), b"").unwrap();
++        assert!(!has_sibling_qmdl(&dotted));
++        std::fs::write(dir.join("capture.v1.qmdl"), b"").unwrap();
++        assert!(has_sibling_qmdl(&dotted));
 +    }
 +
      #[test]
@@ -290,10 +302,12 @@ index cee1933..39497e0 100644
 +/// True if `path` (a `.pcap`/`.pcapng`) has a `.qmdl` or `.qmdl.gz` with the
 +/// same stem in the same directory.
 +fn has_sibling_qmdl(path: &std::path::Path) -> bool {
-+    let stem = path.with_extension("");
++    // `with_extension` replaces only the last extension, so a dotted stem
++    // (`foo.v1.pcap`) keeps its `.v1`; stripping the extension first and then
++    // calling `with_extension` again would also strip `.v1`.
 +    ["qmdl", "qmdl.gz"]
 +        .iter()
-+        .any(|ext| stem.with_extension(ext).is_file())
++        .any(|ext| path.with_extension(ext).is_file())
 +}
 +
 +/// The ordered analyzer names for a harness. `AnalysisRow::events` is indexed by
@@ -320,7 +334,7 @@ index cee1933..39497e0 100644
      let pcap_file = &mut File::open(&pcap_path).await.expect("failed to open file");
      let mut pcap_reader = PcapNgReader::new(pcap_file)
          .await
-@@ -151,7 +312,7 @@ async fn analyze_pcap(
+@@ -151,7 +326,7 @@ async fn analyze_pcap(
                  continue;
              }
          };
@@ -329,7 +343,7 @@ index cee1933..39497e0 100644
      }
      report.print_summary(show_skipped);
      if let Some(writer) = json_writer {
-@@ -165,10 +326,11 @@ async fn analyze_pcap(
+@@ -165,10 +340,11 @@ async fn analyze_pcap(
  async fn analyze_qmdl(
      qmdl_path: &str,
      show_skipped: bool,
@@ -343,7 +357,7 @@ index cee1933..39497e0 100644
      let qmdl_file = &mut File::open(&qmdl_path).await.expect("failed to open file");
      let mut qmdl_reader = QmdlMessageReader::new(qmdl_file)
          .await
-@@ -179,7 +341,7 @@ async fn analyze_qmdl(
+@@ -179,7 +355,7 @@ async fn analyze_qmdl(
          .await
          .expect("failed to get message")
      {
@@ -352,7 +366,7 @@ index cee1933..39497e0 100644
      }
      report.print_summary(show_skipped);
      if let Some(writer) = json_writer {
-@@ -233,7 +395,14 @@ async fn main() {
+@@ -233,7 +409,14 @@ async fn main() {
      };
      rayhunter::init_logging(level);
  
@@ -368,7 +382,7 @@ index cee1933..39497e0 100644
      let metadata = harness.get_metadata();
      info!("Analyzers:");
      for analyzer in &metadata.analyzers {
-@@ -271,14 +440,31 @@ async fn main() {
+@@ -271,14 +454,31 @@ async fn main() {
          let path_str = path.to_str().unwrap();
          if name_str.ends_with(".qmdl") || name_str.ends_with(".qmdl.gz") {
              info!("**** Beginning analysis of {name_str}");

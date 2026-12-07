@@ -1,4 +1,4 @@
-From 28813b88fcc5350be3adbdf4290c5b4ce60f07c4 Mon Sep 17 00:00:00 2001
+From d21007ae550abd0d992722082b91e830d4c2a2f9 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 6 Dec 2026 21:02:41 -0500
 Subject: [PATCH] [LOCAL] display: take the Orbic screen and buttons over from
@@ -49,18 +49,18 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Signed-off-by: DoubleGate <parobek@gmail.com>
 ---
  daemon/src/config.rs                          |   6 +
- daemon/src/display/generic_framebuffer.rs     | 516 +++++++++++++++-
+ daemon/src/display/generic_framebuffer.rs     | 608 +++++++++++++++++-
  daemon/src/display/mod.rs                     |   1 +
  daemon/src/display/screens.rs                 |  17 +-
- daemon/src/display/stock_ui.rs                | 565 ++++++++++++++++++
+ daemon/src/display/stock_ui.rs                | 565 ++++++++++++++++
  .../web/src/lib/components/ConfigForm.svelte  |   6 +
  daemon/web/src/lib/utils.svelte.ts            |   1 +
  dist/scripts/rayhunter_daemon                 |  34 +-
- 8 files changed, 1114 insertions(+), 32 deletions(-)
+ 8 files changed, 1206 insertions(+), 32 deletions(-)
  create mode 100644 daemon/src/display/stock_ui.rs
 
 diff --git a/daemon/src/config.rs b/daemon/src/config.rs
-index a187c6e..e104a58 100644
+index 477f591..a5a635c 100644
 --- a/daemon/src/config.rs
 +++ b/daemon/src/config.rs
 @@ -121,6 +121,11 @@ pub struct Config {
@@ -75,7 +75,7 @@ index a187c6e..e104a58 100644
      /// ntfy.sh URL
      pub ntfy_url: Option<String>,
      /// Enrich ntfy notifications with Title/Priority/Tags headers derived from
-@@ -324,6 +329,7 @@ impl Default for Config {
+@@ -358,6 +363,7 @@ impl Default for Config {
              ui_level: UiLevel::Subtle,
              colorblind_mode: false,
              key_input_mode: KeyInputMode::Disabled,
@@ -84,7 +84,7 @@ index a187c6e..e104a58 100644
              capture_profile: CaptureProfile::default(),
              ntfy_url: None,
 diff --git a/daemon/src/display/generic_framebuffer.rs b/daemon/src/display/generic_framebuffer.rs
-index 30e302e..e6e54df 100644
+index 30e302e..4d6175f 100644
 --- a/daemon/src/display/generic_framebuffer.rs
 +++ b/daemon/src/display/generic_framebuffer.rs
 @@ -1,7 +1,9 @@
@@ -369,10 +369,29 @@ index 30e302e..e6e54df 100644
  }
  
  #[derive(Copy, Clone)]
-@@ -493,6 +645,54 @@ pub trait GenericFramebuffer: Send + 'static {
+@@ -493,6 +645,80 @@ pub trait GenericFramebuffer: Send + 'static {
      }
  }
  
++/// Whether this poll should attempt the takeover, given the stock program's PID and open
++/// inputs now (`seen`) and at the previous poll (`last`, updated here). The program opens
++/// its inputs one at a time while it starts, so attempting on the first non-empty set
++/// could pause it before it has opened the rest. Attempt only once the PID and the set
++/// are unchanged since the previous poll, or, past the deadline, with whatever is open.
++fn takeover_attempt(
++    last: &mut Option<(i32, Vec<PathBuf>)>,
++    seen: Option<(i32, Vec<PathBuf>)>,
++    past_deadline: bool,
++) -> Option<(i32, Vec<PathBuf>)> {
++    let Some(seen) = seen else {
++        *last = None;
++        return None;
++    };
++    let stable = last.as_ref() == Some(&seen);
++    *last = Some(seen.clone());
++    (stable || past_deadline).then_some(seen)
++}
++
 +/// What `stock_ui::Takeover::start` needs: the stock program's PID, every input device it
 +/// has open, a descriptor of each for the grab (only those are grabbed; others, such as
 +/// the power-off monitor's, stay shared), and which of them carries the menu button.
@@ -386,14 +405,21 @@ index 30e302e..e6e54df 100644
 +/// A grab descriptor for every input the stock program has open: the watcher's duplicate
 +/// where there is one, otherwise the device opened just for the grab (for example a sensor
 +/// the watchers skip). `Takeover::start` refuses to pause the program unless all of them
-+/// are present, so a device that cannot be opened here means no takeover.
-+fn takeover_plan(pid: i32, watched: Vec<(PathBuf, OwnedFd)>) -> TakeoverPlan {
-+    let stock_devices = stock_ui::input_devices_of(pid);
-+    let mut watched = watched;
++/// are present, so a device that cannot be opened here means no takeover. `watched` is
++/// borrowed and each descriptor duplicated, so a failed attempt leaves it intact for the
++/// next one.
++fn takeover_plan(
++    pid: i32,
++    stock_devices: Vec<PathBuf>,
++    watched: &[(PathBuf, OwnedFd)],
++) -> TakeoverPlan {
 +    let mut grabs: Vec<(PathBuf, OwnedFd)> = Vec::new();
 +    for device in &stock_devices {
-+        if let Some(i) = watched.iter().position(|(path, _)| path == device) {
-+            grabs.push(watched.swap_remove(i));
++        if let Some((_, fd)) = watched.iter().find(|(path, _)| path == device) {
++            match fd.try_clone() {
++                Ok(fd) => grabs.push((device.clone(), fd)),
++                Err(e) => warn!("cannot duplicate {} for the grab: {e}", device.display()),
++            }
 +            continue;
 +        }
 +        match std::fs::OpenOptions::new()
@@ -424,7 +450,7 @@ index 30e302e..e6e54df 100644
  pub fn update_ui(
      task_tracker: &TaskTracker,
      config: &config::Config,
-@@ -512,19 +712,40 @@ pub fn update_ui(
+@@ -512,19 +738,43 @@ pub fn update_ui(
  
      let buttons: Arc<Mutex<Buttons>> = Arc::new(Mutex::new(Buttons::default()));
      let wake = Arc::new(Notify::new());
@@ -465,21 +491,32 @@ index 30e302e..e6e54df 100644
 +        let mut takeover: Option<stock_ui::Takeover> = None;
 +        let takeover_deadline = Instant::now() + STOCK_UI_WAIT;
 +        let mut takeover_next_try = Instant::now();
++        // The stock program's PID and open inputs at the previous poll (see
++        // `takeover_attempt`).
++        let mut last_stock_inputs: Option<(i32, Vec<PathBuf>)> = None;
          // State for the text and rain screens (UiLevel::Rain/Status/TechStatus).
          // Allocated only for the levels that draw them.
          let dims = fb.dimensions();
-@@ -565,6 +786,36 @@ pub fn update_ui(
+@@ -565,6 +815,47 @@ pub fn update_ui(
                  info!("received UI shutdown");
                  break;
              }
 +            // Look for the device's screen program every STOCK_UI_RETRY until it is up
-+            // with its input devices open, or until STOCK_UI_WAIT has passed.
++            // with its input devices open, or until STOCK_UI_WAIT has passed. The attempt
++            // never blocks this loop, and a failed one keeps the watched devices for the
++            // next, so only the deadline ends the wait.
 +            let now = Instant::now();
-+            if pending_takeover.is_some() && now >= takeover_next_try {
-+                let ready = stock_ui::find_process(stock_ui::STOCK_UI_COMM)
-+                    .filter(|&pid| !stock_ui::input_devices_of(pid).is_empty());
-+                if let Some(pid) = ready {
-+                    let plan = takeover_plan(pid, pending_takeover.take().unwrap_or_default());
++            if let Some(watched) = pending_takeover.as_ref()
++                && now >= takeover_next_try
++            {
++                let devices = stock_ui::find_process(stock_ui::STOCK_UI_COMM)
++                    .map(|pid| (pid, stock_ui::input_devices_of(pid)))
++                    .filter(|(_, devices)| !devices.is_empty());
++                let past_deadline = now >= takeover_deadline;
++                if let Some((pid, devices)) =
++                    takeover_attempt(&mut last_stock_inputs, devices, past_deadline)
++                {
++                    let plan = takeover_plan(pid, devices, watched);
 +                    takeover = stock_ui::Takeover::start(
 +                        plan.pid,
 +                        &plan.stock_devices,
@@ -490,11 +527,14 @@ index 30e302e..e6e54df 100644
 +                    if let Ok(mut b) = buttons.lock() {
 +                        b.takeover = takeover.is_some();
 +                    }
-+                } else if now >= takeover_deadline {
++                }
++                if takeover.is_some() {
++                    pending_takeover = None;
++                } else if past_deadline {
 +                    pending_takeover = None;
 +                    info!(
-+                        "stock_ui_takeover: {} not running with its inputs open after {}s; \
-+                         using the ordinary button handling",
++                        "stock_ui_takeover: could not take {} over with all its inputs \
++                         within {}s; using the ordinary button handling",
 +                        stock_ui::STOCK_UI_COMM,
 +                        STOCK_UI_WAIT.as_secs()
 +                    );
@@ -505,7 +545,7 @@ index 30e302e..e6e54df 100644
              match ui_update_rx.try_recv() {
                  Ok(state) => {
                      warning_active = matches!(
-@@ -572,19 +823,73 @@ pub fn update_ui(
+@@ -572,19 +863,73 @@ pub fn update_ui(
                          DisplayState::WarningDetected { event_type }
                              if !matches!(event_type, EventType::Informational)
                      );
@@ -583,7 +623,7 @@ index 30e302e..e6e54df 100644
              if !yielding && is_live_screen(display_level) {
                  let now = Instant::now();
                  // The rain shows no system data, so it never polls.
-@@ -595,8 +900,16 @@ pub fn update_ui(
+@@ -595,8 +940,16 @@ pub fn update_ui(
                      sys_polled = Some(now);
                  }
                  // A press that arrived during the poll hands the screen over before we draw.
@@ -602,7 +642,7 @@ index 30e302e..e6e54df 100644
                      continue;
                  }
                  let Some(live) = crate::live_status::snapshot() else {
-@@ -698,7 +1011,14 @@ pub fn update_ui(
+@@ -698,7 +1051,14 @@ pub fn update_ui(
                  fb.draw_patterned_line(color, status_bar_height, pattern)
                      .await;
              }
@@ -618,7 +658,66 @@ index 30e302e..e6e54df 100644
          }
      });
  }
-@@ -758,6 +1078,146 @@ mod tests {
+@@ -707,6 +1067,58 @@ pub fn update_ui(
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn takeover_waits_for_a_stable_input_set() {
++        let one = vec![PathBuf::from("/dev/input/event0")];
++        let two = vec![
++            PathBuf::from("/dev/input/event0"),
++            PathBuf::from("/dev/input/event1"),
++        ];
++        let mut last = None;
++        // Not running yet: nothing to attempt.
++        assert_eq!(takeover_attempt(&mut last, None, false), None);
++        // First sighting, then a second input appears: still settling.
++        assert_eq!(
++            takeover_attempt(&mut last, Some((7, one.clone())), false),
++            None
++        );
++        assert_eq!(
++            takeover_attempt(&mut last, Some((7, two.clone())), false),
++            None
++        );
++        // Unchanged since the previous poll: attempt.
++        assert_eq!(
++            takeover_attempt(&mut last, Some((7, two.clone())), false),
++            Some((7, two.clone()))
++        );
++        // A restarted program (new PID) starts the settling over.
++        assert_eq!(
++            takeover_attempt(&mut last, Some((9, two.clone())), false),
++            None
++        );
++        // Past the deadline, attempt with whatever is open.
++        assert_eq!(
++            takeover_attempt(&mut last, Some((11, one.clone())), true),
++            Some((11, one))
++        );
++        assert_eq!(takeover_attempt(&mut last, None, true), None);
++    }
++
++    #[test]
++    fn takeover_plan_leaves_the_watched_devices_for_a_retry() {
++        let dir = tempfile::tempdir().unwrap();
++        let device = dir.path().join("event0");
++        std::fs::write(&device, b"").unwrap();
++        let fd = OwnedFd::from(std::fs::File::open(&device).unwrap());
++        let watched = vec![(device.clone(), fd)];
++        for _ in 0..2 {
++            let plan = takeover_plan(1, vec![device.clone()], &watched);
++            assert_eq!(plan.grabs.len(), 1);
++            assert_eq!(plan.grabs[0].0, device);
++        }
++        assert_eq!(watched.len(), 1);
++    }
++
+     #[test]
+     fn yields_only_within_the_window_after_a_key_press() {
+         let t0 = Instant::now();
+@@ -758,6 +1170,146 @@ mod tests {
          assert_eq!(b.presses, 2);
      }
  
@@ -1419,7 +1518,7 @@ index b6d2c76..113509e 100644
      ntfy_url: string | null;
      ntfy_headers: boolean;
 diff --git a/dist/scripts/rayhunter_daemon b/dist/scripts/rayhunter_daemon
-index ee1380b..6d38268 100644
+index df42024..aaf874c 100644
 --- a/dist/scripts/rayhunter_daemon
 +++ b/dist/scripts/rayhunter_daemon
 @@ -23,6 +23,24 @@ case "$0" in
@@ -1468,7 +1567,7 @@ index ee1380b..6d38268 100644
      echo "done"
      ;;
    restart)
-@@ -107,9 +137,11 @@ start)
+@@ -122,9 +152,11 @@ start)
              # wait returned because the trap ran: the daemon has been sent TERM
              # but may still be shutting down. Wait for it before exiting.
              reap_child

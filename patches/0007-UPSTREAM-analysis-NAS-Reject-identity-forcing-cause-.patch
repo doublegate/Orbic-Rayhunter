@@ -1,4 +1,4 @@
-From 82bfae63bb503d1c4cfa8d6eafcb0c25f8217502 Mon Sep 17 00:00:00 2001
+From bb1615b137a31cda51c6ec4b0a4cf48a0a473c86 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Thu, 26 Nov 2026 02:43:01 -0500
 Subject: [PATCH] [UPSTREAM] analysis: NAS Reject (identity-forcing cause)
@@ -39,8 +39,8 @@ Signed-off-by: DoubleGate <parobek@gmail.com>
  lib/src/analysis/analyzer.rs   |  48 ++++++-
  lib/src/analysis/mod.rs        |   1 +
  lib/src/analysis/nas_reject.rs | 239 +++++++++++++++++++++++++++++++++
- lib/src/analysis/test_util.rs  |  10 ++
- 5 files changed, 301 insertions(+), 2 deletions(-)
+ lib/src/analysis/test_util.rs  |  11 ++
+ 5 files changed, 302 insertions(+), 2 deletions(-)
  create mode 100644 lib/src/analysis/nas_reject.rs
 
 diff --git a/dist/config.toml.in b/dist/config.toml.in
@@ -401,10 +401,10 @@ index 0000000..1bbdc27
 +    }
 +}
 diff --git a/lib/src/analysis/test_util.rs b/lib/src/analysis/test_util.rs
-index e48f6c9..652fae6 100644
+index e48f6c9..60d3159 100644
 --- a/lib/src/analysis/test_util.rs
 +++ b/lib/src/analysis/test_util.rs
-@@ -42,6 +42,16 @@ pub(crate) fn nas_plain(payload: &[u8]) -> InformationElement {
+@@ -42,6 +42,17 @@ pub(crate) fn nas_plain(payload: &[u8]) -> InformationElement {
      .expect("valid synthetic NAS information element")
  }
  
@@ -413,7 +413,8 @@ index e48f6c9..652fae6 100644
 +/// type, then the message `body`. Lets a test construct, e.g., an Attach Reject
 +/// (`emm_message(68, &[cause])`) without hand-rolling the NAS header each time.
 +pub(crate) fn emm_message(message_type: u8, body: &[u8]) -> InformationElement {
-+    let mut payload = vec![0x07, message_type];
++    let mut payload = Vec::with_capacity(2 + body.len());
++    payload.extend_from_slice(&[0x07, message_type]);
 +    payload.extend_from_slice(body);
 +    nas_plain(&payload)
 +}

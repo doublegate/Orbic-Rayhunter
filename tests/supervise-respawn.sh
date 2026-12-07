@@ -168,6 +168,45 @@ if kill -0 "$dpid" 2>/dev/null; then
     fail "daemon ignoring TERM was not killed after RH_STOP_TIMEOUT"
 fi
 
+# 6b. A clean stop leaves no stray watchdog sleep behind: the watchdog kills
+#     its own RH_STOP_TIMEOUT sleep when the daemon exits in time. A distinctive
+#     timeout makes the sleep findable by its command line.
+rm -f "$dpid_file" "$stopped"
+RH_DAEMON="$slowfake" RH_CONFIG=/dev/null RH_LOG="$log" RH_PIDFILE="$pidfile" \
+    RH_BACKOFF=0 RH_MAX_FAILS=5 RH_STOP_TIMEOUT=47.31 DPID="$dpid_file" \
+    DSTOPPED="$stopped" sh "$init" __supervise &
+sup=$!
+for _ in $(seq 1 30); do [ -s "$dpid_file" ] && break; sleep 0.1; done
+[ -s "$dpid_file" ] || fail "fake daemon never started (watchdog test)"
+kill -TERM "$sup"
+gone_within "$sup" || { kill "$sup" 2>/dev/null; fail "supervisor did not exit after TERM (watchdog test)"; }
+wait "$sup" 2>/dev/null || true
+stray=1
+for _ in $(seq 1 20); do
+    pgrep -f "sleep 47.31" >/dev/null || { stray=0; break; }
+    sleep 0.1
+done
+if [ "$stray" -ne 0 ]; then
+    pkill -f "sleep 47.31" 2>/dev/null || true
+    fail "a clean stop left the watchdog's sleep running"
+fi
+
+# 6c. A log the supervisor cannot read (so `wc -c` fails) is treated as size 0:
+#     the supervisor neither aborts nor prints a shell error, and still runs
+#     the daemon. Root can read a mode-0200 file, so this case needs non-root.
+if [ "$(id -u)" -ne 0 ]; then
+    : >"$count"
+    : >"$log"
+    chmod 200 "$log"
+    errs="$work/supervise.err"
+    rc=0
+    RH_BACKOFF=0 RH_MAX_FAILS=3 RH_LOG_MAX_BYTES=0 FAKE_CODE=0 supervise 2>"$errs" || rc=$?
+    chmod 600 "$log"
+    [ "$rc" -eq 0 ] || fail "supervisor with an unreadable log exited $rc: $(cat "$errs")"
+    [ "$(wc -l <"$count")" -eq 1 ] || fail "daemon did not run with an unreadable log"
+    [ ! -s "$errs" ] || fail "supervisor printed errors for an unreadable log: $(cat "$errs")"
+fi
+
 # 7. A stop during a long backoff sleep is handled at once, not after it.
 : >"$count"
 : >"$log"
@@ -210,4 +249,4 @@ cp "$init" "$work/rayhunter_daemon"
 grep -q -- "--startas /bin/sh -- $work/./rayhunter_daemon __supervise" "$ssd_args" \
     || fail "start must use an absolute script path: $(cat "$ssd_args")"
 
-echo "PASS: supervisor give-up, clean exit, capped backoff, healthy reset, stop waits/kills, stop during backoff, stop/start entry points"
+echo "PASS: supervisor give-up, clean exit, capped backoff, healthy reset, stop waits/kills, no stray watchdog, unreadable log, stop during backoff, stop/start entry points"
