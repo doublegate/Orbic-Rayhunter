@@ -40,6 +40,28 @@ settled. The layered mitigations:
   No `orx` command pulls `rayhunter.log` or `rayhunter.log.1` yet (T-OR-192); read them over the
   `:24` shell (`/data/rayhunter/rayhunter.log*`) when diagnosing.
 
+## Daemon supervision (T-OR-074, patch 0027)
+
+The init script runs the daemon under a supervisor (`rayhunter_daemon __supervise`) that restarts
+it after a crash. Knobs (environment variables read by the init script, defaults shown):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `RH_BACKOFF` | `2` | backoff base: the n-th rapid restart waits `RH_BACKOFF * n^2` s |
+| `RH_MAX_DELAY` | `60` | upper bound on that wait, in seconds |
+| `RH_MAX_FAILS` | `5` | rapid failures in a row before the supervisor gives up |
+| `RH_HEALTHY_SECS` | `60` | a run at least this long counts as healthy and resets the failure count |
+| `RH_STOP_TIMEOUT` | `8` | on stop, seconds to wait for the daemon after TERM before sending KILL |
+| `RH_LOG_MAX_BYTES` | `10485760` (10 MiB) | before each (re)start, a larger `rayhunter.log` is rotated to `.1`, bounding the log across a crash loop |
+| `RH_PIDFILE` | `/tmp/rayhunter.pid` | records the **supervisor's** PID, not the daemon's |
+
+A clean exit (0) or a stop ends supervision. `stop` waits for the supervisor, which exits only after
+the daemon has (KILL after `RH_STOP_TIMEOUT`), so a restart never overlaps two daemons; the
+supervisor removes its pidfile on the way out. The log cap is checked only when the daemon (re)starts,
+so it does not bound a single long-running session (see the log-rotation note above).
+`tests/supervise-respawn.sh` exercises the shipped script; under CI (or with `--require`) a missing
+staged tree is a failure, not a skip.
+
 ## v1.4.0 profiling conclusions (idle LTE)
 
 The daemon was profiled on-device (2026-11-28, SIM inactive, all detectors enabled, 0 hotspot

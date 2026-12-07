@@ -162,7 +162,7 @@ Verification:
       not exist on this inactive SIM, so it was validated with GUTI/M-TMSI/IMEISV vectors (not from this device) and
       oracle-checked synthetic IMSI/IMEI vectors; re-check on an active SIM when one is available.
 - [ ] T-OR-108 identity-correlation: build on T-OR-110 (T-OR-054 itself landed as patch 0013).
-- [ ] T-OR-191: the T-OR-054/T-OR-110 tests deferred from the PR #28 review (malformed-identity
+- [x] T-OR-191 (done, patches 0012/0013): the T-OR-054/T-OR-110 tests deferred from the PR #28 review (malformed-identity
       redaction asserts on the rendered output, `tmsi()`/`digits()` and a 3-digit-MNC GUTI vector,
       a length sweep to 255, `u8::try_from` in the vector builders).
 - [ ] T-OR-062: SIB reselection-parameter features (stretch)
