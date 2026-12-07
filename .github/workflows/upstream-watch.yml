@@ -46,7 +46,10 @@ jobs:
           TRIAL: ${{ steps.trial.outcome }}
         run: |
           title="Upstream Rayhunter $LATEST available (pinned: $PINNED)"
-          if gh issue list --state open --search "in:title \"$title\"" --json number --jq 'length' | grep -qx 0; then
+          # Captured, then compared: `cmd | grep -q` under pipefail races (SC2337), and a failed
+          # `gh` must not read as "no open issue" (it errors the step instead).
+          open="$(gh issue list --state open --search "in:title \"$title\"" --json number --jq 'length')"
+          if [ "$open" = 0 ]; then
             gh issue create --title "$title" --label upstream \
               --body "Patch series trial-apply on $LATEST: **$TRIAL**. See docs/PATCH-POLICY.md for the rebase procedure."
           fi
