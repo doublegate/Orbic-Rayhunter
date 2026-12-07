@@ -102,7 +102,8 @@
     unique names, exclusively and without following symlinks; `orbic-ui-read.py` requires
     HTTP 200 as well as retcode 0 for a login; `scat-crosscheck.sh` checks for `python3`
     up front and counts packets without buffering the whole decode; `orbic-shell.py` refuses a
-    `/proc/<pid>/{fd,root,cwd}` path even behind an option (`--file=...`) and never follows a
+    `/proc/<pid>/{fd,root,cwd}` or `/dev` path even behind an option (`--file=...`, `-fdev/...`),
+    relative ones included (the shell's cwd is `/`), and never follows a
     symlink when writing a transcript; `calib-run.sh` no longer chmods an existing capture
     directory (it warns if it is group/world-readable); `soak.py` fails a soak in which no
     recording ever grew, even when every recording rolled over after two samples. A

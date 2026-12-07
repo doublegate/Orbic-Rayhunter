@@ -195,19 +195,31 @@ def _raw_flash_path(tok: str) -> bool:
     detected; the recon lists never read such paths."""
     if "/" not in tok:
         return False
-    norm = posixpath.normpath(tok)
-    if norm == "/dev/null":
-        return False
-    comps = [c for c in norm.split("/") if c]
-    if any(c == "dev" or c.startswith("mtd") for c in comps) and norm != "/proc/mtd":
-        return True
-    # `proc` anywhere, not just first: an option glued to the path
-    # (`--file=/proc/1/fd/3`) puts the option text in front of it.
-    for i, c in enumerate(comps):
-        if c == "proc" and any(
-            d in ("root", "cwd", "fd", "map_files") for d in comps[i + 1 :]
-        ):
+    # Every path the token could denote: itself, the value of a glued long
+    # option (`--file=dev/ubi0`) and of a glued short one (`-fdev/ubi0`). Each is
+    # also read relative to the shell's cwd `/`, so `proc/1/fd/3` is judged as
+    # `/proc/1/fd/3` rather than slipping past as an unknown relative path.
+    candidates = [tok]
+    if tok.startswith("-"):
+        if "=" in tok:
+            candidates.append(tok.split("=", 1)[1])
+        if not tok.startswith("--") and len(tok) > 2:
+            candidates.append(tok[2:])
+    for cand in candidates:
+        if not cand:
+            continue
+        norm = posixpath.normpath(cand if cand.startswith("/") else "/" + cand)
+        if norm in ("/dev/null", "/proc/mtd"):
+            continue
+        comps = [c for c in norm.split("/") if c]
+        if any(c == "dev" or c.startswith("mtd") for c in comps):
             return True
+        for i, c in enumerate(comps):
+            if c == "proc" and any(
+                d in ("root", "cwd", "fd", "map_files") for d in comps[i + 1 :]
+            ):
+                return True
+    norm = posixpath.normpath(tok)
     return bool(_GLOB.search(tok)) and not norm.startswith("/sys/")
 
 
@@ -570,6 +582,12 @@ def selftest() -> int:
         "grep --file=/proc/1/fd/3 /etc/hosts",
         "grep -f/proc/1/fd/3 /etc/hosts",
         "grep --file=/proc/self/root/etc/shadow x",
+        # Relative paths glued to an option resolve against the shell's cwd `/`.
+        "grep --file=proc/1/fd/3 x",
+        "grep -fproc/self/root/etc/shadow x",
+        "grep --file=dev/block/bootdevice/by-name/modem x",
+        "grep -fdev/ubi0 x",
+        "cat dev/mtd0",
         "grep -Ri x /etc",
         "grep --recursive x /",
         "diff -r /etc /data",
