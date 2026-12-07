@@ -1,4 +1,4 @@
-# Phase 7: Host pipeline, firmware level, soak, release (v1.8.0..v2.0.0)
+# Phase 7: API auth, host pipeline, firmware level, soak, release (v1.7.0..v2.0.0)
 
 Goal: a host-side data pipeline for captures, the aggressive firmware-level tier (only with a
 verified backup and a documented reversal for every write), a rebase onto current upstream with a
@@ -14,7 +14,7 @@ verified backup and a documented reversal for every write), a rebase onto curren
       hash + size, report presence, report-format version, analyzer set, alert tally). **Done**
       (`crates/orx-cli/src/archive.rs`; auto-refreshes after `pull-logs`).
 - [x] T-OR-090: batch re-analysis with `rayhunter-check` from our patched build -- `orx reanalyze`
-      (`src/reanalyze.rs`; one invocation per QMDL to keep per-recording reports, then refresh the
+      (`crates/orx-cli/src/reanalyze.rs`; one invocation per QMDL to keep per-recording reports, then refresh the
       index). **Done.**
 - [ ] T-OR-091: `orx scrub` -- remove IMSI/IMEI/IMEISV/ICCID/TMSI from a capture. **DEFERRED out of
       v1.8.0 to a dedicated follow-up aligned with T-OR-145 (v2.4.0).** A prototype byte-matching
@@ -165,10 +165,43 @@ lsusb -d 05c6:9008
 
 ## Sprint 7.4: Upstream sync and soak (v1.10.0)
 
-- [ ] T-OR-100: `scripts/sync-upstream.sh <latest>`; re-create failing patches on the new tag
-- [ ] T-OR-101: drop `[UPSTREAM]` patches merged upstream; CHANGELOG entry per dropped patch
+- [x] T-OR-100: `scripts/sync-upstream.sh <latest>`; re-create failing patches on the new tag
+      (**checked 2026-12-06: upstream latest is still the pinned v0.13.0, nothing to rebase**;
+      re-check before v2.0.0-rc.1)
+- [x] T-OR-101: drop `[UPSTREAM]` patches merged upstream; CHANGELOG entry per dropped patch
+      (**none merged upstream as of 2026-12-06**)
 - [ ] T-OR-102: 72 h continuous recording soak; hourly samples into the PERFORMANCE.md soak table
 - [ ] T-OR-103: v2.0.0-rc.1; full uninstall/restore rehearsal on the RC
+
+Added to v1.10.0 during the sprint (user requests and v1.9.0 review follow-ups):
+
+- [x] T-OR-176/177/178: three new display modes (glyph rain, live status, technical status),
+      patch 0035; layouts unit-tested with PNG previews; installed and checked on the unit
+- [x] Display follow-ups, patch 0036: the button pages the technical screen (30 s hold); a press
+      on a dark screen only wakes it (backlight GPIO, measured); live screens redraw every 1 s
+      and re-read system data every 2 s; H:MM:SS times; 10 fps rain
+- [x] Web UI Auto / Light / Dark theme, patch 0037 (verified in a browser against the unit)
+- [x] T-OR-182: stop polling `/api/gps` while GPS is disabled, patch 0038
+- [x] T-OR-186: Orbic stock-UI takeover (`stock_ui_takeover`, patch 0039): grab `qt_daemon`'s
+      inputs, pause it, own the backlight, 8 s Menu handover; blinking `HH:MM` clock; verified
+      on hardware; hardened after review (every input grabbed or no takeover, exact-PID
+      resume, ordinary button handling when the takeover cannot start or ends)
+- [x] T-OR-180: seven detectors on by default in the shipped config (0 warnings across all 25
+      recordings with every detector on; four have a measured false-positive baseline, while
+      auth_failure, null_integrity and rrc_null_integrity have none yet: inactive SIM)
+- [x] T-OR-179: v1.9.0 review deferrals: `AsyncFd` read interest and shutdown-biased `select!`
+      (patch 0034); boot-hook gate warns once; CLI tests for `--allow-unverified-hook`;
+      `[api_auth]` `.bak` cleanup documented
+- [x] Measured display-mode CPU cost (docs/PERFORMANCE.md)
+- [x] T-OR-193: review-backlog remediation (all open bot findings on PRs #1-#66, one PR stacked
+      on #66): scripts and CI hardening, orx-cli fail-closed fixes, daemon/lib patch fixes,
+      docs/roadmap reconciliation with dated ref-docs errata, reviewer re-sync; comments on every
+      original PR
+- [ ] T-OR-195: post-convergence hardening deferred from the PR #67 review's last round (none
+      blocking): config read via the tightened descriptor, no log rotation over a running
+      supervisor, portable permission check, staging-file reuse, stricter header/argument checks
+- [ ] Re-run the 72 h soak (T-OR-102) on the merged build: the takeover hardening of review
+      rounds 3-5 changed the firmware the 2026-12-06 soak was testing
 
 Acceptance criteria: soak with no daemon exit, no storage exhaustion, hotspot reachable
 throughout; restore rehearsal passes.

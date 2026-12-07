@@ -1,4 +1,4 @@
-From fd9470ed3c1b0949d907367f023955fb2219c8dd Mon Sep 17 00:00:00 2001
+From de7293fb6e84b9210408f7cdfe9180c3a17928bb Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 6 Dec 2026 17:44:34 -0500
 Subject: [PATCH] [UPSTREAM] display: yield the screen to the device UI after a
@@ -38,8 +38,8 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Signed-off-by: DoubleGate <parobek@gmail.com>
 ---
  daemon/Cargo.toml                         |   2 +-
- daemon/src/display/generic_framebuffer.rs | 325 ++++++++++++++++++++--
- 2 files changed, 304 insertions(+), 23 deletions(-)
+ daemon/src/display/generic_framebuffer.rs | 328 ++++++++++++++++++++--
+ 2 files changed, 307 insertions(+), 23 deletions(-)
 
 diff --git a/daemon/Cargo.toml b/daemon/Cargo.toml
 index 0d12bbb..ed3a3da 100644
@@ -55,7 +55,7 @@ index 0d12bbb..ed3a3da 100644
  base64 = "0.22"
  subtle = "2"
 diff --git a/daemon/src/display/generic_framebuffer.rs b/daemon/src/display/generic_framebuffer.rs
-index 9fcfb4f..20ccafb 100644
+index 0a1a79a..4a0477b 100644
 --- a/daemon/src/display/generic_framebuffer.rs
 +++ b/daemon/src/display/generic_framebuffer.rs
 @@ -1,7 +1,10 @@
@@ -71,7 +71,7 @@ index 9fcfb4f..20ccafb 100644
  
  use crate::config::{self, UiLevel};
  use crate::display::DisplayState;
-@@ -15,6 +18,182 @@ use include_dir::{Dir, include_dir};
+@@ -15,6 +18,185 @@ use include_dir::{Dir, include_dir};
  
  const REFRESH_RATE: u64 = 1000; //how often in milliseconds to refresh the display
  
@@ -207,7 +207,8 @@ index 9fcfb4f..20ccafb 100644
 +        let token = shutdown_token.clone();
 +        let last_key = last_key.clone();
 +        task_tracker.spawn(async move {
-+            let device = match AsyncFd::new(file) {
++            // Read interest only: an input device is never written.
++            let device = match AsyncFd::with_interest(file, tokio::io::Interest::READABLE) {
 +                Ok(device) => device,
 +                Err(e) => {
 +                    error!("cannot poll {} for button presses: {e}", path.display());
@@ -216,7 +217,9 @@ index 9fcfb4f..20ccafb 100644
 +            };
 +            let mut buffer = [0u8; INPUT_EVENT_SIZE * 16];
 +            loop {
++                // Biased: a pending shutdown wins over a ready device.
 +                let mut guard = tokio::select! {
++                    biased;
 +                    _ = token.cancelled() => return,
 +                    ready = device.readable() => match ready {
 +                        Ok(guard) => guard,
@@ -254,7 +257,7 @@ index 9fcfb4f..20ccafb 100644
  #[derive(Copy, Clone)]
  pub struct Dimensions {
      pub height: u32,
-@@ -184,6 +363,12 @@ pub fn update_ui(
+@@ -187,6 +369,12 @@ pub fn update_ui(
      let colorblind_mode = config.colorblind_mode;
      let mut display_style = display_style_from_state(DisplayState::Recording, colorblind_mode);
  
@@ -267,7 +270,7 @@ index 9fcfb4f..20ccafb 100644
      task_tracker.spawn(async move {
          // this feels wrong, is there a more rusty way to do this?
          let mut img: Option<&[u8]> = None;
-@@ -209,33 +394,129 @@ pub fn update_ui(
+@@ -212,33 +400,129 @@ pub fn update_ui(
              }
              match ui_update_rx.try_recv() {
                  Ok(state) => {
@@ -409,7 +412,7 @@ index 9fcfb4f..20ccafb 100644
 +    fn input_event_layout_follows_the_kernel_long_width() {
 +        // struct input_event = struct timeval (two longs) + u16 type + u16 code + i32 value.
 +        // The RC400L's 32-bit daemon receives 16-byte events with `type` at offset 8.
-+        let long = std::mem::size_of::<usize>();
++        let long = std::mem::size_of::<std::ffi::c_long>();
 +        assert_eq!(INPUT_EVENT_TYPE_OFFSET, 2 * long);
 +        assert_eq!(INPUT_EVENT_SIZE, 2 * long + 8);
 +        if long == 4 {

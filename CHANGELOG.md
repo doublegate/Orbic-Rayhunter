@@ -1,5 +1,210 @@
 ## [Unreleased]
 
+### Added
+
+- **Three new on-device display modes** (patches 0035-0036, `[UPSTREAM]`, T-OR-176..178),
+  selectable as "Device UI Level" in the web UI:
+  - **Glyph rain** (`ui_level = 5`): falling columns of katakana-style symbols (drawn for this
+    project as 5x7 bitmaps, plus digits, randomly mirrored) with bright heads and fading trails,
+    coloured by the highest severity in the current recording: green (blue in colorblind mode)
+    when clear, then yellow, orange, red. 10 fps.
+  - **Live status** (`ui_level = 6`): a summary card with a header and clock, the state as a large
+    word (CLEAR / LOW / MEDIUM / HIGH) and the detector that caused it, recording time and size,
+    free disk, a battery gauge, per-severity alert counts and time since the last alert. Running
+    times tick in seconds (`H:MM:SS`, then `12h05m` and `4d04h` as they grow). On the Orbic, the
+    clock shows `HH:MM` with its colon blinking each second (the local takeover patch 0039).
+  - **Technical status** (`ui_level = 7`): three pages: the DIAG stream (message counts by type,
+    rate, skipped and failed analyses, QMDL size, uptime), every enabled detector with its hit
+    count (hits first), and the last event with its full message. **The device's button turns the
+    page** (and holds it for 30 s); otherwise pages rotate every 5 s. Without `stock_ui_takeover` the stock UI
+    still receives the presses underneath, so use short presses here and switch modes to use the
+    stock menu; with it (the Orbic template's default) the daemon owns the buttons.
+  - Both status screens redraw every 1 s (at once on a button press) and re-read battery, disk
+    and uptime every 2 s.
+  - Data comes from a live snapshot fed by the recording loop and the recording's analysis; the
+    screens show counts, sizes, times and detector messages only, never identifiers. Rain and
+    live status keep the button yield (the stock menu stays usable); the technical screen uses
+    the button for paging instead. None of them hides an active warning.
+  - Measured daemon CPU: 1.8-1.9% of one core for the logo, status and technical screens, and
+    2.1% for the rain at its earlier 4 fps; at 10 fps it is estimated (not yet measured) at about
+    2.6% (`docs/PERFORMANCE.md`).
+- **Web UI theme: Auto / Light / Dark** (patch 0037, `[UPSTREAM]`). A button in the header cycles
+  the theme; Auto (the default) follows the operating system's light/dark setting and tracks
+  changes. The choice is remembered per browser, applied before first paint (no flash), and the
+  dark palette covers every surface, status tint, form field and icon (including the dialogs'
+  close button).
+
+### Fixed
+
+- **Waking the screen no longer shows the stock home screen** (patch 0036, T-OR-184). A button
+  press used to hand the screen to the device's own UI for 20 s, including the press that only
+  lights a dark screen, so the stock "NO SERVICE / Retrieving data usage info" screen covered
+  most of the ~25 s the screen stays lit. On the Orbic the panel driver reports the backlight
+  (`bl_gpio`, measured: 1 lit, 0 dark); a press on a dark screen now only wakes it, so Rayhunter's
+  screen stays up (every level redraws at once: the live status screens and the rain, and the
+  image levels too, whose repaint wait also ends on a press). Key-up and auto-repeat events no longer restart the yield.
+- **Status screens, from review** (patch 0036): the second report of a wake press no longer
+  counts as a page turn or a menu press; a press ends a rain batch at once; long running times
+  shorten (H:MM:SS, then `12h05m`, then `4d04h`) so no row overlaps; the status subtitle names the
+  detector behind the severity shown and says "in last recording" once recording stops; DIAG
+  stream counts restart with each recording and the message rate drops to zero when traffic
+  stops; event text that does not fit ends in "...". Dark-theme styling no longer applies to
+  checkboxes and radios (patch 0037).
+- **The web UI no longer polls `/api/gps` while GPS is disabled** (patch 0038, T-OR-182). It
+  requested it every second and logged a 404 error each time.
+- Patch 0034: input watchers register read-only interest and check for shutdown first
+  (T-OR-179).
+- `orx install --allow-unverified-hook` prints its "never booted" warning once instead of twice;
+  the flag's handling is covered by tests against the built `orx` binary (T-OR-179).
+- CONFIGURATION: delete the `[api_auth]` `config.toml.bak` once the edited config works
+  (T-OR-179).
+- **Review backlog (PRs #1-#66):** every still-open finding from the Antigravity, Codex,
+  CodeRabbit and Copilot reviews of earlier PRs is fixed or answered (one PR, stacked on #66).
+  User-visible results:
+  - **Device scripts:** `orbic-shell.py` closes a read-only-gate bypass (`dmesg '<' -c`) and
+    refuses raw `/dev/mtd*` reads, `grep`/`diff` recursion and `ss`; with `--out-dir` it prints
+    only a status line. The recon command lists are non-executable `.cmds` files.
+    `orbic-backup.py` refuses colliding archive names and `//`-style mount points, and
+    `--allow-live` reports the members that changed between passes (`changed=N`).
+    `orbic-ui-read.py` exits 1 on a failed endpoint and redacts MCC/MNC/PLMN/GPS fields.
+    `$ORBIC_PASSWORD_FILE` overrides the default password file, which is checked on the open
+    descriptor (regular file, owner, mode 600).
+  - **Calibration and cross-checks:** `calib-snapshot.py` reports partial detector coverage as
+    `PARTIAL` (exit 2) instead of clean. `scat-crosscheck.sh` counts `rayhunter-check`'s
+    reports correctly (it compared every recording as 0 messages), compares the tolerance
+    exactly, reports tool failures per recording, and never runs a `rayhunter-check` found on
+    `$PATH`.
+  - **orx:** `<cmd> --help` exits 0; a flag value may not be another option, empty or
+    repeated. Pulled captures are mode 600 in a 700 directory, and `pull-logs` refuses a
+    previously pulled file that changed locally. The `alert` commands hide credentials in an
+    `ntfy_url` (userinfo, query and fragment; a `://` later in a schemeless URL is not taken for
+    a scheme, and leading whitespace/control characters and `//` or `///` forms cannot hide
+    userinfo) and sanitise device text in their errors; config
+    snapshots are created exclusively (0600, fsync) and never overwritten; an unchanged
+    `alert set --apply` no longer restarts the daemon. Concurrent `pull-logs` runs no longer
+    collide (unique hidden temp files), an HTTP body must finish sending within the overall
+    timeout, and `purge --pulled` refuses duplicate entries in either pull file and a
+    symlinked capture; both pull files are read without following a symlink and with a size cap,
+    and a manifest name must be one plain file (no path, `..` or control characters). `check` warns on an implausible disk percentage or an unreadable battery
+    level, and `status` shows "battery: unknown". The archive index refuses a report line over
+    1 MiB, and a failed `reanalyze` commit leaves the index consistent with the disk. `reanalyze`
+    gains `--config`, and its index now counts the checker's alerts (it always recorded zero);
+    its rewritten reports use the daemon's positional layout (each alert in its analyzer's
+    slot, so the web UI attributes it correctly; a repeated analyzer name is refused), an
+    oversized checker report is refused, and each run stages into its own unique temp file.
+    A flag value may not start with `-` (`--to -h` no longer creates a directory `-h`), and a
+    value flag that swallows another option is a usage error even with `--help`.
+    `harden` checks its gate before any device traffic, exits 1 on a failed probe or a failed
+    pre-state capture/undo record, and uses a 30 s shell timeout;
+    `doctor --json` gains an `ota` object. `install` refuses a shebang-only init script, stages
+    device files under `umask 077`, and reports a reboot only when the link actually drops.
+    `status` exits 1 on an unreachable or unparsable daemon. A set but unusable
+    `ORX_API_PASSWORD`/`ORX_API_USER` is an error instead of running unauthenticated. The
+    backup gate rejects control and BiDi characters, duplicate mount points and colliding
+    archive names.
+  - **Host scripts:** `orbic-backup.py` refuses a mount point or exclude with a trailing newline
+    (a root-shell command injection) and quotes its excludes; `scat-crosscheck.sh` reads
+    `--tolerance` in base 10 (`08` no longer fails open); `orbic-backup.py` creates its archive and
+    manifest temp files with
+    unique names, exclusively and without following symlinks; `orbic-ui-read.py` requires
+    HTTP 200 as well as retcode 0 for a login; `scat-crosscheck.sh` checks for `python3`
+    up front and counts packets without buffering the whole decode; `orbic-shell.py` refuses a
+    `/proc/<pid>/{fd,root,cwd}` or `/dev` path even behind an option (`--file=...`, `-fdev/...`),
+    relative ones and clustered short options included (the shell's cwd is `/`), refuses `diff`
+    with a system directory as an operand (`diff -N /proc /etc`, `diff dev x`) or with
+    `-N`/`--from-file`/`--to-file`, refuses
+    abbreviated recursion options (`--rec`, `-d rec`), `/proc/kmsg`/`kcore`/`mem`, and a glob
+    containing `..`, and never follows a
+    symlink when writing a transcript; `calib-run.sh` no longer chmods an existing capture
+    directory (it warns if it is group/world-readable); `soak.py` fails a soak in which no
+    recording ever grew, even when every recording rolled over after two samples, and does not
+    pass a soak in which every sample landed on a different recording; a malformed HTTP reply
+    is a failed sample rather than a crash, redirects are refused, API replies are capped at
+    4 MiB, the root-shell close check reads `ps w` (untruncated command lines), the shell
+    sentinel is a per-call nonce, and the API credential follows `orx`'s rules (no `:` in the
+    user, no whitespace-only password; the password file must be a private regular file). A
+    shell reply cut off before its end marker is a failed sample, never a partial reading. A
+    `PULL-MANIFEST.txt` entry with leading spaces is refreshed by `reanalyze` like any other.
+  - **soak.py:** an interrupted sample still fails the run if the `:24` shell could not be
+    confirmed closed; a recording that stops growing for 3 consecutive samples fails the run;
+    SIGTERM and SIGHUP are handled like Ctrl-C.
+  - **Daemon (patches 0005-0036, 0039):** a malformed `config.toml` no longer makes the
+    daemon print the whole file, `[api_auth]` password included (the parse error now reports only
+    a category with line and column, never the offending text), and the config's `Debug` output
+    redacts every secret and reduces `ntfy_url`/`gotify_url`/`webdav.url` to their origin. The web/API Origin check fails closed
+    on a repeated or non-UTF-8 Origin, a non-`http://` scheme or a missing/duplicate Host.
+    Config mistakes never stop recording: an unparsable `bind_address` logs an error and falls
+    back to all interfaces; a valid one that cannot be bound yet at boot is retried in the
+    background and never widened (the web UI waits, recording does not); a retention cap too
+    large to represent is disabled with a warning. `ntfy_auth` is dropped whenever `ntfy_url`
+    is blank, and URLs are compared normalised; `config.toml` is tightened through its open
+    descriptor (`O_NOFOLLOW`, fchmod).
+    Retention prunes before the low-space check, continues past a failed delete (a recording
+    whose files could not be deleted stays listed and is retried on the next pass), writes the
+    manifest once per prune (rolled back if that write fails) and scans reports line by line
+    instead of loading them whole; a report line that cannot be parsed, or is longer than
+    1 MiB, counts as a warning, so a recording with a corrupt analysis file is never
+    auto-deleted. The init script's supervisor now waits for the daemon on
+    stop (KILL after 8 s), including through a second stop signal, caps its backoff, rotates an
+    oversized log and removes its pidfile; `stop` waits for it and resumes the stock UI. A
+    supervisor still running after the 10 s wait makes `stop` exit 1 without resuming the
+    stock UI (it may still hold the input grab), so `restart` stops there instead of
+    reporting success with nothing supervising. `start`/`stop` ignore and remove a
+    stale pidfile instead of signalling an unrelated process, and `restart` (like `start`) runs
+    through `/bin/sh`, so it works on a non-executable copy.
+    `tests/supervise-respawn.sh` fails in CI instead of skipping. WebDAV settings are redacted
+    in `Debug` output too, an `Origin: http://` with no host is rejected, an explicit `:80` is
+    ignored when comparing Origin and Host, and an empty or whitespace password means no auth.
+  - **rayhunter-check:** a `.pcap` named explicitly is analysed even when a `.qmdl` of the same
+    name sits beside it (only a directory walk skips such duplicates); `--config` errors give
+    only a category with line and column, never the offending line.
+  - **Detectors:** `nas_reject` no longer calls cause #10 identity-forcing; `rat_downgrade`
+    (v2) reports a bare SIB8 advert once per run instead of on every broadcast repeat;
+    `imsi_paging` (v1) counts repeats and reports the CN domain; `null_integrity` names the
+    cipher by its 3GPP name. `rayhunter-check --config` rejects misspelled analyzer keys.
+  - **Display:** with the stock-UI takeover, a warning cancels any handover except an
+    explicit 2 s OK hold (power-off stays reachable), and OK keeps turning pages during a
+    warning; the daemon waits up to 20 s for the stock screen program at boot; a wake press
+    ends the yield window. The framebuffer probe reads the active mode (`fb0/mode`) first,
+    then `fb0/modes`, then `virtual_size`.
+  - **Reviewer:** the vendored Antigravity reviewer is re-synced (denied egress kept on an
+    early exit; fail-closed proxy and redaction guards).
+  - **Docs:** seven dated errata supplements in `ref-docs/`; tickets T-OR-187..195 minted (187
+    re-mints a duplicate T-OR-044; 193 is this backlog; 194 the EDL UBI-rootfs recovery drill;
+    195 the non-blocking hardening deferred from the backlog PR's last review round).
+
+### Changed
+
+- **Stock-UI takeover** (`stock_ui_takeover`, patch 0039, T-OR-186; off in the daemon's code
+  default, on in our Orbic config template after a hardware check):
+  on the Orbic, for the full-screen Device UI Levels, the daemon pauses the device's own screen
+  program so its "NO SERVICE" screen never breaks in, switches the screen on and off itself,
+  lets OK turn pages without switching the screen off, and opens the device's menu for 8 s on
+  Menu. Switchable in the web UI's config form. Fails closed: unless every input the stock
+  program has open can be grabbed, it is not paused, and if the takeover cannot start or has
+  to end, the display falls back to the ordinary button handling.
+- **The display hands the screen to the device's menu for 8 s after a press** (was 20 s), so
+  "Back Home" returns to the selected Device UI Level quickly (patch 0036).
+- **The power-button double-tap is off on the technical status screen** (`ui_level = 7`): that
+  screen turns a page on every press of the same button, so two quick page turns no longer
+  restart the recording (patch 0036).
+- **Seven of the project's detectors are now on by default** in the shipped config template
+  (`device/config/config.orbic.toml`): `nas_reject_identity`, `auth_failure`, `null_integrity`,
+  `rrc_null_integrity`, `imsi_paging`, `rat_downgrade` and `cell_consistency`. Four of them (`rrc_null_integrity`,
+  `imsi_paging`, `rat_downgrade`, `cell_consistency`) were missing from the template entirely and so fell back to the daemon's off default. Evidence: all 25
+  recordings on the unit (2026-11-28 to 12-06) re-analyzed with every detector on produced 0
+  warnings from these seven, and the new template produces 0 warnings in total. `identity_disclosure`
+  (24 Low hits) and `no_nas_messages` (3 Low) stay off: both fire on every attach cycle of an
+  unactivated SIM. Calibration is false-positive-side only, and only four of the seven have even
+  that: `auth_failure`, `null_integrity` and `rrc_null_integrity` key on Authentication and
+  Security Mode messages, which this unit's unactivated SIM never reaches, so they have **no**
+  false-positive baseline yet (they are on because each fires only on a message that is itself
+  anomalous; see `docs/CONFIGURATION.md`). True-positive calibration remains T-OR-061. The daemon's code defaults are unchanged (the `[UPSTREAM]` patches stay off by default).
+- **CI actions updated** (folds Dependabot PR #59; all still pinned by commit SHA):
+  `actions/setup-python` v5 -> v7.1.0 (Node 24; the removed `pip-install` input and EOL Python
+  versions are unused here, the job pins Python 3.12), `taiki-e/install-action` v2.90.8 ->
+  v2.90.11, and `github/codeql-action` `init`/`analyze` to the current v4 commit.
+
 ## [1.9.0] - 2026-12-06
 
 Firmware-level tier, first pass (Phase 7, v1.9.0 scope). Read-only reverse engineering of the boot
@@ -213,8 +418,8 @@ API authentication. Optional HTTP Basic Auth for the Rayhunter daemon API and we
 `[api_auth]` config section (T-OR-081, patch 0033), off by default (behaviour unchanged when
 unset). When a non-empty password is set, an axum middleware requires a login on every API and
 static-UI route, with an `Origin`-based CSRF check on state-changing requests; the section is
-config-file-only (never settable via the unauthenticated config API, so an attacker cannot enable
-auth and lock out the owner) and the password is redacted from `GET /api/config` and from `Debug`.
+config-file-only (never settable via `POST /api/config`, authenticated or not, so an attacker
+cannot enable auth and lock out the owner) and the password is redacted from `GET /api/config` and from `Debug`.
 `orx` authenticates from `ORX_API_PASSWORD_FILE`/`ORX_API_PASSWORD` (never argv), failing closed.
 Carried forward: T-OR-085 (signed artifacts) and the Bearer-token alternative (T-OR-125).
 
@@ -243,7 +448,7 @@ Carried forward: T-OR-085 (signed artifacts) and the Bearer-token alternative (T
   flag, so it stays out of the process argument list; the file form is preferred because an inline
   `ORX_API_PASSWORD=...` can enter shell history and an env var is readable via `/proc`. The file
   read fails closed (an unreadable/empty/oversized/non-regular file is an error, never silent
-  unauthenticated). `pull-logs`, `doctor`/`check`/`status`, and `alert` all carry the credential,
+  unauthenticated). `pull-logs`, `doctor`/`check`/`status`, `alert` and `purge` all carry the credential,
   which is only ever sent to the daemon port.
 
 ### Documentation
@@ -256,16 +461,17 @@ Carried forward: T-OR-085 (signed artifacts) and the Bearer-token alternative (T
 
 ## [1.6.0] - 2026-11-28
 
-Security hardening. `orx harden` assesses (and `--apply` remediates) the stock-firmware exposure an
-install can leave behind — a setuid `/bin/rootshell`, a stale `:8081` listener, and the carrier OTA
-state — failing closed and gating `--apply` on a verified backup; `orx doctor` gained an OTA
+Security hardening. `orx harden` assesses the stock-firmware exposure an install can leave behind
+-- a setuid `/bin/rootshell`, a stale `:8081` listener, and the carrier OTA state -- failing
+closed; its `--apply` remediates only the setuid bit (the listeners are transient, the OTA block is
+T-OR-018's) and is gated on a verified backup; `orx doctor` gained an OTA
 advisory; `docs/STOCK-HARDENING.md` and a `docs/SECURITY-MODEL.md` pre-release threat-model review
 (grounded in the v1.5.0 NAND-image RE) landed; and the analyzer stops counting LTE MAC frames as
 unsupported skips. Carried forward: T-OR-081 (HTTP API auth) and T-OR-085 (signed artifacts).
 
 ### Changed
 
-- Analysis: LTE MAC-framed GSMTAP frames (`GsmtapType::LteMacFramed`, from a complete RACH attempt)
+- Analysis: LTE MAC GSMTAP frames (`GsmtapType::LteMac` and `GsmtapType::LteMacFramed`; the observed ones were MAC-framed, from a complete RACH attempt)
   are no longer counted as unsupported skips (T-OR-124, patch 0032). They are carried into
   GSMTAP/pcap for `--pcapify` but are not RRC/NAS information elements, so both analysis paths now
   drop them without a `skipped_message_reason` -- a confirm-and-ignore (the observed rate was ~4
@@ -324,7 +530,7 @@ at rest `0600`) landed on `main` ahead of the v1.6.0 security pass and ship here
   unaffected (T-OR-076, patch 0031, upstream rayhunter#1160). The charge-boot
   reasons are the exact values the RC400L's own stock boot scripts test
   (`androidboot.poweronreason` equal to `USB` or `Reset_POFF_CHG`), matched
-  whole (not as substrings); a normal boot reports `Hard_Reset`. A detector
+  whole (not as substrings); a normal boot reports `Hard_Reset` or `Reset_PON_CHG`. A detector
   **warning is still shown** on charge (hiding an alert because the device
   booted to charge would defeat the tool's purpose); only the recording-status
   indicator is suppressed. See
@@ -370,7 +576,7 @@ standalone-battery session and are left **unmeasured rather than estimated**.
   showed QMDL 176 KB + analysis NDJSON 8 KB + log 2 KB over a window where `/data` free space fell
   ~8 MB/hr.
 - **Daemon supervision** (T-OR-074, patch 0027): the init script now runs rayhunter-daemon under a
-  supervisor that restarts it on a crash with capped quadratic backoff, resets the backoff after a
+  supervisor that restarts it on a crash with quadratic backoff (bounded by the attempt limit, not a delay cap), resets the backoff after a
   healthy run, and gives up after repeated rapid failures -- so a daemon crash no longer silently
   stops recording until the next reboot (upstream has no supervision). `stop` still shuts down
   cleanly. Covered by `tests/supervise-respawn.sh`.
@@ -505,8 +711,8 @@ device reinstall.
   `gotify_url` normalize-and-resolve logic is one tested `resolve_gotify` helper.
 - **`orx-cli` hardening** (`orx alert set`): `validate_ntfy_url` rejects embedded `user:pass@`
   userinfo (which leaked when the URL was printed) and checks the authority shape (non-empty host, a
-  bracketed IPv6 literal, an optional numeric non-zero port, and `\` as a path delimiter -- it is a
-  shape check, not full WHATWG host validation);
+  bracketed IPv6 literal, an optional numeric non-zero port) and rejects `\` anywhere in the URL
+  outright -- it is a shape check, not full WHATWG host validation);
   the config snapshot (`pull::write_atomic`) now writes via an O_EXCL, mode-`0600` temp with a unique
   name and removes the partial temp on error; `.gitignore` ignores `orx-config-before-*.json`.
 
@@ -535,13 +741,12 @@ persistent retry queue (T-OR-050) are deferred. On-device validation is batched 
   mismatch, idle-timer implicit detach), so it needs T-OR-061 on-device false-positive calibration.
 - **Authentication failure / reject detector** (T-OR-053, `[UPSTREAM]` patch 0008, config key
   `auth_failure`): flags a NAS Authentication Failure (EMM cause #20 MAC failure -> High, #21 synch
-  failure -> Low, #26 -> Medium) or an Authentication Reject (-> High). A false base station with
+  failure -> Low, #26 non-EPS authentication unacceptable -> Medium) or an Authentication Reject (-> High). A false base station with
   no access to the subscriber's home keys cannot produce a valid AUTN, so the USIM rejects the
   challenge with an Authentication Failure (#20 is the direct signature, near-impossible benignly on
   a home network); an Authentication Reject is sent by a network that cannot validate the UE or
   injected by a rogue base station to invalidate the USIM. Stateless. **Off by default**: #21 also
-  fires on a genuine SQN resync or a
-  SIM swap, and an inactive/unprovisioned SIM draws a legitimate Authentication Reject on every
+  fires on a genuine SQN resync or a SIM swap, and an inactive/unprovisioned SIM draws a legitimate Authentication Reject on every
   attach/auth retry (stateful suppression and dedup are tracked as T-OR-109), so it needs T-OR-061
   calibration.
 - **Null integrity (EIA0) detector** (T-OR-055, `[UPSTREAM]` patch 0009, config key `null_integrity`):
@@ -580,11 +785,13 @@ persistent retry queue (T-OR-050) are deferred. On-device validation is batched 
   so time-based analyzers keep ticking) and a harness dispatch of the `0xB17F`/`0xB180` ML1 log
   bodies. Additive and backward-compatible (no public-enum change); carries no subscriber identity.
   The measurement input a cell-identity-consistency analyzer (T-OR-059) consumes.
-- **RRC null integrity (EIA0) detector** (T-OR-111 part a, `[UPSTREAM]` patch 0016): flags an RRC
-  configuration selecting the null integrity algorithm (EIA0 -> High) in a Security Mode Command or
-  a handover reconfiguration (`securityConfigHO`), leaving access-stratum signalling unauthenticated -- the AS-layer counterpart to the NAS EIA0 that
-  `null_integrity` catches. Off by default (`rrc_null_integrity`); emergency-case suppression is the
-  remaining stateful part of T-OR-111.
+- **RRC null integrity (EIA0) detector** (T-OR-111a, the first part of T-OR-111; `[UPSTREAM]` patch
+  0016): flags an RRC configuration selecting the null integrity algorithm (EIA0 -> High) in a
+  Security Mode Command or a handover reconfiguration (`securityConfigHO`), leaving access-stratum
+  signalling unauthenticated -- the AS-layer counterpart to the NAS EIA0 that `null_integrity`
+  catches. Off by default (`rrc_null_integrity`). T-OR-111 still has two open parts: the "security
+  never activated" check (a DRB set up with no prior Security Mode Command) and stateful
+  emergency-case suppression.
 - **IMSI paging detector** (T-OR-056, `[UPSTREAM]` patch 0015): flags a PCCH paging record that
   addresses a UE by its permanent IMSI instead of a temporary S-TMSI (Medium) -- a known
   IMSI-catcher technique to confirm a target's presence (MME restoration is a benign cause). Reads only the identity type, never the paged digits.
@@ -860,7 +1067,7 @@ Adds `orx verify` and the shared backup-gate, so a backup can be proven as a rol
   device access; fully unit-tested (43 orx-cli tests). It fails closed throughout: `parse_manifest`
   errors on a malformed row (< 3 fields, a non-`key=value` token, an empty key, a non-`u64` `size=`,
   a non-64-hex `sha256=`, a duplicate `size=`/`sha256=`, or any control character);
-  a row without a valid `size=` + 64-hex `sha256=` is rejected unchecked; a recorded state other
+  a row without a valid `size=` + 64-hex `sha256=` is rejected before its archive is read or hashed; a recorded state other
   than `ok`/`ok-live` fails the entry; a duplicate rootfs `/` row is ambiguous; an archive that is
   a symlink or non-regular file is rejected (checked before open and re-checked on the open handle,
   portably -- no arch-specific flag); and `orx verify` + `verify::gate()` share one gate policy over

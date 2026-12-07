@@ -69,9 +69,9 @@ a confidential channel, so the Wi-Fi key remains the primary boundary.
 
 | Threat | Mitigation | Ticket | Until then |
 |---|---|---|---|
-| LAN client uses the API | **landed (v1.7.0):** optional HTTP Basic Auth via `[api_auth]` (patch 0033) — off by default, enforced on all API + UI routes when a non-empty (non-whitespace) password is set, with an `Origin`-based CSRF check rejecting cross-origin state-changing requests; `orx` sends it from `ORX_API_PASSWORD_FILE`/`ORX_API_PASSWORD`. Bearer-token alternative is T-OR-125 | T-OR-081 | set `[api_auth]`; still keep a strong, unique Wi-Fi key (plaintext HTTP is not a confidential channel) and no untrusted clients on the AP |
+| LAN client uses the API | **landed (v1.7.0):** optional HTTP Basic Auth via `[api_auth]` (patch 0033) — off by default, enforced on all API + UI routes when a non-empty (non-whitespace) password is set, with an `Origin`-based CSRF check rejecting cross-origin state-changing requests (it fails closed: a repeated or non-UTF-8 `Origin`, a non-`http://` scheme, or a missing or duplicated `Host` counts as cross-origin; only a request with no `Origin` at all, as CLI tools send, is let through; an empty authority such as `Origin: http://` is cross-origin, and an explicit default port `:80` on either side is ignored when comparing). An unset, empty or whitespace-only password means no auth, everywhere. A configured `bind_address` that cannot be bound yet is retried in the background and never widened to `0.0.0.0`. A config-parse error is reported by line and column only, never echoing the document (including `[api_auth]`), and the daemon's `Config` `Debug` output redacts every secret key; `orx` sends it from `ORX_API_PASSWORD_FILE`/`ORX_API_PASSWORD`. Bearer-token alternative is T-OR-125 | T-OR-081 | set `[api_auth]`; still keep a strong, unique Wi-Fi key (plaintext HTTP is not a confidential channel) and no untrusted clients on the AP |
 | API reachable from the Wi-Fi client network | configurable bind address / interface restriction | T-OR-082 | `wifi_enabled = false` |
-| Lingering port 24 / 8081 listeners; setuid rootshell | **landed (v1.6.0):** `orx check` asserts :24/:8081 closed over TCP (fails closed); `orx harden` adds the shell-side view (setuid `/bin/rootshell`, listeners, OTA) and `--apply --backup-dir` clears the setuid bit (removal path) after snapshotting the undo. See [STOCK-HARDENING.md](STOCK-HARDENING.md) | T-OR-083 | also spot-check `nmap -Pn -p 24,8081 192.168.1.1` after install/reboot |
+| Lingering port 24 / 8081 listeners; setuid rootshell | **landed (v1.6.0):** `orx check` asserts :24/:8081 closed over TCP (fails closed); `orx harden` adds the shell-side view (setuid `/bin/rootshell`, the `:8081` transfer listener -- not `:24`, which it runs over -- and OTA) and `--apply --backup-dir` clears the setuid bit (removal path) after snapshotting the undo. See [STOCK-HARDENING.md](STOCK-HARDENING.md) | T-OR-083 | also spot-check `nmap -Pn -p 24,8081 192.168.1.1` after install/reboot |
 | Admin password equals Wi-Fi key; stock remote-access settings | **landed (v1.6.0):** [STOCK-HARDENING.md](STOCK-HARDENING.md) — because `/action/SetRemoteAccessCfg` is a RE-confirmed *post-auth* root injection, a strong admin password distinct from the Wi-Fi key is the pivotal control (guidance in [STOCK-HARDENING.md](STOCK-HARDENING.md); `orx doctor`'s printed advisory covers the OTA path, T-OR-086) | T-OR-084 | strong, unique Wi-Fi key and admin password |
 | Tampered release artifacts | signed releases; `orx` verifies signatures before install | T-OR-085 | verify `SHA256SUMS` and build from source when in doubt |
 | Unwanted updates (Rayhunter or carrier) | **landed (v1.6.0):** update-path documented in [STOCK-HARDENING.md](STOCK-HARDENING.md) (Rayhunter's checker is display-only; `orx` never installs unattended); `orx doctor` prints the OTA posture and `orx harden` verifies the live block — the T-OR-018 block renames `oma_dm`/`dmclient`/`mdm-daemon` to `.orx-disabled` (NAND-image confirmed) | T-OR-086 | `auto_check_updates = false`; OTA block (T-OR-018) |
@@ -86,7 +86,9 @@ a confidential channel, so the Wi-Fi key remains the primary boundary.
 This model was reviewed (T-OR-088) against the full v1.5.0 NAND-image reverse engineering
 ([ref-docs/orbic-nand-image-re-2026-11-28.md](../ref-docs/orbic-nand-image-re-2026-11-28.md),
 its [deep-dive](../ref-docs/orbic-nand-deep-re-2026-11-28.md) and
-[errata](../ref-docs/orbic-nand-deep-re-errata-2026-11-28.md)). Findings that confirmed or
+[errata](../ref-docs/orbic-nand-deep-re-errata-2026-11-28.md); later narrowed by the
+[2026-12-07 image errata](../ref-docs/orbic-nand-image-re-errata-2026-12-07.md) and
+[deep-dive errata](../ref-docs/orbic-nand-deep-re-errata-2026-12-07.md)). Findings that confirmed or
 sharpened the model:
 
 - **GoAhead `/action` is auth-gated; `SetRemoteAccessCfg` is a *post-auth* command injection**
@@ -120,6 +122,23 @@ modem baseband compromise. Baseband vulnerabilities found during this work go to
 the OEM, not to this public repository
 ([ref-docs/legal-and-ethics.md](../ref-docs/legal-and-ethics.md) section 6).
 
+## Display and input changes (v1.10.0)
+
+The daemon already runs as root. v1.10.0 adds privileged actions on the device's own UI; none
+writes to flash, and none takes input from the network.
+
+| Action | Where | Risk | Containment |
+|---|---|---|---|
+| Read `/dev/input/event*` (all key devices) | patches 0034-0036 | sees every button press | only timing, key code and up/down are used; nothing is logged beyond the device name and role at startup |
+| `EVIOCGRAB` the stock UI's input devices, `SIGSTOP`/`SIGCONT` `qt_daemon`, write panel sysfs (`bl_gpio`, `sleep_mode`) | patch 0039, `stock_ui_takeover` | a frozen stock UI or a dark screen if cleanup fails; a stock UI that replays queued presses on resume (observed once in testing: the unit powered off) | grab before pause, and never pause unless every input device the stock UI has open is grabbed (fail closed); the PID's own `/proc/<pid>/comm` re-checked before every signal; takeover abandoned on any failure, which releases the grab and resumes the stock UI, and the display then falls back to its ordinary button handling; resumed on drop and by the init script after every daemon exit (on `stop`, only after the daemon has released its grab); power-off still reachable (second OK hold). While a detection warning is showing, neither a Menu press nor an ordinary press hands the screen to the stock UI (OK keeps turning pages, Menu only wakes the screen), so a warning cannot be covered by accident; only an explicit 2 s OK hold still hands over, so the unit can always be powered off. If the stock screen program has not opened its inputs yet at boot, the daemon retries every 2 s for up to 20 s before falling back to the ordinary button handling. A wake press on a dark screen only wakes it and ends any earlier yield window, so it never hands the screen over. Off in the code default; on in the Orbic template after a hardware check |
+| Write a synthetic Menu key press to the `wps_reset` input device | patch 0039 | could inject a key into the stock UI | only the Menu key code just read from that device, only at the start of a handover the user started with that key |
+| Status screens show detector names and messages | patch 0035 | identifiers on a physical screen | analyzer messages never contain identifier values; the screens show counts, sizes, times and messages only |
+
+The web UI's new `stock_ui_takeover` option sits behind the same API surface and the same optional
+`[api_auth]` as every other config field; an unauthenticated client that can reach the API could
+switch the takeover on or off, as it could any other setting. The theme choice is not a config
+field at all: it is stored per browser in `localStorage` and never reaches the device.
+
 ## Firmware-level findings (v1.9.0, read-only RE)
 
 These change the threat picture for anyone holding root on the unit, including through the
@@ -150,11 +169,14 @@ mechanism from NV restore, which needs its own proof; T-OR-154 is read-only). Re
 rule holds for the lab validation rig (Phase 13) by **containment under a measured leakage ceiling**,
 per [ADR 0003](adr/0003-lab-rig-conducted-rf.md): because the RC400L is a sealed hotspot with no
 external antenna port, opening it for a conducted tap still leaves its PCB/PA radiating, so the **whole
-radiating setup (SDR + UE) sits inside a certified RF-isolation enclosure** (a conducted tap is
-optional, inside it, for equipment protection only). The **measured leakage ceiling** is an in-situ
-measurement of the assembled enclosure at operating conditions, done lawfully under an **FCC Part 5
-license/STA or an accredited RF test facility** (a datasheet spec + paper link budget does not suffice;
-Part 15 §15.209 is not a safe harbor for cellular-band TX) -- the exact basis is resolved in T-OR-155,
+radiating setup (SDR + UE) sits inside a certified RF-isolation enclosure** qualified at every band
+the rig uses (a conducted tap is optional, inside it, for equipment protection only). A **documented
+lawful authorization** to transmit (for example an FCC Part 5 license/STA) and a specialist-approved
+procedure come first; an accredited RF test facility may host the measurement, but accreditation and
+a passing leakage check do not authorize transmission. The **measured leakage ceiling** is then an
+in-situ measurement of the assembled enclosure at operating conditions (a datasheet spec + paper link
+budget does not suffice; Part 15 §15.209 is not a safe harbor for cellular-band TX), and routine lab
+operation stays blocked until it passes -- the exact basis is resolved in T-OR-155,
 and **ADR 0003 stays `proposed` until then**. Thereafter **containment integrity is re-verified each
 session** (not a radiated measurement). No active-SIM lab RF runs until
 that is established and measured ([LAB-VALIDATION.md](LAB-VALIDATION.md)).
@@ -169,7 +191,9 @@ identifiers or widen the attack surface:
   (T-OR-081). Reachability: the device serves the **same IP (192.168.1.1) on both USB tether and
   Wi-Fi** (INSTALL.md), so binding to that IP does NOT exclude Wi-Fi clients. The tap therefore binds
   **`127.0.0.1` only** and is reached over USB via `adb forward` (which Wi-Fi clients cannot use) --
-  never the shared LAN IP or `0.0.0.0`. It MUST be a **dedicated loopback-only TCP listener on its own
+  never the shared LAN IP or `0.0.0.0`. ADB is not exposed in the default USB composition, so using
+  the tap requires an explicit, reversible switch to an ADB-capable composition; in the default
+  composition the tap is unreachable by design. It MUST be a **dedicated loopback-only TCP listener on its own
   port**, NOT a route mounted on the main web-UI server (whose `bind_address` is configurable and
   commonly `192.168.1.1`, shared across USB and Wi-Fi) -- mounting it there would either expose
   unredacted subscriber identifiers to Wi-Fi clients or break LAN UI access. The dedicated listener
@@ -182,8 +206,13 @@ identifiers or widen the attack surface:
 - **GPS intake API (T-OR-144) and fleet aggregation endpoint (T-OR-160), host-side.** Authenticated,
   bound to loopback by default, with input validation at the boundary; they never accept or emit raw
   subscriber identifiers (scrubbed per [CELL-DATABASE.md](CELL-DATABASE.md)). **When either binds
-  off-loopback** (a companion phone's GPS must cross a network), **TLS is required** -- or an
-  SSH/WireGuard tunnel -- so coordinates and auth credentials are never sent in cleartext.
+  off-loopback** (a companion phone's GPS must cross a network), **TLS is required**, so
+  coordinates and auth credentials are never sent in cleartext. The one alternative is a tunnel with
+  a **plaintext listener that is not reachable outside it**: bound to `127.0.0.1` behind an SSH
+  tunnel, or to the WireGuard interface address only -- never `0.0.0.0` or a LAN address, where LAN
+  clients could reach the plaintext service directly (or else firewall rules that drop every non-tunnel
+  source, verified). The fleet collector's TLS requirement in [CELL-DATABASE.md](CELL-DATABASE.md)
+  follows the same rule.
 - **Evidence-bundle signing (T-OR-145).** Keys live outside the repo (env/secret store); the signing
   posture and key management are documented with the ticket.
 - The mutable cell-observation DB lives in a dedicated gitignored `data/`/`archive/` tree, **not** in

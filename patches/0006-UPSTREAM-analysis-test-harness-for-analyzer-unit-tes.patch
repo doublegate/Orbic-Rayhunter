@@ -1,4 +1,4 @@
-From 0f9546c4eefbbf55dc9cc3851f8c263c0a804bb9 Mon Sep 17 00:00:00 2001
+From f2eb8933305c5d4c6e9daa31c7e6db0617679d89 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Thu, 26 Nov 2026 02:06:39 -0500
 Subject: [PATCH] [UPSTREAM] analysis: test harness for analyzer unit tests
@@ -22,8 +22,8 @@ Ref: Orbic-Rayhunter T-OR-051 (analyzer phase foundation).
 Signed-off-by: DoubleGate <parobek@gmail.com>
 ---
  lib/src/analysis/mod.rs       |   2 +
- lib/src/analysis/test_util.rs | 113 ++++++++++++++++++++++++++++++++++
- 2 files changed, 115 insertions(+)
+ lib/src/analysis/test_util.rs | 187 ++++++++++++++++++++++++++++++++++
+ 2 files changed, 189 insertions(+)
  create mode 100644 lib/src/analysis/test_util.rs
 
 diff --git a/lib/src/analysis/mod.rs b/lib/src/analysis/mod.rs
@@ -39,10 +39,10 @@ index b520c1f..9a5d10f 100644
  pub mod util;
 diff --git a/lib/src/analysis/test_util.rs b/lib/src/analysis/test_util.rs
 new file mode 100644
-index 0000000..bb4efc2
+index 0000000..e48f6c9
 --- /dev/null
 +++ b/lib/src/analysis/test_util.rs
-@@ -0,0 +1,113 @@
+@@ -0,0 +1,187 @@
 +//! Shared test helpers for analyzer unit tests: synthetic information-element
 +//! builders and an event-collection helper so each analyzer's tests do not
 +//! re-roll raw GSMTAP payloads or re-implement the run-and-collect loop.
@@ -58,15 +58,27 @@ index 0000000..bb4efc2
 +/// A fixed, deterministic base time plus `seconds`, for sequencing packets
 +/// within a test without depending on the wall clock.
 +pub(crate) fn packet_time(seconds: i64) -> DateTime<FixedOffset> {
-+    DateTime::parse_from_rfc3339("2025-01-01T00:00:00+00:00").unwrap() + TimeDelta::seconds(seconds)
++    packet_time_ms(seconds * 1000)
++}
++
++/// Like [`packet_time`] with millisecond resolution, for exchanges whose
++/// messages arrive well under a second apart.
++pub(crate) fn packet_time_ms(millis: i64) -> DateTime<FixedOffset> {
++    // 2025-01-01T00:00:00Z
++    let base = DateTime::from_timestamp(1_735_689_600, 0)
++        .expect("valid base time")
++        .fixed_offset();
++    base + TimeDelta::milliseconds(millis)
 +}
 +
 +/// Build a plain (unciphered) LTE NAS [`InformationElement`] from a raw NAS
-+/// payload. The first octet carries the security-header-type and protocol
-+/// discriminator, the second the message type, then the message body. Takes a
-+/// borrowed slice so call sites avoid `vec![...]`; uplink/downlink direction and
-+/// security-protected NAS variants are added here when a detector first needs
-+/// them (the current detectors only need plain downlink NAS).
++/// payload, exactly as it follows the GSMTAP header. For an EMM message the
++/// first octet is the security-header-type and protocol discriminator (`0x07`)
++/// and the second the message type; an ESM message (`0x?2`) has the procedure
++/// transaction identity second and its message type third. Takes a borrowed
++/// slice so call sites avoid `vec![...]`. The GSMTAP header is the default
++/// one, so direction is not modelled; a security-protected variant can be added
++/// when a test needs one.
 +pub(crate) fn nas_plain(payload: &[u8]) -> InformationElement {
 +    InformationElement::try_from(&GsmtapMessage {
 +        header: GsmtapHeader::new(GsmtapType::LteNas(LteNasSubtype::Plain)),
@@ -96,7 +108,7 @@ index 0000000..bb4efc2
 +        .collect()
 +}
 +
-+#[cfg(test)]
++// The whole module is already `cfg(test)` (see `analysis/mod.rs`).
 +mod tests {
 +    use super::*;
 +    use crate::analysis::analyzer::EventType;
@@ -132,13 +144,75 @@ index 0000000..bb4efc2
 +
 +    #[test]
 +    fn nas_plain_builds_an_lte_nas_information_element() {
-+        // A minimal NAS payload parses specifically into an LTE NAS element
-+        // (not just "some information element").
++        // `07 55 01`: plain EMM (security header 0, PD 7), message type 0x55 =
++        // Identity Request, identity type 1 = IMSI. It must decode into an LTE
++        // NAS element holding exactly that message.
 +        let ie = nas_plain(&[0x07, 0x55, 0x01]);
-+        assert!(
-+            matches!(&ie, InformationElement::LTE(lte) if matches!(lte.as_ref(), LteInformationElement::NAS(_))),
-+            "nas_plain must produce an LTE NAS information element"
++        let InformationElement::LTE(lte) = &ie else {
++            panic!("nas_plain must produce an LTE information element");
++        };
++        let LteInformationElement::NAS(msg) = lte.as_ref() else {
++            panic!("nas_plain must produce an LTE NAS information element");
++        };
++        let decoded = format!("{msg:?}");
++        assert!(decoded.contains("EMMIdentityRequest"), "{decoded}");
++    }
++
++    /// Emits a `Low` event only for odd packet numbers, with the packet number and
++    /// timestamp in the message, so a test can see what `collect_events` forwards.
++    struct OddPacketAnalyzer;
++
++    impl Analyzer for OddPacketAnalyzer {
++        fn get_name(&self) -> Cow<'_, str> {
++            Cow::Borrowed("odd-packet (test)")
++        }
++        fn get_description(&self) -> Cow<'_, str> {
++            Cow::Borrowed("emits only on odd packet numbers")
++        }
++        fn analyze_information_element(
++            &mut self,
++            _ie: &InformationElement,
++            packet_num: usize,
++            timestamp: DateTime<FixedOffset>,
++        ) -> Option<Event> {
++            (packet_num % 2 == 1).then(|| Event {
++                event_type: EventType::Low,
++                message: format!("{packet_num}@{}", timestamp.timestamp_millis()),
++            })
++        }
++        fn get_version(&self) -> u32 {
++            0
++        }
++    }
++
++    #[test]
++    fn collect_events_keeps_input_indices_and_forwards_arguments_when_sparse() {
++        // With an analyzer that skips packets, each event must still carry the
++        // index of the element that produced it (a `.filter_map().enumerate()`
++        // ordering bug would renumber them 0, 1, ...), and the analyzer must see
++        // the same index and that element's timestamp.
++        let ie = || nas_plain(&[0x07, 0x55, 0x01]);
++        let elements: Vec<_> = (0..5).map(|i| (ie(), packet_time_ms(i * 250))).collect();
++        let events = collect_events(&mut OddPacketAnalyzer, &elements);
++        let got: Vec<(usize, String)> = events.into_iter().map(|(i, e)| (i, e.message)).collect();
++        let base = packet_time(0).timestamp_millis();
++        assert_eq!(
++            got,
++            vec![
++                (1, format!("1@{}", base + 250)),
++                (3, format!("3@{}", base + 750)),
++            ]
 +        );
++    }
++
++    #[test]
++    fn packet_time_is_fixed_and_millisecond_exact() {
++        assert_eq!(packet_time(0).to_rfc3339(), "2025-01-01T00:00:00+00:00");
++        assert_eq!(
++            packet_time_ms(1_500) - packet_time(0),
++            TimeDelta::milliseconds(1_500)
++        );
++        assert_eq!(packet_time(2), packet_time_ms(2_000));
 +    }
 +
 +    #[test]

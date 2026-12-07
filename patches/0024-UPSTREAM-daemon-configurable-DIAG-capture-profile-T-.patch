@@ -1,4 +1,4 @@
-From 5b20a7f880f9849b542e525d13adb2cb2475180c Mon Sep 17 00:00:00 2001
+From 78c7a880a2889da78fb2839073b75553c42462ac Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 10:19:37 -0500
 Subject: [PATCH] [UPSTREAM] daemon: configurable DIAG capture profile
@@ -9,28 +9,32 @@ LOGGING). Add a `capture_profile` config option so an operator can trade
 the physical-layer firehose for storage and privacy:
 
 - `full` (default): the upstream set, behavior-identical.
-- `signalling`: RRC + NAS + 2G/3G L3 only; drops ML1 serving/neighbour
-  measurements (0xb17f/0xb180), MAC RACH/DL/UL (0xb062/0xb063/0xb064),
-  serving-cell timing (0xb114), and user IP traffic (0x11eb). Shrinks the
-  QMDL and removes captured user data; no shipped analyzer consumes the
-  dropped codes (the ML1 measurement plumbing's consumer, T-OR-117, is the
-  only future user), so it is opt-in.
+- `signalling` (alias `signaling`): RRC + NAS + 2G/3G L3 only; drops ML1
+  serving/neighbour measurements (0xb17f/0xb180), MAC RACH/DL/UL
+  (0xb062/0xb063/0xb064), serving-cell timing (0xb114), and user IP
+  traffic (0x11eb). Shrinks the QMDL and drops the user data plane; the
+  retained RRC/NAS codes still carry subscriber identifiers and
+  NAS-encapsulated SMS, so the capture stays sensitive. No shipped
+  analyzer consumes the dropped codes, so it is opt-in.
 
-DiagDevice keeps a log_codes field (defaults to the full set) with a
-set_capture_log_codes() setter used before config_logs(); the daemon
-resolves config.capture_profile to the code set and applies it. Tests
-cover the default, the full==upstream invariant, the signalling subset +
-dropped/kept codes, and snake_case TOML round-trip.
+DiagDevice::config_logs() now takes the code set as an argument,
+config_logs(&[u32]), and writes a mask for every equipment id the modem
+advertises, so an id with no selected code (0x1 under `signalling`) is
+explicitly cleared rather than left as a previous run set it. The daemon
+resolves config.capture_profile to its code set and passes it in. Tests
+cover the default, the full==upstream invariant, the exact set of codes
+`signalling` drops, the cleared equipment-0x1 mask, and the snake_case
+TOML round-trip with the alias.
 ---
- daemon/src/config.rs        | 108 ++++++++++++++++++++++++++++++++++++
+ daemon/src/config.rs        | 114 ++++++++++++++++++++++++++++++++++++
  daemon/src/diag.rs          |  10 +++-
  daemon/src/main.rs          |   1 +
- lib/src/diag/diaglog/mod.rs |  38 +++++++++++++
- lib/src/diag_device.rs      |  52 ++++++++++++++---
- 5 files changed, 198 insertions(+), 11 deletions(-)
+ lib/src/diag/diaglog/mod.rs |  45 ++++++++++++++
+ lib/src/diag_device.rs      |  54 +++++++++++++----
+ 5 files changed, 212 insertions(+), 12 deletions(-)
 
 diff --git a/daemon/src/config.rs b/daemon/src/config.rs
-index 3ea7a89..caa200f 100644
+index 3ea7a89..b554179 100644
 --- a/daemon/src/config.rs
 +++ b/daemon/src/config.rs
 @@ -46,6 +46,34 @@ pub enum ClockSyncMode {
@@ -91,7 +95,7 @@ index 3ea7a89..caa200f 100644
              ntfy_url: None,
              ntfy_headers: false,
              ntfy_auth: None,
-@@ -280,3 +317,74 @@ pub fn parse_args() -> Args {
+@@ -280,3 +317,80 @@ pub fn parse_args() -> Args {
          config_path: args[1].clone(),
      }
  }
@@ -121,11 +125,17 @@ index 3ea7a89..caa200f 100644
 +        let full: HashSet<u32> = LOG_CODES_FOR_RAW_PACKET_LOGGING.iter().copied().collect();
 +        let sig: HashSet<u32> = LOG_CODES_SIGNALLING_ONLY.iter().copied().collect();
 +        assert!(sig.is_subset(&full), "signalling must be a subset of full");
-+        assert!(sig.len() < full.len(), "signalling must drop something");
-+        // The high-volume physical-layer logs and user IP traffic are gone.
-+        for dropped in [0xb17f, 0xb180, 0xb062, 0xb063, 0xb064, 0xb114, 0x11eb] {
-+            assert!(!sig.contains(&dropped), "signalling must drop {dropped:#x}");
-+        }
++        // Exactly the high-volume physical-layer logs and user IP traffic are
++        // dropped: a code added to the full set must be classified here too, or
++        // this drift guard fails.
++        let dropped: HashSet<u32> = full.difference(&sig).copied().collect();
++        let expected: HashSet<u32> = [0xb17f, 0xb180, 0xb062, 0xb063, 0xb064, 0xb114, 0x11eb]
++            .into_iter()
++            .collect();
++        assert_eq!(
++            dropped, expected,
++            "signalling must drop exactly the PHY/IP codes"
++        );
 +        // All the signalling the analyzers read is retained: RRC + NAS, plus
 +        // the 2G/3G/NR L3 codes.
 +        for kept in [
@@ -212,10 +222,10 @@ index b43ddbe..8eca177 100644
          info!("Starting UI");
  
 diff --git a/lib/src/diag/diaglog/mod.rs b/lib/src/diag/diaglog/mod.rs
-index 8e90611..d773f73 100644
+index 8e90611..c18d4a2 100644
 --- a/lib/src/diag/diaglog/mod.rs
 +++ b/lib/src/diag/diaglog/mod.rs
-@@ -302,6 +302,44 @@ pub(crate) mod test {
+@@ -302,6 +302,51 @@ pub(crate) mod test {
          );
      }
  
@@ -246,6 +256,13 @@ index 8e90611..d773f73 100644
 +        // 0x11eb enabled in modem RAM from a previous `full` run.
 +        let eq_1_sig = build_log_mask_request(0x1, 0x200, &LOG_CODES_SIGNALLING_ONLY);
 +        assert!(!bit_set(&eq_1_sig, 0x1eb), "0x11eb must be cleared");
++        let Request::LogConfig(LogConfigRequest::SetMask { log_mask, .. }) = &eq_1_sig else {
++            panic!("expected SetMask");
++        };
++        assert!(
++            log_mask.iter().all(|&b| b == 0),
++            "equipment 0x1 has no signalling code, so its whole mask must be zero"
++        );
 +        let eq_1_full = build_log_mask_request(
 +            0x1,
 +            0x200,
@@ -261,7 +278,7 @@ index 8e90611..d773f73 100644
      fn test_request_container() {
          let req = RequestContainer {
 diff --git a/lib/src/diag_device.rs b/lib/src/diag_device.rs
-index ef291d7..0290f0b 100644
+index ef291d7..745e522 100644
 --- a/lib/src/diag_device.rs
 +++ b/lib/src/diag_device.rs
 @@ -7,7 +7,7 @@ use crate::{Device, log_codes};
@@ -323,7 +340,7 @@ index ef291d7..0290f0b 100644
          self.write_request(&req).await?;
  
          for msg in self.read_response().await? {
-@@ -279,13 +303,23 @@ impl DiagDevice {
+@@ -279,14 +303,24 @@ impl DiagDevice {
          Err(DiagDeviceError::NoResponse(req))
      }
  
@@ -344,11 +361,13 @@ index ef291d7..0290f0b 100644
          for (log_type, &log_mask_bitsize) in log_mask_sizes.iter().enumerate() {
              if log_mask_bitsize > 0 {
 -                self.set_log_mask(log_type as u32, log_mask_bitsize).await?;
+-                info!("enabled logging for log type {log_type}");
 +                self.set_log_mask(log_type as u32, log_mask_bitsize, log_codes)
 +                    .await?;
-                 info!("enabled logging for log type {log_type}");
++                info!("configured log mask for log type {log_type}");
              }
          }
+ 
 -- 
 2.56.1
 

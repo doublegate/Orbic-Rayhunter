@@ -11,7 +11,7 @@ Host-side enablement shipped first (no firmware rebuild needed): upstream v0.13.
 `Warning`/`LowBattery` notifications to `ntfy_url` with debounce + backoff, so these just surface and
 drive that path over `:8080`.
 
-- [x] T-OR-044 (v1.1.0): `orx alert status`/`test` -- show the configured `ntfy_url` + enabled types
+- [x] T-OR-187 (v1.1.0; first minted as a duplicate T-OR-044): `orx alert status`/`test` -- show the configured `ntfy_url` + enabled types
       and send a test notification.
 - [x] T-OR-107 (v1.1.1): `orx alert set --ntfy-url <url>|--clear [--apply]` -- write/clear `ntfy_url`
       via a faithful read-modify-write of `/api/config` (dry-run unless `--apply`; validated live
@@ -73,7 +73,7 @@ doc entry, and positive and negative golden vectors; timeouts use packet timesta
 > **T-OR-110 (enabling) -- landed as patch 0012.** Hand-written `mobile_identity.rs` in a
 > pycrate-rs fork (`doublegate/pycrate-rs@77b1cc8`), with the generator emitting type aliases.
 > The plan was to validate on real captures, but the built-in SIM is not activated, so no
-> identity exchange ever occurs on this unit. Validation instead: real GUTI/M-TMSI/IMEISV vectors
+> identity exchange ever occurs on this unit. Validation instead: GUTI/M-TMSI/IMEISV vectors not taken from this device
 > plus synthetic IMSI/IMEI vectors cross-checked against Python pycrate and Wireshark.
 
 Verification:
@@ -105,22 +105,23 @@ scripts/apply-patches.sh
       identifier-free T-OR-061 vectors (BCCH-DL-SCH SystemInformation + DL-DCCH DLInformationTransfer;
       real PCCH paging carries an S-TMSI so T-OR-056 builds synthetic paging via `lte_rrc(PCCH, ..)`)
 - [x] T-OR-056: IMSI paging analyzer (patch 0015, `imsi_paging`) -- flags any PCCH paging record
-      addressing a UE by IMSI (High); synthetic pycrate-encoded vectors. The salted-hash compare to
+      addressing a UE by IMSI (Medium); synthetic pycrate-encoded vectors. The salted-hash compare to
       the device's own IMSI (needs the device IMSI over AT) is follow-up T-OR-116
 - [x] T-OR-057: inter-RAT downgrade (patch 0014, `rat_downgrade`) -- `MobilityFromEUTRACommand`
-      CellChangeOrder/Handover to GERAN (High), Handover to UTRA (Informational), Handover/e-CSFB to CDMA2000 (Low), NR/E-UTRA ignored, SIB8 broadcast (Low); vectors
+      CellChangeOrder/Handover to GERAN (High), Handover to UTRA (Informational), Handover/e-CSFB to CDMA2000 (Low), NR/E-UTRA ignored, SIB8 broadcast (Low; Informational since patch 0023, T-OR-122); vectors
       pycrate-encoded + telcom_parser-decoded. Follow-up T-OR-115: `idleModeMobilityControlInfo` dedicated
       priorities + the per-MCC sunset policy table
 - [x] T-OR-058: measurement plumbing -- `Ml1Measurement` + a `report_measurement` (default delegates to `report_skipped_packet`)
   trait method + harness dispatch of 0xB17F/0xB180 (patch 0018; additive, no `InformationElement`/enum
-  change; RACH TA plumbing + the RSRP/TA outlier feature deferred to T-OR-117);
+  change; RACH TA plumbing, connected-mode serving PCI (0xB192/0xB193/0xB197) and the RSRP/TA
+  outlier feature deferred to T-OR-117)
 - [x] T-OR-059: recording-scoped cell identity consistency (patch 0019, `cell_consistency`:
   SIB1 ECGI<->TAC, keyed on full ECGI, fires once per cell, bounded state; Low, off by default;
   ECGI<->PCI correlation / GPS-stationary TAC / MCC mismatch / short-lived cells deferred to T-OR-118
   -- the PCI correlation needs real-capture calibration to avoid mobility false positives)
 - [x] T-OR-060: recording-level identity-exposure summary in the report (patch 0020,
   `rayhunter-check`: per-recording tally of permanent-identity-exposure events -- identity
-  disclosure / IMSI requested / IMSI paging -- in the stdout summary and the JSON `identity_exposure`
+  disclosure / IMSI requested / IMSI paging -- in the summary log (stderr) and the JSON `identity_exposure`
   map; report-side aggregate, no analysis change)
 
 Acceptance criteria: as Sprint 5.2; T-OR-058 merged or agreed upstream before T-OR-059 depends on
@@ -158,9 +159,12 @@ Verification:
       can be re-scored with default-off detectors (patch 0010) -- the reproducible calibration path
 - [ ] T-OR-061: ask EFF whether Devilray profiles can be run against candidates 1-6
 - [x] T-OR-110: `pycrate-rs` EPS mobile-identity parsing (patch 0012). Real IMSI/IMEI bytes do
-      not exist on this inactive SIM, so it was validated with real GUTI/M-TMSI/IMEISV vectors and
+      not exist on this inactive SIM, so it was validated with GUTI/M-TMSI/IMEISV vectors (not from this device) and
       oracle-checked synthetic IMSI/IMEI vectors; re-check on an active SIM when one is available.
-- [ ] T-OR-054 and the T-OR-108 identity-correlation: build on T-OR-110.
+- [ ] T-OR-108 identity-correlation: build on T-OR-110 (T-OR-054 itself landed as patch 0013).
+- [x] T-OR-191 (done, patches 0012/0013): the T-OR-054/T-OR-110 tests deferred from the PR #28 review (malformed-identity
+      redaction asserts on the rendered output, `tmsi()`/`digits()` and a 3-digit-MNC GUTI vector,
+      a length sweep to 255, `u8::try_from` in the vector builders).
 - [ ] T-OR-062: SIB reselection-parameter features (stretch)
 - [ ] T-OR-063: emergency-alert spoofing context (stretch)
 - [ ] T-OR-064: RRC Connection Reject DoS context (stretch)
@@ -183,12 +187,13 @@ cargo run -p orx-cli -- pull-logs --out ~/orbic-captures/
 
 ## Sprint 5.5: Storage and retention (v1.3.0)
 
-- [ ] T-OR-065: on-device retention (size and age caps; oldest unflagged first; current recording
-      never deleted)
-- [ ] T-OR-066: root cause of the #1192 guard failure; `rayhunter.log` rotation
-- [ ] T-OR-067: configurable DIAG log-code subscription (generalizes T-OR-029)
-- [ ] T-OR-068: measure storage growth per hour (idle and active LTE) and set our caps and
-      free-space thresholds from data
+- [x] T-OR-065: on-device retention (size and age caps; oldest unflagged first; current recording
+      never deleted) -- patch 0025, v1.3.0
+- [x] T-OR-066: root cause of the #1192 guard failure; `rayhunter.log` rotation -- patch 0026
+- [x] T-OR-067: configurable DIAG log-code subscription (generalizes T-OR-029) -- patch 0024
+- [~] T-OR-068: measure storage growth per hour (idle and active LTE) and set our caps and
+      free-space thresholds from data (**idle measured and caps set; active-LTE growth is
+      unmeasured** while the SIM is inactive, see docs/PERFORMANCE.md)
 
 Acceptance criteria: fill test to the cap keeps the hotspot and web UI working; growth rates in
 [docs/PERFORMANCE.md](../docs/PERFORMANCE.md); CONFIGURATION.md thresholds no longer provisional.

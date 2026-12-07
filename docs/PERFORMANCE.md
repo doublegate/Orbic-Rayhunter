@@ -19,23 +19,58 @@ Measured on this unit (2026-11-28, v1.2.1, SIM inactive): rayhunter's own storag
 small -- the compressed QMDL grows ~0.17 MB/hr at idle (~4 MB/day), and the analysis NDJSON and
 `rayhunter.log` are negligible (single-digit KB). But `/data` (~214 MB total) is **shared with the
 stock firmware**, which writes its own logs and state there, and on-device `du` showed `/data` free
-space falling several MB/hr independent of rayhunter. So the root cause of #1192 is not rayhunter
-growth alone: rayhunter can only bound *its own* writes, and a shared `/data` can still be filled by
-the stock system. The layered mitigations:
+space falling several MB/hr independent of rayhunter. **Provisional conclusion (one idle run, one
+unit, inactive SIM):** the root cause of #1192 does not look like rayhunter growth alone: rayhunter
+can only bound *its own* writes, and a shared `/data` can still be filled by the stock system.
+Active-traffic growth and a multi-day soak (T-OR-102/T-OR-167) are needed before treating this as
+settled. The layered mitigations:
 
 - **Free-space guards** (`min_space_to_start/continue_recording_mb`, 64/32 MB on the Orbic): the
-  daemon stops recording before `/data` is critically low, so rayhunter never *causes* the wedge.
+  daemon stops **recording** before `/data` is critically low, so QMDL growth cannot be what fills
+  it. The guard does not cover the daemon's own `rayhunter.log` output (stdout/stderr), so a daemon
+  logging in a fault loop could still add to `/data` until the next restart rotates the log.
 - **Retention** (T-OR-065, patch 0025): `max_recording_store_size_mb` caps rayhunter's own store by
   deleting the oldest unflagged recordings, so long-term accumulation is self-limiting.
 - **Log rotation** (T-OR-066, patch 0026): `rayhunter.log` rotates to `.1` on start instead of
-  growing or being discarded, bounding log storage while preserving the last session for diagnosis.
+  growing across sessions or being discarded, so at most two sessions' logs are kept and the last
+  session survives for diagnosis. It has no byte cap within a session: a single long-running
+  session's log is unbounded until the next restart.
 - **Recovery** when the wedge comes from outside rayhunter: `orx rescue` reads `df` and recordings
   over the root shell when `:8080` is down ([BACKUP-AND-RECOVERY.md](BACKUP-AND-RECOVERY.md)).
+  No `orx` command pulls `rayhunter.log` or `rayhunter.log.1` yet (T-OR-192); read them over the
+  `:24` shell (`/data/rayhunter/rayhunter.log*`) when diagnosing.
+
+## Daemon supervision (T-OR-074, patch 0027)
+
+The init script runs the daemon under a supervisor (`rayhunter_daemon __supervise`) that restarts
+it after a crash. Knobs (environment variables read by the init script, defaults shown):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `RH_BACKOFF` | `2` | backoff base: the n-th rapid restart waits `RH_BACKOFF * n^2` s |
+| `RH_MAX_DELAY` | `60` | upper bound on that wait, in seconds |
+| `RH_MAX_FAILS` | `5` | rapid failures in a row before the supervisor gives up |
+| `RH_HEALTHY_SECS` | `60` | a run at least this long counts as healthy and resets the failure count |
+| `RH_STOP_TIMEOUT` | `8` | on stop, seconds to wait for the daemon after TERM before sending KILL |
+| `RH_LOG_MAX_BYTES` | `10485760` (10 MiB) | before each (re)start, a larger `rayhunter.log` is rotated to `.1`, bounding the log across a crash loop |
+| `RH_PIDFILE` | `/tmp/rayhunter.pid` | records the **supervisor's** PID, not the daemon's |
+
+A clean exit (0) or a stop ends supervision. `stop` waits (up to 10 s, with or without the stock-UI
+takeover) for the supervisor, which exits only after the daemon has (KILL after `RH_STOP_TIMEOUT`),
+even if a second stop signal arrives meanwhile, so a restart never overlaps two daemons; the
+supervisor removes its pidfile on the way out. If the supervisor is still running after those 10 s,
+`stop` warns, exits 1 and leaves the stock UI stopped (the daemon may still hold the input grab), and
+`restart` does not run `start`. A pidfile whose PID is not a live `__supervise` process is removed,
+never signalled. The log cap is checked only when the daemon (re)starts,
+so it does not bound a single long-running session (see the log-rotation note above).
+`tests/supervise-respawn.sh` exercises the shipped script; under CI (or with `--require`) a missing
+staged tree is a failure, not a skip.
 
 ## v1.4.0 profiling conclusions (idle LTE)
 
-The v1.3 build was profiled on-device (2026-11-28, SIM inactive, all detectors enabled, 0 hotspot
-clients). At idle the daemon is extremely light: **0.40% of one core** (p95 0.47%), **~3.03 MB RSS**
+The daemon was profiled on-device (2026-11-28, SIM inactive, all detectors enabled, 0 hotspot
+clients). The build measured was the v1.2.1 release daemon (patches 0001-0023), as the results
+table records, not a v1.3 build: the v1.3.0 patches (0024-0026) were not yet on the device. At idle the daemon is extremely light: **0.40% of one core** (p95 0.47%), **~3.03 MB RSS**
 (flat, no leak), **~0.17 MB/hr** compressed QMDL (~48 B/s), and a negligible log. Two consequences,
 following the "no optimization without a measured hot path" rule:
 
@@ -50,6 +85,23 @@ following the "no optimization without a measured hot path" rule:
 
 All **active-LTE** rows below likewise need an active SIM (the built-in Verizon SIM is inactive;
 [DEVICE-PROFILE.md](DEVICE-PROFILE.md)). They are left empty rather than estimated.
+
+## Display mode cost (v1.10.0, patch 0035)
+
+Measured on the unit 2026-12-06 (USB-connected, recording, SIM inactive): daemon CPU time
+(`utime + stime` from `/proc/<pid>/stat`) over 30 s per mode, 15 s after each switch.
+
+| `ui_level` | Daemon CPU (one core) |
+|---|---:|
+| 3 EFF logo (baseline) | 1.8% |
+| 5 glyph rain | 2.1% |
+| 6 live status | 1.8% |
+| 7 technical status | 1.9% |
+
+The rain was measured at 4 fps (its then battery rate; this unit's battery driver reports
+`is_plugged_in = false` even on USB). Patch 0036 runs it at a steady 10 fps; extrapolated linearly
+that is about +0.75 percentage points over the baseline, to be confirmed on hardware. The display's
+CPU cost is small in every mode; battery drain itself is still unmeasured (T-OR-072).
 
 ## Stock service inventory (T-OR-097, v1.9.0)
 
@@ -126,7 +178,8 @@ a time; no optimization patch without a before and after row in the same change.
 
 ## Results: runtime
 
-Baseline target: the v1.0.0 build (T-OR-043), then re-baselined on the v1.3 build (T-OR-069).
+Baseline target: the v1.0.0 build (T-OR-043), then re-baselined for v1.4.0 (T-OR-069; the idle
+rows below were measured on the v1.2.1 daemon, the boot and restart rows on v1.4.0).
 
 | Metric | Condition | Build | Date | Runs | Result | Command / notes |
 |---|---|---|---|---|---|---|
@@ -136,7 +189,7 @@ Baseline target: the v1.0.0 build (T-OR-043), then re-baselined on the v1.3 buil
 | Daemon RSS | active LTE | | | | | needs an active SIM + a client passing traffic |
 | Free RAM | daemon stopped | | | | | |
 | Free RAM | daemon running | | | | | |
-| Storage growth | idle LTE, 0 clients, SIM inactive | v1.2.1 daemon (patches 0001-0023, all detectors on) | 2026-11-28 | 1 (10 samples/27 min) | **~0.17 MB/hr (~4 MB/day)** compressed QMDL | `/api/qmdl-manifest` `qmdl_size_bytes` sampled every 3 min (T-OR-068). `/data` free-space dropped faster (~8 MB/hr) but on-device `du` showed QMDL 176 KB + analysis NDJSON 8 KB + log 2 KB -- the rest is shared stock-firmware activity, not rayhunter |
+| Storage growth | idle LTE, 0 clients, SIM inactive | v1.2.1 daemon (patches 0001-0023, all detectors on) | 2026-11-28 | 1 (10 samples/27 min) | **~0.17 MB/hr (~4 MB/day)** compressed QMDL | `/api/qmdl-manifest` `qmdl_size_bytes` sampled every 3 min (T-OR-068); the rate is the slope of those samples over the 27 min window (0.17 MB/hr there is about 77 KB), not the recording's total size, so the 176 KB `du` figure below (the whole recording, including what it held before sampling) does not divide into it. `/data` free-space dropped faster (~8 MB/hr) but on-device `du` showed QMDL 176 KB + analysis NDJSON 8 KB + log 2 KB -- the rest is shared stock-firmware activity, not rayhunter |
 | Storage growth | active LTE | | | | | needs a hotspot client passing traffic |
 | Log growth | idle LTE, SIM inactive | v1.2.1 daemon | 2026-11-28 | 1 (~1 h) | ~2 KB/hr (`rayhunter.log`) | `du -sk`; rotated to `.1` on restart since patch 0026 (T-OR-066) |
 | Battery drain | `ui_level = 1`, 0 clients | | | | | |
@@ -165,8 +218,25 @@ match; any difference is explained in the T-OR-026 record.
 
 ## Results: soak
 
-Filled by T-OR-102 (72 h continuous recording, hourly samples of every runtime metric).
+Filled by T-OR-102 (72 h continuous recording, hourly samples of every runtime metric), using
+`scripts/soak.py`:
 
-| Hour | CPU | RSS | Free RAM | `/data` free | Battery bucket | Notes |
-|---|---|---|---|---|---|---|
-| | | | | | | |
+```sh
+scripts/soak.py --hours 72 --out backups/<date>-soak     # writes soak.csv as it goes, soak.md at the end
+```
+
+Each sample reads the daemon API (reachability, current recording and its size, free space,
+battery) and, in a short root-shell window that is closed again and verified closed within
+seconds, the daemon's PID, CPU share between two counter reads, RSS and `MemAvailable`. With
+`[api_auth]` set on the device, the sampler takes the credential from the same environment as
+`orx` (`ORX_API_PASSWORD_FILE` or `ORX_API_PASSWORD`, plus `ORX_API_USER`). The run lasts at
+least `--hours`, and it ends with PASS only if every sample reached the API, saw an active
+recording, saw that recording grow (no growth across 3 consecutive samples fails), kept free space
+at or above `--min-free-mb` (32 MiB), saw no daemon restart (PID compared with the last sample that
+read it) and, unless `--no-shell`, read the daemon's figures and closed the root shell every time;
+a `:24` close that cannot be confirmed fails the run. Ctrl-C, SIGTERM and SIGHUP end the run but
+keep the partial sample. Anything else is a FAIL that names the reason.
+
+| Hour | CPU | RSS | Free RAM | `/data` free | QMDL | Battery | Notes |
+|---|---|---|---|---|---|---|---|
+| | | | | | | | |

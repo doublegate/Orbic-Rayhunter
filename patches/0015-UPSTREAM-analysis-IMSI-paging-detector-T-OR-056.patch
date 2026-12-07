@@ -1,4 +1,4 @@
-From 6d3694bd2ead7a31855f1aec535cefc3654147f5 Mon Sep 17 00:00:00 2001
+From 9104eccfebf31d8d607a1a7ff8d3fadf54aea212 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 02:48:46 -0500
 Subject: [PATCH] [UPSTREAM] analysis: IMSI paging detector (T-OR-056)
@@ -23,14 +23,14 @@ message (ignored).
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- lib/src/analysis/analyzer.rs    |  44 +++++++--
- lib/src/analysis/imsi_paging.rs | 162 ++++++++++++++++++++++++++++++++
+ lib/src/analysis/analyzer.rs    |  44 +++++-
+ lib/src/analysis/imsi_paging.rs | 260 ++++++++++++++++++++++++++++++++
  lib/src/analysis/mod.rs         |   1 +
- 3 files changed, 201 insertions(+), 6 deletions(-)
+ 3 files changed, 299 insertions(+), 6 deletions(-)
  create mode 100644 lib/src/analysis/imsi_paging.rs
 
 diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
-index 3567f0f..0e6371a 100644
+index ab58b2c..d61cc4d 100644
 --- a/lib/src/analysis/analyzer.rs
 +++ b/lib/src/analysis/analyzer.rs
 @@ -13,12 +13,13 @@ use crate::util::RuntimeMetadata;
@@ -61,7 +61,7 @@ index 3567f0f..0e6371a 100644
  }
  
  impl Default for AnalyzerConfig {
-@@ -71,6 +73,9 @@ impl Default for AnalyzerConfig {
+@@ -73,6 +75,9 @@ impl Default for AnalyzerConfig {
              // and SIB8 is legitimate where CDMA2000 still runs, so this needs
              // per-market calibration.
              rat_downgrade: false,
@@ -71,18 +71,18 @@ index 3567f0f..0e6371a 100644
          }
      }
  }
-@@ -432,6 +437,10 @@ impl Harness {
+@@ -434,6 +439,10 @@ impl Harness {
              harness.add_analyzer(Box::new(RatDowngradeAnalyzer))
          }
  
 +        if analyzer_config.imsi_paging {
-+            harness.add_analyzer(Box::new(ImsiPagingAnalyzer))
++            harness.add_analyzer(Box::new(ImsiPagingAnalyzer::new()))
 +        }
 +
          if analyzer_config.diagnostic_analyzer {
              harness.add_analyzer(Box::new(DiagnosticAnalyzer {}));
          }
-@@ -634,6 +643,7 @@ mod tests {
+@@ -636,6 +645,7 @@ mod tests {
          assert!(!config.null_integrity);
          assert!(!config.identity_disclosure);
          assert!(!config.rat_downgrade);
@@ -90,7 +90,7 @@ index 3567f0f..0e6371a 100644
          // A config that sets an existing key keeps the rest at their defaults.
          let config: AnalyzerConfig =
              serde_json::from_value(json!({ "imsi_requested": true })).unwrap();
-@@ -643,6 +653,7 @@ mod tests {
+@@ -645,6 +655,7 @@ mod tests {
          assert!(!config.null_integrity);
          assert!(!config.identity_disclosure);
          assert!(!config.rat_downgrade);
@@ -98,14 +98,14 @@ index 3567f0f..0e6371a 100644
      }
  
      #[test]
-@@ -749,6 +760,27 @@ mod tests {
+@@ -751,6 +762,27 @@ mod tests {
          }));
      }
  
 +    #[test]
 +    fn new_with_config_wires_imsi_paging_only_when_enabled() {
 +        let metadata = DeviceMetadata::default();
-+        let expected = ImsiPagingAnalyzer.get_name().into_owned();
++        let expected = ImsiPagingAnalyzer::new().get_name().into_owned();
 +        let has = |config: &AnalyzerConfig| {
 +            Harness::new_with_config(config, &metadata)
 +                .get_metadata()
@@ -128,10 +128,10 @@ index 3567f0f..0e6371a 100644
          let row: AnalysisRow = serde_json::from_value(json!({
 diff --git a/lib/src/analysis/imsi_paging.rs b/lib/src/analysis/imsi_paging.rs
 new file mode 100644
-index 0000000..36ff2c5
+index 0000000..95f03ad
 --- /dev/null
 +++ b/lib/src/analysis/imsi_paging.rs
-@@ -0,0 +1,162 @@
+@@ -0,0 +1,260 @@
 +//! Flags a network paging a UE by its permanent IMSI on PCCH.
 +//!
 +//! A network normally pages a UE by a temporary identity (an S-TMSI derived
@@ -152,17 +152,45 @@ index 0000000..36ff2c5
 +//! Privacy: the analyzer reads only the identity type (IMSI vs. a temporary
 +//! identity), never the paged digits, so no IMSI value reaches the event.
 +//!
-+//! Stateless; off by default pending per-network calibration.
++//! Paging is repeated on every paging occasion and an MME restoration pages
++//! many UEs at once, so after a report further IMSI pages within
++//! `REPEAT_WINDOW` are counted rather than reported, and the count is carried
++//! on the next report. Off by default pending per-network calibration.
++//!
++//! Limitation: the `Analyzer` trait has no end-of-recording hook, so pages
++//! suppressed within the last `REPEAT_WINDOW` of a recording (after its last
++//! report) are never reported or counted anywhere. The first IMSI page of a
++//! burst is always reported, so this loses only the repeat count, never the
++//! detection; per-recording totals built from this analyzer's events are a
++//! lower bound on the number of IMSI pages.
 +
 +use std::borrow::Cow;
 +
++use chrono::TimeDelta;
 +use chrono::{DateTime, FixedOffset};
-+use telcom_parser::lte_rrc::{PCCH_MessageType, PCCH_MessageType_c1, PagingUE_Identity};
++use telcom_parser::lte_rrc::{
++    PCCH_MessageType, PCCH_MessageType_c1, PagingRecordCn_Domain, PagingUE_Identity,
++};
 +
 +use super::analyzer::{Analyzer, Event, EventType};
 +use super::information_element::{InformationElement, LteInformationElement};
 +
-+pub struct ImsiPagingAnalyzer;
++/// After a report, further IMSI pages within this window are only counted.
++const REPEAT_WINDOW: TimeDelta = TimeDelta::seconds(60);
++
++#[derive(Default)]
++pub struct ImsiPagingAnalyzer {
++    /// Packet time of the last reported IMSI page.
++    last_reported: Option<DateTime<FixedOffset>>,
++    /// IMSI pages seen since then but not reported separately.
++    suppressed: u32,
++}
++
++impl ImsiPagingAnalyzer {
++    pub fn new() -> Self {
++        Self::default()
++    }
++}
 +
 +impl Analyzer for ImsiPagingAnalyzer {
 +    fn get_name(&self) -> Cow<'_, str> {
@@ -175,19 +203,23 @@ index 0000000..36ff2c5
 +             temporary identity (S-TMSI). A false base station pages a known IMSI to confirm a \
 +             target's presence; the main benign cause is MME failure/restoration. Reads only the \
 +             identity type, never the paged digits. Reported Medium because it cannot yet tell \
-+             whether the paged IMSI is this device's own. Off by default pending calibration.",
++             whether the paged IMSI is this device's own. Repeats within a minute of a report \
++             are counted on the next report rather than reported separately. Off by default \
++             pending calibration.",
 +        )
 +    }
 +
 +    fn get_version(&self) -> u32 {
-+        0
++        // v1: repeats within REPEAT_WINDOW are counted, not reported; the
++        // message names the CN domain.
++        1
 +    }
 +
 +    fn analyze_information_element(
 +        &mut self,
 +        ie: &InformationElement,
 +        _packet_num: usize,
-+        _timestamp: DateTime<FixedOffset>,
++        timestamp: DateTime<FixedOffset>,
 +    ) -> Option<Event> {
 +        let InformationElement::LTE(lte) = ie else {
 +            return None;
@@ -199,17 +231,49 @@ index 0000000..36ff2c5
 +            return None;
 +        };
 +        let records = &paging.paging_record_list.as_ref()?.0;
-+        let imsi_count = records
++        let imsi: Vec<_> = records
 +            .iter()
 +            .filter(|r| matches!(r.ue_identity, PagingUE_Identity::Imsi(_)))
++            .collect();
++        if imsi.is_empty() {
++            return None;
++        }
++        if self
++            .last_reported
++            .is_some_and(|last| timestamp >= last && timestamp - last < REPEAT_WINDOW)
++        {
++            self.suppressed = self.suppressed.saturating_add(1);
++            return None;
++        }
++        // The CN domain is identity-free and separates a CS (legacy/CSFB)
++        // page from a PS one during triage.
++        let cs = imsi
++            .iter()
++            .filter(|r| r.cn_domain.0 == PagingRecordCn_Domain::CS)
 +            .count();
-+        (imsi_count > 0).then(|| Event {
++        let domain = match (cs, imsi.len() - cs) {
++            (0, _) => "PS domain",
++            (_, 0) => "CS domain",
++            _ => "CS and PS domains",
++        };
++        let which = if records.len() == 1 {
++            "A PCCH paging record".to_string()
++        } else {
++            format!("{} of {} PCCH paging records", imsi.len(), records.len())
++        };
++        let repeats = match self.suppressed {
++            0 => String::new(),
++            n => format!(
++                " ({n} further IMSI page(s) since the previous report not reported separately)"
++            ),
++        };
++        self.last_reported = Some(timestamp);
++        self.suppressed = 0;
++        Some(Event {
 +            event_type: EventType::Medium,
 +            message: format!(
-+                "{imsi_count} of {} PCCH paging records addressed a UE by its permanent IMSI -- \
-+                 normal paging uses a temporary identity (S-TMSI); a benign cause is MME \
-+                 restoration",
-+                records.len()
++                "{which} addressed a UE by its permanent IMSI ({domain}) -- normal paging uses a \
++                 temporary identity (S-TMSI); a benign cause is MME restoration{repeats}"
 +            ),
 +        })
 +    }
@@ -218,7 +282,7 @@ index 0000000..36ff2c5
 +#[cfg(test)]
 +mod tests {
 +    use super::*;
-+    use crate::analysis::test_util::{collect_events, lte_rrc, packet_time};
++    use crate::analysis::test_util::{bcch_dl_sch, collect_events, lte_rrc, packet_time};
 +    use crate::gsmtap::LteRrcSubtype;
 +
 +    fn hex(s: &str) -> Vec<u8> {
@@ -241,7 +305,7 @@ index 0000000..36ff2c5
 +    const PAGING_STMSI_THEN_IMSI: &str = "40801123456781900101012345678900";
 +
 +    fn run(v: &str) -> Vec<(usize, Event)> {
-+        let mut a = ImsiPagingAnalyzer;
++        let mut a = ImsiPagingAnalyzer::new();
 +        collect_events(
 +            &mut a,
 +            &[(lte_rrc(LteRrcSubtype::PCCH, &hex(v)), packet_time(0))],
@@ -253,17 +317,32 @@ index 0000000..36ff2c5
 +        let events = run(PAGING_IMSI);
 +        assert_eq!(events.len(), 1);
 +        assert_eq!(events[0].1.event_type, EventType::Medium);
-+        assert!(events[0].1.message.contains("IMSI"));
++        assert!(
++            events[0]
++                .1
++                .message
++                .starts_with("A PCCH paging record addressed a UE by its permanent IMSI"),
++            "{}",
++            events[0].1.message
++        );
 +        // never the digits
 +        assert!(!events[0].1.message.contains("001010123456789"));
 +    }
 +
 +    #[test]
 +    fn imsi_record_after_an_s_tmsi_record_still_fires() {
-+        // Exercises `.any(..)` beyond the first record.
++        // Records beyond the first are inspected, and the count is reported.
 +        let events = run(PAGING_STMSI_THEN_IMSI);
 +        assert_eq!(events.len(), 1);
 +        assert_eq!(events[0].1.event_type, EventType::Medium);
++        assert!(
++            events[0]
++                .1
++                .message
++                .starts_with("1 of 2 PCCH paging records"),
++            "{}",
++            events[0].1.message
++        );
 +    }
 +
 +    #[test]
@@ -280,17 +359,36 @@ index 0000000..36ff2c5
 +    fn non_pcch_lte_message_is_ignored() {
 +        // A BCCH SystemInformation is an LTE IE but not PCCH: exercises the
 +        // inner LteInformationElement::PCCH guard (the outer LTE check passes).
-+        use crate::analysis::test_util::bcch_dl_sch;
 +        let sysinfo = hex(
 +            "00025b30542fdb28c44605a28158000c032073bd156124000c026dd096af81c6892003c00310030000",
 +        );
-+        let mut a = ImsiPagingAnalyzer;
++        let mut a = ImsiPagingAnalyzer::new();
 +        assert!(collect_events(&mut a, &[(bcch_dl_sch(&sysinfo), packet_time(0))]).is_empty());
 +    }
 +
 +    #[test]
++    fn repeats_within_the_window_are_counted_on_the_next_report() {
++        let page = || lte_rrc(LteRrcSubtype::PCCH, &hex(PAGING_IMSI));
++        let elements = vec![
++            (page(), packet_time(0)),
++            (page(), packet_time(10)),
++            (page(), packet_time(59)),
++            (page(), packet_time(60)),
++        ];
++        let events = collect_events(&mut ImsiPagingAnalyzer::new(), &elements);
++        let fired: Vec<usize> = events.iter().map(|(i, _)| *i).collect();
++        assert_eq!(fired, vec![0, 3]);
++        assert!(!events[0].1.message.contains("further"));
++        assert!(
++            events[1].1.message.contains("(2 further IMSI page(s)"),
++            "{}",
++            events[1].1.message
++        );
++    }
++
++    #[test]
 +    fn non_lte_information_element_is_ignored() {
-+        let mut a = ImsiPagingAnalyzer;
++        let mut a = ImsiPagingAnalyzer::new();
 +        assert!(collect_events(&mut a, &[(InformationElement::GSM, packet_time(0))]).is_empty());
 +    }
 +}

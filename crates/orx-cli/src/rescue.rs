@@ -36,6 +36,10 @@ pub struct RescuePlan {
     pub available_kb: u64,
     /// Recordings sorted OLDEST first (names are numeric unix timestamps).
     pub recordings: Vec<Recording>,
+    /// Entries in the store that are not recordings (other files, directories,
+    /// symlinks, unexpected names). Counted, not listed, so the operator knows
+    /// the listing is not the whole directory.
+    pub other_entries: usize,
 }
 
 impl RescuePlan {
@@ -56,14 +60,68 @@ fn store_path(shell: &mut dyn Shell) -> Result<String, String> {
     if r.status != 0 {
         return validate_store(STORE_DEFAULT);
     }
-    let found = r.output.lines().find_map(|l| {
-        let (k, v) = l.split_once('=')?;
-        (k.trim() == "qmdl_store_path").then(|| v.trim().trim_matches('"').to_string())
-    });
-    match found {
+    match toml_top_level_string(&r.output, "qmdl_store_path")? {
         Some(p) => validate_store(&p),
         None => validate_store(STORE_DEFAULT),
     }
+}
+
+/// The value of a top-level `key = <string>` in a TOML document. Handles the
+/// forms a config file actually uses: a basic `"..."` string (with `\"` and
+/// `\\` escapes), a literal `'...'` string, and a trailing `# comment`. Keys
+/// inside a `[table]` are not top-level and are ignored. A present key whose
+/// value is not a string this can read is an error, never a guess.
+fn toml_top_level_string(doc: &str, key: &str) -> Result<Option<String>, String> {
+    for line in doc.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            break; // first table header: no more top-level keys
+        }
+        if line.starts_with('#') {
+            continue;
+        }
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        if k.trim() != key {
+            continue;
+        }
+        let v = v.trim();
+        let bad = || format!("{key} in the device config is not a plain TOML string");
+        let (value, rest) = if let Some(body) = v.strip_prefix('"') {
+            let mut out = String::new();
+            let mut chars = body.char_indices();
+            let mut end = None;
+            while let Some((i, c)) = chars.next() {
+                match c {
+                    '"' => {
+                        end = Some(i + 1);
+                        break;
+                    }
+                    '\\' => match chars.next() {
+                        Some((_, '"')) => out.push('"'),
+                        Some((_, '\\')) => out.push('\\'),
+                        _ => return Err(bad()),
+                    },
+                    c => out.push(c),
+                }
+            }
+            let end = end.ok_or_else(bad)?;
+            (out, &body[end..])
+        } else if let Some(body) = v.strip_prefix('\'') {
+            let end = body.find('\'').ok_or_else(bad)?;
+            (body[..end].to_string(), &body[end + 1..])
+        } else {
+            return Err(bad());
+        };
+        // Only whitespace or a comment may follow the closing quote.
+        let rest = rest.trim();
+        if !rest.is_empty() && !rest.starts_with('#') {
+            return Err(bad());
+        }
+        return Ok(Some(value));
+    }
+    Ok(None)
 }
 
 /// A store path must be a safe absolute path with at least one component beneath
@@ -92,44 +150,58 @@ fn validate_store(p: &str) -> Result<String, String> {
 /// regular-file row is EXACTLY nine whitespace tokens
 /// `<perms> <links> <owner> <group> <size> <mon> <day> <time> <name>`; rows with
 /// a different field count (whitespace in the name, a symlink's ` -> target`), a
-/// non-regular type, a name that is not `<digits>.qmdl.gz`, or a duplicate name
-/// are rejected rather than guessed.
-fn parse_ls(output: &str) -> Result<Vec<Recording>, String> {
-    let mut out = Vec::new();
+/// non-regular type, or a name that is not `<digits>.qmdl.gz` are counted as
+/// "other entries" (returned alongside) rather than guessed at. A recording row
+/// whose size is not a decimal number, a timestamp name that overflows u64, or a
+/// duplicate name is an error: those are corrupt listings, not other files.
+fn parse_ls(output: &str) -> Result<(Vec<Recording>, usize), String> {
+    let mut out: Vec<(u64, Recording)> = Vec::new();
+    let mut other = 0usize;
     let mut seen = std::collections::BTreeSet::new();
     for line in output.lines() {
         let fields: Vec<&str> = line.split_whitespace().collect();
-        if fields.len() != 9 {
+        if fields.is_empty() || (fields.len() == 2 && fields[0] == "total") {
+            continue; // blank line or the `total <blocks>` header
+        }
+        if fields.len() != 9 || !fields[0].starts_with('-') {
+            other += 1; // a symlink, directory, or a name with whitespace
             continue;
         }
-        if !fields[0].starts_with('-') {
-            continue; // regular files only
-        }
-        let name_field = fields[8];
-        let Some(name) = name_field.strip_suffix(".qmdl.gz") else {
+        // Recording names are unix timestamps; anything else is another file.
+        let Some(name) = fields[8].strip_suffix(".qmdl.gz") else {
+            other += 1;
             continue;
         };
-        // Recording names are unix timestamps; a non-numeric name is anomalous.
-        // Skip it (never let it occupy a slot or mis-sort) rather than guess.
         if name.is_empty() || !name.bytes().all(|b| b.is_ascii_digit()) {
+            other += 1;
             continue;
         }
-        let Ok(bytes) = fields[4].parse::<u64>() else {
-            continue;
-        };
+        let stamp = name
+            .parse::<u64>()
+            .map_err(|_| format!("recording name {name} is not a valid timestamp"))?;
+        let size = fields[4];
+        if size.is_empty() || !size.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!("recording {name} has a malformed size {size:?}"));
+        }
+        let bytes = size
+            .parse::<u64>()
+            .map_err(|_| format!("recording {name} has an out-of-range size {size:?}"))?;
         if !seen.insert(name.to_string()) {
             return Err(format!(
                 "duplicate recording name in device listing: {name}"
             ));
         }
-        out.push(Recording {
-            name: name.to_string(),
-            bytes,
-        });
+        out.push((
+            stamp,
+            Recording {
+                name: name.to_string(),
+                bytes,
+            },
+        ));
     }
-    // Oldest first, numerically (all names are validated numeric above).
-    out.sort_by_key(|r| r.name.parse::<u64>().unwrap_or(u64::MAX));
-    Ok(out)
+    // Oldest first, numerically.
+    out.sort_by_key(|(stamp, _)| *stamp);
+    Ok((out.into_iter().map(|(_, r)| r).collect(), other))
 }
 
 /// Build the rescue plan: free space on the data partition + stored recordings.
@@ -144,32 +216,46 @@ pub fn plan(shell: &mut dyn Shell) -> Result<RescuePlan, String> {
     }
     let available_kb = crate::install::parse_df_available_kb(&df.output, DATA_MOUNT)
         .ok_or_else(|| format!("could not read free space on {DATA_MOUNT} (is it mounted?)"))?;
-    // The store must exist AND be a real directory, not a symlink: `test -d`
-    // follows a symlink (so a symlinked store would pass), but then `ls -l`
-    // would list the symlink entry itself and parse_ls would silently see zero
-    // recordings. `! test -L` fails closed on that. Require exit 0 + exact "OK".
-    let test = shell.run(&format!("test -d {store} && ! test -L {store} && echo OK"))?;
-    if test.status != 0 || test.output.trim() != "OK" {
-        return Err(format!(
-            "recording store {store} is missing or a symlink (refusing)"
-        ));
-    }
+    // The store must be a directory whose CANONICAL path (every symlink resolved;
+    // the standard install makes `/data/rayhunter` a symlink to
+    // `/data/rayhunter-data`) is still a clean directory under /data/. A link that
+    // leads anywhere else -- `/`, another mount, `/dev` -- is refused. A missing
+    // `readlink` fails the chain. The listing below uses the canonical path, so the
+    // link is resolved exactly once.
+    let test = shell.run(&store_check_cmd(&store))?;
+    let canonical = test
+        .output
+        .trim()
+        .strip_prefix("OK ")
+        .filter(|_| test.status == 0)
+        .and_then(|c| validate_store(c).ok())
+        .ok_or_else(|| {
+            format!("recording store {store} is missing or resolves outside /data/ (refusing)")
+        })?;
     // List the directory itself (no shell glob) so an unbounded number of files
     // cannot exceed ARG_MAX; parse_ls filters for `*.qmdl.gz`. A non-zero ls
     // (I/O error, vanished dir) fails closed rather than parsing to "0 records".
-    let ls = shell.run(&format!("ls -l {store}"))?;
+    let ls = shell.run(&format!("ls -l {canonical}"))?;
     if ls.status != 0 {
         return Err(format!(
-            "ls -l {store} failed (exit {}); not trusting an empty listing",
+            "ls -l {canonical} failed (exit {}); not trusting an empty listing",
             ls.status
         ));
     }
-    let recordings = parse_ls(&ls.output)?;
+    let (recordings, other_entries) = parse_ls(&ls.output)?;
     Ok(RescuePlan {
         store,
         available_kb,
         recordings,
+        other_entries,
     })
+}
+
+/// The store check: the store is a directory; print `OK <canonical path>` for the
+/// caller to validate (it must stay under /data/). `store` is already validated by
+/// `validate_store`.
+fn store_check_cmd(store: &str) -> String {
+    format!("test -d {store} && c=\"$(readlink -f {store})\" && test -d \"$c\" && echo \"OK $c\"")
 }
 
 #[cfg(test)]
@@ -189,7 +275,8 @@ mod tests {
             ls_line(200, "1795457329"),
             ls_line(100, "1795442375")
         );
-        let recs = parse_ls(&out).unwrap();
+        let (recs, other) = parse_ls(&out).unwrap();
+        assert_eq!(other, 0);
         assert_eq!(recs.len(), 2);
         assert_eq!(recs[0].name, "1795442375", "oldest first");
         assert_eq!(recs[0].bytes, 100);
@@ -203,7 +290,72 @@ mod tests {
                    drwxr-xr-x 2 root root 4096 Nov 23 13:08 weird.qmdl.gz\n\
                    -rw-r--r-- 1 root root 123 Nov 23 13:08 copy 1795457329.qmdl.gz\n\
                    -rw-r--r-- 1 root root 123 Nov 23 13:08 notatimestamp.qmdl.gz\n";
-        assert!(parse_ls(out).unwrap().is_empty());
+        let (recs, other) = parse_ls(out).unwrap();
+        assert!(recs.is_empty());
+        // Every non-recording entry is counted (the `total` header is not).
+        assert_eq!(other, 4);
+    }
+
+    #[test]
+    fn parse_ls_fails_on_a_corrupt_recording_row() {
+        // A recording row whose size is not a number is a corrupt listing.
+        let bad = "-rw-r--r-- 1 root root 12x Nov 23 13:08 1795442375.qmdl.gz\n";
+        assert!(parse_ls(bad).is_err());
+        let signed = "-rw-r--r-- 1 root root +12 Nov 23 13:08 1795442375.qmdl.gz\n";
+        assert!(parse_ls(signed).is_err());
+        // A timestamp name that overflows u64 is not silently sorted last.
+        let huge = ls_line(1, "99999999999999999999999");
+        assert!(parse_ls(&huge).is_err());
+    }
+
+    #[test]
+    fn toml_store_path_handles_quotes_and_comments() {
+        let get = |d: &str| toml_top_level_string(d, "qmdl_store_path");
+        assert_eq!(
+            get("qmdl_store_path = \"/data/x\" # where captures go\n").unwrap(),
+            Some("/data/x".to_string())
+        );
+        assert_eq!(
+            get("qmdl_store_path = '/data/y'\n").unwrap(),
+            Some("/data/y".to_string())
+        );
+        assert_eq!(get("# qmdl_store_path = \"/etc\"\n").unwrap(), None);
+        // A key inside a table is not the top-level setting.
+        assert_eq!(get("[other]\nqmdl_store_path = \"/etc\"\n").unwrap(), None);
+        assert!(get("qmdl_store_path = /data/bare\n").is_err());
+        assert!(get("qmdl_store_path = \"/data/x\" junk\n").is_err());
+        assert!(get("qmdl_store_path = \"/data/unterminated\n").is_err());
+    }
+
+    #[test]
+    fn store_check_reports_the_canonical_path() {
+        // Run the exact check under a local shell against a temp tree in which an
+        // intermediate component is a symlink (as /data/rayhunter is on a device).
+        let root = std::env::temp_dir().join(format!("orx-rescue-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("real/qmdl")).unwrap();
+        std::os::unix::fs::symlink(root.join("real"), root.join("link")).unwrap();
+        let run = |p: &std::path::Path| {
+            std::process::Command::new("sh")
+                .arg("-c")
+                .arg(store_check_cmd(&p.display().to_string()))
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .unwrap_or_default()
+        };
+        // Canonicalize the temp root first so the test is not fooled by a
+        // symlinked TMPDIR.
+        let real = std::fs::canonicalize(root.join("real/qmdl")).unwrap();
+        let want = format!("OK {}", real.display());
+        assert_eq!(run(&real), want, "a plain directory reports itself");
+        let via_link = std::fs::canonicalize(&root).unwrap().join("link/qmdl");
+        assert_eq!(run(&via_link), want, "a symlinked path reports its target");
+        assert_eq!(
+            run(&root.join("missing")),
+            "",
+            "a missing store prints nothing"
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -262,11 +414,12 @@ mod tests {
                 status: 0,
             },
         );
+        // The standard install: /data/rayhunter is a symlink to /data/rayhunter-data.
         sh.responses.insert(
-            "test -d /data/rayhunter/qmdl && ! test -L /data/rayhunter/qmdl && echo OK".into(),
+            store_check_cmd("/data/rayhunter/qmdl"),
             CmdResult {
                 output: if store_ok {
-                    "OK\n".into()
+                    "OK /data/rayhunter-data/qmdl\n".into()
                 } else {
                     String::new()
                 },
@@ -278,7 +431,7 @@ mod tests {
             .map(|(s, n)| format!("{}\n", ls_line(*s, n)))
             .collect();
         sh.responses.insert(
-            "ls -l /data/rayhunter/qmdl".into(),
+            "ls -l /data/rayhunter-data/qmdl".into(),
             CmdResult {
                 output: ls,
                 status: 0,
@@ -295,6 +448,24 @@ mod tests {
         assert_eq!(p.available_kb, 187000);
         assert_eq!(p.recordings.len(), 2);
         assert_eq!(p.total_bytes(), 300);
+    }
+
+    #[test]
+    fn plan_refuses_a_store_that_resolves_outside_data() {
+        for canon in ["/", "/dev", "/tmp/qmdl", "/data", "/data/../etc"] {
+            let mut sh = shell_with(187000, &[(100, "1795442375")], true);
+            sh.responses.insert(
+                store_check_cmd("/data/rayhunter/qmdl"),
+                CmdResult {
+                    output: format!("OK {canon}\n"),
+                    status: 0,
+                },
+            );
+            let Err(e) = plan(&mut sh) else {
+                panic!("{canon}: a store resolving outside /data/ was accepted");
+            };
+            assert!(e.contains("resolves outside /data/"), "{canon}: {e}");
+        }
     }
 
     #[test]

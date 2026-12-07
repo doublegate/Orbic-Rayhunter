@@ -25,6 +25,41 @@ pub struct PurgeOutcome {
     /// Completed recordings left untouched because they were not verified in the
     /// pull directory (safety gate), not a failure.
     pub skipped: usize,
+    /// What happened to each recording, in order, for the caller to report
+    /// (the library itself prints nothing).
+    pub events: Vec<PurgeEvent>,
+}
+
+/// One per-recording result of [`apply`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PurgeEvent {
+    Deleted(String),
+    /// Not deleted: no verified current pull of it (the reason says what).
+    Skipped {
+        name: String,
+        reason: String,
+    },
+    Failed {
+        name: String,
+        error: String,
+    },
+}
+
+impl PurgeEvent {
+    /// Whether this is a problem report (stderr) rather than progress (stdout).
+    pub fn is_problem(&self) -> bool {
+        !matches!(self, PurgeEvent::Deleted(_))
+    }
+}
+
+impl std::fmt::Display for PurgeEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PurgeEvent::Deleted(n) => write!(f, "deleted {n}"),
+            PurgeEvent::Skipped { name, reason } => write!(f, "skip {name}: {reason}"),
+            PurgeEvent::Failed { name, error } => write!(f, "failed to delete {name}: {error}"),
+        }
+    }
 }
 
 /// How `--apply` is authorized to delete. A device write is irreversible, so it
@@ -123,6 +158,7 @@ pub fn apply_at(
         deleted: 0,
         failed: 0,
         skipped: 0,
+        events: Vec::new(),
     };
     for (name, size) in &plan.completed {
         // Safety gate: under VerifiedPull, only delete a recording we hold a
@@ -131,10 +167,13 @@ pub fn apply_at(
         if let Some(pulled) = &pulled {
             let verified = pulled.verifies(name, *size)?;
             if !verified {
-                eprintln!(
-                    "skip {name}: no verified current pull in {} (pull it first)",
-                    pulled.dir.display()
-                );
+                out.events.push(PurgeEvent::Skipped {
+                    name: name.clone(),
+                    reason: format!(
+                        "no verified current pull in {} (pull it first)",
+                        pulled.dir.display()
+                    ),
+                });
                 out.skipped += 1;
                 continue;
             }
@@ -143,7 +182,7 @@ pub fn apply_at(
         let path = format!("/api/delete-recording/{name}");
         match pull::http_post(addr, &path, timeout) {
             Ok(_) => {
-                println!("deleted {name}");
+                out.events.push(PurgeEvent::Deleted(name.clone()));
                 out.deleted += 1;
             }
             Err(PullError::Http(403)) => {
@@ -154,7 +193,10 @@ pub fn apply_at(
                 );
             }
             Err(e) => {
-                eprintln!("failed to delete {name}: {e}");
+                out.events.push(PurgeEvent::Failed {
+                    name: name.clone(),
+                    error: e.to_string(),
+                });
                 out.failed += 1;
             }
         }
@@ -179,33 +221,29 @@ impl PulledDir {
             return Err(format!("pull dir {} is not a directory", dir.display()));
         }
         let state_path = dir.join(".orx-pull-state");
-        let state_text = std::fs::read_to_string(&state_path).map_err(|e| {
+        let state_text = pull::read_pull_metadata(&state_path)?.ok_or_else(|| {
             format!(
-                "read {}: {e} -- run `orx pull-logs --to {}` first",
+                "{} not found -- run `orx pull-logs --to {}` first",
                 state_path.display(),
                 dir.display()
             )
         })?;
-        let mut state = std::collections::BTreeMap::new();
-        for l in state_text.lines() {
-            let Some((n, s)) = l.split_once('\t') else {
-                continue;
-            };
-            let Ok(sz) = s.trim().parse::<u64>() else {
-                continue;
-            };
-            state.insert(n.to_string(), sz);
-        }
+        // Both files are the authority for an irreversible delete: a line that
+        // does not parse (or repeats a name) means the file is not what `orx
+        // pull-logs` wrote, so the whole directory is refused rather than the
+        // line skipped. The loaders are the ones pull-logs itself uses.
+        let refuse = |p: &std::path::Path, e: String| {
+            format!(
+                "{}: {e}; refusing to trust this pull directory",
+                p.display()
+            )
+        };
+        let state = pull::parse_pull_state(&state_text).map_err(|e| refuse(&state_path, e))?;
         let manifest_path = dir.join("PULL-MANIFEST.txt");
-        let manifest_text = std::fs::read_to_string(&manifest_path)
-            .map_err(|e| format!("read {}: {e}", manifest_path.display()))?;
-        let mut hashes = std::collections::BTreeMap::new();
-        for l in manifest_text.lines() {
-            // Lines are "<sha256>  <filename>"; comment lines start with '#'.
-            if let Some((h, f)) = l.split_once("  ") {
-                hashes.insert(f.trim().to_string(), h.trim().to_string());
-            }
-        }
+        let manifest_text = pull::read_pull_metadata(&manifest_path)?
+            .ok_or_else(|| format!("{} not found", manifest_path.display()))?;
+        let hashes =
+            pull::parse_pull_manifest(&manifest_text).map_err(|e| refuse(&manifest_path, e))?;
         Ok(PulledDir {
             dir: dir.to_path_buf(),
             state,
@@ -222,22 +260,40 @@ impl PulledDir {
     ///     and unchanged since (same compressed on-device size). A copy pulled
     ///     while the recording was still active has no such entry and is rejected.
     ///  2. `<name>.qmdl` exists and its SHA-256 matches `PULL-MANIFEST.txt`.
+    ///  3. If `PULL-MANIFEST.txt` lists `<name>.ndjson` (the daemon's analysis
+    ///     report), that file exists and matches too. A report the daemon had
+    ///     not produced at pull time (404) is not listed, and is not required.
     ///
     /// (We cannot compare the local byte length to `qmdl_size_bytes`: the
     /// manifest size is COMPRESSED while the pulled file is decompressed.)
     fn verifies(&self, name: &str, current_size: u64) -> Result<bool, String> {
+        // Symlinks are never trusted as the local copy (a link could point at
+        // anything that happens to hash right): regular files only.
         let qmdl = self.dir.join(format!("{name}.qmdl"));
-        if !qmdl.is_file() {
+        if !pull::is_regular_file(&qmdl) {
             return Ok(false);
         }
         if self.state.get(name) != Some(&current_size) {
             return Ok(false);
         }
-        let actual = pull::file_sha256(&qmdl)?;
-        Ok(self
-            .hashes
-            .get(&format!("{name}.qmdl"))
-            .is_some_and(|h| h.eq_ignore_ascii_case(&actual)))
+        let matches = |file: &str| -> Result<bool, String> {
+            let Some(want) = self.hashes.get(file) else {
+                return Ok(false);
+            };
+            let path = self.dir.join(file);
+            if !pull::is_regular_file(&path) {
+                return Ok(false);
+            }
+            Ok(pull::file_sha256(&path)?.eq_ignore_ascii_case(want))
+        };
+        if !matches(&format!("{name}.qmdl"))? {
+            return Ok(false);
+        }
+        let report = format!("{name}.ndjson");
+        if self.hashes.contains_key(&report) && !matches(&report)? {
+            return Ok(false);
+        }
+        Ok(true)
     }
 }
 
@@ -250,16 +306,101 @@ mod tests {
 
     #[test]
     fn plan_lists_completed_excludes_active() {
-        let body = r#"{"entries":[{"name":"1"},{"name":"2"}],"current_entry":{"name":"3"}}"#;
-        let v = crate::json::parse(body).unwrap();
-        // Exercise the same extraction plan() does.
-        let entries = v.get("entries").and_then(Json::as_array).unwrap();
-        assert_eq!(entries.len(), 2);
-        let active = v
-            .get("current_entry")
-            .and_then(|c| c.get("name"))
-            .and_then(Json::as_str);
-        assert_eq!(active, Some("3"));
+        // Calls plan() itself against a loopback daemon.
+        let (addr, deleted) = serve(
+            r#"{"entries":[{"name":"1","qmdl_size_bytes":10},{"name":"2","qmdl_size_bytes":20}],"current_entry":{"name":"3","qmdl_size_bytes":5}}"#,
+        );
+        let p = plan(addr, Duration::from_secs(2)).unwrap();
+        assert_eq!(
+            p.completed,
+            vec![("1".to_string(), 10), ("2".to_string(), 20)]
+        );
+        assert_eq!(p.active.as_deref(), Some("3"));
+        assert!(
+            deleted.lock().unwrap().is_empty(),
+            "planning deletes nothing"
+        );
+    }
+
+    #[test]
+    fn malformed_pull_metadata_is_refused_not_skipped() {
+        let (addr, deleted) =
+            serve(r#"{"entries":[{"name":"1795","qmdl_size_bytes":100}],"current_entry":null}"#);
+        let dir = pulled_dir("badstate", "1795", b"AAAAA", 100);
+        std::fs::write(dir.join(".orx-pull-state"), "1795\t100\ngarbage line\n").unwrap();
+        let gate = PurgeGate::VerifiedPull(dir.clone());
+        let err = apply_at(addr, &gate, Duration::from_secs(2)).err().unwrap();
+        assert!(err.contains("malformed"), "{err}");
+        // Comment and blank lines are fine; a non-hex hash line is not.
+        std::fs::write(dir.join(".orx-pull-state"), "# state\n\n1795\t100\n").unwrap();
+        let mut m = std::fs::read_to_string(dir.join("PULL-MANIFEST.txt")).unwrap();
+        m.push_str("nothex  1795.ndjson\n");
+        std::fs::write(dir.join("PULL-MANIFEST.txt"), m).unwrap();
+        let err = apply_at(addr, &gate, Duration::from_secs(2)).err().unwrap();
+        assert!(err.contains("malformed"), "{err}");
+        assert!(deleted.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_listed_report_must_also_verify() {
+        let (addr, deleted) =
+            serve(r#"{"entries":[{"name":"1795","qmdl_size_bytes":100}],"current_entry":null}"#);
+        let dir = pulled_dir("ndjson", "1795", b"AAAAA", 100);
+        let report = b"{\"report_version\":2}\n";
+        std::fs::write(dir.join("1795.ndjson"), b"tampered").unwrap();
+        let mut m = std::fs::read_to_string(dir.join("PULL-MANIFEST.txt")).unwrap();
+        m.push_str(&format!("{}  1795.ndjson\n", crate::sha256::hex(report)));
+        std::fs::write(dir.join("PULL-MANIFEST.txt"), m).unwrap();
+        let gate = PurgeGate::VerifiedPull(dir.clone());
+        let out = apply_at(addr, &gate, Duration::from_secs(2)).unwrap();
+        assert_eq!((out.deleted, out.skipped), (0, 1));
+        assert!(matches!(&out.events[0], PurgeEvent::Skipped { name, .. } if name == "1795"));
+        // Restore the report: now it verifies and the recording is deleted.
+        std::fs::write(dir.join("1795.ndjson"), report).unwrap();
+        let out = apply_at(addr, &gate, Duration::from_secs(2)).unwrap();
+        assert_eq!(out.deleted, 1);
+        assert_eq!(out.events, vec![PurgeEvent::Deleted("1795".into())]);
+        assert_eq!(deleted.lock().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duplicate_pull_metadata_entries_are_refused() {
+        let (addr, deleted) =
+            serve(r#"{"entries":[{"name":"1795","qmdl_size_bytes":100}],"current_entry":null}"#);
+        let dir = pulled_dir("dupes", "1795", b"AAAAA", 100);
+        let gate = PurgeGate::VerifiedPull(dir.clone());
+        // A second state line for the same recording (last-wins would decide).
+        std::fs::write(dir.join(".orx-pull-state"), "1795\t7\n1795\t100\n").unwrap();
+        let err = apply_at(addr, &gate, Duration::from_secs(2)).err().unwrap();
+        assert!(err.contains("repeats"), "{err}");
+        // A second manifest hash for the same file.
+        std::fs::write(dir.join(".orx-pull-state"), "1795\t100\n").unwrap();
+        let good = std::fs::read_to_string(dir.join("PULL-MANIFEST.txt")).unwrap();
+        let other = format!("{}  1795.qmdl\n", "0".repeat(64));
+        std::fs::write(dir.join("PULL-MANIFEST.txt"), format!("{other}{good}")).unwrap();
+        let err = apply_at(addr, &gate, Duration::from_secs(2)).err().unwrap();
+        assert!(err.contains("repeats"), "{err}");
+        assert!(deleted.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_symlinked_local_copy_is_not_trusted() {
+        let (addr, deleted) =
+            serve(r#"{"entries":[{"name":"1795","qmdl_size_bytes":100}],"current_entry":null}"#);
+        let dir = pulled_dir("symlink", "1795", b"AAAAA", 100);
+        // Move the real bytes aside and point the capture name at them: the hash
+        // would match through the link, but a link is not a verified copy.
+        let real = dir.join("elsewhere.bin");
+        std::fs::rename(dir.join("1795.qmdl"), &real).unwrap();
+        std::os::unix::fs::symlink(&real, dir.join("1795.qmdl")).unwrap();
+        let gate = PurgeGate::VerifiedPull(dir.clone());
+        let out = apply_at(addr, &gate, Duration::from_secs(2)).unwrap();
+        assert_eq!((out.deleted, out.skipped), (0, 1));
+        assert!(deleted.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Loopback daemon: serves the manifest to GET, records POST delete paths,
@@ -366,7 +507,13 @@ mod tests {
             serve(r#"{"entries":[{"name":"1795","qmdl_size_bytes":100}],"current_entry":null}"#);
         let dir = pulled_dir("mm", "1795", b"AAAAA", 100);
         // Corrupt the manifest hash -> local integrity check fails -> skip.
-        std::fs::write(dir.join("PULL-MANIFEST.txt"), "deadbeef  1795.qmdl\n").unwrap();
+        // (A well-formed digest that does not match; a malformed one is refused
+        // outright -- see malformed_pull_metadata_is_refused_not_skipped.)
+        std::fs::write(
+            dir.join("PULL-MANIFEST.txt"),
+            format!("{}  1795.qmdl\n", "de".repeat(32)),
+        )
+        .unwrap();
         let out = apply_at(
             addr,
             &PurgeGate::VerifiedPull(dir.clone()),

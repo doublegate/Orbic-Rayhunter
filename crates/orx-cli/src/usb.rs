@@ -103,16 +103,6 @@ pub fn split_product(product: &str) -> (&str, Option<&str>) {
     (product, None)
 }
 
-/// The serial embedded in a product string, if it carries a valid one.
-pub fn serial_from_product(product: &str) -> Option<String> {
-    split_product(product).1.map(str::to_string)
-}
-
-/// The product string without its `_SN:` serial suffix.
-pub fn product_model(product: &str) -> &str {
-    split_product(product).0
-}
-
 /// Read one sysfs USB device directory. Returns `None` for interfaces,
 /// hubs without IDs, or non-Qualcomm devices.
 pub fn read_device(dir: &Path) -> Option<QualcommDevice> {
@@ -123,7 +113,7 @@ pub fn read_device(dir: &Path) -> Option<QualcommDevice> {
     // nothing that prints or logs a `QualcommDevice` (Debug included) can leak it through
     // the product string. A product that was nothing but `_SN:<serial>` has no model.
     let raw_product = read_attr(dir, "product");
-    let (model, embedded) = match raw_product.as_deref() {
+    let (product, embedded) = match raw_product.as_deref() {
         Some(p) => {
             let (m, s) = split_product(p);
             (
@@ -134,7 +124,6 @@ pub fn read_device(dir: &Path) -> Option<QualcommDevice> {
         None => (None, None),
     };
     let serial = read_attr(dir, "serial").or(embedded);
-    let product = model;
     Some(QualcommDevice {
         sysfs_name: dir.file_name()?.to_string_lossy().into_owned(),
         vid,
@@ -277,6 +266,16 @@ mod tests {
         assert!(!format!("{found:?}").contains("_SN:0000TEST"));
     }
 
+    /// Test shorthand: the serial half of `split_product`.
+    fn serial_from_product(product: &str) -> Option<String> {
+        split_product(product).1.map(str::to_string)
+    }
+
+    /// Test shorthand: the model half of `split_product`.
+    fn product_model(product: &str) -> &str {
+        split_product(product).0
+    }
+
     #[test]
     fn serial_from_product_takes_only_a_plain_token() {
         assert_eq!(
@@ -305,7 +304,30 @@ mod tests {
                 ("serial", "FROMSYSFS"),
             ],
         );
-        assert_eq!(scan(&t.0).unwrap()[0].serial.as_deref(), Some("FROMSYSFS"));
+        let d = &scan(&t.0).unwrap()[0];
+        assert_eq!(d.serial.as_deref(), Some("FROMSYSFS"));
+        // The product-embedded serial is still stripped from the model text.
+        assert_eq!(d.product.as_deref(), Some("MDM9207-MTP"));
+    }
+
+    #[test]
+    fn a_blank_serial_attribute_falls_back_to_the_product_string() {
+        // A present-but-blank sysfs `serial` is not a serial: `read_attr` filters
+        // it, so the product-embedded token is used instead.
+        let t = TempDir::new("blanksn");
+        fake_dev(
+            &t.0,
+            "1-1",
+            &[
+                ("idVendor", "05c6"),
+                ("idProduct", "f626"),
+                ("product", "MDM9207-MTP _SN:FROMPRODUCT"),
+                ("serial", "  "),
+            ],
+        );
+        let d = &scan(&t.0).unwrap()[0];
+        assert_eq!(d.serial.as_deref(), Some("FROMPRODUCT"));
+        assert_eq!(d.product.as_deref(), Some("MDM9207-MTP"));
     }
 
     #[test]

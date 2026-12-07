@@ -1,4 +1,4 @@
-From 28c311d897f0e4a40990f0aa67e6d5d4a203e43f Mon Sep 17 00:00:00 2001
+From 1cb3e5d6f5296bf9216876e7080d322a7e67d1f4 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 01:54:32 -0500
 Subject: [PATCH] [UPSTREAM] analysis: inter-RAT downgrade detector (T-OR-057)
@@ -40,7 +40,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  create mode 100644 lib/src/analysis/rat_downgrade.rs
 
 diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
-index ad4b0c4..3567f0f 100644
+index 4e8b202..ab58b2c 100644
 --- a/lib/src/analysis/analyzer.rs
 +++ b/lib/src/analysis/analyzer.rs
 @@ -18,7 +18,7 @@ use super::{
@@ -60,7 +60,7 @@ index ad4b0c4..3567f0f 100644
  }
  
  impl Default for AnalyzerConfig {
-@@ -66,6 +67,10 @@ impl Default for AnalyzerConfig {
+@@ -68,6 +69,10 @@ impl Default for AnalyzerConfig {
              // Off by default: a UE with no stored GUTI discloses its IMSI on a
              // genuine first attach, so the severity needs per-network calibration.
              identity_disclosure: false,
@@ -71,7 +71,7 @@ index ad4b0c4..3567f0f 100644
          }
      }
  }
-@@ -423,6 +428,10 @@ impl Harness {
+@@ -425,6 +430,10 @@ impl Harness {
              harness.add_analyzer(Box::new(IdentityDisclosureAnalyzer))
          }
  
@@ -82,7 +82,7 @@ index ad4b0c4..3567f0f 100644
          if analyzer_config.diagnostic_analyzer {
              harness.add_analyzer(Box::new(DiagnosticAnalyzer {}));
          }
-@@ -624,6 +633,7 @@ mod tests {
+@@ -626,6 +635,7 @@ mod tests {
          assert!(!config.auth_failure);
          assert!(!config.null_integrity);
          assert!(!config.identity_disclosure);
@@ -90,7 +90,7 @@ index ad4b0c4..3567f0f 100644
          // A config that sets an existing key keeps the rest at their defaults.
          let config: AnalyzerConfig =
              serde_json::from_value(json!({ "imsi_requested": true })).unwrap();
-@@ -632,6 +642,7 @@ mod tests {
+@@ -634,6 +644,7 @@ mod tests {
          assert!(!config.auth_failure);
          assert!(!config.null_integrity);
          assert!(!config.identity_disclosure);
@@ -98,7 +98,7 @@ index ad4b0c4..3567f0f 100644
      }
  
      #[test]
-@@ -717,6 +728,27 @@ mod tests {
+@@ -719,6 +730,27 @@ mod tests {
          }));
      }
  
@@ -140,7 +140,7 @@ index 219122f..45b40ee 100644
  pub(crate) mod test_util;
 diff --git a/lib/src/analysis/rat_downgrade.rs b/lib/src/analysis/rat_downgrade.rs
 new file mode 100644
-index 0000000..099457f
+index 0000000..26febee
 --- /dev/null
 +++ b/lib/src/analysis/rat_downgrade.rs
 @@ -0,0 +1,385 @@
@@ -153,10 +153,10 @@ index 0000000..099457f
 +//! - A **MobilityFromEUTRACommand** is an explicit, per-UE command to leave LTE.
 +//!   Both its `CellChangeOrder` (always to GERAN in TS 36.331) and its
 +//!   `Handover` purpose can direct the UE to 2G/GERAN -- a directed downgrade
-+//!   onto a weaker, more interceptable RAT (High). A `Handover` to 3G/UTRA or
-+//!   CDMA2000, and an `e-CSFB` to CDMA2000, are lesser moves off LTE that can be
-+//!   legitimate (Informational). A handover to NR (5G) or back to E-UTRA is not
-+//!   a downgrade and is ignored.
++//!   onto a weaker, more interceptable RAT (High). A `Handover` to 3G/UTRA is a
++//!   lesser move off LTE that is often legitimate (Informational); a `Handover`
++//!   or `e-CSFB` to CDMA2000, a largely sunset RAT, is Low. A handover to NR (5G)
++//!   or back to E-UTRA is not a downgrade and is ignored.
 +//! - **SIB8** is broadcast by a cell that supports CDMA2000 interworking.
 +//!   CDMA2000 is decommissioned across the US (and much of the world), so a cell
 +//!   still broadcasting SIB8 is anomalous -- Low, since where CDMA2000 still runs

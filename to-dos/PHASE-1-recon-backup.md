@@ -46,7 +46,9 @@ nmap -Pn -p 1-1024,5555,8080,8081 192.168.1.1
 - [x] T-OR-013: note the stock remote-access settings before and after; after the next reboot
       check whether port 24 still listens
 - [x] T-OR-014: run every command in the DEVICE-PROFILE.md checklist (identity, kernel, memory,
-      storage, processes, sockets, init layout, USB mode, DIAG node, peripherals)
+      storage, processes, sockets, init layout, USB mode, DIAG node, peripherals). The DIAG and
+      peripherals rows were left TBD at the time; they were filled later from v1.9.0-v1.10.0 work
+      (T-OR-099, T-OR-172, T-OR-186) except the Wi-Fi chip, which is still TBD in DEVICE-PROFILE.md
 - [x] T-OR-014: copy outputs to `backups/<date>-V1.2.0/layout/`; summarize redacted values in
       DEVICE-PROFILE.md
 - [x] T-OR-014: inventory restore tools on the device (`nanddump`, `nandwrite`, `flash_erase`,

@@ -1,4 +1,4 @@
-From 3bc544b24fee37ab86e45a89e9215ecde559a05b Mon Sep 17 00:00:00 2001
+From bceea439f774f66bdc679c3dd31796eeabd43de5 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Thu, 26 Nov 2026 00:24:06 -0500
 Subject: [PATCH] [UPSTREAM] notifications: harden sinks per review (redirects,
@@ -41,10 +41,10 @@ Hardening of the notification sinks (0001-0004) after the Antigravity review:
 Ref: Orbic-Rayhunter T-OR-045..049 (PR #16/#17 review follow-up).
 Signed-off-by: DoubleGate <parobek@gmail.com>
 ---
- daemon/src/notifications.rs | 424 ++++++++++++++++++++++++++++++++----
- daemon/src/server.rs        | 330 ++++++++++++++++++++++++----
+ daemon/src/notifications.rs | 424 +++++++++++++++++++++++++++++----
+ daemon/src/server.rs        | 459 ++++++++++++++++++++++++++++++++----
  dist/config.toml.in         |   3 +-
- 3 files changed, 669 insertions(+), 88 deletions(-)
+ 3 files changed, 796 insertions(+), 90 deletions(-)
 
 diff --git a/daemon/src/notifications.rs b/daemon/src/notifications.rs
 index 387c47d..e1858a0 100644
@@ -625,23 +625,26 @@ index 387c47d..e1858a0 100644
 +    }
  }
 diff --git a/daemon/src/server.rs b/daemon/src/server.rs
-index a3976d1..636ae8a 100644
+index a3976d1..d65f74b 100644
 --- a/daemon/src/server.rs
 +++ b/daemon/src/server.rs
-@@ -155,6 +155,12 @@ pub async fn get_config(
+@@ -155,6 +155,15 @@ pub async fn get_config(
      // A webhook URL can embed a credential (e.g. a Slack/Discord token in the
      // path), so treat it as a secret too.
      config.webhook_url = None;
 +    // gotify_url is a base URL, not a secret, but a misconfigured one could carry
 +    // a `?token=...`. Strip any query/fragment so the unauthenticated config API
 +    // never echoes a token that was wrongly placed in the URL.
++    // A stored URL that normalizes to "" (e.g. "/") is reported as unset, not
++    // as an empty string the UI would treat as configured.
 +    config.gotify_url = config
 +        .gotify_url
-+        .map(|u| crate::notifications::gotify_base_url(&u));
++        .map(|u| crate::notifications::gotify_base_url(&u))
++        .filter(|u| !u.is_empty());
      Ok(Json(config))
  }
  
-@@ -164,7 +170,9 @@ pub async fn get_config(
+@@ -164,7 +173,9 @@ pub async fn get_config(
  fn resolve_secret(incoming: Option<String>, stored: Option<&str>) -> Option<String> {
      match incoming.as_deref() {
          None => stored.map(str::to_string),
@@ -652,7 +655,7 @@ index a3976d1..636ae8a 100644
          Some(_) => incoming,
      }
  }
-@@ -187,11 +195,42 @@ fn resolve_endpoint_secret(
+@@ -187,11 +198,73 @@ fn resolve_endpoint_secret(
      match incoming_secret.as_deref() {
          None if incoming_url == stored_url => stored_secret.map(str::to_string),
          None => None,
@@ -665,6 +668,34 @@ index a3976d1..636ae8a 100644
      }
  }
  
++/// Trim `ntfy_url`; a blank value is unset rather than persisted as "".
++fn normalize_ntfy_url(url: Option<String>) -> Option<String> {
++    url.map(|u| u.trim().to_string()).filter(|u| !u.is_empty())
++}
++
++/// Normalize `ntfy_url` on BOTH the incoming and stored side, then resolve
++/// `ntfy_auth`. Without normalizing the stored side, a config.toml URL with
++/// stray whitespace would look changed on an unrelated save and drop the
++/// credential. Like `resolve_gotify`, a credential without an endpoint is never
++/// persisted. Returns `(normalized_url, resolved_auth)`.
++fn resolve_ntfy(
++    incoming_url: Option<String>,
++    incoming_auth: Option<String>,
++    stored_url: Option<&str>,
++    stored_auth: Option<&str>,
++) -> (Option<String>, Option<String>) {
++    let incoming_url = normalize_ntfy_url(incoming_url);
++    let stored_url = normalize_ntfy_url(stored_url.map(str::to_string));
++    let auth = resolve_endpoint_secret(
++        incoming_auth,
++        incoming_url.as_deref(),
++        stored_auth,
++        stored_url.as_deref(),
++    )
++    .filter(|_| incoming_url.is_some());
++    (incoming_url, auth)
++}
++
 +/// Normalize `gotify_url` to its base (strip query/fragment + trailing slash) on
 +/// BOTH the incoming and stored side, then resolve the token. `get_config`
 +/// returns the normalized URL, so without matching normalization here a benign
@@ -690,20 +721,37 @@ index a3976d1..636ae8a 100644
 +        stored_token,
 +        stored_base.as_deref(),
 +    );
++    // A token without an endpoint is never persisted: if the URL resolved to
++    // unset, drop the token too (even one supplied in this request).
++    let token = token.filter(|_| incoming_url.is_some());
 +    (incoming_url, token)
 +}
 +
  #[cfg_attr(feature = "apidocs", utoipa::path(
      post,
      path = "/api/config",
-@@ -222,12 +261,16 @@ pub async fn set_config(
-         state.config.ntfy_auth.as_deref(),
+@@ -216,18 +289,26 @@ pub async fn set_config(
+         config.gps_fixed_latitude = None;
+         config.gps_fixed_longitude = None;
+     }
+-    config.ntfy_auth = resolve_endpoint_secret(
+-        config.ntfy_auth.clone(),
+-        config.ntfy_url.as_deref(),
+-        state.config.ntfy_auth.as_deref(),
++    // Persist ntfy_url trimmed (a blank one as unset) and resolve ntfy_auth
++    // against it (see resolve_ntfy).
++    let (ntfy_url, ntfy_auth) = resolve_ntfy(
++        config.ntfy_url.take(),
++        config.ntfy_auth.take(),
          state.config.ntfy_url.as_deref(),
++        state.config.ntfy_auth.as_deref(),
      );
 -    config.gotify_token = resolve_endpoint_secret(
 -        config.gotify_token.clone(),
 -        config.gotify_url.as_deref(),
 -        state.config.gotify_token.as_deref(),
++    config.ntfy_url = ntfy_url;
++    config.ntfy_auth = ntfy_auth;
 +    // Normalize gotify_url to its base and resolve the token together (see
 +    // resolve_gotify): a GET->POST round-trip must not drop gotify_token.
 +    let (gotify_url, gotify_token) = resolve_gotify(
@@ -717,7 +765,7 @@ index a3976d1..636ae8a 100644
      // webhook_url is redacted from GET (it may embed a credential), so a
      // round-trip that omits it must keep the stored value.
      config.webhook_url = resolve_secret(
-@@ -278,53 +321,141 @@ pub async fn set_config(
+@@ -278,53 +359,141 @@ pub async fn set_config(
  pub async fn test_notification(
      State(state): State<Arc<ServerState>>,
  ) -> Result<(StatusCode, String), (StatusCode, String)> {
@@ -729,11 +777,11 @@ index a3976d1..636ae8a 100644
 +        NotificationType, gotify_base_url, gotify_body, gotify_message_url, ntfy_headers_for,
 +        redirect_safe_client, webhook_body,
 +    };
-+
-+    let cfg = &state.config;
-+    let message = "Test notification from Rayhunter".to_string();
  
 -    if url.is_empty() {
++    let cfg = &state.config;
++    let message = "Test notification from Rayhunter".to_string();
++
 +    // One test request per CONFIGURED sink (each with the same headers/body a
 +    // real notification uses), so a webhook-only or Gotify-only setup is tested,
 +    // and a multi-sink setup tests every sink rather than just ntfy.
@@ -810,18 +858,6 @@ index a3976d1..636ae8a 100644
 -    let mut headers: Vec<(&str, &str)> = Vec::new();
 -    if let Some(auth) = &state.config.ntfy_auth {
 -        headers.push(("Authorization", auth.as_str()));
--    }
--
--    crate::notifications::send_notification(
--        &http_client,
--        url,
--        message,
--        DEFAULT_NOTIFICATION_TIMEOUT,
--        &headers,
--    )
--    .await
--    .map(|()| {
--        (
 +    // Send to every configured sink concurrently (matching the worker).
 +    let mut set = tokio::task::JoinSet::new();
 +    for s in sinks {
@@ -846,8 +882,18 @@ index a3976d1..636ae8a 100644
 +            .map_err(|e| format!("{e}"));
 +            (name, result)
 +        });
-+    }
-+
+     }
+ 
+-    crate::notifications::send_notification(
+-        &http_client,
+-        url,
+-        message,
+-        DEFAULT_NOTIFICATION_TIMEOUT,
+-        &headers,
+-    )
+-    .await
+-    .map(|()| {
+-        (
 +    let mut ok: Vec<&'static str> = Vec::new();
 +    let mut failed: Vec<String> = Vec::new();
 +    while let Some(joined) = set.join_next().await {
@@ -892,7 +938,7 @@ index a3976d1..636ae8a 100644
  }
  
  /// Response for GET /api/time
-@@ -712,7 +843,7 @@ mod tests {
+@@ -712,7 +881,7 @@ mod tests {
      }
  
      #[tokio::test]
@@ -901,7 +947,7 @@ index a3976d1..636ae8a 100644
          let (_temp_dir, store_lock) = create_test_qmdl_store().await;
          let config = Config {
              ntfy_auth: Some("Bearer tk_secret".to_string()),
-@@ -737,6 +868,90 @@ mod tests {
+@@ -737,6 +906,177 @@ mod tests {
          );
      }
  
@@ -920,6 +966,81 @@ index a3976d1..636ae8a 100644
 +            returned.gotify_url.as_deref(),
 +            Some("https://gotify.example.com")
 +        );
++    }
++
++    #[tokio::test]
++    async fn get_config_reports_an_empty_normalized_gotify_url_as_unset() {
++        let (_temp_dir, store_lock) = create_test_qmdl_store().await;
++        let config = Config {
++            gotify_url: Some("/".to_string()),
++            ..Config::default()
++        };
++        let state = create_test_server_state_with_config(store_lock, config);
++        let Json(returned) = get_config(State(state)).await.unwrap();
++        assert_eq!(returned.gotify_url, None);
++    }
++
++    #[test]
++    fn normalize_ntfy_url_trims_and_unsets_blank() {
++        assert_eq!(
++            normalize_ntfy_url(Some("  https://ntfy.sh/topic \n".to_string())).as_deref(),
++            Some("https://ntfy.sh/topic")
++        );
++        assert_eq!(normalize_ntfy_url(Some(" \t".to_string())), None);
++        assert_eq!(normalize_ntfy_url(None), None);
++    }
++
++    #[test]
++    fn resolve_ntfy_drops_auth_without_a_url() {
++        // An auth supplied with a blank URL has no endpoint and is not persisted.
++        let (url, auth) = resolve_ntfy(
++            Some("  ".to_string()),
++            Some("Bearer tk_new".to_string()),
++            None,
++            None,
++        );
++        assert_eq!(url, None);
++        assert_eq!(auth, None, "ntfy_auth without an ntfy_url must not persist");
++        // A stored orphaned auth (no stored URL) is dropped by a (None, None) post
++        // instead of being kept as "unchanged".
++        let (url, auth) = resolve_ntfy(None, None, None, Some("Bearer tk_old"));
++        assert_eq!(url, None);
++        assert_eq!(auth, None, "an orphaned stored ntfy_auth must be dropped");
++        // Clearing a configured URL drops its stored auth too.
++        let (url, auth) = resolve_ntfy(
++            Some("".to_string()),
++            None,
++            Some("https://ntfy.sh/topic"),
++            Some("Bearer tk_old"),
++        );
++        assert_eq!(url, None);
++        assert_eq!(auth, None);
++    }
++
++    #[test]
++    fn resolve_ntfy_compares_normalized_urls() {
++        // config.toml may carry whitespace around the URL; GET returns it and the
++        // UI posts it back trimmed. That is not a URL change, so the auth stays.
++        let (url, auth) = resolve_ntfy(
++            Some("https://ntfy.sh/topic".to_string()),
++            None,
++            Some("  https://ntfy.sh/topic \n"),
++            Some("Bearer tk_old"),
++        );
++        assert_eq!(url.as_deref(), Some("https://ntfy.sh/topic"));
++        assert_eq!(
++            auth.as_deref(),
++            Some("Bearer tk_old"),
++            "whitespace in the stored URL must not drop ntfy_auth"
++        );
++        // A real change still drops it.
++        let (_url, auth) = resolve_ntfy(
++            Some("https://evil.example/topic".to_string()),
++            None,
++            Some("  https://ntfy.sh/topic "),
++            Some("Bearer tk_old"),
++        );
++        assert_eq!(auth, None, "a real URL change must drop ntfy_auth");
 +    }
 +
 +    #[test]
@@ -946,8 +1067,20 @@ index a3976d1..636ae8a 100644
 +    fn resolve_gotify_drops_empty_normalized_url() {
 +        // A gotify_url that normalizes to "" ("/", "?token=x", blank) becomes None
 +        // rather than being persisted as an empty string.
-+        let (url, _token) = resolve_gotify(Some("/".to_string()), None, None, None);
++        // A token supplied alongside it has no endpoint and is dropped too.
++        let (url, token) = resolve_gotify(
++            Some("/".to_string()),
++            Some("A-app-token".to_string()),
++            None,
++            None,
++        );
 +        assert_eq!(url, None);
++        assert_eq!(token, None, "a token without a gotify_url must not persist");
++        // Stored URL that also normalizes to "": both sides are None, which
++        // used to count as "unchanged" and keep the stored token.
++        let (url, token) = resolve_gotify(None, None, Some("/"), Some("A-app-token"));
++        assert_eq!(url, None);
++        assert_eq!(token, None);
 +    }
 +
 +    #[test]
@@ -992,7 +1125,7 @@ index a3976d1..636ae8a 100644
      #[test]
      fn resolve_secret_preserves_clears_replaces() {
          // None -> keep the stored value
-@@ -751,7 +966,7 @@ mod tests {
+@@ -751,7 +1091,7 @@ mod tests {
      }
  
      #[test]
@@ -1001,7 +1134,7 @@ index a3976d1..636ae8a 100644
          let url = Some("https://ntfy.sh/t");
          assert_eq!(
              resolve_endpoint_secret(None, url, Some("Bearer x"), url),
-@@ -760,7 +975,7 @@ mod tests {
+@@ -760,7 +1100,7 @@ mod tests {
      }
  
      #[test]
@@ -1010,7 +1143,7 @@ index a3976d1..636ae8a 100644
          // The config API is unauthenticated: a write that repoints ntfy_url must
          // NOT carry the stored credential to the new endpoint.
          assert_eq!(
-@@ -775,16 +990,43 @@ mod tests {
+@@ -775,16 +1115,43 @@ mod tests {
      }
  
      #[test]

@@ -7,12 +7,14 @@ persistent raw root shell on TCP 24 (no login, no prompt). This tool connects to
 that port and runs commands one at a time, each terminated by a unique marker so
 the exact output and exit status are captured deterministically.
 
-It is READ-ONLY by policy: every command is checked against a conservative
-denylist (no redirection, no mtd/ubi/dd writers, no rm/mv/mkfs/flash_erase,
-no reboot) before it is sent, so a recon run cannot modify the device. Opening
+It is READ-ONLY by policy: every command is checked against a fail-closed
+ALLOWLIST of pure readers (no output redirection, no writer, setter or
+arbitrary-execution program, no raw /dev/mtd* read) before it is sent, so a
+recon run cannot modify or wedge the device. Opening
 the shell itself is the one pre-backup action the backup plan allows
 (docs/BACKUP-AND-RECOVERY.md step 1); this tool does not open it -- run
-`installer util orbic-start-telnet --admin-password ...` first.
+`scripts/orbic-open-shell.py` first, which reads the admin password from a
+private file and never puts it on a command line.
 
 Usage:
     scripts/orbic-shell.py --selftest
@@ -20,7 +22,9 @@ Usage:
     scripts/orbic-shell.py --script FILE [--out-dir DIR] [--ip IP] [--port 24]
     scripts/orbic-shell.py --command 'cat /proc/mtd' [--out-dir DIR]
 
-With --out-dir, each command's stdout+stderr is written as NNN-<slug>.txt. The
+With --out-dir, each command's stdout+stderr is written as NNN-<slug>.txt (mode
+600) and only the status line is printed: the output can hold
+androidboot.serialno and /etc/passwd, so it never goes to the terminal. The
 transcript is for recon only; scrub identifiers before committing anything out of
 the gitignored backups/ tree.
 """
@@ -29,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import posixpath
 import re
 import shlex
 import socket
@@ -79,7 +84,7 @@ READ_COMMANDS = {
     "ubinfo",
     "dmesg",
     "netstat",
-    "ss",
+    # `ss` is deliberately absent: `ss -K`/`--kill` closes sockets as root.
     "lsof",
     "lsmod",
     "id",
@@ -144,6 +149,95 @@ _DUP = {">&", "<&"}  # target: a bare fd (2>&1) or /dev/null
 _IN = {"<", "<<", "<<<"}  # input redirect (only plain `<` to a filename is allowed)
 _KNOWN_OPS = _CMD_SEP | _OUT_FILE | _DUP | _IN | {"<>"}
 _FD = re.compile(r"\d+")
+# A QUOTED run of operator chars (`'<'`, `"|"`, `''`). The posix lexer strips the
+# quotes, so `dmesg '<' -c` would tokenize exactly like the redirect `dmesg < -c`
+# and the gate would skip `-c` as a redirect target -- while /bin/sh passes `<`
+# and `-c` to dmesg as plain arguments and clears the kernel log. A quoted token
+# can never be an operator to sh, so any quoted all-operator (or empty) string is
+# refused rather than guessed at.
+_QUOTED_OPS = re.compile(r"(['\"])[();<>|&{}]*\1")
+
+# Programs that READ the contents of their file operands. Raw MTD reads deadlock
+# this unit's NAND into unkillable D-state (docs/DEVICE-PROFILE.md), so these may
+# not be pointed at a device node. Metadata readers (`ls`, `stat`, `readlink`, ...)
+# do not open the node for reading and stay unrestricted.
+_CONTENT_READERS = {
+    "cat",
+    "head",
+    "tail",
+    "grep",
+    "egrep",
+    "fgrep",
+    "wc",
+    "md5sum",
+    "sha1sum",
+    "sha256sum",
+    "cksum",
+    "cmp",
+    "diff",
+    "od",
+    "hexdump",
+    "strings",
+    "cut",
+}
+_GLOB = re.compile(r"[*?\[]")
+
+
+def _raw_flash_path(tok: str) -> bool:
+    """True when `tok` may resolve to a raw flash/device node, judged lexically
+    and failing closed: any `dev` path component (covers /dev/mtd*, /dev/block/...
+    by-name links, /proc/<pid>/root/dev/...), an `mtd*` component (except the
+    /proc/mtd table itself), a /proc/<pid>/{root,cwd,fd,map_files} indirection, or
+    a glob outside /sys/ (a glob such as `/d*/m*` expands on the device, where
+    this check cannot see it; sysfs never resolves into a device node). A path
+    without `/` names an entry of the shell's cwd (`/`), which holds no device
+    node, so a bare word (or a grep pattern such as `nand|mtd`) is not a path.
+    Residual: an arbitrary symlink elsewhere pointing at /dev/mtdN is not
+    detected; the recon lists never read such paths."""
+    if "/" not in tok:
+        return False
+    # Every path the token could denote: itself, the value of a glued long
+    # option (`--file=dev/ubi0`) and of a glued short one (`-fdev/ubi0`). Each is
+    # also read relative to the shell's cwd `/`, so `proc/1/fd/3` is judged as
+    # `/proc/1/fd/3` rather than slipping past as an unknown relative path.
+    candidates = [tok]
+    if tok.startswith("-"):
+        if "=" in tok:
+            candidates.append(tok.split("=", 1)[1])
+        if not tok.startswith("--") and len(tok) > 2:
+            # A cluster (`-ifdev/ubi0`) may carry any number of flags before the
+            # one that takes the value: try every split point before the first `/`.
+            candidates.extend(tok[i:] for i in range(2, tok.index("/") + 1))
+    for cand in candidates:
+        if not cand:
+            continue
+        norm = posixpath.normpath(cand if cand.startswith("/") else "/" + cand)
+        if norm in ("/dev/null", "/proc/mtd"):
+            continue
+        comps = [c for c in norm.split("/") if c]
+        if any(c == "dev" or c.startswith("mtd") for c in comps):
+            return True
+        for i, c in enumerate(comps):
+            if c == "proc" and any(
+                d in ("root", "cwd", "fd", "map_files") for d in comps[i + 1 :]
+            ):
+                return True
+            # /proc/kmsg drains the kernel log (and blocks); /proc/kcore and
+            # /proc/mem-style nodes expose raw memory.
+            if c == "proc" and any(
+                d in ("kmsg", "kcore", "mem") for d in comps[i + 1 :]
+            ):
+                return True
+    if not _GLOB.search(tok):
+        return False
+    # A glob is allowed only under /sys/, and only without `..`: lexical
+    # normalisation would turn `/sys/x/*/../../../d*/m*` into `/sys/d*/m*` while
+    # the device shell climbs out of /sys/ before expanding it.
+    # A dot-leading component in a glob (`.?`, `.*`, `.[.]`) also expands to `..`
+    # under BusyBox ash, which has no globskipdots, so refuse any of them.
+    if any(c.startswith(".") for c in tok.split("/")):
+        return True
+    return not posixpath.normpath(tok).startswith("/sys/")
 
 
 def _split_simple(tokens: list[str]) -> list[list[str]] | None:
@@ -182,8 +276,17 @@ def _split_simple(tokens: list[str]) -> list[list[str]] | None:
             # Only plain `<` to a real filename is a safe read. Reject heredocs
             # (`<<`/`<<<`, which can swallow run_one's marker), and reject a `<`
             # whose next token is missing or is an operator rather than a filename.
+            # A target that looks like a flag is refused too (defense in depth for
+            # a `<` that sh would actually pass as an argument), as is a raw flash
+            # node, which any program would read through the redirect.
             nxt = tokens[i + 1] if i + 1 < n else ""
-            if t != "<" or not nxt or nxt in _KNOWN_OPS:
+            if (
+                t != "<"
+                or not nxt
+                or nxt in _KNOWN_OPS
+                or nxt.startswith("-")
+                or _raw_flash_path(nxt)
+            ):
                 return None
             i += 2
         else:
@@ -225,7 +328,67 @@ def _simple_ok(tokens: list[str], depth: int = 0) -> bool:
         return _simple_ok(args[applet_at:], depth + 1)  # validate the applet itself
     # Any dmesg flag can clear or mutate console state (`-c`, `-n`, `-D`, `-E`);
     # the inventory pipes bare `dmesg`, so refuse dmesg with any option.
-    return not (prog == "dmesg" and any(a.startswith("-") for a in args))
+    if prog == "dmesg" and any(a.startswith("-") for a in args):
+        return False
+    if prog in _CONTENT_READERS:
+        if any(_raw_flash_path(a) for a in args):
+            return False  # a raw MTD read wedges the NAND
+
+        # Recursion (`grep -r x /`, `diff -r`) would walk into /dev and read
+        # device nodes that no operand names.
+        # getopt_long accepts any unambiguous prefix (`--rec`, `--der`, `--dir`), so
+        # a long option is refused when its name is a prefix of a recursing one.
+        def long_recurses(a: str) -> bool:
+            name = a[2:].split("=", 1)[0]
+            return bool(name) and any(
+                full.startswith(name)
+                for full in ("recursive", "dereference-recursive", "directories")
+            )
+
+        if prog in ("grep", "egrep", "fgrep", "diff") and any(
+            (a.startswith("--") and long_recurses(a))
+            or (a.startswith("-") and not a.startswith("--") and ("r" in a or "R" in a))
+            for a in args
+        ):
+            return False
+        # diff compares DIRECTORY operands even without -r (common file names in
+        # both), so `diff -N /proc /etc` opens /proc/kmsg and `diff dev x` (cwd /)
+        # opens device nodes. Refuse the system directories as operands, and the
+        # options that create or redirect operands.
+        if prog == "diff":
+            for a in args:
+                if a.startswith("--") and any(
+                    full.startswith(a[2:].split("=", 1)[0])
+                    for full in (
+                        "new-file",
+                        "unidirectional-new-file",
+                        "from-file",
+                        "to-file",
+                    )
+                ):
+                    return False
+                if a.startswith("-") and not a.startswith("--") and "N" in a:
+                    return False
+                if not a.startswith("-"):
+                    p = a if a.startswith("/") else "/" + a
+                    top = posixpath.normpath(p).split("/")[1:2]
+                    if posixpath.normpath(p) == "/" or top in (
+                        ["dev"],
+                        ["proc"],
+                        ["sys"],
+                    ):
+                        return False
+        # grep also recurses with `-d recurse` (any abbreviation of the value is
+        # accepted): refuse `-d` in any form, and any argument naming "recurse"
+        # (a pattern containing the word is refused too, which a read-only
+        # inventory never needs).
+        if prog in ("grep", "egrep", "fgrep") and any(
+            "recurse" in a
+            or (a.startswith("-") and not a.startswith("--") and "d" in a[1:])
+            for a in args
+        ):
+            return False
+    return True
 
 
 def is_read_only(command: str) -> bool:
@@ -235,6 +398,8 @@ def is_read_only(command: str) -> bool:
     writer flag, or an output redirection to a file all return False."""
     if any(c in command for c in ("\n", "\r", "\x00")) or _INJECTION.search(command):
         return False
+    if _QUOTED_OPS.search(command):
+        return False  # a quoted `'<'` would be misread as a redirect (see above)
     lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
     lexer.whitespace_split = True
     # shlex treats `#` as a comment and drops the rest of the line, but /bin/sh
@@ -264,6 +429,10 @@ def run_one(
 ) -> tuple[str, int]:
     """Send one command, return (output, exit_status). A fresh connection each
     time: busybox `nc -ll` re-listens after every client disconnect."""
+    # Defense in depth: main() already refuses non-read-only commands, but no
+    # caller of run_one may bypass the gate.
+    if not is_read_only(command):
+        raise ValueError(f"refusing (not read-only): {command}")
     marker = f"__ORX_{uuid.uuid4().hex}__"
     # `exec 2>&1` folds stderr into the stream; the marker line carries the status.
     payload = f"exec 2>&1; {command}\nprintf '\\n{marker} %s\\n' \"$?\"\nexit\n"
@@ -276,12 +445,17 @@ def run_one(
         # the bare marker, which may split from its status across TCP reads -- or on
         # EOF (the trailing `exit` closes the shell).
         done = re.compile(re.escape(marker).encode() + rb" -?\d+\n")
+        # A rolling tail of the last bytes, not the last N chunks: the marker line
+        # may arrive split across any number of small reads.
+        keep = len(marker) + 32
+        tail = b""
         while True:
             data = conn.recv(4096)
             if not data:
                 break
             chunks.append(data)
-            if done.search(b"".join(chunks[-2:])):
+            tail = (tail + data)[-keep:]
+            if done.search(tail):
                 break
     finally:
         conn.close()
@@ -315,8 +489,14 @@ def selftest() -> int:
         "df -h",
         "uname -a",
         "ubinfo -a",
-        "cat /dev/mtd0 2>/dev/null",  # stderr to the bit bucket is fine
+        "cat /proc/mtd 2>/dev/null",  # stderr to the bit bucket is fine
         "ps w 2>&1 | grep x",  # fd dup is fine
+        "ls -l /dev/mtd* /dev/mtdblock* /dev/ubi*",  # metadata only, no read
+        "stat /dev/mtd0",
+        "cat /sys/class/power_supply/*/uevent 2>/dev/null",  # sysfs glob
+        'dmesg | grep -i -E "nand|ubi|mtd"',  # `mtd` as a pattern, not a path
+        "cat < /proc/mtd",
+        "grep -i -c x /proc/mtd",
         "busybox --list",
         "busybox | head -1",
         "busybox cat /proc/mtd",  # applet is itself an allowed reader
@@ -421,7 +601,93 @@ def selftest() -> int:
         "busybox --install",
         "busybox dmesg -c",
         "busybox date -s 2020-01-01",
+        # a QUOTED operator is a plain argument to sh: `dmesg '<' -c` clears the log
+        "dmesg '<' -c",
+        'dmesg "<" -c',
+        "dmesg '<'\"\" -c",
+        "dmesg < -c",  # a flag-shaped redirect target
+        "cat '>' /dev/null -n",
+        "echo ''",  # empty quoted string: fail closed rather than guess
+        # `ss -K` kills sockets as root
+        "ss -K dst 192.168.1.2",
+        # raw MTD reads wedge the NAND (docs/DEVICE-PROFILE.md)
+        "cat /dev/mtd0 2>/dev/null",
+        "cat /dev/mtdblock0",
+        "busybox cat /dev/mtd0",
+        "head -c 4096 /dev/mtd1",
+        "sha256sum /dev/mtd2",
+        "strings //dev//./mtd0",
+        "cat dev/mtd0",
+        "cat /proc/../dev/mtd0",
+        "cat /proc/self/root/dev/mtd0",
+        "cat /proc/1/root/d*/m*",
+        "cat /dev/block/bootdevice/by-name/modem",
+        "cat /d*/m*0",
+        "cat < /dev/mtd0",
+        "true < /dev/mtdblock3",
+        "grep -r x /",  # recursion reads device nodes no operand names
+        "grep -d recurse x /",
+        "grep -drecurse x /",
+        "grep --directories=recurse x /",
+        "grep --directories recurse x /",
+        # A backslash-escaped operator is a literal argument to /bin/sh, so the
+        # tokenizer must not split on it (the gate rejects every backslash).
+        r"cat /proc/mtd \| ls /dev/mtd0",
+        r"dmesg \| grep -c x /proc/mtd",
+        r"grep x / \| ls -r",
+        r"cat /proc/mtd \; ls",
+        r"cat /proc/mtd \< /dev/mtd0",
+        # An option glued to a /proc indirection path is still an indirection.
+        "grep --file=/proc/1/fd/3 /etc/hosts",
+        "grep -f/proc/1/fd/3 /etc/hosts",
+        "grep --file=/proc/self/root/etc/shadow x",
+        # Relative paths glued to an option resolve against the shell's cwd `/`.
+        "grep --file=proc/1/fd/3 x",
+        "grep -fproc/self/root/etc/shadow x",
+        "grep --file=dev/block/bootdevice/by-name/modem x",
+        "grep -fdev/ubi0 x",
+        "cat dev/mtd0",
+        # Clustered short options and abbreviated long ones (agy #66).
+        "grep -ifdev/ubi0 x",
+        "grep -ifdev/block/bootdevice/by-name/modem x",
+        "grep -ifproc/1/fd/3 x",
+        "grep --rec x /",
+        "grep --der x /",
+        "grep --dir=rec x /",
+        "diff --rec /etc /data",
+        "grep -d rec x /",
+        "grep -idrec x /",
+        "cat /proc/kmsg",
+        "head -c 64 /proc/kcore",
+        "cat /sys/class/net/*/../../../d*/m*",
+        "cat /sys/.?/d*/m*",
+        "cat /sys/.*/d*/m*",
+        "cat /sys/.[.]/d*/m*",
+        # diff with directory operands or created/redirected operands.
+        "diff -N /proc /etc",
+        "diff /proc /tmp/kmsg",
+        "diff dev /tmp/mtd0",
+        "diff -N dev /etc",
+        "diff /dev/ /etc",
+        "diff / /etc",
+        "diff --from-file=/proc /etc",
+        "diff --to-file=dev x",
+        "diff --new-file /a /b",
+        "diff --unid /a /b",
+        "grep -Ri x /etc",
+        "grep --recursive x /",
+        "diff -r /etc /data",
     ]
+    # The shipped recon command lists must stay runnable through the gate.
+    recon = Path(__file__).resolve().parent / "recon"
+    lists = sorted(recon.glob("*.cmds"))
+    if not lists:
+        print(f"  FAIL  no recon command lists under {recon}")
+        bad += 1
+    for path in lists:
+        for ln in path.read_text(encoding="utf-8").splitlines():
+            if ln.strip() and not ln.lstrip().startswith("#"):
+                reads.append(ln.rstrip())
     for c in reads:
         if not is_read_only(c):
             print(f"  FAIL  read command refused: {c}")
@@ -430,6 +696,40 @@ def selftest() -> int:
         if is_read_only(c):
             print(f"  FAIL  write command allowed: {c}")
             bad += 1
+
+    # run_one stops on the complete marker line even when it arrives one byte per
+    # recv() (no reliance on EOF), and refuses a non-read-only command itself.
+    class _ByteSock:
+        def __init__(self) -> None:
+            self.reply = b""
+            self.after_marker = False
+
+        def sendall(self, data: bytes) -> None:
+            m = re.search(rb"__ORX_[0-9a-f]+__", data)
+            assert m is not None
+            self.reply = b"line1\nline2\n\n" + m.group(0) + b" 0\n"
+
+        def recv(self, _n: int) -> bytes:
+            if not self.reply:
+                self.after_marker = True  # would block on a real shell
+                return b""
+            b, self.reply = self.reply[:1], self.reply[1:]
+            return b
+
+        def close(self) -> None:
+            pass
+
+    sock = _ByteSock()
+    out, status = run_one(lambda *_a: sock, "192.0.2.1", 24, "cat /proc/mtd")
+    if (out, status) != ("line1\nline2", 0) or sock.after_marker:
+        print(f"  FAIL  run_one byte-split marker: {(out, status)!r}")
+        bad += 1
+    try:
+        run_one(lambda *_a: _ByteSock(), "192.0.2.1", 24, "dmesg '<' -c")
+        print("  FAIL  run_one sent a refused command")
+        bad += 1
+    except ValueError:
+        pass
     print(
         "all read/write classifications correct" if not bad else f"{bad} misclassified"
     )
@@ -489,14 +789,22 @@ def main(argv: list[str]) -> int:
             )
             return 3
         header = f"$ {command}\n{output}"
-        print(f"== [{status}] {command}")
-        print(output)
-        if args.out_dir:
+        if not args.out_dir:
+            print(f"== [{status}] {command}")
+            print(output)
+        else:
             # A transcript can capture /proc/cmdline (androidboot.serialno),
             # /etc/passwd and any cat'd secret, so create it owner-only from the
-            # start rather than at the umask default.
+            # start rather than at the umask default, and keep it OFF the terminal
+            # (scrollback and session logs are not 0600).
             target = args.out_dir / f"{n:03d}-{slug(command)}.txt"
-            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            print(f"== [{status}] {command} -> {target}")
+            # O_NOFOLLOW: a symlink planted in --out-dir is refused (ELOOP), never
+            # followed to truncate and re-chmod its target. A re-run still
+            # overwrites its own earlier transcript (O_TRUNC).
+            fd = os.open(
+                target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600
+            )
             os.fchmod(fd, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(header + f"\n# exit={status}\n")

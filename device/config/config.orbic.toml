@@ -6,11 +6,12 @@
 
 qmdl_store_path = "/data/rayhunter/qmdl"
 port = 8080
-# ORX: v1.6.0 T-OR-082. IP the HTTP API/UI binds to. "0.0.0.0" (default) =
+# ORX: v1.5.0 T-OR-082. IP the HTTP API/UI binds to. "0.0.0.0" (default) =
 # all interfaces (upstream behavior). The API is unauthenticated unless you set
 # [api_auth] below (T-OR-081), so also restrict it where the network topology
 # allows: "192.168.1.1" binds only the AP gateway, "127.0.0.1" the device only.
-# An unparsable value falls back to 0.0.0.0 with a warning. Shipped as
+# Surrounding whitespace is ignored; an unparsable value is logged as an error
+# and falls back to 0.0.0.0 so the daemon keeps recording. Shipped as
 # 0.0.0.0 to keep USB/RNDIS access working out of the box.
 bind_address = "0.0.0.0"
 debug_mode = false
@@ -22,6 +23,12 @@ ui_level = 1
 
 # ORX: 1 = double-tap power to start a new recording; useful in the field.
 key_input_mode = 1
+# ORX: T-OR-186 (patch 0039). Full-screen ui_level only: pause the stock screen
+# program (qt_daemon) and take its buttons, so its "NO SERVICE" screens never
+# break in. OK pages/wakes, Menu opens the stock menu for 8 s, holding OK 2 s
+# hands over too. Confirmed on this unit 2026-12-06: menu opens and closes,
+# screen sleeps after 30 s and wakes on OK, a second OK hold powers off.
+stock_ui_takeover = true
 
 # Notifications (upstream supports ntfy). Set a private, unguessable topic.
 # Uncomment ntfy_url here to deliver alerts at install, or set it later on a
@@ -62,8 +69,9 @@ wifi_enabled = false
 # subscriber identifiers (IMSI/IMEI/GUTI) and NAS SMS, so a signalling capture is
 # still sensitive. Applied at daemon start -- restart the daemon to change it.
 # The shipped default stays "full" to match upstream behavior out of the box;
-# switch to "signalling" for smaller, lower-exposure captures unless you need the
-# ML1 measurement stream (its consumer is not yet built).
+# switch to "signalling" (the US spelling "signaling" is accepted too) for
+# smaller, lower-exposure captures unless you need the ML1 measurement stream
+# (its consumer is not yet built).
 # capture_profile = "signalling"
 capture_profile = "full"
 
@@ -87,19 +95,45 @@ nas_null_cipher = true
 incomplete_sib = true
 test_analyzer = false
 diagnostic_analyzer = true
+# ORX: OFF. Fires Low on every unit whose SIM is missing or not activated (this
+# one: 3 hits in 25 recordings, v1.10.0 re-analysis); upstream also ships it off.
 no_nas_messages = false
-# ORX: v1.2.0 T-OR-052 (patch 0007). NAS Reject with an identity-forcing EMM
-# cause (#9/#10) -- the Devilray IMSI-catching blind spot. Keys on the cause
-# alone. Kept OFF until T-OR-061 calibrates its false-positive rate: #9/#10 also
-# occur benignly (MME restart, GUTI/pool mismatch, idle-timer implicit detach).
-nas_reject_identity = false
-# ORX: v1.2.0 T-OR-053 (patch 0008). NAS Authentication Failure (#20/#21/#26) or
-# Authentication Reject -- a false base station that cannot produce a valid AUTN.
-# Kept OFF until T-OR-061 calibrates FP: a genuine SQN resync / SIM swap fires #21,
-# and an inactive/unprovisioned SIM draws a legit Authentication Reject on retries.
-auth_failure = false
-# ORX: v1.2.0 T-OR-055 (patch 0009). NAS Security Mode Command selecting null
-# integrity (EIA0) -- NAS signalling unauthenticated, stronger than EEA0. Kept OFF
-# until T-OR-061 calibrates (EIA0 is legitimate for an emergency-services call;
-# emergency-attach suppression is T-OR-111).
-null_integrity = false
+#
+# ORX v1.10.0: the project's own detectors below are ON by default. Evidence: all
+# 25 recordings on this unit (2026-11-28..12-06) re-analyzed with
+# every detector on produced 0 warnings from these seven. Calibration is still
+# false-positive-side only: the built-in SIM is not activated, so detectors keyed
+# on authentication/security-mode traffic never see their trigger here. True-
+# positive calibration and final severities remain T-OR-061 (active SIM / lab).
+# Known benign causes are already mapped to Low severity where noted.
+#
+# T-OR-052 (patch 0007). NAS Reject with an identity-forcing EMM cause (#9/#10),
+# the Devilray IMSI-catching blind spot. #10 is Low (also occurs benignly: MME
+# restart, GUTI/pool mismatch, implicit detach); #9 is Medium.
+nas_reject_identity = true
+# T-OR-053 (patch 0008). NAS Authentication Failure (#20/#21/#26) or
+# Authentication Reject: a false base station cannot produce a valid AUTN. #21
+# (SQN resync, also benign after a SIM swap) is Low; stateful suppression of
+# repeated legit rejects is T-OR-109.
+auth_failure = true
+# T-OR-055 (patch 0009). NAS Security Mode Command selecting null integrity
+# (EIA0). High. EIA0 is legitimate only for an emergency call (suppression of
+# that case is T-OR-111), so an alert during a 911 call is expected.
+null_integrity = true
+# T-OR-111a (patch 0016). RRC Security Mode Command / handover selecting EIA0.
+# High; same emergency-call caveat as null_integrity.
+rrc_null_integrity = true
+# T-OR-056 (patch 0015). Paging that addresses the UE by IMSI instead of S-TMSI.
+# Medium (an MME restoration is a rare benign cause).
+imsi_paging = true
+# T-OR-057 (patches 0014, 0023). Network-ordered move to GERAN (High), or to
+# CDMA2000 (Low); SIB8 CDMA2000 neighbour info is Informational since T-OR-122.
+rat_downgrade = true
+# T-OR-059 (patch 0019). One cell identity (ECGI) advertised with two different
+# tracking area codes in a recording; fires once per cell.
+cell_consistency = true
+# T-OR-054 (patch 0013). Identity disclosure: IdentityResponse with IMSI/IMEI, or
+# an Attach Request using the IMSI. OFF: on an unactivated SIM every attach is
+# rejected, so the network never issues a GUTI and every retry uses the IMSI
+# (24 Low hits in the 25 recordings above). Revisit with an active SIM (T-OR-061).
+identity_disclosure = false

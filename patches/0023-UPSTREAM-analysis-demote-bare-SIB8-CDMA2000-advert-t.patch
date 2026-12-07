@@ -1,8 +1,8 @@
-From a267e70b43fffcf7a8b0d2ed33f82ee1aa461739 Mon Sep 17 00:00:00 2001
+From cee809ccd39bfa37c27c01fab887d5d4720475c7 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 09:20:56 -0500
-Subject: [PATCH 23/23] [UPSTREAM] analysis: demote bare SIB8/CDMA2000 advert
- to Informational (T-OR-122)
+Subject: [PATCH] [UPSTREAM] analysis: demote bare SIB8/CDMA2000 advert to
+ Informational (T-OR-122)
 
 The rat_downgrade SIB8 sub-check fired Low on any LTE cell broadcasting
 SIB8 (CDMA2000 interworking), calling it anomalous where CDMA2000 is
@@ -16,19 +16,44 @@ alert); it now corroborates an actual directed move to CDMA2000 rather
 than standing alone. The active per-UE moves -- MobilityFromEUTRACommand
 Handover/CellChangeOrder/e-CSFB to CDMA2000 -- keep their severities
 (High for GERAN, Low for CDMA2000), now strictly above the passive
-advert. Bumps the analyzer version to 1.
+advert. SIB8 repeats on BCCH, so the advert is reported once per run (a
+stateful sib8_reported flag), not once per repetition. Bumps the analyzer
+version to 2 (v1: demoted to Informational; v2: reported once per run).
 ---
- lib/src/analysis/rat_downgrade.rs | 62 ++++++++++++++++++++-----------
- 1 file changed, 41 insertions(+), 21 deletions(-)
+ lib/src/analysis/analyzer.rs      |   4 +-
+ lib/src/analysis/rat_downgrade.rs | 107 ++++++++++++++++++++++--------
+ 2 files changed, 80 insertions(+), 31 deletions(-)
 
+diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
+index e63126d..58d479d 100644
+--- a/lib/src/analysis/analyzer.rs
++++ b/lib/src/analysis/analyzer.rs
+@@ -469,7 +469,7 @@ impl Harness {
+         }
+ 
+         if analyzer_config.rat_downgrade {
+-            harness.add_analyzer(Box::new(RatDowngradeAnalyzer))
++            harness.add_analyzer(Box::new(RatDowngradeAnalyzer::new()))
+         }
+ 
+         if analyzer_config.imsi_paging {
+@@ -824,7 +824,7 @@ mod tests {
+     #[test]
+     fn new_with_config_wires_rat_downgrade_only_when_enabled() {
+         let metadata = DeviceMetadata::default();
+-        let expected = RatDowngradeAnalyzer.get_name().into_owned();
++        let expected = RatDowngradeAnalyzer::new().get_name().into_owned();
+         let has = |config: &AnalyzerConfig| {
+             Harness::new_with_config(config, &metadata)
+                 .get_metadata()
 diff --git a/lib/src/analysis/rat_downgrade.rs b/lib/src/analysis/rat_downgrade.rs
-index 9a6ce62..91ee97f 100644
+index a5981a9..5321084 100644
 --- a/lib/src/analysis/rat_downgrade.rs
 +++ b/lib/src/analysis/rat_downgrade.rs
-@@ -11,12 +11,16 @@
- //!   CDMA2000, and an `e-CSFB` to CDMA2000, are lesser moves off LTE that can be
- //!   legitimate (Informational). A handover to NR (5G) or back to E-UTRA is not
- //!   a downgrade and is ignored.
+@@ -11,14 +11,20 @@
+ //!   lesser move off LTE that is often legitimate (Informational); a `Handover`
+ //!   or `e-CSFB` to CDMA2000, a largely sunset RAT, is Low. A handover to NR (5G)
+ //!   or back to E-UTRA is not a downgrade and is ignored.
 -//! - **SIB8** is broadcast by a cell that supports CDMA2000 interworking.
 -//!   CDMA2000 is decommissioned across the US (and much of the world), so a cell
 -//!   still broadcasting SIB8 is anomalous -- Low, since where CDMA2000 still runs
@@ -38,17 +63,41 @@ index 9a6ce62..91ee97f 100644
 +//! - **SIB8** is broadcast by a cell that supports CDMA2000 interworking. Its
 +//!   mere presence is **Informational** (diagnostic, no alert): it is legitimate
 +//!   wherever CDMA2000/1xRTT still runs or was only recently sunset, which is
-+//!   every US carrier with 1xRTT/eHRPD heritage. Real capture from an Orbic
-+//!   RC400L on Verizon (2026-11-28) produced 1096 SIB8 adverts across 12 of 19
-+//!   recordings with no attack present -- a Low alert there was a pure
-+//!   false-positive stream (T-OR-122). SIB8 corroborates an actual directed move
-+//!   to CDMA2000 (the Handover/e-CSFB cases above, which stay Low); a per-MCC
-+//!   "CDMA2000 decommissioned" policy that could raise the bare advert back to a
-+//!   real indicator is tracked as T-OR-115.
++//!   every US carrier with 1xRTT/eHRPD heritage. A real capture set from a US
++//!   carrier produced 1096 SIB8 adverts across 12 of 19 recordings with no
++//!   attack present -- a Low alert there was a pure false-positive stream. SIB8
++//!   repeats on BCCH, so it is reported once per analysis run, as context for
++//!   reading an actual directed move to CDMA2000 (the Handover/e-CSFB cases
++//!   above, which stay Low); it does not raise or lower their severity. A
++//!   per-market "CDMA2000 decommissioned" policy could one day raise the bare
++//!   advert back to a real indicator.
  //!
- //! Stateless: keys on the message/IE presence alone. Off by default pending
+-//! Stateless: keys on the message/IE presence alone. Off by default pending
++//! Keys on the message/IE presence alone; the only state is whether SIB8 was
++//! already reported. Off by default pending
  //! per-market calibration (a genuine inter-RAT handover is a Handover command,
-@@ -100,8 +104,9 @@ fn purpose_event(p: Purpose, csfb: bool) -> Option<Event> {
+ //! and SIB8 is legitimate where CDMA2000 still runs).
+ 
+@@ -36,7 +42,17 @@ use telcom_parser::lte_rrc::{
+ use super::analyzer::{Analyzer, Event, EventType};
+ use super::information_element::{InformationElement, LteInformationElement};
+ 
+-pub struct RatDowngradeAnalyzer;
++#[derive(Default)]
++pub struct RatDowngradeAnalyzer {
++    /// The bare SIB8 advert is reported once per run, not on every BCCH repeat.
++    sib8_reported: bool,
++}
++
++impl RatDowngradeAnalyzer {
++    pub fn new() -> Self {
++        Self::default()
++    }
++}
+ 
+ /// What a MobilityFromEUTRACommand directs the UE to do, normalized across the
+ /// r8/r9 purpose choices.
+@@ -100,8 +116,9 @@ fn purpose_event(p: Purpose, csfb: bool) -> Option<Event> {
                      csfb_suffix(csfb)
                  ),
              }),
@@ -60,7 +109,7 @@ index 9a6ce62..91ee97f 100644
              HandoverTargetRAT_Type::CDMA2000_1XRTT => {
                  Some(cdma_handover_event("CDMA2000 1xRTT", csfb))
              }
-@@ -135,18 +140,19 @@ impl Analyzer for RatDowngradeAnalyzer {
+@@ -135,18 +152,20 @@ impl Analyzer for RatDowngradeAnalyzer {
              "Flags a network-directed move off LTE toward a legacy RAT: a MobilityFromEUTRACommand \
               with a CellChangeOrder or a Handover to 2G/GERAN (High), a Handover to 3G/UTRA \
               (Informational), a Handover or e-CSFB to CDMA2000 (Low), or an LTE cell broadcasting \
@@ -71,46 +120,73 @@ index 9a6ce62..91ee97f 100644
 +             CDMA2000/1xRTT still runs). A handover to NR (5G) or E-UTRA is ignored. Complements \
 +             the broadcast-reselection analyzers \
               (priority_2g_downgrade for SIB6/7, connection_redirect_downgrade for a Connection \
-              Release redirect). Stateless; SIB8 repeats on BCCH, so enabling it in a CDMA2000 \
+-             Release redirect). Stateless; SIB8 repeats on BCCH, so enabling it in a CDMA2000 \
 -             market yields a Low event per repetition. Off by default pending per-market \
--             calibration.",
-+             market yields an Informational breadcrumb per repetition, not an alert. Off by \
-+             default pending per-market calibration.",
++             Release redirect). SIB8 repeats on BCCH, so it is reported once per run as an \
++             Informational breadcrumb, not an alert. Off by default pending per-market \
+              calibration.",
          )
      }
  
      fn get_version(&self) -> u32 {
 -        0
-+        // v1: bare SIB8 advert demoted from Low to Informational (T-OR-122).
-+        1
++        // v1: bare SIB8 advert demoted from Low to Informational.
++        // v2: the bare SIB8 advert is reported once per run, not per repeat.
++        2
      }
  
      fn analyze_information_element(
-@@ -217,9 +223,20 @@ impl Analyzer for RatDowngradeAnalyzer {
+@@ -216,10 +235,21 @@ impl Analyzer for RatDowngradeAnalyzer {
+                     sib.sib_type_and_info.0.iter().any(|e| {
                          matches!(e, SystemInformation_r8_IEsSib_TypeAndInfo_Entry::Sib8(_))
                      });
-                 has_sib8.then(|| Event {
+-                has_sib8.then(|| Event {
 -                    event_type: EventType::Low,
 -                    message: "LTE cell broadcasts CDMA2000 interworking (SIB8) -- anomalous where \
 -                              CDMA2000 is decommissioned"
++                if !has_sib8 || self.sib8_reported {
++                    return None;
++                }
++                self.sib8_reported = true;
++                Some(Event {
 +                    // Diagnostic only, not an alert. A cell broadcasting SIB8
 +                    // merely advertises CDMA2000 interworking capability; it is
 +                    // legitimate wherever CDMA2000/1xRTT still runs or was only
 +                    // recently sunset (every US carrier with 1xRTT/eHRPD
-+                    // heritage). Real capture from an Orbic RC400L on Verizon
-+                    // (2026-11-28) produced 1096 SIB8 adverts across 12 of 19
-+                    // recordings with no attack present, so a Low alert here is
-+                    // a pure false-positive stream on such a market. It is kept
-+                    // as an Informational breadcrumb that corroborates an actual
-+                    // directed move to CDMA2000 (which stays Low), not as a
-+                    // standalone indicator (T-OR-122).
++                    // heritage), where a Low alert was a pure false-positive
++                    // stream. It is an Informational breadcrumb, reported once
++                    // per run because SIB8 repeats on BCCH.
 +                    event_type: EventType::Informational,
 +                    message: "LTE cell broadcasts CDMA2000 interworking (SIB8) -- diagnostic; \
 +                              legitimate where CDMA2000/1xRTT still runs or was recently sunset"
                          .to_string(),
                  })
              }
-@@ -307,8 +324,8 @@ mod tests {
+@@ -255,19 +285,19 @@ mod tests {
+     const ECSFB_R9_CSFB: &str = "185400";
+     // BCCH-DL-SCH SystemInformation carrying SIB8.
+     const SIB8_BCCH: &str = "001880";
+-    // A real BCCH-DL-SCH SystemInformation with SIBs but no SIB8 (the T-OR-112
+-    // identifier-free vector): must not fire.
++    // A real BCCH-DL-SCH SystemInformation with SIBs but no SIB8 (the
++    // identifier-free test_util golden vector): must not fire.
+     const BCCH_NO_SIB8: &str =
+         "00025b30542fdb28c44605a28158000c032073bd156124000c026dd096af81c6892003c00310030000";
+     // DL-DCCH RRCConnectionReconfiguration (benign, not a mobility command).
+     const BENIGN_DLDCCH: &str = "200200";
+ 
+     fn run_dl(v: &str) -> Vec<(usize, Event)> {
+-        let mut a = RatDowngradeAnalyzer;
++        let mut a = RatDowngradeAnalyzer::new();
+         collect_events(&mut a, &[(dl_dcch(&hex(v)), packet_time(0))])
+     }
+     fn run_bcch(v: &str) -> Vec<(usize, Event)> {
+-        let mut a = RatDowngradeAnalyzer;
++        let mut a = RatDowngradeAnalyzer::new();
+         collect_events(&mut a, &[(bcch_dl_sch(&hex(v)), packet_time(0))])
+     }
+ 
+@@ -307,8 +337,8 @@ mod tests {
  
      #[test]
      fn handover_to_cdma2000_is_low() {
@@ -121,15 +197,15 @@ index 9a6ce62..91ee97f 100644
          for (v, label) in [(HANDOVER_CDMA, "1xRTT"), (HANDOVER_HRPD, "HRPD")] {
              let events = run_dl(v);
              assert_eq!(events.len(), 1, "{label}");
-@@ -352,10 +369,13 @@ mod tests {
+@@ -352,13 +382,32 @@ mod tests {
      }
  
      #[test]
 -    fn sib8_advertisement_is_low() {
 +    fn sib8_advertisement_is_informational() {
-+        // A bare SIB8 advert is diagnostic, not an alert (T-OR-122): it fires on
-+        // every CDMA-heritage market (1096 times across a real Verizon capture
-+        // set with no attack). Informational does not raise a display alert.
++        // A bare SIB8 advert is diagnostic, not an alert: it fires on every
++        // CDMA-heritage market (1096 times across a real US capture set with no
++        // attack). Informational does not raise a display alert.
          let events = run_bcch(SIB8_BCCH);
          assert_eq!(events.len(), 1);
 -        assert_eq!(events[0].1.event_type, EventType::Low);
@@ -137,6 +213,34 @@ index 9a6ce62..91ee97f 100644
          assert!(events[0].1.message.contains("SIB8"));
      }
  
++    #[test]
++    fn sib8_is_reported_once_per_run_not_per_repeat() {
++        // SIB8 repeats on every BCCH cycle; only the first one is reported, and
++        // a later directed move is still flagged.
++        let mut a = RatDowngradeAnalyzer::new();
++        let mut elements: Vec<_> = (0..5)
++            .map(|i| (bcch_dl_sch(&hex(SIB8_BCCH)), packet_time(i)))
++            .collect();
++        elements.push((dl_dcch(&hex(CELL_CHANGE_GERAN)), packet_time(5)));
++        let events = collect_events(&mut a, &elements);
++        assert_eq!(events.len(), 2, "{events:?}");
++        assert_eq!(events[0].0, 0);
++        assert_eq!(events[0].1.event_type, EventType::Informational);
++        assert_eq!((events[1].0, events[1].1.event_type), (5, EventType::High));
++    }
++
+     #[test]
+     fn bcch_without_sib8_is_ignored() {
+         assert!(run_bcch(BCCH_NO_SIB8).is_empty());
+@@ -371,7 +420,7 @@ mod tests {
+ 
+     #[test]
+     fn non_lte_information_element_is_ignored() {
+-        let mut a = RatDowngradeAnalyzer;
++        let mut a = RatDowngradeAnalyzer::new();
+         assert!(collect_events(&mut a, &[(InformationElement::GSM, packet_time(0))]).is_empty());
+     }
+ }
 -- 
 2.56.1
 

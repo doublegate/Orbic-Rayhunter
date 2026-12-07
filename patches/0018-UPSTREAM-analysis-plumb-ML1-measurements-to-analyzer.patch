@@ -1,4 +1,4 @@
-From 4701417c2f71a3fe370a57ffc6921bc1ddd2818c Mon Sep 17 00:00:00 2001
+From e516edc4e6bfd4ab3dc78fbb7d6ed230fff46333 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 04:06:04 -0500
 Subject: [PATCH] [UPSTREAM] analysis: plumb ML1 measurements to analyzers
@@ -29,15 +29,15 @@ packet once, and ML1-only packets still make a time-based analyzer fire.
 
 Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
 ---
- lib/src/analysis/analyzer.rs    | 244 +++++++++++++++++++++++++++++++-
- lib/src/analysis/measurement.rs | 166 ++++++++++++++++++++++
+ lib/src/analysis/analyzer.rs    | 243 +++++++++++++++++++++++++++++++-
+ lib/src/analysis/measurement.rs | 187 ++++++++++++++++++++++++
  lib/src/analysis/mod.rs         |   1 +
- lib/src/analysis/test_util.rs   |  19 +++
- 4 files changed, 424 insertions(+), 6 deletions(-)
+ lib/src/analysis/test_util.rs   |  20 +++
+ 4 files changed, 445 insertions(+), 6 deletions(-)
  create mode 100644 lib/src/analysis/measurement.rs
 
 diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
-index 547f936..dfffd00 100644
+index 317061c..220d3f7 100644
 --- a/lib/src/analysis/analyzer.rs
 +++ b/lib/src/analysis/analyzer.rs
 @@ -15,11 +15,12 @@ use super::{
@@ -58,7 +58,7 @@ index 547f936..dfffd00 100644
  };
  
  /// A list of booleans which stores information about which analyzers are enabled
-@@ -185,6 +186,29 @@ pub trait Analyzer {
+@@ -187,6 +188,29 @@ pub trait Analyzer {
          None
      }
  
@@ -88,7 +88,7 @@ index 547f936..dfffd00 100644
      /// Returns a version number for this Analyzer. This should only ever
      /// increase in value, and do so whenever substantial changes are made to
      /// the Analyzer's heuristic.
-@@ -529,6 +553,19 @@ impl Harness {
+@@ -531,6 +555,19 @@ impl Harness {
          };
          row.packet_timestamp = packet_timestamp;
  
@@ -108,7 +108,7 @@ index 547f936..dfffd00 100644
          let (timestamp, gsmtap_msg) = match gsmtap_parser::parse(qmdl_message) {
              Ok(Some((timestamp, msg))) => (timestamp.to_datetime(), msg),
              Ok(None) => {
-@@ -608,6 +645,26 @@ impl Harness {
+@@ -610,6 +647,26 @@ impl Harness {
              .collect()
      }
  
@@ -135,7 +135,7 @@ index 547f936..dfffd00 100644
      fn packet_suffix(&self) -> String {
          format!(" (packet {})", self.packet_num)
      }
-@@ -615,7 +672,6 @@ impl Harness {
+@@ -617,7 +674,6 @@ impl Harness {
      fn assert_events_match_analyzers(&self, events: &[Option<Event>]) {
          assert_eq!(events.len(), self.analyzers.len());
      }
@@ -143,16 +143,18 @@ index 547f936..dfffd00 100644
      pub fn get_metadata(&self) -> ReportMetadata {
          let mut analyzers = Vec::new();
          for analyzer in &self.analyzers {
-@@ -640,6 +696,8 @@ impl Harness {
+@@ -641,7 +697,10 @@ impl Harness {
+ #[cfg(test)]
  mod tests {
      use super::*;
++    use crate::analysis::test_util::{ML1_NEIGHBOR_V4, ML1_SERVING_V4, ml1_log_body};
      use serde_json::json;
 +    use std::sync::Arc;
 +    use std::sync::atomic::{AtomicUsize, Ordering};
  
      #[test]
      fn analyzer_config_missing_keys_default_off() {
-@@ -936,4 +994,178 @@ mod tests {
+@@ -938,4 +997,176 @@ mod tests {
          let event = row.events[0].as_ref().expect("expected a warning event");
          assert!(event.message.ends_with(" (packet 3)"));
      }
@@ -194,8 +196,6 @@ index 547f936..dfffd00 100644
 +            })
 +        }
 +    }
-+
-+    use crate::analysis::test_util::{ML1_NEIGHBOR_V4, ML1_SERVING_V4, ml1_log_body};
 +
 +    fn ml1_serving_body() -> LogBody {
 +        ml1_log_body(0xb17f, ML1_SERVING_V4)
@@ -333,10 +333,10 @@ index 547f936..dfffd00 100644
  }
 diff --git a/lib/src/analysis/measurement.rs b/lib/src/analysis/measurement.rs
 new file mode 100644
-index 0000000..4b3d67c
+index 0000000..c76e27e
 --- /dev/null
 +++ b/lib/src/analysis/measurement.rs
-@@ -0,0 +1,166 @@
+@@ -0,0 +1,187 @@
 +//! Physical-layer (ML1) measurement input for analyzers.
 +//!
 +//! RRC and NAS reach an analyzer as an [`InformationElement`]; physical-layer
@@ -352,11 +352,14 @@ index 0000000..4b3d67c
 +//! and typically stop while the UE is RRC_CONNECTED (active data, handovers).
 +//! So this input covers idle-mode cell identity; connected-mode serving PCI
 +//! would come from other DIAG logs (e.g. `0xb192`/`0xb193`/`0xb197`), a future
-+//! add tracked under T-OR-117.
++//! addition.
 +//!
 +//! The measurement types are `#[non_exhaustive]`: ML1 carries more than is
 +//! modelled here (RSRQ/RSSI, and RACH timing advance from other logs), so new
 +//! variants and fields are expected and must not break a downstream `match`.
++//! The flip side is that code outside this crate cannot build them with a
++//! struct literal or match them exhaustively: it uses the `new` constructors
++//! and a wildcard arm.
 +//!
 +//! [`InformationElement`]: super::information_element::InformationElement
 +//! [`Analyzer::report_measurement`]: super::analyzer::Analyzer::report_measurement
@@ -499,6 +502,24 @@ index 0000000..4b3d67c
 +        );
 +    }
 +
++    #[test]
++    fn constructors_set_every_field_including_large_earfcns_and_no_cells() {
++        // A 32-bit EARFCN (Band 66/71 range) and an empty neighbor list are
++        // representable; `earfcn` survives the empty list.
++        let serving = Ml1ServingCell::new(503, 66_986, -140.0);
++        assert_eq!(
++            (serving.pci, serving.earfcn, serving.rsrp_dbm),
++            (503, 66_986, -140.0)
++        );
++        let cell = Ml1NeighborCell::new(0, -44.0);
++        assert_eq!((cell.pci, cell.rsrp_dbm), (0, -44.0));
++        let empty = Ml1NeighborCells::new(68_661, Vec::new());
++        assert_eq!(empty.earfcn, 68_661);
++        assert!(empty.cells.is_empty());
++        let two = Ml1NeighborCells::new(6300, vec![cell, Ml1NeighborCell::new(131, -102.125)]);
++        assert_eq!(two.cells.len(), 2);
++    }
++
 +    // The non-ML1 (`_ => None`) path is exercised at the harness level by the
 +    // measurement dispatch test in analyzer.rs, which feeds non-ML1 messages
 +    // through analyze_qmdl_message.
@@ -516,10 +537,10 @@ index 67145de..cb9aed5 100644
  pub mod nas_reject;
  pub mod no_nas_messages;
 diff --git a/lib/src/analysis/test_util.rs b/lib/src/analysis/test_util.rs
-index d20ab6c..5c73020 100644
+index 32fcc83..9864596 100644
 --- a/lib/src/analysis/test_util.rs
 +++ b/lib/src/analysis/test_util.rs
-@@ -5,11 +5,30 @@
+@@ -5,11 +5,31 @@
  //! as analyzers land.
  
  use chrono::{DateTime, FixedOffset, TimeDelta};
@@ -531,7 +552,8 @@ index d20ab6c..5c73020 100644
  use crate::gsmtap::{GsmtapHeader, GsmtapMessage, GsmtapType, LteNasSubtype, LteRrcSubtype};
  
 +/// An ML1 serving-cell measurement-and-evaluation log body (`0xb17f`): PCI 214,
-+/// EARFCN 6300, RSRP -101.25 dBm. Shared with the diag `ml1.rs` parser tests.
++/// EARFCN 6300, RSRP -101.25 dBm. The diag `ml1.rs` parser tests use the same
++/// bytes (as their own literal).
 +pub(crate) const ML1_SERVING_V4: &str =
 +    "040100009C18D60AECC44E00E2244E00FFFCE30FFED80A0047AD56021D310100A2624100";
 +

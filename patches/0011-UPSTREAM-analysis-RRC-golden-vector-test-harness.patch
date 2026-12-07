@@ -1,4 +1,4 @@
-From 3f0f764d04dc9eefb43f34c1324ff7f99fb40669 Mon Sep 17 00:00:00 2001
+From b399c9f9bdc0d1af9cadf935750106722c543142 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Thu, 26 Nov 2026 13:59:50 -0500
 Subject: [PATCH] [UPSTREAM] analysis: RRC golden-vector test harness
@@ -20,11 +20,11 @@ carries an S-TMSI, so no paging vector is committed; the IMSI-paging analyzer
 (T-OR-056) builds synthetic paging via lte_rrc(PCCH, ..). Unblocks the RRC
 analyzers T-OR-056/T-OR-057 and the RRC half of T-OR-111.
 ---
- lib/src/analysis/test_util.rs | 96 ++++++++++++++++++++++++++++++++++-
- 1 file changed, 95 insertions(+), 1 deletion(-)
+ lib/src/analysis/test_util.rs | 107 +++++++++++++++++++++++++++++++++-
+ 1 file changed, 106 insertions(+), 1 deletion(-)
 
 diff --git a/lib/src/analysis/test_util.rs b/lib/src/analysis/test_util.rs
-index b772fa2..1914284 100644
+index 60d3159..efaa34b 100644
 --- a/lib/src/analysis/test_util.rs
 +++ b/lib/src/analysis/test_util.rs
 @@ -8,7 +8,7 @@ use chrono::{DateTime, FixedOffset, TimeDelta};
@@ -36,7 +36,7 @@ index b772fa2..1914284 100644
  
  /// A fixed, deterministic base time plus `seconds`, for sequencing packets
  /// within a test without depending on the wall clock.
-@@ -40,6 +40,33 @@ pub(crate) fn emm_message(message_type: u8, body: &[u8]) -> InformationElement {
+@@ -53,6 +53,33 @@ pub(crate) fn emm_message(message_type: u8, body: &[u8]) -> InformationElement {
      nas_plain(&payload)
  }
  
@@ -44,8 +44,8 @@ index b772fa2..1914284 100644
 +/// logical channel, decoded through the same `lte_rrc` path the live pipeline
 +/// uses (`InformationElement::try_from` a GSMTAP message). This is the seam for
 +/// testing the RRC analyzers (connection-redirect, SIB, priority downgrade,
-+/// paging), which upstream ships with no unit tests and therefore no vector
-+/// pattern (T-OR-112). `payload` is the RRC message octets exactly as they
++/// paging), which so far ship with no unit tests and therefore no vector
++/// pattern. `payload` is the RRC message octets exactly as they
 +/// follow the GSMTAP header in a capture.
 +pub(crate) fn lte_rrc(subtype: LteRrcSubtype, payload: &[u8]) -> InformationElement {
 +    InformationElement::try_from(&GsmtapMessage {
@@ -70,21 +70,21 @@ index b772fa2..1914284 100644
  /// Run `analyzer` over a sequence of `(information element, timestamp)` pairs and
  /// collect every [`Event`] it emits, each paired with the 0-based index of the
  /// element that produced it. Returning the index (rather than a bare
-@@ -95,6 +122,73 @@ mod tests {
+@@ -108,6 +135,84 @@ mod tests {
          }
      }
  
-+    // Golden RRC vectors captured from the Orbic RC400L (T-OR-061) and chosen to
-+    // carry no subscriber or location identifiers, so they are safe to commit to
-+    // a public repo:
++    // Golden RRC vectors captured from a real device and chosen to carry no
++    // subscriber or location identifiers, so they are safe to commit to a public
++    // repo:
 +    //   - A BCCH-DL-SCH `SystemInformation` message (carries SIB2+ radio-resource
 +    //     parameters only; deliberately NOT a SIB1, which holds cellIdentity /
 +    //     PLMN / TAC = location). Verified identifier-free when selected.
 +    //   - A DL-DCCH `DLInformationTransfer` (a downlink NAS transport; its only
 +    //     payload here is a NAS reject cause -- no persistent identity).
 +    // Real PCCH paging always carries an S-TMSI/M-TMSI, so a paging vector is not
-+    // committed here; the IMSI-paging analyzer (T-OR-056) builds its own synthetic
-+    // paging via `lte_rrc(LteRrcSubtype::PCCH, ..)` with a test identity.
++    // committed here; the IMSI-paging analyzer builds its own synthetic paging
++    // via `lte_rrc(LteRrcSubtype::PCCH, ..)` with a test identity.
 +    const REAL_SYSTEM_INFORMATION: &str =
 +        "00025b30542fdb28c44605a28158000c032073bd156124000c026dd096af81c6892003c00310030000";
 +    const REAL_DL_INFORMATION_TRANSFER: &str = "0a00183a2040074408";
@@ -96,34 +96,46 @@ index b772fa2..1914284 100644
 +            .collect()
 +    }
 +
-+    fn lte_variant(b: &LteInformationElement) -> &'static str {
-+        match b {
-+            LteInformationElement::BcchDlSch(_) => "BcchDlSch",
-+            LteInformationElement::DlDcch(_) => "DlDcch",
-+            LteInformationElement::PCCH(_) => "PCCH",
-+            _ => "other",
-+        }
-+    }
-+
 +    #[test]
 +    fn bcch_dl_sch_decodes_a_real_system_information() {
 +        // The builder wraps raw device RRC bytes and decodes them through the
 +        // live `lte_rrc` path into the BcchDlSch variant -- the seam the SIB and
-+        // downgrade analyzers need (T-OR-112).
++        // downgrade analyzers need -- and the message inside is the
++        // SystemInformation (not a SIB1) carrying SIB2.
 +        let ie = bcch_dl_sch(&hex_literal_decode(REAL_SYSTEM_INFORMATION));
 +        let InformationElement::LTE(lte) = ie else {
 +            panic!("expected an LTE information element");
 +        };
-+        assert_eq!(lte_variant(&lte), "BcchDlSch");
++        let LteInformationElement::BcchDlSch(msg) = lte.as_ref() else {
++            panic!("expected BcchDlSch");
++        };
++        let decoded = format!("{msg:?}");
++        assert!(decoded.contains("SystemInformation"), "{decoded}");
++        assert!(
++            !decoded.contains("SystemInformationBlockType1"),
++            "{decoded}"
++        );
++        assert!(decoded.contains("Sib2"), "{decoded}");
 +    }
 +
 +    #[test]
 +    fn dl_dcch_decodes_a_real_dl_information_transfer() {
++        // A DLInformationTransfer whose DedicatedInfoNAS is the plain NAS
++        // Attach Reject `07 44 08` (cause #8): every byte of the vector is
++        // consumed by the decode.
 +        let ie = dl_dcch(&hex_literal_decode(REAL_DL_INFORMATION_TRANSFER));
 +        let InformationElement::LTE(lte) = ie else {
 +            panic!("expected an LTE information element");
 +        };
-+        assert_eq!(lte_variant(&lte), "DlDcch");
++        let LteInformationElement::DlDcch(msg) = lte.as_ref() else {
++            panic!("expected DlDcch");
++        };
++        let decoded = format!("{msg:?}");
++        assert!(decoded.contains("DlInformationTransfer"), "{decoded}");
++        assert!(
++            decoded.contains("DedicatedInfoNAS([7, 68, 8])"),
++            "{decoded}"
++        );
 +    }
 +
 +    #[test]
@@ -136,14 +148,13 @@ index b772fa2..1914284 100644
 +        let ie = bcch_dl_sch(&hex_literal_decode(REAL_SYSTEM_INFORMATION));
 +        let mut analyzer = IncompleteSibAnalyzer {};
 +        let events = collect_events(&mut analyzer, &[(ie, packet_time(0))]);
-+        // Benign system information -> no event; asserting the call returns at all
-+        // is the harness check (it must decode and be analyzable, not panic).
-+        assert!(events.len() <= 1);
++        // Benign system information: it decodes, is analyzable, and does not fire.
++        assert!(events.is_empty(), "{events:?}");
 +    }
 +
      #[test]
      fn nas_plain_builds_an_lte_nas_information_element() {
-         // A minimal NAS payload parses specifically into an LTE NAS element
+         // `07 55 01`: plain EMM (security header 0, PD 7), message type 0x55 =
 -- 
 2.56.1
 

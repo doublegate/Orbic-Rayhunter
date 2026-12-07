@@ -83,7 +83,7 @@ pub fn render_config(template: &str) -> String {
     let mut emitted = false;
     for line in template.lines() {
         let t = line.trim_start();
-        if t == "# cat config.toml" {
+        if t.trim_end() == "# cat config.toml" {
             continue;
         }
         if t.starts_with('[') {
@@ -125,19 +125,35 @@ fn check_init_script(bytes: &[u8], what: &str) -> Result<(), String> {
             "{what} is not a plausible shell script (too short or no #! shebang)"
         ));
     }
-    // The first line is the shebang and must invoke /bin/sh (BusyBox on the
-    // RC400L has no /bin/bash); there must be a line after it.
-    let first_line_end = bytes
-        .iter()
-        .position(|&b| b == b'\n')
-        .ok_or_else(|| format!("{what} has no newline after the shebang"))?;
-    if !contains(&bytes[..first_line_end], b"/bin/sh") {
-        return Err(format!("{what} shebang does not invoke /bin/sh"));
-    }
+    // CR first: a CRLF script would otherwise fail the shebang check below
+    // (`/bin/sh\r` is not `/bin/sh`) and be reported with the wrong cause.
     if bytes.contains(&b'\r') {
         return Err(format!(
             "{what} contains CR (CRLF line endings break BusyBox sh)"
         ));
+    }
+    // The first line is the shebang and must invoke exactly /bin/sh (BusyBox on
+    // the RC400L has no /bin/bash), optionally with arguments: `#!/bin/shx` or
+    // `#!/usr/bin/sh-wrapper` merely CONTAIN "/bin/sh" and are refused.
+    let first_line_end = bytes
+        .iter()
+        .position(|&b| b == b'\n')
+        .ok_or_else(|| format!("{what} has no newline after the shebang"))?;
+    let interp = bytes[2..first_line_end].trim_ascii_start();
+    let exact_sh = interp == b"/bin/sh"
+        || interp
+            .strip_prefix(b"/bin/sh")
+            .is_some_and(|rest| rest.starts_with(b" ") || rest.starts_with(b"\t"));
+    if !exact_sh {
+        return Err(format!("{what} shebang does not invoke /bin/sh"));
+    }
+    // A shebang alone (or only comments) does nothing at boot: require a body.
+    let has_body = bytes[first_line_end + 1..]
+        .split(|&b| b == b'\n')
+        .map(<[u8]>::trim_ascii)
+        .any(|l| !l.is_empty() && !l.starts_with(b"#"));
+    if !has_body {
+        return Err(format!("{what} has no commands after the shebang"));
     }
     if bytes.contains(&0) {
         return Err(format!("{what} contains a NUL byte (not a text script)"));
@@ -202,6 +218,9 @@ fn elf32_symbol_table(bytes: &[u8]) -> Option<bool> {
         // e_shoff==0 with e_shnum!=0 is inconsistent.
         return if e_shnum == 0 { Some(false) } else { None };
     }
+    if e_shoff < 0x34 {
+        return None; // a section table overlapping the ELF header is malformed
+    }
     if e_shentsize != 40 {
         return None; // Elf32_Shdr is exactly 40 bytes
     }
@@ -210,8 +229,10 @@ fn elf32_symbol_table(bytes: &[u8]) -> Option<bool> {
         return None;
     }
     if e_shnum == 0 {
-        // Extended numbering (SHN_XINDEX): the real count is section 0's sh_size
-        // (Elf32_Shdr offset 0x14).
+        // Extended section numbering: when the count is >= SHN_LORESERVE
+        // (0xff00), e_shnum is 0 and the real count is section 0's sh_size
+        // (Elf32_Shdr offset 0x14). (SHN_XINDEX is the analogous escape for
+        // e_shstrndx, which this check does not read.)
         e_shnum = rd_u32(e_shoff + 0x14)? as usize;
         if e_shnum == 0 {
             return None;
@@ -280,7 +301,9 @@ pub fn verify_daemon_against_sums(daemon: &Path, daemon_bytes: &[u8]) -> Result<
             if rest.as_bytes()[0] != b' ' || !matches!(rest.as_bytes()[1], b' ' | b'*') {
                 return None;
             }
-            let file = rest[2..].trim();
+            // No trim: the line is already trim_end'd, and a name with leading
+            // whitespace (a three-space separator) is a different entry.
+            let file = &rest[2..];
             let file = file.strip_prefix("./").unwrap_or(file);
             (file == name).then_some(hash)
         })
@@ -442,34 +465,67 @@ pub const BOOT_VERIFIED_STOCK_MISC_SHA256: &str =
 pub const BOOT_VERIFIED_HOOKED_MISC_SHA256: &str =
     "dc8a6e9982ed320cda2b774432db57283f1900691d6c5b75173700f069e577bd";
 
+/// Outcome of `check_boot_verified_hook` when the hook may be written.
+#[derive(Debug, PartialEq, Eq)]
+pub enum HookVerification {
+    /// Stock and derived scripts are the boot-verified ORB400L pair.
+    BootVerified,
+    /// Allowed by `--allow-unverified-hook`; these bytes were never booted.
+    Unverified { stock_sha: String },
+}
+
+impl HookVerification {
+    /// The operator warning for an unverified hook, if any.
+    pub fn warning(&self) -> Option<String> {
+        match self {
+            HookVerification::BootVerified => None,
+            HookVerification::Unverified { stock_sha } => Some(format!(
+                "warning: stock misc-daemon {stock_sha} is not the boot-verified \
+                 ORB400L_V1.2.0_BVZRT script; the hooked result has never been booted \
+                 (--allow-unverified-hook: spare units only)"
+            )),
+        }
+    }
+}
+
 /// Pre-apply gate for the derived `misc-daemon`: it may be written only when the
 /// stock script is the boot-verified one AND the derived bytes are the boot-verified
 /// hooked script. Any other stock script yields bytes never booted on hardware, so it
 /// is refused unless `allow_unverified` is set (spare units only; a boot failure there
 /// needs EDL, as stock recovery cannot repair the root filesystem).
+///
+/// Returns whether the hook was allowed although never boot-verified, so the caller can
+/// warn once; this function prints nothing.
 pub fn check_boot_verified_hook(
     stock: &[u8],
     hooked: &[u8],
     allow_unverified: bool,
-) -> Result<(), String> {
-    let stock_sha = crate::sha256::hex(stock);
+) -> Result<HookVerification, String> {
+    check_hook_shas(
+        crate::sha256::hex(stock),
+        &crate::sha256::hex(hooked),
+        allow_unverified,
+    )
+}
+
+/// The policy of [`check_boot_verified_hook`] over the two digests, so it can be
+/// tested with the boot-verified stock digest (whose script is not committed).
+fn check_hook_shas(
+    stock_sha: String,
+    hooked_sha: &str,
+    allow_unverified: bool,
+) -> Result<HookVerification, String> {
     if stock_sha == BOOT_VERIFIED_STOCK_MISC_SHA256 {
-        let hooked_sha = crate::sha256::hex(hooked);
         if hooked_sha != BOOT_VERIFIED_HOOKED_MISC_SHA256 {
             return Err(format!(
                 "derived misc-daemon {hooked_sha} is not the boot-verified hooked script \
                  {BOOT_VERIFIED_HOOKED_MISC_SHA256}; refusing to write it"
             ));
         }
-        return Ok(());
+        return Ok(HookVerification::BootVerified);
     }
     if allow_unverified {
-        eprintln!(
-            "warning: stock misc-daemon {stock_sha} is not the boot-verified \
-             ORB400L_V1.2.0_BVZRT script; the hooked result has never been booted \
-             (--allow-unverified-hook: spare units only)"
-        );
-        return Ok(());
+        return Ok(HookVerification::Unverified { stock_sha });
     }
     Err(format!(
         "stock misc-daemon {stock_sha} is not the boot-verified ORB400L_V1.2.0_BVZRT script \
@@ -588,18 +644,30 @@ pub fn stock_misc_daemon(backup_dir: &Path) -> Result<Vec<u8>, String> {
     // and keeping the backup dir out of `-f` means a path containing `:` is not
     // treated as a remote `host:file` and a leading `-` is not parsed as an
     // option. `--` ends option parsing before the member name.
-    let file =
-        std::fs::File::open(&tar).map_err(|e| format!("cannot open {}: {e}", tar.display()))?;
-    let out = std::process::Command::new("tar")
-        .args(["-xO", "-f", "-", "--", "./etc/init.d/misc-daemon"])
-        .stdin(std::process::Stdio::from(file))
-        .stderr(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .output()
-        .map_err(|e| format!("running tar on {}: {e}", tar.display()))?;
+    // `orx backup` archives with `tar -C / -cf - .`, so members are `./etc/...`;
+    // a backup made by another tool may store `etc/...`. Try both spellings of
+    // the one member (never a wildcard), in that order.
+    let extract = |member: &str| -> Result<std::process::Output, String> {
+        let file =
+            std::fs::File::open(&tar).map_err(|e| format!("cannot open {}: {e}", tar.display()))?;
+        std::process::Command::new("tar")
+            .args(["-xO", "-f", "-", "--", member])
+            .stdin(std::process::Stdio::from(file))
+            .stderr(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .output()
+            .map_err(|e| format!("running tar on {}: {e}", tar.display()))
+    };
+    let mut out = extract("./etc/init.d/misc-daemon")?;
+    if !out.status.success() {
+        let alt = extract("etc/init.d/misc-daemon")?;
+        if alt.status.success() {
+            out = alt;
+        }
+    }
     if !out.status.success() {
         return Err(format!(
-            "tar could not extract ./etc/init.d/misc-daemon from {}: {}",
+            "tar could not extract ./etc/init.d/misc-daemon (or etc/init.d/misc-daemon) from {}: {}",
             tar.display(),
             String::from_utf8_lossy(&out.stderr).trim()
         ));
@@ -633,9 +701,11 @@ pub fn uninstall_plan(stock_misc_daemon: Vec<u8>) -> Vec<Step> {
             command: format!("rm -f {RAYHUNTER_INIT}"),
         },
         Step::Cmd {
+            // `&&`, not `;`: with `;` the step's status is only the second rm's,
+            // so a failed first rm would be reported as success.
             desc: "remove daemon, config, and install dirs".into(),
             command: format!(
-                "rm -f {DAEMON_REMOTE} {CONFIG_REMOTE}; rm -rf /data/rayhunter/scripts /data/rayhunter/bin"
+                "rm -f {DAEMON_REMOTE} {CONFIG_REMOTE} && rm -rf /data/rayhunter/scripts /data/rayhunter/bin"
             ),
         },
         Step::Cmd {
@@ -649,15 +719,13 @@ pub fn uninstall_plan(stock_misc_daemon: Vec<u8>) -> Vec<Step> {
     ]
 }
 
-/// Execute a plan. Enforces the backup gate first. With `apply = false` it prints
-/// the plan and makes no device change. Each `Put` is atomic: send to
-/// `<remote>.orx-new`, chmod it, then `mv` into place.
 /// Available kibibytes parsed from a busybox `df -k <mount>`, validated to be a
 /// well-formed df row FOR `mount` (fail closed otherwise). The row is
 /// `Filesystem 1K-blocks Used Available Use% Mounted`; a long filesystem name may
-/// wrap to its own line, so anchor from the END and check: last token == mount,
-/// Use% is `<digits>%`, and the three size columns are numeric. The mount check
-/// also catches an unmounted `/data` that silently resolved to `/`.
+/// wrap to its own line, so anchor from the END and check: all six columns are
+/// present (the filesystem name included), last token == mount, Use% is
+/// `<digits>%`, and the three size columns are plain decimal numbers. The mount
+/// check also catches an unmounted `/data` that silently resolved to `/`.
 pub fn parse_df_available_kb(df_output: &str, mount: &str) -> Option<u64> {
     let toks: Vec<&str> = df_output
         .lines()
@@ -665,21 +733,21 @@ pub fn parse_df_available_kb(df_output: &str, mount: &str) -> Option<u64> {
         .flat_map(|l| l.split_whitespace())
         .collect();
     let n = toks.len();
-    if n < 5 || toks[n - 1] != mount {
+    if n < 6 || toks[n - 1] != mount {
         return None;
     }
-    let use_pct = toks[n - 2];
-    if use_pct.len() < 2
-        || !use_pct.ends_with('%')
-        || !use_pct[..use_pct.len() - 1]
-            .bytes()
-            .all(|b| b.is_ascii_digit())
-    {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !toks[n - 2].strip_suffix('%').is_some_and(digits) {
         return None;
     }
-    toks[n - 5].parse::<u64>().ok()?; // 1K-blocks must be numeric
-    toks[n - 4].parse::<u64>().ok()?; // Used must be numeric
-    toks[n - 3].parse::<u64>().ok() // Available
+    let num = |s: &str| {
+        Some(s)
+            .filter(|s| digits(s))
+            .and_then(|s| s.parse::<u64>().ok())
+    };
+    num(toks[n - 5])?; // 1K-blocks must be numeric
+    num(toks[n - 4])?; // Used must be numeric
+    num(toks[n - 3]) // Available
 }
 
 /// Bytes of headroom `/data` must have for the plan's writes landing there (each
@@ -687,22 +755,36 @@ pub fn parse_df_available_kb(df_output: &str, mount: &str) -> Option<u64> {
 /// is preflighted: that is the #1192 failure mode (captures filling it), whereas
 /// the `/etc/init.d` init scripts are a few KiB and a full rootfs simply fails
 /// the atomic write. Uninstall writes nothing to `/data`, so it is not gated.
-fn space_needs(steps: &[Step]) -> Vec<(&'static str, u64)> {
+fn space_needs(steps: &[Step]) -> Option<(&'static str, u64)> {
+    // `/data/` with the slash: a path on another mount such as `/data2/x` is
+    // not on the partition being checked.
     let data: u64 = steps
         .iter()
         .filter_map(|s| match s {
-            Step::Put { remote, bytes, .. } if remote.starts_with("/data") => {
+            Step::Put { remote, bytes, .. } if remote.starts_with("/data/") => {
                 Some(bytes.len() as u64)
             }
             _ => None,
         })
-        .sum();
+        .fold(0u64, u64::saturating_add);
     const SLACK: u64 = 8 * 1024 * 1024;
-    if data > 0 {
-        vec![("/data", data + SLACK)]
-    } else {
-        Vec::new()
+    (data > 0).then(|| ("/data", data.saturating_add(SLACK)))
+}
+
+/// Device shell output for an error message: untrusted, so control characters
+/// (an ANSI escape could rewrite the terminal) and invisible/BiDi characters are
+/// dropped, keeping only newline and tab, and the length is capped (with a
+/// visible marker) so a runaway command cannot flood the terminal.
+fn san_output(s: &str) -> String {
+    const MAX: usize = 2000;
+    let mut clean = s.trim().chars().filter(|&c| {
+        c == '\n' || c == '\t' || (!c.is_control() && !crate::check::is_invisible_format(c))
+    });
+    let mut out: String = clean.by_ref().take(MAX).collect();
+    if clean.next().is_some() {
+        out.push_str("...");
     }
+    out
 }
 
 /// Refuse the write if `mount` has less than `need` bytes free on the device.
@@ -712,13 +794,13 @@ fn check_free_space(shell: &mut dyn Shell, mount: &str, need: u64) -> Result<(),
         return Err(format!(
             "df {mount} failed (status {}): {}",
             r.status,
-            r.output.trim()
+            san_output(&r.output)
         ));
     }
     let avail_kb = parse_df_available_kb(&r.output, mount).ok_or_else(|| {
         format!(
             "could not parse free space for {mount}: {}",
-            r.output.trim()
+            san_output(&r.output)
         )
     })?;
     let avail = avail_kb.saturating_mul(1024);
@@ -726,12 +808,43 @@ fn check_free_space(shell: &mut dyn Shell, mount: &str, need: u64) -> Result<(),
         return Err(format!(
             "{mount} has {} KiB free but the install needs {} KiB there -- free space first (#1192)",
             avail_kb,
-            need / 1024
+            need.div_ceil(1024)
         ));
     }
     Ok(())
 }
 
+/// Validate every step's interpolated fields before anything touches the
+/// device (including the free-space `df`): a `Put` remote must be a safe path
+/// and its mode three or four octal digits.
+fn validate_steps(steps: &[Step]) -> Result<(), String> {
+    for s in steps {
+        if let Step::Put { remote, chmod, .. } = s {
+            if !safe_remote(remote) {
+                return Err(format!("unsafe remote path in plan: {remote:?}"));
+            }
+            // execute is pub; defend the interpolated mode even though the
+            // plans only ever pass "755"/"644"/"600".
+            if !((3..=4).contains(&chmod.len())
+                && chmod.bytes().all(|b| (b'0'..=b'7').contains(&b)))
+            {
+                return Err(format!("invalid chmod mode in plan: {chmod:?}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether an error from running `reboot` means the device dropped the link
+/// AFTER the command was sent (the expected success: reboot never returns a
+/// status). A failure to connect or to send the command is NOT success.
+fn reboot_dropped_link(err: &str) -> bool {
+    crate::transport::is_dropped_link(err)
+}
+
+/// Execute a plan. Enforces the backup gate first. With `apply = false` it prints
+/// the plan and makes no device change. Each `Put` is atomic: send to
+/// `<remote>.orx-new`, chmod it, then `mv` into place.
 pub fn execute(
     shell: &mut dyn Shell,
     steps: &[Step],
@@ -739,13 +852,12 @@ pub fn execute(
     apply: bool,
 ) -> Result<(), String> {
     gate().map_err(|e| format!("backup gate not satisfied, refusing to proceed: {e}"))?;
+    validate_steps(steps)?;
     // Free-space preflight before any write (apply only): a full /data wedged the
     // daemon and the hotspot (#1192), and the atomic staging writes a full copy of
     // each file to `<path>.orx-new` before the mv.
-    if apply {
-        for (mount, need) in space_needs(steps) {
-            check_free_space(shell, mount, need)?;
-        }
+    if apply && let Some((mount, need)) = space_needs(steps) {
+        check_free_space(shell, mount, need)?;
     }
     for s in steps {
         if !apply {
@@ -760,20 +872,15 @@ pub fn execute(
                 chmod,
                 ..
             } => {
-                if !safe_remote(remote) {
-                    return Err(format!("unsafe remote path in plan: {remote:?}"));
-                }
-                // execute is pub; defend the interpolated mode even though the
-                // plans only ever pass "755"/"644"/"600".
-                if !((3..=4).contains(&chmod.len())
-                    && chmod.bytes().all(|b| (b'0'..=b'7').contains(&b)))
-                {
-                    return Err(format!("invalid chmod mode in plan: {chmod:?}"));
-                }
+                // (remote and chmod were validated by validate_steps above.)
                 let tmp = format!("{remote}.orx-new");
                 // cleanup helper: a partial/failed write must never leave a stray
                 // temp (a 16 MB daemon temp on /data can wedge the daemon+AP, #1192).
+                // An `rm` needs seconds, not the long transfer timeout; every
+                // cleanup is followed by returning the error, so the shorter
+                // timeout never applies to a later transfer.
                 let cleanup = |sh: &mut dyn Shell| {
+                    sh.set_timeout(Duration::from_secs(30));
                     let _ = sh.run(&format!("rm -f {tmp}"));
                 };
                 if let Err(e) = shell.send_file(&tmp, bytes) {
@@ -806,19 +913,24 @@ pub fn execute(
             Step::Cmd { command, .. } => {
                 if command.trim() == "reboot" {
                     // reboot drops the link without a clean close: a disconnect or
-                    // read timeout is the EXPECTED success. Bound it so orx cannot
-                    // block for the long transfer timeout, and surface only an
-                    // explicit non-zero exit as a failure.
+                    // read timeout AFTER the command was sent is the EXPECTED
+                    // success. Bound it so orx cannot block for the long transfer
+                    // timeout. A non-zero exit, or failing to connect or to send
+                    // the command at all, is a failure (the device did not reboot).
                     shell.set_timeout(Duration::from_secs(10));
                     match shell.run("reboot") {
                         Ok(r) if r.status != 0 => {
                             return Err(format!(
                                 "reboot returned status {}: {}",
                                 r.status,
-                                r.output.trim()
+                                san_output(&r.output)
                             ));
                         }
-                        _ => println!("  device rebooting"),
+                        Ok(_) => println!("  device rebooting"),
+                        Err(e) if reboot_dropped_link(&e) => println!("  device rebooting"),
+                        Err(e) => {
+                            return Err(format!("reboot was not delivered to the device: {e}"));
+                        }
                     }
                     continue;
                 }
@@ -828,7 +940,7 @@ pub fn execute(
                         "step failed (status {}): {} :: {}",
                         r.status,
                         command,
-                        r.output.trim()
+                        san_output(&r.output)
                     ));
                 }
             }
@@ -854,7 +966,6 @@ mod tests {
         };
         sh.responses
             .insert("df -k /data".into(), mk(150_000, "/data"));
-        sh.responses.insert("df -k /".into(), mk(40_000, "/"));
         sh
     }
 
@@ -912,10 +1023,22 @@ mod tests {
     }
 
     #[test]
+    fn device_output_in_errors_is_sanitized() {
+        let s = san_output("  ok\x1b[2J\u{9b}31m\u{202e}x\nline2\tz\r\n");
+        assert_eq!(s, "ok[2J31mx\nline2\tz");
+        let long = san_output(&"a".repeat(5000));
+        assert!(long.ends_with("...") && long.len() == 2003);
+    }
+
+    #[test]
     fn check_init_script_rejects_bad_scripts() {
-        assert!(check_init_script(b"#!/bin/sh\n", "x").is_ok());
+        assert!(check_init_script(b"#!/bin/sh\nexit 0\n", "x").is_ok());
+        // A bare shebang has nothing to run at boot (agy PR #6).
+        assert!(check_init_script(b"#!/bin/sh\n", "x").is_err());
         assert!(check_init_script(b"not a script", "x").is_err());
-        assert!(check_init_script(b"#!/bin/sh\r\n", "x").is_err()); // CRLF
+        // CRLF is reported as CRLF, not as a wrong shebang.
+        let crlf = check_init_script(b"#!/bin/sh\r\nexit 0\r\n", "x").unwrap_err();
+        assert!(crlf.contains("CRLF"), "{crlf}");
         assert!(check_init_script(b"", "x").is_err());
     }
 
@@ -1213,7 +1336,7 @@ mod tests {
         let stock = std::fs::read(s).unwrap();
         let hooked = std::fs::read(h).unwrap();
         assert!(
-            check_boot_verified_hook(&stock, &hooked, false).is_ok(),
+            check_boot_verified_hook(&stock, &hooked, false) == Ok(HookVerification::BootVerified),
             "real scripts must pass the boot-verified gate"
         );
         assert_eq!(
@@ -1324,7 +1447,10 @@ mod tests {
         let stock = sample_stock();
         let hooked = insert_hook(&stock).unwrap();
         assert!(check_boot_verified_hook(&stock, &hooked, false).is_err());
-        assert!(check_boot_verified_hook(&stock, &hooked, true).is_ok());
+        let allowed = check_boot_verified_hook(&stock, &hooked, true).unwrap();
+        assert!(matches!(allowed, HookVerification::Unverified { .. }));
+        assert!(allowed.warning().unwrap().contains("spare units only"));
+        assert_eq!(HookVerification::BootVerified.warning(), None);
         let _ = std::fs::remove_dir_all(&d);
     }
 
@@ -1491,21 +1617,186 @@ mod tests {
 
     #[test]
     fn uninstall_apply_restores_stock_and_removes_our_files() {
-        let mut sh = shell_with_space();
+        // No df stub: uninstall writes nothing to /data, so it must not need
+        // (or run) the free-space preflight at all.
+        let mut sh = FakeShell::default();
         let steps = uninstall_plan(b"#!/bin/sh\nstock\n".to_vec());
         execute(&mut sh, &steps, || Ok(()), true).unwrap();
         assert!(sh.fs.contains_key("/etc/init.d/misc-daemon.orx-new"));
+        assert!(!sh.cmds.iter().any(|c| c.starts_with("df ")));
         assert!(
             sh.cmds
                 .iter()
                 .any(|c| c.contains("rm -f /etc/init.d/rayhunter_daemon"))
         );
-        assert!(
-            sh.cmds
-                .iter()
-                .any(|c| c.contains("rm -rf /data/rayhunter/scripts"))
-        );
+        // The two removals are chained with &&, so a failed first rm fails the step.
+        assert!(sh.cmds.iter().any(|c| c.contains(
+            "rm -f /data/rayhunter/rayhunter-daemon /data/rayhunter/config.toml && rm -rf /data/rayhunter/scripts"
+        )));
         assert_eq!(sh.cmds.last().unwrap(), "reboot");
+    }
+
+    #[test]
+    fn execute_fails_closed_when_df_fails_or_is_unparseable() {
+        let d = tmp();
+        write_artifacts(&d);
+        let mut failed = FakeShell::default();
+        failed.responses.insert(
+            "df -k /data".into(),
+            CmdResult {
+                output: "df: /data: No such file or directory".into(),
+                status: 1,
+            },
+        );
+        let err = execute(&mut failed, &plan(&d), || Ok(()), true).unwrap_err();
+        assert!(err.contains("df /data failed"), "{err}");
+        assert!(failed.fs.is_empty());
+        let mut garbled = FakeShell::default();
+        garbled.responses.insert(
+            "df -k /data".into(),
+            CmdResult {
+                output: "Filesystem 1K-blocks Used Available Use% Mounted on\n0 0 0% /data\n"
+                    .into(),
+                status: 0,
+            },
+        );
+        let err = execute(&mut garbled, &plan(&d), || Ok(()), true).unwrap_err();
+        assert!(err.contains("could not parse"), "{err}");
+        assert!(garbled.fs.is_empty());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn df_rows_need_every_column_and_data_prefix_is_exact() {
+        // Five tokens: the filesystem column is missing.
+        let five = "H\n200000 50000 150000 25% /data\n";
+        assert_eq!(parse_df_available_kb(five, "/data"), None);
+        let signed = "H\nubi0:data 200000 50000 +150000 25% /data\n";
+        assert_eq!(parse_df_available_kb(signed, "/data"), None);
+        let steps = vec![Step::Put {
+            desc: "x".into(),
+            remote: "/data2/x".into(),
+            bytes: vec![0u8; 4096],
+            chmod: "600",
+        }];
+        assert_eq!(space_needs(&steps), None, "/data2 is not /data");
+    }
+
+    #[test]
+    fn unsafe_steps_are_refused_before_any_device_command() {
+        let mut sh = shell_with_space();
+        let steps = vec![Step::Put {
+            desc: "x".into(),
+            remote: "/data/x;reboot".into(),
+            bytes: vec![0u8; 16],
+            chmod: "600",
+        }];
+        assert!(execute(&mut sh, &steps, || Ok(()), true).is_err());
+        assert!(sh.cmds.is_empty(), "not even df ran: {:?}", sh.cmds);
+    }
+
+    #[test]
+    fn init_scripts_need_an_exact_sh_shebang_and_a_body() {
+        assert!(check_init_script(b"#!/bin/sh\necho ok\n", "x").is_ok());
+        assert!(check_init_script(b"#!/bin/sh -e\necho ok\n", "x").is_ok());
+        assert!(check_init_script(b"#! /bin/sh\necho ok\n", "x").is_ok());
+        assert!(check_init_script(b"#!/bin/sh\n\n", "x").is_err(), "no body");
+        assert!(check_init_script(b"#!/bin/sh\n# only a comment\n", "x").is_err());
+        assert!(check_init_script(b"#!/bin/shx\necho ok\n", "x").is_err());
+        assert!(check_init_script(b"#!/usr/bin/sh-wrap\necho\n", "x").is_err());
+    }
+
+    #[test]
+    fn sha256sums_separator_is_exact() {
+        let d = tmp();
+        let bytes = b"daemon-bytes";
+        let sha = crate::sha256::hex(bytes);
+        std::fs::write(d.join("daemon"), bytes).unwrap();
+        // Three spaces: the name would start with a space -- a different file.
+        std::fs::write(d.join("SHA256SUMS"), format!("{sha}   daemon\n")).unwrap();
+        assert!(verify_daemon_against_sums(&d.join("daemon"), bytes).is_err());
+        std::fs::write(d.join("SHA256SUMS"), format!("{sha}  daemon\n")).unwrap();
+        assert_eq!(
+            verify_daemon_against_sums(&d.join("daemon"), bytes),
+            Ok(true)
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn elf_section_table_bounds_and_extended_numbering() {
+        // A section table that overlaps the ELF header is malformed.
+        let mut b = elf_with_sections(false);
+        b[0x20..0x24].copy_from_slice(&0x10u32.to_le_bytes());
+        assert_eq!(elf32_symbol_table(&b), None);
+        // Extended numbering: e_shnum == 0, the count lives in section 0's sh_size.
+        let mut b = elf_with_sections(true);
+        b[0x30..0x32].copy_from_slice(&0u16.to_le_bytes());
+        b[512 + 0x14..512 + 0x18].copy_from_slice(&2u32.to_le_bytes());
+        assert_eq!(elf32_symbol_table(&b), Some(true));
+        // ... and a zero count there too is corrupt.
+        b[512 + 0x14..512 + 0x18].copy_from_slice(&0u32.to_le_bytes());
+        assert_eq!(elf32_symbol_table(&b), None);
+    }
+
+    #[test]
+    fn plan_daemon_bytes_finds_the_pushed_daemon_only() {
+        let d = tmp();
+        write_artifacts(&d);
+        let steps = plan(&d);
+        assert_eq!(plan_daemon_bytes(&steps), Some(fake_arm_elf().as_slice()));
+        assert_eq!(
+            plan_daemon_bytes(&uninstall_plan(b"#!/bin/sh\nx\n".to_vec())),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_wrong_hook_on_the_verified_stock_is_refused_even_when_allowed() {
+        let stock = BOOT_VERIFIED_STOCK_MISC_SHA256.to_string();
+        let wrong = "0".repeat(64);
+        for allow in [false, true] {
+            let e = check_hook_shas(stock.clone(), &wrong, allow).unwrap_err();
+            assert!(e.contains("not the boot-verified hooked script"), "{e}");
+        }
+        assert_eq!(
+            check_hook_shas(stock, BOOT_VERIFIED_HOOKED_MISC_SHA256, false),
+            Ok(HookVerification::BootVerified)
+        );
+    }
+
+    #[test]
+    fn reboot_success_is_only_a_dropped_link_after_sending() {
+        assert!(reboot_dropped_link("read: deadline exceeded before marker"));
+        assert!(reboot_dropped_link(
+            "read: Connection reset by peer (os error 104)"
+        ));
+        assert!(reboot_dropped_link("no end marker in device output"));
+        assert!(!reboot_dropped_link(
+            "connect 192.168.1.1:24: Connection refused"
+        ));
+        assert!(!reboot_dropped_link("write: Broken pipe (os error 32)"));
+    }
+
+    #[test]
+    fn stock_misc_daemon_accepts_a_member_without_the_dot_prefix() {
+        let d = tmp();
+        let root = d.join("tarroot");
+        std::fs::create_dir_all(root.join("etc/init.d")).unwrap();
+        std::fs::write(root.join("etc/init.d/misc-daemon"), sample_stock()).unwrap();
+        let ok = std::process::Command::new("tar")
+            .arg("-cf")
+            .arg(d.join("root.tar"))
+            .arg("-C")
+            .arg(&root)
+            .arg("etc/init.d/misc-daemon")
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        assert_eq!(stock_misc_daemon(&d).unwrap(), sample_stock());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     use std::sync::atomic::{AtomicUsize, Ordering};

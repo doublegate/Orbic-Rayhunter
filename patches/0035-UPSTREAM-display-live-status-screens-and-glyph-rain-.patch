@@ -1,0 +1,2039 @@
+From 6e4f7cbb2f1c769055d5599ac3e1b69a5edfe004 Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Sun, 6 Dec 2026 18:30:34 -0500
+Subject: [PATCH] [UPSTREAM] display: live status screens and glyph rain
+ (T-OR-176..178)
+
+Three new ui_level values for framebuffer devices, selectable in the web
+UI's Device UI Level list:
+
+- 5 Rain: falling glyph columns (katakana-style 5x7 symbols drawn for this
+  patch, plus digits, randomly mirrored), coloured by the highest severity
+  in the current recording (green/blue when clear, then yellow, orange,
+  red). 10 fps on external power, 4 fps on battery or unknown power.
+- 6 Status: summary card. Header with clock; the state as a large word
+  (CLEAR / LOW / MEDIUM / HIGH) with the analyzer that caused it;
+  recording time and size, free disk, battery gauge; per-severity alert
+  counts and time since the last alert.
+- 7 TechStatus: three pages rotating every 5 s: DIAG stream (message
+  counts by log type, rate, skipped, analysis errors, QMDL size, uptime),
+  detectors (each enabled analyzer with this recording's hit count, hits
+  first, short labels), and the last event with its full message.
+
+Live data comes from a process-wide snapshot (live_status.rs) fed by the
+diag loop (recording state, QMDL size, log types parsed once alongside
+the existing timestamp scan) and by the recording's AnalysisWriter
+(per-analyzer events, opt-in so API re-analysis does not touch it).
+Battery, disk and uptime are polled every 5 s. Screens render into an RGB
+buffer with a 5x7 bitmap font (font5x7.rs); layouts are unit-tested and an
+ignored test writes PNG previews. The screens never show identifiers:
+analyzers do not put IMSI/IMEI values in event messages.
+
+The new levels reuse the button yield, so the device's menu stays usable,
+and an active warning is never hidden.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: DoubleGate <parobek@gmail.com>
+---
+ daemon/src/analysis.rs                        |   27 +
+ daemon/src/battery/mod.rs                     |   12 +
+ daemon/src/config.rs                          |    6 +
+ daemon/src/diag.rs                            |   35 +-
+ daemon/src/display/font5x7.rs                 |  296 +++++
+ daemon/src/display/generic_framebuffer.rs     |  120 +-
+ daemon/src/display/mod.rs                     |    2 +
+ daemon/src/display/screens.rs                 | 1006 +++++++++++++++++
+ daemon/src/lib.rs                             |    1 +
+ daemon/src/live_status.rs                     |  274 +++++
+ daemon/src/main.rs                            |    1 +
+ .../web/src/lib/components/ConfigForm.svelte  |    3 +
+ 12 files changed, 1771 insertions(+), 12 deletions(-)
+ create mode 100644 daemon/src/display/font5x7.rs
+ create mode 100644 daemon/src/display/screens.rs
+ create mode 100644 daemon/src/live_status.rs
+
+diff --git a/daemon/src/analysis.rs b/daemon/src/analysis.rs
+index 7480f6e..05e50f1 100644
+--- a/daemon/src/analysis.rs
++++ b/daemon/src/analysis.rs
+@@ -25,6 +25,9 @@ use crate::server::ServerState;
+ pub struct AnalysisWriter {
+     writer: BufWriter<File>,
+     harness: Harness,
++    /// Report rows to `live_status` for the on-device status screens. Only the live
++    /// recording does this; re-analysis of stored recordings does not.
++    report_live: bool,
+ }
+ 
+ // We write our analysis results to a file immediately to minimize the amount of
+@@ -44,12 +47,26 @@ impl AnalysisWriter {
+         let mut result = Self {
+             writer: BufWriter::new(file),
+             harness,
++            report_live: false,
+         };
+         let metadata = result.harness.get_metadata();
+         result.write(&metadata).await?;
+         Ok(result)
+     }
+ 
++    /// Feed this writer's analyzer list and future events to `live_status`.
++    pub fn report_live(&mut self) {
++        self.report_live = true;
++        let names = self
++            .harness
++            .get_metadata()
++            .analyzers
++            .into_iter()
++            .map(|a| a.name)
++            .collect();
++        crate::live_status::set_analyzers(names);
++    }
++
+     // Runs the analysis harness on the given container, serializing the results
+     // to the analysis file, returning the whether any warnings were detected
+     pub async fn analyze_container(
+@@ -59,6 +76,16 @@ impl AnalysisWriter {
+         let mut max_type = EventType::Informational;
+ 
+         for row in self.harness.analyze_qmdl_messages(container) {
++            if self.report_live {
++                if row.skipped_message_reason.is_some() {
++                    crate::live_status::add_skipped(1);
++                }
++                for (index, event) in row.events.iter().enumerate() {
++                    if let Some(event) = event {
++                        crate::live_status::record_event(index, event.event_type, &event.message);
++                    }
++                }
++            }
+             if !row.is_empty() {
+                 self.write(&row).await?;
+             }
+diff --git a/daemon/src/battery/mod.rs b/daemon/src/battery/mod.rs
+index bf5d341..023e33e 100644
+--- a/daemon/src/battery/mod.rs
++++ b/daemon/src/battery/mod.rs
+@@ -28,6 +28,18 @@ pub struct BatteryState {
+     is_plugged_in: bool,
+ }
+ 
++impl BatteryState {
++    /// Battery level in percent.
++    pub fn level(&self) -> u8 {
++        self.level
++    }
++
++    /// Whether external power is connected.
++    pub fn is_plugged_in(&self) -> bool {
++        self.is_plugged_in
++    }
++}
++
+ async fn is_plugged_in_from_file(path: &Path) -> Result<bool, RayhunterError> {
+     match tokio::fs::read_to_string(path)
+         .await
+diff --git a/daemon/src/config.rs b/daemon/src/config.rs
+index 38a09b7..2a5dfa2 100644
+--- a/daemon/src/config.rs
++++ b/daemon/src/config.rs
+@@ -25,6 +25,12 @@ pub enum UiLevel {
+     Demo = 2,
+     EffLogo = 3,
+     HighVisibility = 4,
++    /// Falling-glyph rain, coloured by the highest severity seen.
++    Rain = 5,
++    /// Live status card: state, recording, storage, battery, latest warning.
++    Status = 6,
++    /// Technical status, alternating DIAG stream and per-detector pages.
++    TechStatus = 7,
+     TransFlag = 128,
+ }
+ 
+diff --git a/daemon/src/diag.rs b/daemon/src/diag.rs
+index c027e08..80a548d 100644
+--- a/daemon/src/diag.rs
++++ b/daemon/src/diag.rs
+@@ -237,10 +237,12 @@ impl DiagTask {
+         let device_metadata = DeviceMetadata {
+             home_plmn: rayhunter::sim::home_plmn(&self.device).await,
+         };
+-        let analysis_writer =
++        let mut analysis_writer =
+             AnalysisWriter::new(analysis_file, &self.analyzer_config, &device_metadata)
+                 .await
+                 .map_err(RecordingStoreError::WriteFileError)?;
++        analysis_writer.report_live();
++        crate::live_status::recording_started();
+         self.state = DiagState::Recording {
+             qmdl_writer,
+             analysis_writer: Box::new(analysis_writer),
+@@ -259,6 +261,7 @@ impl DiagTask {
+     /// Stop recording, optionally annotating the entry with a reason.
+     async fn stop(&mut self, qmdl_store: &mut RecordingStore, reason: Option<String>) {
+         self.stop_current_recording(qmdl_store).await;
++        crate::live_status::recording_stopped();
+         if let Some(reason) = reason
+             && let Err(e) = qmdl_store.set_current_stop_reason(reason).await
+         {
+@@ -453,6 +456,7 @@ impl DiagTask {
+                     "total QMDL bytes written: {}, updating manifest...",
+                     file_size
+                 );
++                crate::live_status::set_qmdl_bytes(file_size as u64);
+                 if let Err(e) = qmdl_store.update_current_entry_qmdl_size(file_size).await {
+                     let reason = format!("failed to update manifest (disk full?): {e}");
+                     error!("{reason}");
+@@ -462,16 +466,24 @@ impl DiagTask {
+                 debug!("done!");
+             }
+ 
+-            // Extract the latest packet timestamp from this container
+-            if let Some(ts) = container
+-                .messages()
+-                .into_iter()
+-                .filter_map(|r| match r {
+-                    Ok(Message::Log { timestamp, .. }) => Some(timestamp.to_datetime().timestamp()),
+-                    _ => None,
+-                })
+-                .max()
+-            {
++            // Extract the latest packet timestamp from this container, and count its
++            // messages by log type for the status screens (one parse for both).
++            let mut log_types = Vec::new();
++            let mut latest_ts = None;
++            for message in container.messages().into_iter().flatten() {
++                if let Message::Log {
++                    timestamp,
++                    log_type,
++                    ..
++                } = message
++                {
++                    log_types.push(log_type);
++                    let ts = timestamp.to_datetime().timestamp();
++                    latest_ts = Some(latest_ts.map_or(ts, |t: i64| t.max(ts)));
++                }
++            }
++            crate::live_status::add_messages(log_types);
++            if let Some(ts) = latest_ts {
+                 self.latest_packet_timestamp = Some(ts);
+             }
+ 
+@@ -482,6 +494,7 @@ impl DiagTask {
+                     Ok(t) => (t, false),
+                     Err(e) => {
+                         warn!("failed to analyze container: {e}");
++                        crate::live_status::analysis_failed();
+                         (EventType::Informational, true)
+                     }
+                 };
+diff --git a/daemon/src/display/font5x7.rs b/daemon/src/display/font5x7.rs
+new file mode 100644
+index 0000000..f8abff5
+--- /dev/null
++++ b/daemon/src/display/font5x7.rs
+@@ -0,0 +1,296 @@
++//! A 5x7 bitmap font for printable ASCII (0x20..=0x7E), and helpers that draw text into the
++//! row-major RGB buffers the framebuffer backends take. The glyphs follow the common 5x7 LCD
++//! character-generator layout (five column bytes per glyph, least significant bit at the top
++//! row), drawn for this project.
++
++/// Glyph width and height in pixels.
++pub const GLYPH_W: u32 = 5;
++pub const GLYPH_H: u32 = 7;
++/// A text cell: the glyph plus one pixel of spacing to the right and below.
++pub const CELL_W: u32 = GLYPH_W + 1;
++pub const CELL_H: u32 = GLYPH_H + 1;
++
++#[rustfmt::skip]
++const FONT: [[u8; 5]; 95] = [
++    [0x00, 0x00, 0x00, 0x00, 0x00], // ' '
++    [0x00, 0x00, 0x5F, 0x00, 0x00], // !
++    [0x00, 0x07, 0x00, 0x07, 0x00], // "
++    [0x14, 0x7F, 0x14, 0x7F, 0x14], // #
++    [0x24, 0x2A, 0x7F, 0x2A, 0x12], // $
++    [0x23, 0x13, 0x08, 0x64, 0x62], // %
++    [0x36, 0x49, 0x55, 0x22, 0x50], // &
++    [0x00, 0x05, 0x03, 0x00, 0x00], // '
++    [0x00, 0x1C, 0x22, 0x41, 0x00], // (
++    [0x00, 0x41, 0x22, 0x1C, 0x00], // )
++    [0x08, 0x2A, 0x1C, 0x2A, 0x08], // *
++    [0x08, 0x08, 0x3E, 0x08, 0x08], // +
++    [0x00, 0x50, 0x30, 0x00, 0x00], // ,
++    [0x08, 0x08, 0x08, 0x08, 0x08], // -
++    [0x00, 0x60, 0x60, 0x00, 0x00], // .
++    [0x20, 0x10, 0x08, 0x04, 0x02], // /
++    [0x3E, 0x51, 0x49, 0x45, 0x3E], // 0
++    [0x00, 0x42, 0x7F, 0x40, 0x00], // 1
++    [0x42, 0x61, 0x51, 0x49, 0x46], // 2
++    [0x21, 0x41, 0x45, 0x4B, 0x31], // 3
++    [0x18, 0x14, 0x12, 0x7F, 0x10], // 4
++    [0x27, 0x45, 0x45, 0x45, 0x39], // 5
++    [0x3C, 0x4A, 0x49, 0x49, 0x30], // 6
++    [0x01, 0x71, 0x09, 0x05, 0x03], // 7
++    [0x36, 0x49, 0x49, 0x49, 0x36], // 8
++    [0x06, 0x49, 0x49, 0x29, 0x1E], // 9
++    [0x00, 0x36, 0x36, 0x00, 0x00], // :
++    [0x00, 0x56, 0x36, 0x00, 0x00], // ;
++    [0x08, 0x14, 0x22, 0x41, 0x00], // <
++    [0x14, 0x14, 0x14, 0x14, 0x14], // =
++    [0x00, 0x41, 0x22, 0x14, 0x08], // >
++    [0x02, 0x01, 0x51, 0x09, 0x06], // ?
++    [0x32, 0x49, 0x79, 0x41, 0x3E], // @
++    [0x7E, 0x11, 0x11, 0x11, 0x7E], // A
++    [0x7F, 0x49, 0x49, 0x49, 0x36], // B
++    [0x3E, 0x41, 0x41, 0x41, 0x22], // C
++    [0x7F, 0x41, 0x41, 0x22, 0x1C], // D
++    [0x7F, 0x49, 0x49, 0x49, 0x41], // E
++    [0x7F, 0x09, 0x09, 0x09, 0x01], // F
++    [0x3E, 0x41, 0x49, 0x49, 0x7A], // G
++    [0x7F, 0x08, 0x08, 0x08, 0x7F], // H
++    [0x00, 0x41, 0x7F, 0x41, 0x00], // I
++    [0x20, 0x40, 0x41, 0x3F, 0x01], // J
++    [0x7F, 0x08, 0x14, 0x22, 0x41], // K
++    [0x7F, 0x40, 0x40, 0x40, 0x40], // L
++    [0x7F, 0x02, 0x0C, 0x02, 0x7F], // M
++    [0x7F, 0x04, 0x08, 0x10, 0x7F], // N
++    [0x3E, 0x41, 0x41, 0x41, 0x3E], // O
++    [0x7F, 0x09, 0x09, 0x09, 0x06], // P
++    [0x3E, 0x41, 0x51, 0x21, 0x5E], // Q
++    [0x7F, 0x09, 0x19, 0x29, 0x46], // R
++    [0x46, 0x49, 0x49, 0x49, 0x31], // S
++    [0x01, 0x01, 0x7F, 0x01, 0x01], // T
++    [0x3F, 0x40, 0x40, 0x40, 0x3F], // U
++    [0x1F, 0x20, 0x40, 0x20, 0x1F], // V
++    [0x3F, 0x40, 0x38, 0x40, 0x3F], // W
++    [0x63, 0x14, 0x08, 0x14, 0x63], // X
++    [0x07, 0x08, 0x70, 0x08, 0x07], // Y
++    [0x61, 0x51, 0x49, 0x45, 0x43], // Z
++    [0x00, 0x7F, 0x41, 0x41, 0x00], // [
++    [0x02, 0x04, 0x08, 0x10, 0x20], // backslash
++    [0x00, 0x41, 0x41, 0x7F, 0x00], // ]
++    [0x04, 0x02, 0x01, 0x02, 0x04], // ^
++    [0x40, 0x40, 0x40, 0x40, 0x40], // _
++    [0x00, 0x01, 0x02, 0x04, 0x00], // `
++    [0x20, 0x54, 0x54, 0x54, 0x78], // a
++    [0x7F, 0x48, 0x44, 0x44, 0x38], // b
++    [0x38, 0x44, 0x44, 0x44, 0x20], // c
++    [0x38, 0x44, 0x44, 0x48, 0x7F], // d
++    [0x38, 0x54, 0x54, 0x54, 0x18], // e
++    [0x08, 0x7E, 0x09, 0x01, 0x02], // f
++    [0x0C, 0x52, 0x52, 0x52, 0x3E], // g
++    [0x7F, 0x08, 0x04, 0x04, 0x78], // h
++    [0x00, 0x44, 0x7D, 0x40, 0x00], // i
++    [0x20, 0x40, 0x44, 0x3D, 0x00], // j
++    [0x7F, 0x10, 0x28, 0x44, 0x00], // k
++    [0x00, 0x41, 0x7F, 0x40, 0x00], // l
++    [0x7C, 0x04, 0x18, 0x04, 0x78], // m
++    [0x7C, 0x08, 0x04, 0x04, 0x78], // n
++    [0x38, 0x44, 0x44, 0x44, 0x38], // o
++    [0x7C, 0x14, 0x14, 0x14, 0x08], // p
++    [0x08, 0x14, 0x14, 0x18, 0x7C], // q
++    [0x7C, 0x08, 0x04, 0x04, 0x08], // r
++    [0x48, 0x54, 0x54, 0x54, 0x20], // s
++    [0x04, 0x3F, 0x44, 0x40, 0x20], // t
++    [0x3C, 0x40, 0x40, 0x20, 0x7C], // u
++    [0x1C, 0x20, 0x40, 0x20, 0x1C], // v
++    [0x3C, 0x40, 0x30, 0x40, 0x3C], // w
++    [0x44, 0x28, 0x10, 0x28, 0x44], // x
++    [0x0C, 0x50, 0x50, 0x50, 0x3C], // y
++    [0x44, 0x64, 0x54, 0x4C, 0x44], // z
++    [0x00, 0x08, 0x36, 0x41, 0x00], // {
++    [0x00, 0x00, 0x7F, 0x00, 0x00], // |
++    [0x00, 0x41, 0x36, 0x08, 0x00], // }
++    [0x08, 0x04, 0x08, 0x10, 0x08], // ~
++];
++
++/// The five column bytes of `c`; anything outside printable ASCII draws as `?`.
++pub fn glyph(c: char) -> [u8; 5] {
++    let code = c as u32;
++    if (0x20..=0x7E).contains(&code) {
++        FONT[(code - 0x20) as usize]
++    } else {
++        FONT[('?' as u32 - 0x20) as usize]
++    }
++}
++
++/// An RGB canvas over a row-major `width * height` buffer.
++pub struct Canvas<'a> {
++    pub buf: &'a mut [(u8, u8, u8)],
++    pub width: u32,
++    pub height: u32,
++}
++
++impl Canvas<'_> {
++    pub fn set(&mut self, x: u32, y: u32, rgb: (u8, u8, u8)) {
++        if x < self.width
++            && y < self.height
++            && let Some(px) = self.buf.get_mut((y * self.width + x) as usize)
++        {
++            *px = rgb;
++        }
++    }
++
++    pub fn fill_rect(&mut self, x: u32, y: u32, w: u32, h: u32, rgb: (u8, u8, u8)) {
++        for yy in y..y.saturating_add(h).min(self.height) {
++            for xx in x..x.saturating_add(w).min(self.width) {
++                self.set(xx, yy, rgb);
++            }
++        }
++    }
++
++    /// Draw one glyph with its top-left at (x, y), each font pixel `scale` screen pixels.
++    pub fn draw_char(&mut self, x: u32, y: u32, c: char, rgb: (u8, u8, u8), scale: u32) {
++        self.draw_glyph(x, y, glyph(c), rgb, scale);
++    }
++
++    /// Draw five column bytes (LSB = top row) with the top-left at (x, y).
++    pub fn draw_glyph(&mut self, x: u32, y: u32, cols: [u8; 5], rgb: (u8, u8, u8), scale: u32) {
++        for (col, bits) in cols.iter().enumerate() {
++            for row in 0..GLYPH_H {
++                if bits >> row & 1 == 1 {
++                    self.fill_rect(x + col as u32 * scale, y + row * scale, scale, scale, rgb);
++                }
++            }
++        }
++    }
++
++    /// Pixel width of `text` at `scale` (no trailing spacing).
++    pub fn text_width(text: &str, scale: u32) -> u32 {
++        let n = text.chars().count() as u32;
++        if n == 0 { 0 } else { (n * CELL_W - 1) * scale }
++    }
++
++    /// Draw `text` with its top-left at pixel (x, y); returns the x just past it.
++    pub fn draw_str(&mut self, x: u32, y: u32, text: &str, rgb: (u8, u8, u8), scale: u32) -> u32 {
++        let mut cx = x;
++        for c in text.chars() {
++            self.draw_char(cx, y, c, rgb, scale);
++            cx += CELL_W * scale;
++        }
++        cx
++    }
++
++    /// Draw `text` so that it ends at pixel column `right` (exclusive).
++    pub fn draw_str_right(&mut self, right: u32, y: u32, text: &str, rgb: (u8, u8, u8)) {
++        let w = Self::text_width(text, 1);
++        self.draw_str(right.saturating_sub(w), y, text, rgb, 1);
++    }
++
++    /// Draw `text` centred horizontally.
++    pub fn draw_str_center(&mut self, y: u32, text: &str, rgb: (u8, u8, u8), scale: u32) {
++        let w = Self::text_width(text, scale);
++        self.draw_str(self.width.saturating_sub(w) / 2, y, text, rgb, scale);
++    }
++
++    /// A one-pixel horizontal rule from x0 to x1 (inclusive).
++    pub fn hline(&mut self, x0: u32, x1: u32, y: u32, rgb: (u8, u8, u8)) {
++        self.fill_rect(x0, y, x1.saturating_sub(x0) + 1, 1, rgb);
++    }
++
++    /// A bar gauge in `rect` (x, y, w, h): outline in `frame`, filled to `fraction`
++    /// (0..=1) in `fill`.
++    pub fn gauge(
++        &mut self,
++        rect: (u32, u32, u32, u32),
++        fraction: f32,
++        fill: (u8, u8, u8),
++        frame: (u8, u8, u8),
++    ) {
++        let (x, y, w, h) = rect;
++        if w < 3 || h < 3 {
++            return;
++        }
++        self.hline(x, x + w - 1, y, frame);
++        self.hline(x, x + w - 1, y + h - 1, frame);
++        self.fill_rect(x, y, 1, h, frame);
++        self.fill_rect(x + w - 1, y, 1, h, frame);
++        let inner = ((w - 2) as f32 * fraction.clamp(0.0, 1.0)).round() as u32;
++        self.fill_rect(x + 1, y + 1, inner, h - 2, fill);
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn render(c: char) -> Vec<String> {
++        let mut buf = vec![(0, 0, 0); (CELL_W * CELL_H) as usize];
++        let mut canvas = Canvas {
++            buf: &mut buf,
++            width: CELL_W,
++            height: CELL_H,
++        };
++        canvas.draw_char(0, 0, c, (255, 255, 255), 1);
++        (0..GLYPH_H)
++            .map(|y| {
++                (0..GLYPH_W)
++                    .map(|x| {
++                        if buf[(y * CELL_W + x) as usize].0 > 0 {
++                            '#'
++                        } else {
++                            '.'
++                        }
++                    })
++                    .collect()
++            })
++            .collect()
++    }
++
++    #[test]
++    fn glyphs_render_as_expected() {
++        assert_eq!(
++            render('A'),
++            [
++                ".###.", "#...#", "#...#", "#...#", "#####", "#...#", "#...#"
++            ]
++        );
++        assert_eq!(
++            render('1'),
++            [
++                "..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###."
++            ]
++        );
++        assert_eq!(render(' '), vec![".....".to_string(); 7]);
++    }
++
++    #[test]
++    fn every_glyph_fits_seven_rows_and_unknowns_fall_back() {
++        assert!(FONT.iter().flatten().all(|col| col & 0x80 == 0));
++        assert_eq!(glyph('\u{e9}'), glyph('?'));
++        assert_eq!(glyph('\n'), glyph('?'));
++    }
++
++    #[test]
++    fn text_layout_helpers_measure_align_and_clip() {
++        let (w, h) = (CELL_W * 3, CELL_H);
++        let mut buf = vec![(0, 0, 0); (w * h) as usize];
++        let mut canvas = Canvas {
++            buf: &mut buf,
++            width: w,
++            height: h,
++        };
++        assert_eq!(Canvas::text_width("AB", 1), 2 * CELL_W - 1);
++        assert_eq!(Canvas::text_width("AB", 2), (2 * CELL_W - 1) * 2);
++        assert_eq!(Canvas::text_width("", 1), 0);
++        assert_eq!(canvas.draw_str(0, 0, "AB", (1, 1, 1), 1), 2 * CELL_W);
++        // Right-aligned text ends at the given column: nothing lit beyond it.
++        canvas.buf.fill((0, 0, 0));
++        canvas.draw_str_right(w - 2, 0, "A", (9, 9, 9));
++        assert!((0..h).all(|y| canvas.buf[(y * w + w - 1) as usize] == (0, 0, 0)));
++        // Text and gauges past the edges clip instead of panicking.
++        canvas.draw_str(w - 2, 0, "WIDE", (1, 1, 1), 2);
++        canvas.draw_char(1000, 1000, 'X', (1, 1, 1), 3);
++        canvas.gauge((0, 0, w, h), 2.0, (5, 5, 5), (7, 7, 7));
++        assert_eq!(
++            canvas.buf[(w + 1) as usize],
++            (5, 5, 5),
++            "fraction clamps to full"
++        );
++    }
++}
+diff --git a/daemon/src/display/generic_framebuffer.rs b/daemon/src/display/generic_framebuffer.rs
+index 4a0477b..bbea695 100644
+--- a/daemon/src/display/generic_framebuffer.rs
++++ b/daemon/src/display/generic_framebuffer.rs
+@@ -8,6 +8,8 @@ use tokio::io::unix::AsyncFd;
+ 
+ use crate::config::{self, UiLevel};
+ use crate::display::DisplayState;
++use crate::display::font5x7::{CELL_H, CELL_W, Canvas};
++use crate::display::screens;
+ use rayhunter::analysis::analyzer::EventType;
+ 
+ use log::{error, info};
+@@ -24,6 +26,27 @@ const REFRESH_RATE: u64 = 1000; //how often in milliseconds to refresh the displ
+ /// device's menu within a second of each press.
+ const INPUT_YIELD: Duration = Duration::from_secs(20);
+ 
++/// How often the text screens re-read battery, disk and uptime.
++const SYS_POLL: Duration = Duration::from_secs(5);
++/// Rain animation rate: 10 fps on external power, 4 fps on battery (or when the power
++/// state is unknown), where each frame's full-screen convert-and-write costs battery.
++/// One pass of the update loop draws about one second of frames.
++const RAIN_FPS_POWERED: u32 = 10;
++const RAIN_FPS_BATTERY: u32 = 4;
++
++fn rain_fps(plugged_in: Option<bool>) -> u32 {
++    if plugged_in == Some(true) {
++        RAIN_FPS_POWERED
++    } else {
++        RAIN_FPS_BATTERY
++    }
++}
++
++/// Levels drawn by `screens` from the live status snapshot rather than from images.
++fn is_live_screen(level: UiLevel) -> bool {
++    matches!(level, UiLevel::Rain | UiLevel::Status | UiLevel::TechStatus)
++}
++
+ /// `EV_KEY` from `<linux/input-event-codes.h>`: a key or button event.
+ const EV_KEY: u16 = 1;
+ 
+@@ -374,8 +397,28 @@ pub fn update_ui(
+         spawn_input_watchers(task_tracker, shutdown_token.clone(), last_key.clone());
+     }
+     let mut warning_active = false;
++    let device = config.device.clone();
++    let qmdl_path = config.qmdl_store_path.clone();
+ 
+     task_tracker.spawn(async move {
++        // State for the text and rain screens (UiLevel::Rain/Status/TechStatus).
++        // Allocated only for the levels that draw them.
++        let dims = fb.dimensions();
++        let mut frame = if is_live_screen(display_level) {
++            vec![(0u8, 0u8, 0u8); (dims.width * dims.height) as usize]
++        } else {
++            Vec::new()
++        };
++        let mut rain = (display_level == UiLevel::Rain).then(|| {
++            let seed = std::time::SystemTime::now()
++                .duration_since(std::time::UNIX_EPOCH)
++                .map(|d| d.as_nanos() as u64)
++                .unwrap_or(0x9E37_79B9);
++            screens::Rain::new(dims.width / CELL_W, dims.height / CELL_H, seed)
++        });
++        let screens_started = Instant::now();
++        let mut sys = screens::SysInfo::default();
++        let mut sys_polled: Option<Instant> = None;
+         // this feels wrong, is there a more rusty way to do this?
+         let mut img: Option<&[u8]> = None;
+         if display_level == UiLevel::Demo {
+@@ -414,7 +457,68 @@ pub fn update_ui(
+             // Leave the screen to the device's own UI while its buttons are in use; the next
+             // repaint after the window restores our image with the latest state.
+             let last = last_key.lock().ok().and_then(|t| *t);
+-            if !should_yield(display_level, warning_active, last, Instant::now()) {
++            let yielding = should_yield(display_level, warning_active, last, Instant::now());
++            if !yielding && is_live_screen(display_level) {
++                let now = Instant::now();
++                if sys_polled.is_none_or(|t| now.saturating_duration_since(t) >= SYS_POLL) {
++                    sys = screens::poll_sys(&device, &qmdl_path).await;
++                    sys_polled = Some(now);
++                }
++                let Some(live) = crate::live_status::snapshot() else {
++                    tokio::time::sleep(Duration::from_millis(REFRESH_RATE)).await;
++                    continue;
++                };
++                let (width, height) = (dims.width, dims.height);
++                match display_level {
++                    UiLevel::Rain => {
++                        let Some(rain) = rain.as_mut() else {
++                            continue;
++                        };
++                        let color = screens::severity_color(live.max_severity(), colorblind_mode);
++                        // About one second of animation, then re-check state and buttons.
++                        let fps = rain_fps(sys.plugged_in);
++                        let frame_time = Duration::from_millis(1000 / fps as u64);
++                        for _ in 0..fps {
++                            rain.step();
++                            rain.render(
++                                &mut Canvas {
++                                    buf: &mut frame,
++                                    width,
++                                    height,
++                                },
++                                color,
++                            );
++                            fb.write_buffer(frame.clone()).await;
++                            tokio::time::sleep(frame_time).await;
++                        }
++                        continue;
++                    }
++                    UiLevel::Status => screens::render_status(
++                        &mut Canvas {
++                            buf: &mut frame,
++                            width,
++                            height,
++                        },
++                        &live,
++                        &sys,
++                        now,
++                        colorblind_mode,
++                    ),
++                    _ => screens::render_tech(
++                        &mut Canvas {
++                            buf: &mut frame,
++                            width,
++                            height,
++                        },
++                        &live,
++                        &sys,
++                        now,
++                        screens::tech_page(screens_started, now),
++                        colorblind_mode,
++                    ),
++                }
++                fb.write_buffer(frame.clone()).await;
++            } else if !yielding {
+                 let mut status_bar_height = 2;
+                 match display_level {
+                     UiLevel::Demo => fb.draw_gif(img.unwrap()).await,
+@@ -475,6 +579,20 @@ mod tests {
+         )); // short
+     }
+ 
++    #[test]
++    fn rain_slows_down_unless_on_external_power() {
++        assert_eq!(rain_fps(Some(true)), RAIN_FPS_POWERED);
++        assert_eq!(rain_fps(Some(false)), RAIN_FPS_BATTERY);
++        assert_eq!(
++            rain_fps(None),
++            RAIN_FPS_BATTERY,
++            "unknown power state saves battery"
++        );
++    }
++
++    // Frame times are whole milliseconds.
++    const _: () = assert!(1000 % RAIN_FPS_POWERED == 0 && 1000 % RAIN_FPS_BATTERY == 0);
++
+     #[test]
+     fn proximity_sensors_are_not_buttons() {
+         // The RC400L's four EV_KEY devices: three are buttons, one is a SAR proximity sensor
+diff --git a/daemon/src/display/mod.rs b/daemon/src/display/mod.rs
+index 3b631a9..a90250d 100644
+--- a/daemon/src/display/mod.rs
++++ b/daemon/src/display/mod.rs
+@@ -1,7 +1,9 @@
+ use rayhunter::analysis::analyzer::EventType;
+ use serde::{Deserialize, Serialize};
+ 
++mod font5x7;
+ mod generic_framebuffer;
++mod screens;
+ 
+ pub mod headless;
+ pub mod orbic;
+diff --git a/daemon/src/display/screens.rs b/daemon/src/display/screens.rs
+new file mode 100644
+index 0000000..8ada8f2
+--- /dev/null
++++ b/daemon/src/display/screens.rs
+@@ -0,0 +1,1006 @@
++//! The text and animation screens: live status (`UiLevel::Status`), technical status
++//! (`UiLevel::TechStatus`) and falling-glyph rain (`UiLevel::Rain`). Each renders into a
++//! row-major RGB buffer from a `LiveStatus` snapshot, so layouts are testable on the host.
++//! Layouts are pixel-positioned for a 128x128 panel and degrade by clipping on smaller ones.
++
++use std::time::{Duration, Instant};
++
++use rayhunter::analysis::analyzer::EventType;
++
++use crate::display::font5x7::{CELL_H, CELL_W, Canvas, GLYPH_H, glyph};
++use crate::live_status::{LiveStatus, MsgKind};
++
++pub type Rgb = (u8, u8, u8);
++
++const BLACK: Rgb = (0, 0, 0);
++const WHITE: Rgb = (235, 235, 235);
++const LABEL: Rgb = (120, 130, 140);
++const DIM: Rgb = (90, 95, 100);
++const RULE: Rgb = (45, 50, 55);
++const BAND: Rgb = (22, 26, 30);
++const GREEN: Rgb = (40, 220, 80);
++const BLUE: Rgb = (60, 140, 255);
++const YELLOW: Rgb = (240, 220, 40);
++const ORANGE: Rgb = (255, 140, 20);
++const RED: Rgb = (255, 40, 40);
++
++/// How long the technical screen shows each page, and how many pages it has.
++pub const TECH_PAGE: Duration = Duration::from_secs(5);
++pub const TECH_PAGES: usize = 3;
++
++/// Left margin, the x where values start after a label, and the right edge for
++/// right-aligned values.
++const MARGIN: u32 = 3;
++const VALUE_X: u32 = 40;
++const HEADER_H: u32 = 12;
++
++/// System facts the display polls itself (not part of the diag/analysis snapshot).
++#[derive(Debug, Clone, Default)]
++pub struct SysInfo {
++    pub battery_percent: Option<u8>,
++    pub plugged_in: Option<bool>,
++    pub disk_free_bytes: Option<u64>,
++    pub uptime_secs: Option<u64>,
++    /// Local wall-clock time, "HH:MM".
++    pub clock: String,
++}
++
++/// Gather `SysInfo`: battery, free space on the recording partition, uptime and the clock.
++/// Each field is `None` when it cannot be read; the screens show "--" for those.
++pub async fn poll_sys(device: &rayhunter::Device, qmdl_path: &str) -> SysInfo {
++    let battery = crate::battery::get_battery_status(device).await.ok();
++    SysInfo {
++        battery_percent: battery.map(|b| b.level()),
++        plugged_in: battery.map(|b| b.is_plugged_in()),
++        disk_free_bytes: crate::stats::DiskStats::new(qmdl_path)
++            .ok()
++            .and_then(|d| d.available_bytes),
++        uptime_secs: std::fs::read_to_string("/proc/uptime")
++            .ok()
++            .and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok())
++            .map(|s| s as u64),
++        clock: chrono::Local::now().format("%H:%M").to_string(),
++    }
++}
++
++/// The accent colour for a severity: clear is green (blue in colorblind mode).
++pub fn severity_color(severity: Option<EventType>, colorblind: bool) -> Rgb {
++    match severity {
++        None | Some(EventType::Informational) => {
++            if colorblind {
++                BLUE
++            } else {
++                GREEN
++            }
++        }
++        Some(EventType::Low) => YELLOW,
++        Some(EventType::Medium) => ORANGE,
++        Some(EventType::High) => RED,
++    }
++}
++
++fn severity_word(severity: Option<EventType>) -> &'static str {
++    match severity {
++        None | Some(EventType::Informational) => "CLEAR",
++        Some(EventType::Low) => "LOW",
++        Some(EventType::Medium) => "MEDIUM",
++        Some(EventType::High) => "HIGH",
++    }
++}
++
++fn short_severity(severity: EventType) -> &'static str {
++    match severity {
++        EventType::Informational => "INFO",
++        EventType::Low => "LOW",
++        EventType::Medium => "MED",
++        EventType::High => "HIGH",
++    }
++}
++
++/// "02h14m", "14m05s" or "45s".
++pub fn fmt_duration(d: Duration) -> String {
++    let s = d.as_secs();
++    if s >= 3600 {
++        format!("{:02}h{:02}m", s / 3600, (s % 3600) / 60)
++    } else if s >= 60 {
++        format!("{:02}m{:02}s", s / 60, s % 60)
++    } else {
++        format!("{s}s")
++    }
++}
++
++/// "1.2MB", "830KB", "12B".
++pub fn fmt_bytes(b: u64) -> String {
++    if b >= 1024 * 1024 * 1024 {
++        format!("{:.1}GB", b as f64 / (1024.0 * 1024.0 * 1024.0))
++    } else if b >= 100 * 1024 * 1024 {
++        format!("{}MB", b / (1024 * 1024))
++    } else if b >= 1024 * 1024 {
++        format!("{:.1}MB", b as f64 / (1024.0 * 1024.0))
++    } else if b >= 1024 {
++        format!("{}KB", b / 1024)
++    } else {
++        format!("{b}B")
++    }
++}
++
++/// A count in at most five characters: "9999", "12.3k", "182k", "4.2M", "42M".
++pub fn fmt_count(n: u64) -> String {
++    if n >= 10_000_000 {
++        format!("{}M", n / 1_000_000)
++    } else if n >= 1_000_000 {
++        // Truncated, never rounded up (rounding could print "10.0M" / "100.0k").
++        format!("{}.{}M", n / 1_000_000, (n % 1_000_000) / 100_000)
++    } else if n >= 100_000 {
++        format!("{}k", n / 1_000)
++    } else if n >= 10_000 {
++        format!("{}.{}k", n / 1_000, (n % 1_000) / 100)
++    } else {
++        n.to_string()
++    }
++}
++
++/// Word-wrap `text` into lines of at most `width` characters (long words are split).
++fn wrap(text: &str, width: usize) -> Vec<String> {
++    let width = width.max(1);
++    let mut lines = Vec::new();
++    let mut line = String::new();
++    for word in text.split_whitespace() {
++        let mut word: Vec<char> = word.chars().collect();
++        while word.len() > width {
++            if !line.is_empty() {
++                lines.push(std::mem::take(&mut line));
++            }
++            lines.push(word.drain(..width).collect());
++        }
++        let word: String = word.into_iter().collect();
++        let needed = if line.is_empty() {
++            word.chars().count()
++        } else {
++            line.chars().count() + 1 + word.chars().count()
++        };
++        if needed > width && !line.is_empty() {
++            lines.push(std::mem::take(&mut line));
++        }
++        if !line.is_empty() {
++            line.push(' ');
++        }
++        line.push_str(&word);
++    }
++    if !line.is_empty() {
++        lines.push(line);
++    }
++    lines
++}
++
++/// Truncate to `max` characters.
++fn fit(s: &str, max: usize) -> String {
++    s.chars().take(max).collect()
++}
++
++/// A short on-screen label for an analyzer's (often long) display name. Unknown names
++/// pass through and are truncated where drawn.
++pub fn short_name(name: &str) -> &str {
++    match name {
++        "Identity (IMSI or IMEI) requested in suspicious manner" => "IMSI requested",
++        "Connection Release/Redirected Carrier 2G Downgrade" => "2G redirect",
++        "LTE SIB 6/7 Downgrade" => "SIB6/7 downgrade",
++        "Null Cipher" => "Null cipher",
++        "NAS Null Cipher Requested" => "NAS null cipher",
++        "Incomplete SIB" => "Incomplete SIB",
++        "Diagnostic detector for messages which might lead to IMSI exposure" => "Exposure (diag)",
++        "No NAS Messages" => "No NAS messages",
++        "Test Analyzer" => "Test",
++        "NAS Reject with identity-forcing cause" => "NAS reject (ID)",
++        "Authentication failure or reject" => "Auth failure",
++        "Null integrity (EIA0) requested" => "NAS null integrity",
++        "RRC null integrity (EIA0)" => "RRC null integrity",
++        "Permanent identity disclosure" => "ID disclosure",
++        "IMSI paging" => "IMSI paging",
++        "Inter-RAT downgrade command / sunset-RAT advertisement" => "RAT downgrade",
++        "Cell identity consistency" => "Cell consistency",
++        other => other,
++    }
++}
++
++/// Characters that fit between `x` and the right edge.
++fn chars_from(canvas: &Canvas, x: u32) -> usize {
++    (canvas.width.saturating_sub(x + MARGIN) / CELL_W) as usize
++}
++
++/// The title band shared by all text screens: dark band, title, right-side text, and an
++/// accent underline in the current severity colour.
++fn header(canvas: &mut Canvas, title: &str, right: &str, accent: Rgb) {
++    let w = canvas.width;
++    canvas.fill_rect(0, 0, w, HEADER_H - 1, BAND);
++    canvas.hline(0, w - 1, HEADER_H - 1, accent);
++    canvas.draw_str(MARGIN, 2, title, WHITE, 1);
++    canvas.draw_str_right(w - MARGIN, 2, right, LABEL);
++}
++
++/// Page dots for the header's right side: the current page filled, others outlined.
++fn page_dots(canvas: &mut Canvas, page: usize, pages: usize, accent: Rgb) {
++    let size = 4;
++    let gap = 3;
++    let total = pages as u32 * (size + gap) - gap;
++    let x0 = canvas.width - MARGIN - total;
++    for i in 0..pages as u32 {
++        let x = x0 + i * (size + gap);
++        if i as usize == page {
++            canvas.fill_rect(x, 4, size, size, accent);
++        } else {
++            canvas.gauge((x, 4, size, size), 0.0, BLACK, LABEL);
++        }
++    }
++}
++
++/// A label in the label colour at the left margin.
++fn label(canvas: &mut Canvas, y: u32, text: &str) {
++    canvas.draw_str(MARGIN, y, text, LABEL, 1);
++}
++
++/// Severity counts "L0 M1 H0", each number coloured when non-zero; returns the end x.
++fn severity_counts(canvas: &mut Canvas, x: u32, y: u32, live: &LiveStatus) -> u32 {
++    let mut cx = x;
++    for (i, (tag, color)) in [("L", YELLOW), ("M", ORANGE), ("H", RED)]
++        .iter()
++        .enumerate()
++    {
++        let n = live.warnings[i];
++        let rgb = if n > 0 { *color } else { DIM };
++        cx = canvas.draw_str(cx, y, tag, rgb, 1);
++        cx = canvas.draw_str(cx, y, &fmt_count(n), if n > 0 { *color } else { WHITE }, 1);
++        cx += CELL_W;
++    }
++    cx
++}
++
++fn battery_color(percent: u8) -> Rgb {
++    match percent {
++        0..=15 => RED,
++        16..=35 => YELLOW,
++        _ => GREEN,
++    }
++}
++
++/// The basic live status screen ("summary card").
++pub fn render_status(
++    canvas: &mut Canvas,
++    live: &LiveStatus,
++    sys: &SysInfo,
++    now: Instant,
++    colorblind: bool,
++) {
++    canvas.buf.fill(BLACK);
++    let w = canvas.width;
++    let severity = live.max_severity();
++    let accent = severity_color(severity, colorblind);
++    header(canvas, "RAYHUNTER", &sys.clock, accent);
++
++    // The state, large and centred, with what caused it underneath.
++    canvas.draw_str_center(16, severity_word(severity), accent, 2);
++    let sub = match (&live.last_warning, live.recording_since) {
++        (Some(warning), _) => fit(short_name(&warning.analyzer), chars_from(canvas, 0)),
++        (None, Some(_)) => "no warnings".to_string(),
++        (None, None) => "not recording".to_string(),
++    };
++    canvas.draw_str_center(34, &sub, LABEL, 1);
++    canvas.hline(MARGIN, w - 1 - MARGIN, 45, RULE);
++
++    // Recording, storage, battery.
++    let mut y = 50;
++    label(canvas, y, "REC");
++    match live.recording_since {
++        Some(since) => {
++            canvas.draw_str(
++                VALUE_X,
++                y,
++                &fmt_duration(now.saturating_duration_since(since)),
++                WHITE,
++                1,
++            );
++            canvas.draw_str_right(w - MARGIN, y, &fmt_bytes(live.qmdl_bytes), LABEL);
++        }
++        None => {
++            canvas.draw_str(VALUE_X, y, "PAUSED", YELLOW, 1);
++        }
++    }
++    y += 11;
++    label(canvas, y, "DISK");
++    match sys.disk_free_bytes {
++        Some(b) => {
++            let end = canvas.draw_str(VALUE_X, y, &fmt_bytes(b), WHITE, 1);
++            canvas.draw_str(end + 3, y, "free", LABEL, 1);
++        }
++        None => {
++            canvas.draw_str(VALUE_X, y, "--", DIM, 1);
++        }
++    }
++    y += 11;
++    label(canvas, y, "BATT");
++    match sys.battery_percent {
++        Some(p) => {
++            canvas.gauge(
++                (VALUE_X, y, 46, 7),
++                p as f32 / 100.0,
++                battery_color(p),
++                LABEL,
++            );
++            let text = if sys.plugged_in == Some(true) {
++                format!("{p}%+")
++            } else {
++                format!("{p}%")
++            };
++            canvas.draw_str_right(w - MARGIN, y, &text, WHITE);
++        }
++        None => {
++            canvas.draw_str(VALUE_X, y, "--", DIM, 1);
++        }
++    }
++    canvas.hline(MARGIN, w - 1 - MARGIN, 83, RULE);
++
++    // Warnings in this recording, and how long ago the last one was.
++    y = 88;
++    label(canvas, y, "ALERTS");
++    severity_counts(canvas, VALUE_X + 6, y, live);
++    y += 11;
++    label(canvas, y, "LAST");
++    match &live.last_warning {
++        Some(warning) => {
++            let color = severity_color(Some(warning.severity), colorblind);
++            canvas.draw_str(VALUE_X + 6, y, short_severity(warning.severity), color, 1);
++            canvas.draw_str_right(
++                w - MARGIN,
++                y,
++                &format!(
++                    "{} ago",
++                    fmt_duration(now.saturating_duration_since(warning.at))
++                ),
++                WHITE,
++            );
++        }
++        None => {
++            canvas.draw_str(VALUE_X + 6, y, "none", DIM, 1);
++        }
++    }
++
++    // Footer: detector count left, uptime right.
++    canvas.draw_str(
++        MARGIN,
++        116,
++        &format!("{} active", live.analyzers.len()),
++        DIM,
++        1,
++    );
++    if let Some(up) = sys.uptime_secs {
++        let text = format!("up {}", fmt_duration(Duration::from_secs(up)));
++        canvas.draw_str_right(w - MARGIN, 116, &text, DIM);
++    }
++}
++
++/// Which technical page to show at `now`.
++pub fn tech_page(started: Instant, now: Instant) -> usize {
++    (now.saturating_duration_since(started).as_secs() / TECH_PAGE.as_secs()) as usize % TECH_PAGES
++}
++
++/// The technical screen: page 0 the DIAG stream, page 1 the detectors, page 2 the latest
++/// event in full.
++pub fn render_tech(
++    canvas: &mut Canvas,
++    live: &LiveStatus,
++    sys: &SysInfo,
++    now: Instant,
++    page: usize,
++    colorblind: bool,
++) {
++    canvas.buf.fill(BLACK);
++    let accent = severity_color(live.max_severity(), colorblind);
++    match page % TECH_PAGES {
++        0 => tech_stream(canvas, live, sys, now, accent),
++        1 => tech_detectors(canvas, live, accent),
++        _ => tech_event(canvas, live, now, accent, colorblind),
++    }
++    page_dots(canvas, page % TECH_PAGES, TECH_PAGES, accent);
++}
++
++fn tech_stream(canvas: &mut Canvas, live: &LiveStatus, sys: &SysInfo, now: Instant, accent: Rgb) {
++    let w = canvas.width;
++    let mid = w / 2;
++    header(canvas, "DIAG STREAM", "", accent);
++    let mut y = 16;
++    label(canvas, y, "MSGS");
++    canvas.draw_str(VALUE_X, y, &fmt_count(live.messages), WHITE, 1);
++    canvas.draw_str_right(
++        w - MARGIN,
++        y,
++        &format!("{:.0}/s", live.message_rate(now)),
++        accent,
++    );
++    y += 11;
++    // Two columns of per-type counts: label left, value right-aligned in its half.
++    for pair in MsgKind::ALL.chunks(2) {
++        for (i, kind) in pair.iter().enumerate() {
++            let x0 = if i == 0 { MARGIN } else { mid + 3 };
++            let right = if i == 0 { mid - 4 } else { w - MARGIN };
++            canvas.draw_str(x0, y, kind.label(), LABEL, 1);
++            canvas.draw_str_right(right, y, &fmt_count(live.kind_count(*kind)), WHITE);
++        }
++        y += 10;
++    }
++    canvas.fill_rect(mid, 26, 1, 30, RULE);
++    canvas.hline(MARGIN, w - 1 - MARGIN, y + 1, RULE);
++    y += 6;
++    let mut row = |canvas: &mut Canvas, name: &str, value: String, right: Option<String>| {
++        label(canvas, y, name);
++        canvas.draw_str(VALUE_X, y, &value, WHITE, 1);
++        if let Some(r) = right {
++            canvas.draw_str_right(w - MARGIN, y, &r, LABEL);
++        }
++        y += 10;
++    };
++    row(
++        canvas,
++        "QMDL",
++        fmt_bytes(live.qmdl_bytes),
++        live.recording_since
++            .map(|s| fmt_duration(now.saturating_duration_since(s))),
++    );
++    row(
++        canvas,
++        "SKIP",
++        fmt_count(live.skipped),
++        Some(format!("ERR {}", live.analysis_errors)),
++    );
++    row(
++        canvas,
++        "DISK",
++        sys.disk_free_bytes.map_or("--".into(), fmt_bytes),
++        Some("free".into()),
++    );
++    row(
++        canvas,
++        "UP",
++        sys.uptime_secs
++            .map_or("--".into(), |u| fmt_duration(Duration::from_secs(u))),
++        sys.battery_percent.map(|p| format!("BAT {p}%")),
++    );
++}
++
++fn tech_detectors(canvas: &mut Canvas, live: &LiveStatus, accent: Rgb) {
++    let w = canvas.width;
++    header(
++        canvas,
++        &format!("DETECTORS {}", live.analyzers.len()),
++        "",
++        accent,
++    );
++    let pitch = CELL_H;
++    let top = HEADER_H + 3;
++    let rows = (canvas.height.saturating_sub(top) / pitch) as usize;
++    // Detectors that fired first, then the rest in harness order.
++    let mut list: Vec<&(String, u64)> = live.analyzers.iter().filter(|(_, h)| *h > 0).collect();
++    list.extend(live.analyzers.iter().filter(|(_, h)| *h == 0));
++    let overflow = list.len() > rows;
++    let shown = if overflow {
++        rows.saturating_sub(1)
++    } else {
++        list.len()
++    };
++    for (i, (name, hits)) in list.iter().take(shown).enumerate() {
++        let y = top + i as u32 * pitch;
++        let (name_rgb, count_rgb) = if *hits > 0 {
++            (accent, accent)
++        } else {
++            (WHITE, DIM)
++        };
++        // The name may run up to one space before the right-aligned count.
++        let count = fmt_count(*hits);
++        let count_x = (w - MARGIN).saturating_sub(Canvas::text_width(&count, 1));
++        let name_chars = (count_x.saturating_sub(MARGIN + CELL_W) / CELL_W) as usize;
++        canvas.draw_str(MARGIN, y, &fit(short_name(name), name_chars), name_rgb, 1);
++        canvas.draw_str_right(w - MARGIN, y, &count, count_rgb);
++    }
++    if overflow {
++        let y = top + shown as u32 * pitch;
++        canvas.draw_str(MARGIN, y, &format!("+{} more", list.len() - shown), DIM, 1);
++    }
++    if live.analyzers.is_empty() {
++        canvas.draw_str(MARGIN, top, "waiting for recording", DIM, 1);
++    }
++}
++
++fn tech_event(canvas: &mut Canvas, live: &LiveStatus, now: Instant, accent: Rgb, colorblind: bool) {
++    let w = canvas.width;
++    header(canvas, "LAST EVENT", "", accent);
++    let mut y = 16;
++    label(canvas, y, "ALERTS");
++    severity_counts(canvas, VALUE_X + 6, y, live);
++    canvas.hline(MARGIN, w - 1 - MARGIN, y + 11, RULE);
++    y += 16;
++    match &live.last_warning {
++        Some(warning) => {
++            let color = severity_color(Some(warning.severity), colorblind);
++            canvas.draw_str(MARGIN, y, short_severity(warning.severity), color, 1);
++            canvas.draw_str_right(
++                w - MARGIN,
++                y,
++                &format!(
++                    "{} ago",
++                    fmt_duration(now.saturating_duration_since(warning.at))
++                ),
++                LABEL,
++            );
++            y += 11;
++            // The full analyzer name, wrapped (at most three lines).
++            for line in wrap(&warning.analyzer, chars_from(canvas, MARGIN))
++                .iter()
++                .take(3)
++            {
++                canvas.draw_str(MARGIN, y, line, color, 1);
++                y += 10;
++            }
++            y += 3;
++            for line in wrap(&warning.message, chars_from(canvas, MARGIN)) {
++                if y + GLYPH_H > canvas.height {
++                    break;
++                }
++                canvas.draw_str(MARGIN, y, &line, WHITE, 1);
++                y += 10;
++            }
++        }
++        None => {
++            for line in wrap("No warnings in this recording.", chars_from(canvas, MARGIN)) {
++                canvas.draw_str(MARGIN, y, &line, DIM, 1);
++                y += 10;
++            }
++        }
++    }
++}
++
++/// The rain's symbol set: 5x7 shapes in the style of half-width katakana, drawn for this
++/// project (rows top to bottom, `#` = lit), plus the font's digits. Each cell is also
++/// drawn mirrored at random.
++#[rustfmt::skip]
++const RAIN_SHAPES: &[[&str; 7]] = &[
++    ["#####", "....#", "..##.", "..#..", "..#..", ".#...", "#...."],
++    ["....#", "...#.", "..##.", ".#.#.", "#..#.", "...#.", "...#."],
++    ["..#..", "#####", "#...#", "....#", "...#.", "..#..", ".#..."],
++    [".....", "#####", "..#..", "..#..", "..#..", "..#..", "#####"],
++    ["...#.", "#####", "...#.", "..##.", ".#.#.", "#..#.", "..##."],
++    [".#...", "#####", ".#..#", ".#..#", ".#..#", "#...#", "#..#."],
++    ["..#..", "#####", "..#..", "#####", "..#..", "..#..", "..#.."],
++    [".#...", ".####", "#...#", "....#", "...#.", "..#..", "##..."],
++    [".#...", ".####", "#..#.", "...#.", "...#.", "..#..", ".#..."],
++    ["#####", "....#", "....#", "....#", "....#", "....#", "#####"],
++    [".#.#.", "#####", ".#.#.", ".#.#.", "...#.", "..#..", ".#..."],
++    ["#....", ".#..#", "#...#", "....#", "...#.", "..#..", "##..."],
++    ["#####", "....#", "...#.", "..#..", ".#.#.", "#...#", "....."],
++    [".#...", "#####", ".#..#", ".#.#.", ".#...", ".#...", "..###"],
++    ["#...#", "#...#", ".#..#", "....#", "...#.", "..#..", "##..."],
++    [".#...", ".####", "#...#", ".##.#", "...#.", "..#..", "##..."],
++    ["...##", "###..", "..#..", "#####", "..#..", "..#..", ".#..."],
++    ["#.#.#", "#.#.#", "....#", "....#", "...#.", "..#..", "##..."],
++    [".###.", ".....", "#####", "..#..", "..#..", "..#..", ".#..."],
++    [".#...", ".#...", ".##..", ".#.#.", ".#...", ".#...", ".#..."],
++    ["..#..", "#####", "..#..", "..#..", "..#..", ".#...", "#...."],
++    ["#####", "....#", ".#.#.", "..#..", ".#.#.", "#....", "....."],
++    ["..#..", "#####", "....#", "..##.", ".###.", "#.#.#", "..#.."],
++    ["#....", "#..##", "###..", "#....", "#....", "#...#", ".###."],
++    ["..#..", "#####", "..#..", "#.#.#", "#.#.#", "..#..", "..#.."],
++    ["#####", "....#", "...#.", "#.#..", ".#...", "..#..", "....."],
++    ["..#..", "..#..", ".#...", ".#...", "#..#.", "#####", "....#"],
++    ["....#", "#..#.", ".##..", "..#..", ".#.#.", "#....", "....."],
++    ["#####", "..#..", "#####", "..#..", "..#..", "..#..", "...##"],
++    [".#...", "#####", ".#..#", "..#.#", "..#..", "..#..", "..#.."],
++    ["#####", "....#", "....#", "#####", "....#", "....#", "#####"],
++    [".###.", ".....", "#####", "....#", "...#.", "..#..", "##..."],
++    ["#..#.", "#..#.", "#..#.", "#..#.", "...#.", "..#..", ".#..."],
++    [".#...", ".#...", ".#...", ".#...", ".#..#", ".#.#.", ".##.."],
++    ["#####", "#...#", "#...#", "#...#", "#...#", "#####", "....."],
++    ["#####", "#...#", "....#", "....#", "...#.", "..#..", "##..."],
++    ["#....", ".#..#", "....#", "....#", "...#.", "..#..", "##..."],
++];
++
++/// Number of distinct rain symbols: the shapes above plus the digits 0-9.
++fn rain_symbol_count() -> usize {
++    RAIN_SHAPES.len() + 10
++}
++
++/// Column bytes for rain symbol `index`, optionally mirrored left-to-right.
++fn rain_symbol(index: usize, mirrored: bool) -> [u8; 5] {
++    let mut cols = if index < RAIN_SHAPES.len() {
++        let mut cols = [0u8; 5];
++        for (row, line) in RAIN_SHAPES[index].iter().enumerate() {
++            for (col, px) in line.bytes().take(5).enumerate() {
++                if px == b'#' {
++                    cols[col] |= 1 << row;
++                }
++            }
++        }
++        cols
++    } else {
++        glyph((b'0' + (index - RAIN_SHAPES.len()) as u8 % 10) as char)
++    };
++    if mirrored {
++        cols.reverse();
++    }
++    cols
++}
++
++/// Trail length in cells, including the head.
++const RAIN_TRAIL: usize = 9;
++
++struct Drop {
++    /// Head row, in cells; negative while waiting above the screen.
++    head: i32,
++    /// The head advances one row every `period` frames.
++    period: u8,
++    tick: u8,
++    /// Symbol per row: index into the symbol set, bit 7 = mirrored.
++    symbols: Vec<u8>,
++}
++
++/// Falling-glyph rain: one drop per text column, each with its own speed.
++pub struct Rain {
++    rows: i32,
++    drops: Vec<Drop>,
++    rng: u64,
++}
++
++impl Rain {
++    pub fn new(cols: u32, rows: u32, seed: u64) -> Self {
++        let mut rain = Rain {
++            rows: rows as i32,
++            drops: Vec::new(),
++            rng: seed | 1,
++        };
++        for _ in 0..cols {
++            let head = -(rain.next(rows as u64 + 1) as i32);
++            let period = 1 + rain.next(3) as u8;
++            let symbols = (0..rows).map(|_| rain.symbol()).collect();
++            rain.drops.push(Drop {
++                head,
++                period,
++                tick: 0,
++                symbols,
++            });
++        }
++        rain
++    }
++
++    /// xorshift64: deterministic for a seed, no RNG dependency.
++    fn next(&mut self, bound: u64) -> u64 {
++        self.rng ^= self.rng << 13;
++        self.rng ^= self.rng >> 7;
++        self.rng ^= self.rng << 17;
++        self.rng % bound.max(1)
++    }
++
++    fn symbol(&mut self) -> u8 {
++        let index = self.next(rain_symbol_count() as u64) as u8;
++        let mirrored = if self.next(2) == 1 { 0x80 } else { 0 };
++        index | mirrored
++    }
++
++    /// Advance one frame.
++    pub fn step(&mut self) {
++        let rows = self.rows;
++        for i in 0..self.drops.len() {
++            let advance = {
++                let d = &mut self.drops[i];
++                d.tick += 1;
++                d.tick >= d.period
++            };
++            if !advance {
++                continue;
++            }
++            let restart = self.drops[i].head - RAIN_TRAIL as i32 > rows;
++            // Short gaps between drops keep most columns busy.
++            let delay = self.next((rows as u64 / 3).max(1)) as i32;
++            let period = 1 + self.next(3) as u8;
++            let flip_row = self.next(rows.max(1) as u64) as usize;
++            let flip_symbol = self.symbol();
++            let d = &mut self.drops[i];
++            d.tick = 0;
++            d.head += 1;
++            // Change one symbol in place each step, so the column shimmers.
++            if let Some(s) = d.symbols.get_mut(flip_row) {
++                *s = flip_symbol;
++            }
++            if restart {
++                d.head = -delay;
++                d.period = period;
++            }
++        }
++    }
++
++    /// Draw the current frame: a bright head and a trail fading toward black.
++    pub fn render(&self, canvas: &mut Canvas, color: Rgb) {
++        canvas.buf.fill(BLACK);
++        for (col, d) in self.drops.iter().enumerate() {
++            for k in 0..RAIN_TRAIL as i32 {
++                let row = d.head - k;
++                if row < 0 || row >= self.rows {
++                    continue;
++                }
++                let rgb = if k == 0 {
++                    // The head is near-white with a hint of the colour.
++                    (color.0 / 4 + 190, color.1 / 4 + 190, color.2 / 4 + 190)
++                } else {
++                    let f = (RAIN_TRAIL as i32 - k) as u32;
++                    let scale = |c: u8| (c as u32 * f / RAIN_TRAIL as u32) as u8;
++                    (scale(color.0), scale(color.1), scale(color.2))
++                };
++                let s = d.symbols[row as usize % d.symbols.len()];
++                let cols = rain_symbol((s & 0x7F) as usize, s & 0x80 != 0);
++                canvas.draw_glyph(col as u32 * CELL_W, row as u32 * CELL_H, cols, rgb, 1);
++            }
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::live_status::LastWarning;
++
++    const W: u32 = 128;
++    const H: u32 = 128;
++
++    fn canvas(buf: &mut [Rgb]) -> Canvas<'_> {
++        Canvas {
++            buf,
++            width: W,
++            height: H,
++        }
++    }
++
++    fn count(buf: &[Rgb], color: Rgb) -> usize {
++        buf.iter().filter(|p| **p == color).count()
++    }
++
++    fn live() -> LiveStatus {
++        let mut s = crate::live_status::snapshot().unwrap();
++        s.analyzers = vec![("IMSI requested".into(), 0), ("Null cipher".into(), 0)];
++        s.recording_since = Some(Instant::now());
++        s.warnings = [0; 3];
++        s.last_warning = None;
++        s
++    }
++
++    fn sys() -> SysInfo {
++        SysInfo {
++            battery_percent: Some(87),
++            plugged_in: Some(true),
++            disk_free_bytes: Some(183 * 1024 * 1024),
++            uptime_secs: Some(9_000),
++            clock: "23:41".into(),
++        }
++    }
++
++    #[test]
++    fn formats() {
++        assert_eq!(fmt_duration(Duration::from_secs(8040)), "02h14m");
++        assert_eq!(fmt_duration(Duration::from_secs(845)), "14m05s");
++        assert_eq!(fmt_duration(Duration::from_secs(45)), "45s");
++        assert_eq!(fmt_bytes(1_258_291), "1.2MB");
++        assert_eq!(fmt_bytes(183 * 1024 * 1024), "183MB");
++        assert_eq!(fmt_bytes(850_000), "830KB");
++        assert_eq!(fmt_count(182_334), "182k");
++        assert_eq!(fmt_count(12_345), "12.3k");
++        assert_eq!(fmt_count(42_000_000), "42M");
++        for n in [0, 9_999, 99_999, 999_999, 9_999_999, u32::MAX as u64] {
++            assert!(fmt_count(n).len() <= 5, "{n} -> {}", fmt_count(n));
++        }
++        assert_eq!(
++            wrap("Attach Reject with identity-forcing EMM cause #9", 21),
++            ["Attach Reject with", "identity-forcing EMM", "cause #9"]
++        );
++        assert_eq!(wrap("abcdefghij", 4), ["abcd", "efgh", "ij"]);
++    }
++
++    #[test]
++    fn status_colors_follow_severity() {
++        let now = Instant::now();
++        let mut buf = vec![BLACK; (W * H) as usize];
++        let mut s = live();
++        render_status(&mut canvas(&mut buf), &s, &sys(), now, false);
++        assert!(count(&buf, GREEN) > 50, "clear state draws in green");
++        assert_eq!(count(&buf, RED), 0);
++
++        s.warnings = [0, 0, 1];
++        s.last_warning = Some(LastWarning {
++            at: now,
++            severity: EventType::High,
++            analyzer: "Null cipher".into(),
++            message: "EEA0 selected".into(),
++        });
++        render_status(&mut canvas(&mut buf), &s, &sys(), now, false);
++        assert!(count(&buf, RED) > 50, "high state draws in red");
++        // The battery gauge stays green (87%), independent of the alert colour.
++        assert!(count(&buf, GREEN) > 0);
++    }
++
++    #[test]
++    fn tech_pages_cycle_and_render() {
++        let t0 = Instant::now();
++        assert_eq!(tech_page(t0, t0), 0);
++        assert_eq!(tech_page(t0, t0 + TECH_PAGE), 1);
++        assert_eq!(tech_page(t0, t0 + TECH_PAGE * 2), 2);
++        assert_eq!(tech_page(t0, t0 + TECH_PAGE * 3), 0);
++        let mut buf = vec![BLACK; (W * H) as usize];
++        let s = live();
++        for page in 0..TECH_PAGES {
++            render_tech(
++                &mut canvas(&mut buf),
++                &s,
++                &SysInfo::default(),
++                t0,
++                page,
++                false,
++            );
++            assert!(count(&buf, WHITE) > 30, "page {page} has content");
++        }
++    }
++
++    #[test]
++    fn detector_list_puts_hits_first_and_reports_overflow() {
++        let mut buf = vec![BLACK; (W * H) as usize];
++        let mut s = live();
++        s.analyzers = (0..20).map(|i| (format!("det{i}"), 0)).collect();
++        s.analyzers[17].1 = 2;
++        s.warnings = [2, 0, 0];
++        render_tech(
++            &mut canvas(&mut buf),
++            &s,
++            &SysInfo::default(),
++            Instant::now(),
++            1,
++            false,
++        );
++        // The first list row (just below the header) is drawn in the alert colour.
++        let first_row_y = HEADER_H + 3;
++        assert!(
++            (first_row_y..first_row_y + GLYPH_H)
++                .any(|y| (0..W).any(|x| buf[(y * W + x) as usize] == YELLOW))
++        );
++        assert!(
++            count(&buf, DIM) > 0,
++            "overflow line and zero counts are dim"
++        );
++    }
++
++    #[test]
++    fn rain_symbols_are_well_formed() {
++        for shape in RAIN_SHAPES {
++            assert!(
++                shape
++                    .iter()
++                    .all(|r| r.len() == 5 && r.bytes().all(|b| b == b'#' || b == b'.'))
++            );
++            assert!(shape.iter().any(|r| r.contains('#')));
++        }
++        let s = rain_symbol(0, false);
++        let mut m = rain_symbol(0, true);
++        m.reverse();
++        assert_eq!(s, m, "mirroring reverses the columns");
++        assert_eq!(rain_symbol(RAIN_SHAPES.len(), false), glyph('0'));
++    }
++
++    #[test]
++    fn rain_is_deterministic_moves_and_takes_the_alert_color() {
++        let (cols, rows) = (W / CELL_W, H / CELL_H);
++        let mut a = Rain::new(cols, rows, 42);
++        let mut b = Rain::new(cols, rows, 42);
++        let mut buf_a = vec![BLACK; (W * H) as usize];
++        let mut buf_b = vec![BLACK; (W * H) as usize];
++        for _ in 0..30 {
++            a.step();
++            b.step();
++        }
++        a.render(&mut canvas(&mut buf_a), RED);
++        b.render(&mut canvas(&mut buf_b), RED);
++        assert_eq!(buf_a, buf_b, "same seed, same frame");
++        let lit: Vec<&Rgb> = buf_a.iter().filter(|p| **p != BLACK).collect();
++        assert!(!lit.is_empty(), "something is falling after 30 frames");
++        // Trail pixels are scaled copies of the alert colour; heads are near-white.
++        assert!(lit.iter().any(|p| p.0 > 3 * p.1.max(1) && p.1 == p.2));
++        assert!(lit.iter().any(|p| p.0 >= 190 && p.1 >= 190));
++        let before = buf_a.clone();
++        a.step();
++        a.step();
++        a.render(&mut canvas(&mut buf_a), RED);
++        assert_ne!(before, buf_a, "the rain moves");
++    }
++
++    /// Writes PNG previews of every screen, 4x scaled, to `$SCREEN_PREVIEW_DIR`:
++    /// `SCREEN_PREVIEW_DIR=/tmp/x cargo test -p rayhunter-daemon dump_previews -- --ignored`.
++    #[test]
++    #[ignore]
++    fn dump_previews() {
++        let dir = std::env::var("SCREEN_PREVIEW_DIR").expect("set SCREEN_PREVIEW_DIR");
++        let save = |name: &str, buf: &[Rgb]| {
++            let scale = 4;
++            let img = image::RgbImage::from_fn(W * scale, H * scale, |x, y| {
++                let (r, g, b) = buf[((y / scale) * W + x / scale) as usize];
++                image::Rgb([r, g, b])
++            });
++            img.save(format!("{dir}/{name}.png")).unwrap();
++        };
++        let now = Instant::now();
++        let mut s = live();
++        s.analyzers = [
++            "Identity (IMSI or IMEI) requested in suspicious manner",
++            "Connection Release/Redirected Carrier 2G Downgrade",
++            "LTE SIB 6/7 Downgrade",
++            "Null Cipher",
++            "NAS Null Cipher Requested",
++            "Incomplete SIB",
++            "Diagnostic detector for messages which might lead to IMSI exposure",
++            "NAS Reject with identity-forcing cause",
++            "Authentication failure or reject",
++            "Null integrity (EIA0) requested",
++            "RRC null integrity (EIA0)",
++            "Inter-RAT downgrade command / sunset-RAT advertisement",
++            "IMSI paging",
++            "Cell identity consistency",
++        ]
++        .iter()
++        .map(|n| (n.to_string(), 0))
++        .collect();
++        s.messages = 182_334;
++        s.by_kind = [1_240, 31, 177_000, 3_900, 0, 163];
++        s.qmdl_bytes = 1_258_291;
++        s.recording_since = Some(now - Duration::from_secs(8_040));
++        let mut buf = vec![BLACK; (W * H) as usize];
++        let sys = sys();
++        let mut draw = |f: &mut dyn FnMut(&mut Canvas)| {
++            f(&mut canvas(&mut buf));
++            buf.clone()
++        };
++        save(
++            "status-clear",
++            &draw(&mut |c| render_status(c, &s, &sys, now, false)),
++        );
++        for page in 0..TECH_PAGES {
++            save(
++                &format!("tech-page{}", page + 1),
++                &draw(&mut |c| render_tech(c, &s, &sys, now, page, false)),
++            );
++        }
++        let mut alert = s.clone();
++        alert.warnings = [0, 1, 0];
++        alert.analyzers[7].1 = 1;
++        alert.last_warning = Some(LastWarning {
++            at: now - Duration::from_secs(75),
++            severity: EventType::Medium,
++            analyzer: "NAS Reject with identity-forcing cause".into(),
++            message: "Attach Reject with identity-forcing EMM cause #9 (IMSI unknown in HSS)"
++                .into(),
++        });
++        save(
++            "status-medium",
++            &draw(&mut |c| render_status(c, &alert, &sys, now, false)),
++        );
++        save(
++            "tech-page2-medium",
++            &draw(&mut |c| render_tech(c, &alert, &sys, now, 1, false)),
++        );
++        save(
++            "tech-page3-medium",
++            &draw(&mut |c| render_tech(c, &alert, &sys, now, 2, false)),
++        );
++        let mut rain = Rain::new(W / CELL_W, H / CELL_H, 7);
++        for _ in 0..40 {
++            rain.step();
++        }
++        save(
++            "rain-clear",
++            &draw(&mut |c| rain.render(c, severity_color(None, false))),
++        );
++        save(
++            "rain-high",
++            &draw(&mut |c| rain.render(c, severity_color(Some(EventType::High), false))),
++        );
++    }
++}
+diff --git a/daemon/src/lib.rs b/daemon/src/lib.rs
+index a1a24b4..4ed4e77 100644
+--- a/daemon/src/lib.rs
++++ b/daemon/src/lib.rs
+@@ -8,6 +8,7 @@ pub mod error;
+ pub mod gps;
+ pub mod http_client;
+ pub mod key_input;
++pub mod live_status;
+ pub mod notifications;
+ pub mod pcap;
+ pub mod qmdl_store;
+diff --git a/daemon/src/live_status.rs b/daemon/src/live_status.rs
+new file mode 100644
+index 0000000..1c4996e
+--- /dev/null
++++ b/daemon/src/live_status.rs
+@@ -0,0 +1,274 @@
++//! A process-wide snapshot of what the daemon is doing, for the on-device status screens.
++//!
++//! The diag loop and the analysis writer push updates here; the display renders from a copy.
++//! It holds counts, sizes, times, analyzer names and analyzer event messages only. Analyzers
++//! never put identifier values (IMSI, IMEI, TMSI) in their event messages, so nothing here
++//! identifies the subscriber or the device.
++
++use std::collections::VecDeque;
++use std::sync::{LazyLock, Mutex};
++use std::time::{Duration, Instant};
++
++use rayhunter::analysis::analyzer::EventType;
++
++/// Message categories counted for the technical screen, keyed by DIAG log code.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum MsgKind {
++    Rrc,
++    Nas,
++    Ml1,
++    Mac,
++    Legacy,
++    Other,
++}
++
++impl MsgKind {
++    pub const ALL: [MsgKind; 6] = [
++        MsgKind::Rrc,
++        MsgKind::Nas,
++        MsgKind::Ml1,
++        MsgKind::Mac,
++        MsgKind::Legacy,
++        MsgKind::Other,
++    ];
++
++    /// Classify a DIAG log code (LTE RRC/NAS/ML1/MAC, 2G/3G signalling, everything else).
++    pub fn of_log_type(log_type: u16) -> MsgKind {
++        match log_type {
++            0xB0C0 => MsgKind::Rrc,
++            0xB0E2 | 0xB0E3 | 0xB0EC | 0xB0ED => MsgKind::Nas,
++            0xB060..=0xB08F => MsgKind::Mac,
++            0xB100..=0xB1FF => MsgKind::Ml1,
++            0x512F | 0x5226 | 0x412F | 0x713A => MsgKind::Legacy,
++            _ => MsgKind::Other,
++        }
++    }
++
++    pub fn label(self) -> &'static str {
++        match self {
++            MsgKind::Rrc => "RRC",
++            MsgKind::Nas => "NAS",
++            MsgKind::Ml1 => "ML1",
++            MsgKind::Mac => "MAC",
++            MsgKind::Legacy => "2G/3G",
++            MsgKind::Other => "OTHER",
++        }
++    }
++
++    fn index(self) -> usize {
++        MsgKind::ALL.iter().position(|k| *k == self).unwrap_or(5)
++    }
++}
++
++/// The most recent non-informational analyzer event.
++#[derive(Debug, Clone)]
++pub struct LastWarning {
++    pub at: Instant,
++    pub severity: EventType,
++    pub analyzer: String,
++    pub message: String,
++}
++
++#[derive(Debug, Clone)]
++pub struct LiveStatus {
++    pub recording_since: Option<Instant>,
++    pub qmdl_bytes: u64,
++    pub messages: u64,
++    pub by_kind: [u64; 6],
++    pub skipped: u64,
++    pub analysis_errors: u64,
++    /// Warnings in the current recording: Low, Medium, High.
++    pub warnings: [u64; 3],
++    pub last_warning: Option<LastWarning>,
++    /// Enabled analyzers in harness order, with this recording's non-informational hits.
++    pub analyzers: Vec<(String, u64)>,
++    /// (time, cumulative messages) samples for the message rate.
++    rate_samples: VecDeque<(Instant, u64)>,
++}
++
++impl LiveStatus {
++    fn new() -> Self {
++        Self {
++            recording_since: None,
++            qmdl_bytes: 0,
++            messages: 0,
++            by_kind: [0; 6],
++            skipped: 0,
++            analysis_errors: 0,
++            warnings: [0; 3],
++            last_warning: None,
++            analyzers: Vec::new(),
++            rate_samples: VecDeque::new(),
++        }
++    }
++
++    pub fn kind_count(&self, kind: MsgKind) -> u64 {
++        self.by_kind[kind.index()]
++    }
++
++    /// The highest severity seen in the current recording, if any.
++    pub fn max_severity(&self) -> Option<EventType> {
++        if self.warnings[2] > 0 {
++            Some(EventType::High)
++        } else if self.warnings[1] > 0 {
++            Some(EventType::Medium)
++        } else if self.warnings[0] > 0 {
++            Some(EventType::Low)
++        } else {
++            None
++        }
++    }
++
++    /// Messages per second over roughly the last 10 seconds.
++    pub fn message_rate(&self, now: Instant) -> f64 {
++        let Some(&(t0, m0)) = self.rate_samples.front() else {
++            return 0.0;
++        };
++        let secs = now.saturating_duration_since(t0).as_secs_f64();
++        if secs < 0.5 {
++            return 0.0;
++        }
++        (self.messages.saturating_sub(m0)) as f64 / secs
++    }
++
++    fn sample_rate(&mut self, now: Instant) {
++        self.rate_samples.push_back((now, self.messages));
++        while self
++            .rate_samples
++            .front()
++            .is_some_and(|(t, _)| now.saturating_duration_since(*t) > Duration::from_secs(10))
++        {
++            self.rate_samples.pop_front();
++        }
++    }
++
++    fn start_recording(&mut self, now: Instant) {
++        self.recording_since = Some(now);
++        self.qmdl_bytes = 0;
++        self.warnings = [0; 3];
++        self.last_warning = None;
++        for (_, hits) in &mut self.analyzers {
++            *hits = 0;
++        }
++    }
++
++    fn record_event(&mut self, now: Instant, index: usize, severity: EventType, message: &str) {
++        let slot = match severity {
++            EventType::Informational => return,
++            EventType::Low => 0,
++            EventType::Medium => 1,
++            EventType::High => 2,
++        };
++        self.warnings[slot] += 1;
++        let analyzer = match self.analyzers.get_mut(index) {
++            Some((name, hits)) => {
++                *hits += 1;
++                name.clone()
++            }
++            None => format!("analyzer {index}"),
++        };
++        self.last_warning = Some(LastWarning {
++            at: now,
++            severity,
++            analyzer,
++            message: message.to_string(),
++        });
++    }
++}
++
++static LIVE: LazyLock<Mutex<LiveStatus>> = LazyLock::new(|| Mutex::new(LiveStatus::new()));
++
++fn with<R>(f: impl FnOnce(&mut LiveStatus) -> R) -> Option<R> {
++    LIVE.lock().ok().map(|mut s| f(&mut s))
++}
++
++/// A copy of the current status, for rendering.
++pub fn snapshot() -> Option<LiveStatus> {
++    with(|s| s.clone())
++}
++
++pub fn set_analyzers(names: Vec<String>) {
++    with(|s| s.analyzers = names.into_iter().map(|n| (n, 0)).collect());
++}
++
++pub fn recording_started() {
++    with(|s| s.start_recording(Instant::now()));
++}
++
++pub fn recording_stopped() {
++    with(|s| s.recording_since = None);
++}
++
++pub fn set_qmdl_bytes(bytes: u64) {
++    with(|s| s.qmdl_bytes = bytes);
++}
++
++/// Count parsed messages by DIAG log code.
++pub fn add_messages(log_types: impl IntoIterator<Item = u16>) {
++    let now = Instant::now();
++    with(|s| {
++        for t in log_types {
++            s.messages += 1;
++            s.by_kind[MsgKind::of_log_type(t).index()] += 1;
++        }
++        s.sample_rate(now);
++    });
++}
++
++pub fn add_skipped(n: u64) {
++    with(|s| s.skipped += n);
++}
++
++pub fn analysis_failed() {
++    with(|s| s.analysis_errors += 1);
++}
++
++/// One analyzer event; `index` is the analyzer's position in the harness.
++pub fn record_event(index: usize, severity: EventType, message: &str) {
++    with(|s| s.record_event(Instant::now(), index, severity, message));
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn classifies_log_codes() {
++        assert_eq!(MsgKind::of_log_type(0xB0C0), MsgKind::Rrc);
++        assert_eq!(MsgKind::of_log_type(0xB0ED), MsgKind::Nas);
++        assert_eq!(MsgKind::of_log_type(0xB17F), MsgKind::Ml1);
++        assert_eq!(MsgKind::of_log_type(0xB064), MsgKind::Mac);
++        assert_eq!(MsgKind::of_log_type(0x512F), MsgKind::Legacy);
++        assert_eq!(MsgKind::of_log_type(0x1234), MsgKind::Other);
++    }
++
++    #[test]
++    fn counts_events_per_analyzer_and_resets_per_recording() {
++        let t0 = Instant::now();
++        let mut s = LiveStatus::new();
++        s.analyzers = vec![("a".into(), 0), ("b".into(), 0)];
++        s.record_event(t0, 1, EventType::Medium, "m");
++        s.record_event(t0, 1, EventType::Informational, "ignored");
++        s.record_event(t0, 7, EventType::Low, "unknown index");
++        assert_eq!(s.warnings, [1, 1, 0]);
++        assert_eq!(s.analyzers[1].1, 1);
++        assert_eq!(s.max_severity(), Some(EventType::Medium));
++        assert_eq!(s.last_warning.as_ref().unwrap().analyzer, "analyzer 7");
++        s.start_recording(t0);
++        assert_eq!(s.warnings, [0; 3]);
++        assert!(s.last_warning.is_none());
++        assert_eq!(s.analyzers[1].1, 0);
++        assert_eq!(s.max_severity(), None);
++    }
++
++    #[test]
++    fn message_rate_uses_the_sample_window() {
++        let t0 = Instant::now();
++        let mut s = LiveStatus::new();
++        s.sample_rate(t0);
++        s.messages = 100;
++        assert_eq!(s.message_rate(t0), 0.0);
++        let r = s.message_rate(t0 + Duration::from_secs(4));
++        assert!((r - 25.0).abs() < 0.01, "{r}");
++    }
++}
+diff --git a/daemon/src/main.rs b/daemon/src/main.rs
+index 858b318..a9e00d7 100644
+--- a/daemon/src/main.rs
++++ b/daemon/src/main.rs
+@@ -9,6 +9,7 @@ mod error;
+ mod gps;
+ mod http_client;
+ mod key_input;
++mod live_status;
+ mod notifications;
+ mod pcap;
+ mod qmdl_store;
+diff --git a/daemon/web/src/lib/components/ConfigForm.svelte b/daemon/web/src/lib/components/ConfigForm.svelte
+index bba4199..31f87f5 100644
+--- a/daemon/web/src/lib/components/ConfigForm.svelte
++++ b/daemon/web/src/lib/components/ConfigForm.svelte
+@@ -175,6 +175,9 @@
+                         <option value={2}>Demo mode (orca gif)</option>
+                         <option value={3}>EFF logo</option>
+                         <option value={4}>High visibility (full screen color)</option>
++                        <option value={5}>Glyph rain (colored by alert level)</option>
++                        <option value={6}>Live status (summary)</option>
++                        <option value={7}>Live status (technical, three pages)</option>
+                     </select>
+                 </FormField>
+ 
+-- 
+2.56.1
+

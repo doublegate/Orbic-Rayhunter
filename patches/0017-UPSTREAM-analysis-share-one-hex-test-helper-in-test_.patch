@@ -1,4 +1,4 @@
-From 9d263128e6354aa2818e24cf6c5a3e97a22f30eb Mon Sep 17 00:00:00 2001
+From b6e95976d43bb6f471c4b82a5b97a311a3b4ca82 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 03:54:33 -0500
 Subject: [PATCH] [UPSTREAM] analysis: share one hex() test helper in test_util
@@ -13,18 +13,18 @@ all tests still pass.
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Signed-off-by: DoubleGate <parobek@gmail.com>
 ---
- lib/src/analysis/identity_disclosure.rs |  9 +----
- lib/src/analysis/imsi_paging.rs         | 10 +----
- lib/src/analysis/rat_downgrade.rs       | 10 +----
- lib/src/analysis/rrc_null_integrity.rs  | 10 +----
- lib/src/analysis/test_util.rs           | 54 +++++++++++++++----------
- 5 files changed, 37 insertions(+), 56 deletions(-)
+ lib/src/analysis/identity_disclosure.rs |   9 +--
+ lib/src/analysis/imsi_paging.rs         |  10 +--
+ lib/src/analysis/rat_downgrade.rs       |  10 +--
+ lib/src/analysis/rrc_null_integrity.rs  |  10 +--
+ lib/src/analysis/test_util.rs           | 100 +++++++++++++++++-------
+ 5 files changed, 76 insertions(+), 63 deletions(-)
 
 diff --git a/lib/src/analysis/identity_disclosure.rs b/lib/src/analysis/identity_disclosure.rs
-index c5aba7d..af43330 100644
+index e899b86..62956d2 100644
 --- a/lib/src/analysis/identity_disclosure.rs
 +++ b/lib/src/analysis/identity_disclosure.rs
-@@ -116,7 +116,7 @@ impl Analyzer for IdentityDisclosureAnalyzer {
+@@ -120,7 +120,7 @@ impl Analyzer for IdentityDisclosureAnalyzer {
  #[cfg(test)]
  mod tests {
      use super::*;
@@ -33,7 +33,7 @@ index c5aba7d..af43330 100644
  
      // EMM message type identifiers (TS 24.301 table 9.8.1).
      const ATTACH_REQUEST: u8 = 65;
-@@ -137,13 +137,6 @@ mod tests {
+@@ -142,13 +142,6 @@ mod tests {
      const GUTI_ATTACH: &str = "020bf600f1108001011234567802e0e00003010203";
      const IMSI_ATTACH: &str = "0208091010103254769802e0e00003010203";
  
@@ -48,15 +48,15 @@ index c5aba7d..af43330 100644
      fn id_response(value_hex: &str) -> Vec<(usize, Event)> {
          let v = hex(value_hex);
 diff --git a/lib/src/analysis/imsi_paging.rs b/lib/src/analysis/imsi_paging.rs
-index 36ff2c5..56cc0fb 100644
+index 95f03ad..aee1bf8 100644
 --- a/lib/src/analysis/imsi_paging.rs
 +++ b/lib/src/analysis/imsi_paging.rs
-@@ -84,17 +84,9 @@ impl Analyzer for ImsiPagingAnalyzer {
+@@ -148,17 +148,9 @@ impl Analyzer for ImsiPagingAnalyzer {
  #[cfg(test)]
  mod tests {
      use super::*;
--    use crate::analysis::test_util::{collect_events, lte_rrc, packet_time};
-+    use crate::analysis::test_util::{collect_events, hex, lte_rrc, packet_time};
+-    use crate::analysis::test_util::{bcch_dl_sch, collect_events, lte_rrc, packet_time};
++    use crate::analysis::test_util::{bcch_dl_sch, collect_events, hex, lte_rrc, packet_time};
      use crate::gsmtap::LteRrcSubtype;
  
 -    fn hex(s: &str) -> Vec<u8> {
@@ -71,7 +71,7 @@ index 36ff2c5..56cc0fb 100644
      // ASN.1) and decoded here through telcom_parser. All synthetic.
      // One paging record, ue-Identity = imsi (test IMSI 001010123456789).
 diff --git a/lib/src/analysis/rat_downgrade.rs b/lib/src/analysis/rat_downgrade.rs
-index 099457f..9a6ce62 100644
+index 26febee..a5981a9 100644
 --- a/lib/src/analysis/rat_downgrade.rs
 +++ b/lib/src/analysis/rat_downgrade.rs
 @@ -231,15 +231,7 @@ impl Analyzer for RatDowngradeAnalyzer {
@@ -92,10 +92,10 @@ index 099457f..9a6ce62 100644
      // Vectors encoded with the reference Python pycrate (TS 36.331 ASN.1) and
      // decoded here through telcom_parser -- two independent implementations.
 diff --git a/lib/src/analysis/rrc_null_integrity.rs b/lib/src/analysis/rrc_null_integrity.rs
-index 90a5e8d..4f245fa 100644
+index 7c35b4e..527a180 100644
 --- a/lib/src/analysis/rrc_null_integrity.rs
 +++ b/lib/src/analysis/rrc_null_integrity.rs
-@@ -133,15 +133,7 @@ impl Analyzer for RrcNullIntegrityAnalyzer {
+@@ -135,15 +135,7 @@ impl Analyzer for RrcNullIntegrityAnalyzer {
  #[cfg(test)]
  mod tests {
      use super::*;
@@ -113,10 +113,10 @@ index 90a5e8d..4f245fa 100644
      // DL-DCCH PDUs encoded with the reference Python pycrate (TS 36.331) and
      // decoded here through telcom_parser.
 diff --git a/lib/src/analysis/test_util.rs b/lib/src/analysis/test_util.rs
-index cbbcd84..d20ab6c 100644
+index a3e691e..32fcc83 100644
 --- a/lib/src/analysis/test_util.rs
 +++ b/lib/src/analysis/test_util.rs
-@@ -10,6 +10,25 @@ use crate::analysis::analyzer::{Analyzer, Event};
+@@ -10,6 +10,31 @@ use crate::analysis::analyzer::{Analyzer, Event};
  use crate::analysis::information_element::InformationElement;
  use crate::gsmtap::{GsmtapHeader, GsmtapMessage, GsmtapType, LteNasSubtype, LteRrcSubtype};
  
@@ -124,25 +124,31 @@ index cbbcd84..d20ab6c 100644
 +/// ASCII bytes so a stray non-hex or multi-byte character fails with a clear
 +/// message rather than a UTF-8 boundary panic. Shared by every analyzer's tests.
 +pub(crate) fn hex(s: &str) -> Vec<u8> {
-+    let bytes = s.as_bytes();
-+    assert_eq!(bytes.len() % 2, 0, "odd-length hex vector: {s:?}");
-+    (0..bytes.len())
-+        .step_by(2)
-+        .map(|i| {
-+            let hi = (bytes[i] as char).to_digit(16);
-+            let lo = (bytes[i + 1] as char).to_digit(16);
-+            match (hi, lo) {
++    let (pairs, rest) = s.as_bytes().as_chunks::<2>();
++    assert!(
++        rest.is_empty(),
++        "odd-length hex vector ({} bytes): {s:?}",
++        s.len()
++    );
++    pairs
++        .iter()
++        .enumerate()
++        .map(
++            |(n, &[hi, lo])| match ((hi as char).to_digit(16), (lo as char).to_digit(16)) {
 +                (Some(hi), Some(lo)) => (hi * 16 + lo) as u8,
-+                _ => panic!("invalid hex byte at offset {i} in vector {s:?}"),
-+            }
-+        })
++                _ => panic!(
++                    "invalid hex pair at string offset {} in vector {s:?}",
++                    n * 2
++                ),
++            },
++        )
 +        .collect()
 +}
 +
  /// A fixed, deterministic base time plus `seconds`, for sequencing packets
  /// within a test without depending on the wall clock.
  pub(crate) fn packet_time(seconds: i64) -> DateTime<FixedOffset> {
-@@ -137,13 +156,6 @@ mod tests {
+@@ -150,20 +175,13 @@ mod tests {
          "00025b30542fdb28c44605a28158000c032073bd156124000c026dd096af81c6892003c00310030000";
      const REAL_DL_INFORMATION_TRANSFER: &str = "0a00183a2040074408";
  
@@ -153,28 +159,27 @@ index cbbcd84..d20ab6c 100644
 -            .collect()
 -    }
 -
-     fn lte_variant(b: &LteInformationElement) -> &'static str {
-         match b {
-             LteInformationElement::BcchDlSch(_) => "BcchDlSch",
-@@ -158,7 +170,7 @@ mod tests {
+     #[test]
+     fn bcch_dl_sch_decodes_a_real_system_information() {
          // The builder wraps raw device RRC bytes and decodes them through the
          // live `lte_rrc` path into the BcchDlSch variant -- the seam the SIB and
-         // downgrade analyzers need (T-OR-112).
+         // downgrade analyzers need -- and the message inside is the
+         // SystemInformation (not a SIB1) carrying SIB2.
 -        let ie = bcch_dl_sch(&hex_literal_decode(REAL_SYSTEM_INFORMATION));
 +        let ie = bcch_dl_sch(&hex(REAL_SYSTEM_INFORMATION));
          let InformationElement::LTE(lte) = ie else {
              panic!("expected an LTE information element");
          };
-@@ -167,7 +179,7 @@ mod tests {
- 
-     #[test]
-     fn dl_dcch_decodes_a_real_dl_information_transfer() {
+@@ -184,7 +202,7 @@ mod tests {
+         // A DLInformationTransfer whose DedicatedInfoNAS is the plain NAS
+         // Attach Reject `07 44 08` (cause #8): every byte of the vector is
+         // consumed by the decode.
 -        let ie = dl_dcch(&hex_literal_decode(REAL_DL_INFORMATION_TRANSFER));
 +        let ie = dl_dcch(&hex(REAL_DL_INFORMATION_TRANSFER));
          let InformationElement::LTE(lte) = ie else {
              panic!("expected an LTE information element");
          };
-@@ -181,7 +193,7 @@ mod tests {
+@@ -206,7 +224,7 @@ mod tests {
          // SystemInformation it simply does not fire -- the point is that the build
          // + decode + analyze path works without hand-encoding UPER.
          use crate::analysis::incomplete_sib::IncompleteSibAnalyzer;
@@ -182,8 +187,41 @@ index cbbcd84..d20ab6c 100644
 +        let ie = bcch_dl_sch(&hex(REAL_SYSTEM_INFORMATION));
          let mut analyzer = IncompleteSibAnalyzer {};
          let events = collect_events(&mut analyzer, &[(ie, packet_time(0))]);
-         // Benign system information -> no event; asserting the call returns at all
-@@ -315,11 +327,11 @@ mod tests {
+         // Benign system information: it decodes, is analyzable, and does not fire.
+@@ -276,6 +294,32 @@ mod tests {
+         );
+     }
+ 
++    #[test]
++    fn hex_decodes_upper_and_lower_case_and_empty() {
++        assert_eq!(hex(""), Vec::<u8>::new());
++        assert_eq!(hex("00ff7A"), vec![0x00, 0xff, 0x7a]);
++        assert_eq!(hex("DEADbeef"), vec![0xde, 0xad, 0xbe, 0xef]);
++    }
++
++    #[test]
++    #[should_panic(expected = "odd-length hex vector")]
++    fn hex_rejects_odd_length() {
++        hex("abc");
++    }
++
++    #[test]
++    #[should_panic(expected = "invalid hex pair at string offset 2")]
++    fn hex_rejects_non_hex_ascii() {
++        hex("00zz");
++    }
++
++    #[test]
++    #[should_panic(expected = "invalid hex pair")]
++    fn hex_rejects_multibyte_utf8_without_a_boundary_panic() {
++        // "é" is two UTF-8 bytes: even length, but not hex.
++        hex("00é");
++    }
++
+     // ---- Mobile identities decoded through the live path ----
+     //
+     // Identity analyzers need to tell an IMSI/IMEI from a temporary
+@@ -415,11 +459,11 @@ mod tests {
                  &["deadbeef", "DEADBEEF", "3735928559"],
              ),
          ];
@@ -200,7 +238,7 @@ index cbbcd84..d20ab6c 100644
              let out = rendered(&id, &msg);
              assert_not_leaked(&out, forbidden);
              assert!(out.contains(&format!("{ty:?}")), "type missing: {out}");
-@@ -345,15 +357,15 @@ mod tests {
+@@ -445,15 +489,15 @@ mod tests {
                  &["12345678", "305419896"],
              ),
          ];
@@ -222,6 +260,52 @@ index cbbcd84..d20ab6c 100644
          let g = guti.guti().expect("GUTI");
          assert_eq!(
              (g.mcc(), g.mnc(), g.mme_group_id(), g.mme_code()),
+@@ -494,11 +538,11 @@ mod tests {
+         // Valid lengths for a type the OTHER flavour defines are still not
+         // well formed: an 11-octet GUTI as a TS 24.008 identity, a 5-octet TMSI
+         // and a TS 24.008-numbered (type 010) IMEI as an EPS identity.
+-        let (id, _) = identity_response_id(&hex_literal_decode("f600f11080010112345678")).unwrap();
++        let (id, _) = identity_response_id(&hex("f600f11080010112345678")).unwrap();
+         assert!(!id.is_well_formed(), "GUTI accepted as a 24.008 identity");
+-        let (eps, _) = tau_request_epsid(&hex_literal_decode("f4deadbeef")).unwrap();
++        let (eps, _) = tau_request_epsid(&hex("f4deadbeef")).unwrap();
+         assert!(!eps.is_well_formed(), "TMSI accepted as an EPS identity");
+-        let (eps, _) = tau_request_epsid(&hex_literal_decode("4a09512430325781")).unwrap();
++        let (eps, _) = tau_request_epsid(&hex("4a09512430325781")).unwrap();
+         assert!(
+             !eps.is_well_formed(),
+             "type-010 IMEI accepted as an EPS identity"
+@@ -508,10 +552,10 @@ mod tests {
+     #[test]
+     fn identity_accessors_and_guti_rendering() {
+         // tmsi() returns the TMSI; digits() the BCD values behind digit_string().
+-        let (tmsi, _) = identity_response_id(&hex_literal_decode("f4deadbeef")).unwrap();
++        let (tmsi, _) = identity_response_id(&hex("f4deadbeef")).unwrap();
+         assert_eq!(tmsi.tmsi(), Some(0xdead_beef));
+         assert_eq!(tmsi.digits(), None);
+-        let (imsi, _) = identity_response_id(&hex_literal_decode("0910101032547698")).unwrap();
++        let (imsi, _) = identity_response_id(&hex("0910101032547698")).unwrap();
+         assert_eq!(
+             imsi.digits(),
+             Some(&[0, 0, 1, 0, 1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9][..])
+@@ -519,7 +563,7 @@ mod tests {
+         assert_eq!(imsi.tmsi(), None);
+         // A GUTI with a 3-digit MNC (310/410) and an M-TMSI with hex letters: the
+         // Guti's OWN Debug/Serialize carry the network part, never the M-TMSI.
+-        let (eps, msg) = tau_request_epsid(&hex_literal_decode("f6130014800101deadbeef")).unwrap();
++        let (eps, msg) = tau_request_epsid(&hex("f6130014800101deadbeef")).unwrap();
+         let g = eps.guti().expect("GUTI");
+         assert_eq!(
+             (g.mcc(), g.mnc(), g.mme_group_id(), g.mme_code(), g.m_tmsi()),
+@@ -532,7 +576,7 @@ mod tests {
+ 
+     #[test]
+     fn attach_request_carries_a_decoded_eps_identity() {
+-        let (id, msg) = attach_request_epsid(&hex_literal_decode("0910101032547698")).expect("decodes");
++        let (id, msg) = attach_request_epsid(&hex("0910101032547698")).expect("decodes");
+         assert_eq!(
+             id.identity_type(),
+             pycrate_rs::nas::mobile_identity::IdentityType::Imsi
 -- 
 2.56.1
 
