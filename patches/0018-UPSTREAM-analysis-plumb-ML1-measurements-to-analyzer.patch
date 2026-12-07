@@ -1,4 +1,4 @@
-From 5f2f93606cb2fff82f9551de08a7f6826a37abc0 Mon Sep 17 00:00:00 2001
+From c64cf61f3e42884b69a3e8d871202d434b19cc8d Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 04:06:04 -0500
 Subject: [PATCH] [UPSTREAM] analysis: plumb ML1 measurements to analyzers
@@ -537,7 +537,7 @@ index 67145de..cb9aed5 100644
  pub mod nas_reject;
  pub mod no_nas_messages;
 diff --git a/lib/src/analysis/test_util.rs b/lib/src/analysis/test_util.rs
-index 0be07a5..bc7f729 100644
+index 32fcc83..9864596 100644
 --- a/lib/src/analysis/test_util.rs
 +++ b/lib/src/analysis/test_util.rs
 @@ -5,11 +5,31 @@

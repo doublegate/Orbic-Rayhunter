@@ -1,4 +1,4 @@
-From 926980b5c52e0627fb511337c71f0bedf34dcfea Mon Sep 17 00:00:00 2001
+From 3a2d6d953c78603cd3aa531073e2972490c73b07 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 13:37:04 -0500
 Subject: [PATCH] [UPSTREAM] daemon: tighten config.toml permissions on load
@@ -10,14 +10,14 @@ left world/group-readable (e.g. written 0644 by an older installer) stops
 leaking its secrets on /data. Non-fatal on failure. Complements the
 existing GET /api/config secret redaction.
 ---
- daemon/src/config.rs | 85 ++++++++++++++++++++++++++++++++++++++++++++
- 1 file changed, 85 insertions(+)
+ daemon/src/config.rs | 125 +++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 125 insertions(+)
 
 diff --git a/daemon/src/config.rs b/daemon/src/config.rs
-index 10b1c4e..a0e0a5f 100644
+index 10b1c4e..2c29cc5 100644
 --- a/daemon/src/config.rs
 +++ b/daemon/src/config.rs
-@@ -299,11 +299,43 @@ fn resolve_bin(name: &str) -> Option<String> {
+@@ -299,11 +299,64 @@ fn resolve_bin(name: &str) -> Option<String> {
      None
  }
  
@@ -28,14 +28,35 @@ index 10b1c4e..a0e0a5f 100644
 +/// filesystem); never fatal.
 +async fn tighten_secret_file<P: AsRef<std::path::Path>>(path: P) {
 +    use std::os::unix::fs::PermissionsExt;
-+    match tokio::fs::symlink_metadata(&path).await {
-+        Ok(meta) if meta.file_type().is_symlink() => {
++    // Check and change the mode through ONE descriptor (fstat + fchmod), so the
++    // path cannot be swapped (e.g. for a symlink) between the check and the
++    // change. O_NOFOLLOW refuses a symlink outright (ELOOP); O_NONBLOCK keeps a
++    // FIFO planted at the path from blocking the open.
++    let file = match tokio::fs::OpenOptions::new()
++        .read(true)
++        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
++        .open(&path)
++        .await
++    {
++        Ok(file) => file,
++        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
 +            warn!("config file is a symlink; not changing permissions through it");
++            return;
++        }
++        Err(e) => {
++            warn!("could not check config file permissions: {e}");
++            return;
++        }
++    };
++    match file.metadata().await {
++        Ok(meta) if !meta.file_type().is_file() => {
++            warn!("config file is not a regular file; not changing its permissions");
 +        }
 +        Ok(meta) if meta.permissions().mode() & 0o077 != 0 => {
 +            let mode = meta.permissions().mode() & 0o700;
-+            if let Err(e) =
-+                tokio::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).await
++            if let Err(e) = file
++                .set_permissions(std::fs::Permissions::from_mode(mode))
++                .await
 +            {
 +                warn!("could not tighten config file permissions: {e}");
 +            } else {
@@ -61,7 +82,7 @@ index 10b1c4e..a0e0a5f 100644
          toml::from_str(&config_file).map_err(RayhunterError::ConfigFileParsingError)?
      } else {
          warn!("unable to read config file, using default config");
-@@ -425,4 +457,57 @@ mod tests {
+@@ -425,4 +478,76 @@ mod tests {
          let cfg: Config = toml::from_str("port = 8080\ndevice = \"orbic\"\n").unwrap();
          assert_eq!(cfg.capture_profile, CaptureProfile::Full);
      }
@@ -117,6 +138,25 @@ index 10b1c4e..a0e0a5f 100644
 +        );
 +        // A missing file is logged, never a panic.
 +        tighten_secret_file(dir.path().join("missing")).await;
++    }
++
++    #[tokio::test]
++    async fn tighten_secret_file_leaves_a_fifo_alone_without_blocking() {
++        // A FIFO at the path must neither block the open (O_NONBLOCK) nor have
++        // its mode changed (only regular files are tightened).
++        let dir = tempfile::tempdir().unwrap();
++        let fifo = dir.path().join("config.toml");
++        let c_path = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
++        // SAFETY: c_path is a valid NUL-terminated path that outlives the call.
++        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o644) }, 0);
++        set_mode(&fifo, 0o644);
++        tokio::time::timeout(
++            std::time::Duration::from_secs(5),
++            tighten_secret_file(&fifo),
++        )
++        .await
++        .expect("tighten_secret_file blocked on a FIFO");
++        assert_eq!(mode_of(&fifo), 0o644);
 +    }
  }
 -- 

@@ -1,4 +1,4 @@
-From 4ea221923f8f108bb7fb196925b13a79d5593bd0 Mon Sep 17 00:00:00 2001
+From 3072a45d348b8433eddbb754e465af9b9791e2d2 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 20:53:54 -0500
 Subject: [PATCH] [UPSTREAM] analysis: confirm-and-ignore LTE MAC frames

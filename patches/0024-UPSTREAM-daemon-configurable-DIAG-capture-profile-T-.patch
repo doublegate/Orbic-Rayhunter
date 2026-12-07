@@ -1,4 +1,4 @@
-From c3a7718027e589f0bcba184d3f61cc3dcbf68b17 Mon Sep 17 00:00:00 2001
+From 1d13da332f05ff6ad932150154309df1cfec46f7 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 10:19:37 -0500
 Subject: [PATCH] [UPSTREAM] daemon: configurable DIAG capture profile

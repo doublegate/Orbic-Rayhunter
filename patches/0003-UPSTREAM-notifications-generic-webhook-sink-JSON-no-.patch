@@ -1,4 +1,4 @@
-From 24805de9cc2fa6898452f6103a9563f3baf2bd0d Mon Sep 17 00:00:00 2001
+From a2a2cf74dd7ddd5ca1d2ef5ee933b92fd2035995 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Wed, 25 Nov 2026 23:20:11 -0500
 Subject: [PATCH] [UPSTREAM] notifications: generic webhook sink (JSON, no

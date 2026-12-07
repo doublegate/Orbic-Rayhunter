@@ -1,4 +1,4 @@
-From c4d73750e0eb2dfb9495173e400fb38ce648ca6e Mon Sep 17 00:00:00 2001
+From 49f48904e4219c8f5e4056abbe4d541707df6598 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 13:55:57 -0500
 Subject: [PATCH] [UPSTREAM] display: suppress recording status on charge-only
@@ -24,8 +24,8 @@ regression for a security tool, so warnings are always surfaced.
 Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
 ---
  daemon/src/display/generic_framebuffer.rs |   5 +-
- daemon/src/display/orbic.rs               | 252 +++++++++++++++++++++-
- 2 files changed, 255 insertions(+), 2 deletions(-)
+ daemon/src/display/orbic.rs               | 265 +++++++++++++++++++++-
+ 2 files changed, 268 insertions(+), 2 deletions(-)
 
 diff --git a/daemon/src/display/generic_framebuffer.rs b/daemon/src/display/generic_framebuffer.rs
 index 9fcfb4f..0a1a79a 100644
@@ -44,7 +44,7 @@ index 9fcfb4f..0a1a79a 100644
          DisplayState::Paused => (Color::White, LinePattern::Solid),
          DisplayState::Recording => {
 diff --git a/daemon/src/display/orbic.rs b/daemon/src/display/orbic.rs
-index 2b6e21b..dbff16e 100644
+index a73d1b3..8514c19 100644
 --- a/daemon/src/display/orbic.rs
 +++ b/daemon/src/display/orbic.rs
 @@ -1,7 +1,10 @@
@@ -59,7 +59,7 @@ index 2b6e21b..dbff16e 100644
  
  use tokio::sync::mpsc::Receiver;
  use tokio_util::sync::CancellationToken;
-@@ -137,12 +140,62 @@ impl GenericFramebuffer for Framebuffer {
+@@ -150,12 +153,62 @@ impl GenericFramebuffer for Framebuffer {
      }
  }
  
@@ -122,7 +122,7 @@ index 2b6e21b..dbff16e 100644
      generic_framebuffer::update_ui(
          task_tracker,
          config,
-@@ -152,6 +205,94 @@ pub fn update_ui(
+@@ -165,6 +218,97 @@ pub fn update_ui(
      )
  }
  
@@ -153,11 +153,12 @@ index 2b6e21b..dbff16e 100644
 +}
 +
 +/// Line colour/pattern for a latched alert severity: the normal UI's own
-+/// mapping, so the two can never drift apart.
-+fn severity_style(event_type: EventType) -> (Color, LinePattern) {
++/// mapping (with the configured `colorblind_mode`), so the two can never drift
++/// apart.
++fn severity_style(event_type: EventType, colorblind_mode: bool) -> (Color, LinePattern) {
 +    generic_framebuffer::display_style_from_state(
 +        DisplayState::WarningDetected { event_type },
-+        false,
++        colorblind_mode,
 +    )
 +}
 +
@@ -177,10 +178,12 @@ index 2b6e21b..dbff16e 100644
 +    // is Invisible the user wants a dark screen (the normal path returns without
 +    // painting), so charge mode must not paint either -- not even a warning. For
 +    // any visible level we still draw warnings. `ui_level` is the only display
-+    // setting that affects whether we paint here: `colorblind_mode` does not
-+    // change the Low/Medium/High warning colours, and the status-bar styles the
-+    // generic UI applies are exactly the recording/paused status we suppress.
++    // setting that affects whether we paint here; `colorblind_mode` is passed
++    // to the shared style mapping so a warning looks as it does in the normal
++    // UI, and the status-bar styles the generic UI applies are exactly the
++    // recording/paused status we suppress.
 +    let paint_warnings = config.ui_level != config::UiLevel::Invisible;
++    let colorblind_mode = config.colorblind_mode;
 +    task_tracker.spawn(async move {
 +        let mut fb = Framebuffer;
 +        // The stock charging daemon animates /dev/fb0 continuously, so a warning
@@ -204,7 +207,7 @@ index 2b6e21b..dbff16e 100644
 +                }
 +                _ = repaint.tick(), if active.is_some() => {
 +                    if let Some(event_type) = active {
-+                        let (color, pattern) = severity_style(event_type);
++                        let (color, pattern) = severity_style(event_type, colorblind_mode);
 +                        let height = fb.dimensions().height;
 +                        fb.draw_patterned_line(color, height, pattern).await;
 +                    }
@@ -217,7 +220,7 @@ index 2b6e21b..dbff16e 100644
  #[cfg(test)]
  mod tests {
      use super::*;
-@@ -226,4 +367,113 @@ mod tests {
+@@ -265,4 +409,123 @@ mod tests {
              assert_eq!(wh(bad), None, "{bad:?} should be rejected");
          }
      }
@@ -270,16 +273,26 @@ index 2b6e21b..dbff16e 100644
 +
 +    #[test]
 +    fn severity_style_matches_the_normal_ui() {
++        // The configured colorblind_mode is honored (it changes the
++        // Informational colour in the shared mapping).
 +        assert!(matches!(
-+            severity_style(EventType::Low),
++            severity_style(EventType::Informational, false),
++            (Color::Green, LinePattern::Solid)
++        ));
++        assert!(matches!(
++            severity_style(EventType::Informational, true),
++            (Color::Blue, LinePattern::Solid)
++        ));
++        assert!(matches!(
++            severity_style(EventType::Low, false),
 +            (Color::Yellow, LinePattern::Dotted)
 +        ));
 +        assert!(matches!(
-+            severity_style(EventType::Medium),
++            severity_style(EventType::Medium, false),
 +            (Color::Orange, LinePattern::Dashed)
 +        ));
 +        assert!(matches!(
-+            severity_style(EventType::High),
++            severity_style(EventType::High, false),
 +            (Color::Red, LinePattern::Solid)
 +        ));
 +    }

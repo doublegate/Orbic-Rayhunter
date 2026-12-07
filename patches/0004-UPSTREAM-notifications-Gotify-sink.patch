@@ -1,4 +1,4 @@
-From b0eb2a4ae43e864f3f2bcad3cc85afa87e10e1f7 Mon Sep 17 00:00:00 2001
+From f5bced2f5acd4395301538cdc9b408a9cf84a111 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Wed, 25 Nov 2026 23:33:30 -0500
 Subject: [PATCH] [UPSTREAM] notifications: Gotify sink

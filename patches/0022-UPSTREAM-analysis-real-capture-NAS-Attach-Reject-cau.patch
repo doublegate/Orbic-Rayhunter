@@ -1,4 +1,4 @@
-From c219fb638e450060ec5e9cd7cf894afb918275bb Mon Sep 17 00:00:00 2001
+From 7db17eb8032f864f67bcdf0c1611ffd7e8fa001e Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 09:20:56 -0500
 Subject: [PATCH] [UPSTREAM] analysis: real-capture NAS Attach Reject cause-8

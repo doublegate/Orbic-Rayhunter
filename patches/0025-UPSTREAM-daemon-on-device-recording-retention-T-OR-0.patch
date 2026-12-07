@@ -1,4 +1,4 @@
-From c88d052cbb3ee60171e0d38dab98af314ba4f2f9 Mon Sep 17 00:00:00 2001
+From 2eaf38a41416e0e16b645f931d7e32e12322f175 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 10:45:10 -0500
 Subject: [PATCH] [UPSTREAM] daemon: on-device recording retention (T-OR-065)

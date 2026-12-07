@@ -1,4 +1,4 @@
-From 8f58e99a2bb67b37e309c5503192119ac024a36f Mon Sep 17 00:00:00 2001
+From 75cc511932eaf4d593a064a98d766173b8e4feec Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 03:54:33 -0500
 Subject: [PATCH] [UPSTREAM] analysis: share one hex() test helper in test_util
