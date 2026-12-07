@@ -1,4 +1,4 @@
-# Phase 7: Host pipeline, firmware level, soak, release (v1.8.0..v2.0.0)
+# Phase 7: API auth, host pipeline, firmware level, soak, release (v1.7.0..v2.0.0)
 
 Goal: a host-side data pipeline for captures, the aggressive firmware-level tier (only with a
 verified backup and a documented reversal for every write), a rebase onto current upstream with a
@@ -14,7 +14,7 @@ verified backup and a documented reversal for every write), a rebase onto curren
       hash + size, report presence, report-format version, analyzer set, alert tally). **Done**
       (`crates/orx-cli/src/archive.rs`; auto-refreshes after `pull-logs`).
 - [x] T-OR-090: batch re-analysis with `rayhunter-check` from our patched build -- `orx reanalyze`
-      (`src/reanalyze.rs`; one invocation per QMDL to keep per-recording reports, then refresh the
+      (`crates/orx-cli/src/reanalyze.rs`; one invocation per QMDL to keep per-recording reports, then refresh the
       index). **Done.**
 - [ ] T-OR-091: `orx scrub` -- remove IMSI/IMEI/IMEISV/ICCID/TMSI from a capture. **DEFERRED out of
       v1.8.0 to a dedicated follow-up aligned with T-OR-145 (v2.4.0).** A prototype byte-matching

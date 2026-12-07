@@ -108,17 +108,17 @@ commercial cell-site simulator, and upstreamability.
 
 | Rank | Ticket | Analyzer (proposed key) | Key observable | Data today? | Proposed severity | FP risk | Flag |
 |---|---|---|---|---|---|---|---|
-| 1 | T-OR-052 | **Landed** (patch 0007, key `nas_reject_identity`) | Attach/TAU/Service Reject carrying an identity-forcing EMM cause (#9 or #10) | yes (NAS) | **Medium** #9; **Low** #10 (keys on the cause alone) | low-medium | [UPSTREAM] |
-| 2 | T-OR-053 | **Landed** (patch 0008, key `auth_failure`) | UE `AuthenticationFailure` #20/#21/#26; network `AuthenticationReject` | yes (NAS) | **High** #20 / **Low** #21 / **Medium** #26 / **High** reject (stateless; stateful suppression T-OR-109) | low for failures; reject can storm High on an inactive/unprovisioned SIM until T-OR-109 dedup | [UPSTREAM] |
-| 3 | T-OR-054 | **Landed** (patch 0013, `identity_disclosure`) | UE `IdentityResponse` with IMSI (Medium) or IMEI/IMEISV (High); `AttachRequest` using an IMSI as its EPS mobile identity (Low) | yes -- `EPSID`/`ID` decode since T-OR-110 (patch 0012) | IMSI response Medium / IMEI response High / IMSI attach Low (stateless; home-PLMN/no-auth escalation stays in stateful `imsi_requested`) | low | [UPSTREAM] (request side already covered by upstream `imsi_requested`) |
-| 4 | T-OR-055 | **NAS half landed** (patch 0009, key `null_integrity`) | NAS Security Mode Command with EIA0 (RRC SMC half landed separately, patch 0016; DRB-before-SMC deferred to T-OR-111) | yes (NAS) | **High** EIA0 in NAS SMC | low (emergency attach uses EIA0) | [UPSTREAM] |
-| 4b | T-OR-111a | **Landed** (patch 0016, key `rrc_null_integrity`) | RRC EIA0 selection -- Security Mode Command or handover reconfiguration (`securityConfigHO`) | yes (RRC) | **High** EIA0 in RRC SMC | low (emergency call uses EIA0) | [UPSTREAM] |
-| 5 | T-OR-056 | **Landed** (patch 0015, `imsi_paging`) | PCCH `PagingRecord` with `ue-Identity` = IMSI (normal paging uses S-TMSI) | yes (PCCH) | Medium (any IMSI paging; MME restoration is a benign cause) | low | [UPSTREAM] (self-IMSI salted-hash compare raises it = T-OR-116) |
-| 6 | T-OR-057 | **Landed** (patch 0014, `rat_downgrade`; SIB8 demoted in 0023, T-OR-122) | `MobilityFromEUTRACommand` CellChangeOrder or Handover to GERAN (High); Handover to UTRA (Informational); Handover/e-CSFB to CDMA2000 (Low); NR/E-UTRA ignored; SIB8 broadcast (Informational -- diagnostic, 1096 real-capture FPs on Verizon) | yes (RRC) | GERAN move High / UTRA move + SIB8 advert Informational / CDMA2000 move Low | low in US | [UPSTREAM] (dedicated-priority + per-MCC sunset policy table = T-OR-115) |
-| 7 | T-OR-059 | **Landed** (patch 0019, `cell_consistency`) | same E-UTRAN cell identity (ECGI = PLMN + cellIdentity, SIB1) advertised with two different tracking area codes in one recording; fires once per cell (ECGI<->PCI correlation, GPS-stationary TAC change, MCC mismatch and short-lived cells are T-OR-118) | SIB1 only | Low alone; corroborates 1-6 on the same cell | low (keys on full ECGI; compares identifiers, never logs them) | [UPSTREAM] |
+| 1 | T-OR-052 | NAS Reject identity-forcing -- **Landed** (patch 0007, key `nas_reject_identity`) | Attach/TAU/Service Reject carrying an identity-forcing EMM cause (#9 or #10) | yes (NAS) | **Medium** #9; **Low** #10 (keys on the cause alone) | medium until calibrated: keying on the cause alone, #9/#10 also occur benignly (MME restart, GUTI/MME-pool mismatch, idle-timer implicit detach) | [UPSTREAM] |
+| 2 | T-OR-053 | Authentication failure / reject -- **Landed** (patch 0008, key `auth_failure`) | UE `AuthenticationFailure` #20/#21/#26 (#26 = non-EPS authentication unacceptable); network `AuthenticationReject`. Matches plain/decrypted EMM only: an integrity-protected `AuthenticationFailure` wrapper on a raw GSMTAP/PCAP feed would be skipped (the decrypted DIAG feed is not expected to carry one; unverified on-device) | yes (NAS) | **High** #20 / **Low** #21 / **Medium** #26 / **High** reject (stateless; stateful suppression T-OR-109) | low for failures; reject can storm High on an inactive/unprovisioned SIM until T-OR-109 dedup | [UPSTREAM] |
+| 3 | T-OR-054 | Own permanent-identity disclosure -- **Landed** (patch 0013, `identity_disclosure`) | UE `IdentityResponse` with IMSI (Medium) or IMEI/IMEISV (High); `AttachRequest` using an IMSI as its EPS mobile identity (Low) | yes -- `EPSID`/`ID` decode since T-OR-110 (patch 0012) | IMSI response Medium / IMEI response High / IMSI attach Low (stateless; home-PLMN/no-auth escalation stays in stateful `imsi_requested`) | low | [UPSTREAM] (request side already covered by upstream `imsi_requested`) |
+| 4 | T-OR-055 | Null integrity (NAS) -- **NAS half landed** (patch 0009, key `null_integrity`) | NAS Security Mode Command with EIA0 (RRC SMC and handover half landed separately, patch 0016; DRB-before-SMC deferred to T-OR-111). **Blind-spot caveat:** it matches only an unwrapped SMC in the plain NAS log; a compliant UE must reject a non-emergency EIA0 SMC (TS 24.301 5.4.3.5), and if the modem drops it before logging the plain PDU, only the security-header-wrapped frame is logged and this analyzer never sees the attack. Unverified on-device (needs an active SIM, T-OR-061) | yes (NAS) | **High** EIA0 in NAS SMC | low (emergency attach uses EIA0) | [UPSTREAM] |
+| 4b | T-OR-111a | RRC null integrity -- **Landed** (patch 0016, key `rrc_null_integrity`; the first part of T-OR-111) | RRC EIA0 selection -- Security Mode Command or handover reconfiguration (`securityConfigHO`, intra-LTE or inter-RAT). An intra-LTE handover that omits `securityAlgorithmConfig` (algorithms inherited) is not flagged. The "security never activated" case (a DRB set up with no prior SMC) is **not** covered; it is T-OR-111 (i) | yes (RRC) | **High** EIA0 in an RRC SMC or a handover reconfiguration | low (emergency call uses EIA0) | [UPSTREAM] |
+| 5 | T-OR-056 | IMSI paging -- **Landed** (patch 0015, `imsi_paging`) | PCCH `PagingRecord` with `ue-Identity` = IMSI (normal paging uses S-TMSI) | yes (PCCH) | Medium (any IMSI paging; MME restoration is a benign cause) | low | [UPSTREAM] (self-IMSI salted-hash compare raises it = T-OR-116) |
+| 6 | T-OR-057 | Inter-RAT downgrade -- **Landed** (patch 0014, `rat_downgrade`; SIB8 demoted in 0023, T-OR-122) | `MobilityFromEUTRACommand` CellChangeOrder or Handover to GERAN (High); Handover to UTRA (Informational); Handover/e-CSFB to CDMA2000 (Low); NR/E-UTRA ignored; SIB8 broadcast (Informational -- diagnostic, 1096 real-capture FPs on Verizon) | yes (RRC) | GERAN move High / UTRA move + SIB8 advert Informational / CDMA2000 move Low | low in US | [UPSTREAM] (dedicated-priority + per-MCC sunset policy table = T-OR-115) |
+| 7 | T-OR-059 | Cell identity consistency -- **Landed** (patch 0019, `cell_consistency`) | same E-UTRAN cell identity (ECGI = PLMN + cellIdentity, SIB1) advertised with two different tracking area codes in one recording; fires once per cell. Keys only on the first PLMN of a RAN-shared (MOCN) list. Tracks at most 4096 cells per recording: past that it stops tracking new cells for the rest of the recording and emits one Informational "saturated" event (ECGI<->PCI correlation, GPS-stationary TAC change, MCC mismatch, short-lived cells, all-PLMN keying and bounded eviction are T-OR-118). Compares identifiers, never logs them | SIB1 only | Low alone; corroborates 1-6 on the same cell; Informational on saturation | low-medium until calibrated (keying on the full ECGI avoids cross-PLMN collisions; carrier TAC re-homing can still fire it) | [UPSTREAM] |
 | 8 | T-OR-058 | **Measurement plumbing landed** (patch 0018): ML1 serving/neighbor PCI/EARFCN/RSRP reach analyzers via `report_measurement` | 0xB17F/0xB180 (RRC_IDLE cell-reselection) PCI/EARFCN/RSRP; connected-mode logs + RACH TA + the RSRP/TA outlier feature are T-OR-117 | yes (via `report_measurement`, not an `InformationElement`) | n/a (plumbing only) | n/a | [UPSTREAM] (additive trait method, no enum change) |
 | 9 | T-OR-062 | SIB reselection-parameter anomalies (stretch) | SIB3 priority 7 with empty SIB5, low `q-RxLevMin`, small `q-Hyst`, missing SIB4/SIB5 | yes | Informational / corroborative | high | [UPSTREAM] (maybe) |
-| 10 | T-OR-060 | **Landed** (patch 0020, `rayhunter-check`) | per-recording count of permanent-identity-exposure events (identity disclosure / IMSI requested / IMSI paging), in the summary log and the JSON `identity_exposure` map (raw counts; the per-connection rate is T-OR-119) | yes (report-side aggregate) | report only | n/a | [UPSTREAM] |
+| 10 | T-OR-060 | Identity-exposure summary -- **Landed** (patch 0020, `rayhunter-check`) | per-recording count of permanent-identity-exposure events (identity disclosure / IMSI requested / IMSI paging), in the summary log and the JSON `identity_exposure` map (raw counts; the per-connection rate is T-OR-119) | yes (report-side aggregate) | report only | n/a | [UPSTREAM] |
 | 11 | T-OR-063 | Emergency-alert spoofing context (stretch) | PCCH etws/cmas indication plus SIB10-12 from an already flagged cell | yes | Low | low (conditional) | [UPSTREAM] (maybe) |
 | 12 | T-OR-064 | RRC Connection Reject DoS context (stretch) | `waitTime` at maximum, `deprioritisationReq` | yes | Informational | medium | [UPSTREAM] (maybe) |
 
@@ -157,11 +157,14 @@ calibration remains T-OR-061. `identity_disclosure` and
 `no_nas_messages` stay off (24 and 3 Low hits respectively, all inactive-SIM artifacts); see
 [CONFIGURATION.md](CONFIGURATION.md). The code defaults are unchanged.
 
-> **This unit's SIM is not activated** ([DEVICE-PROFILE.md](DEVICE-PROFILE.md)): the modem hears
-> real cells but every attach is refused (EMM cause #7), so its captures are broadcast-only -- real
-> SIBs and paging, plus one Attach Request -> Attach Reject per boot, and never an authentication,
-> Security Mode Command or identity exchange. That calibrates the RRC detectors and gives a negative
-> baseline for `nas_reject_identity`, but `auth_failure` and `null_integrity` need an active SIM.
+> **Project-specific note (the development unit, not a property of the method):** that unit's SIM
+> is not activated ([DEVICE-PROFILE.md](DEVICE-PROFILE.md)): the modem hears real cells but every
+> attach is refused (EMM cause #7, and #8 in later captures), so its captures are broadcast-only --
+> real SIBs and paging, plus one Attach Request -> Attach Reject per boot, and never an
+> authentication, Security Mode Command or identity exchange. That gives the broadcast-driven
+> detectors and `nas_reject_identity` a false-positive baseline on one carrier and one location
+> only -- it does not calibrate them -- and `auth_failure`, `null_integrity` and
+> `rrc_null_integrity` need an active SIM.
 
 The loop:
 
@@ -169,14 +172,19 @@ The loop:
    long as is practical. The detectors do **not** need to be enabled on the device for the
    measurement -- the offline re-score below applies them -- but you may enable them on the device
    (`POST /api/config` with the `[analyzers]` flags true, which the daemon persists to
-   `/data/rayhunter/config.toml` and restarts to apply) if you also want the daemon's live alerts
+   `/data/rayhunter/config.toml` and restarts to apply; the POST **replaces the whole config**, so
+   send the full object `GET /api/config` returned with only the flags changed, as the web UI form
+   and `orx alert set` do, never a partial body) if you also want the daemon's live alerts
    during the soak; turn them back off the same way, or reinstall, afterwards.
 
 2. **Measure.** `scripts/calib-run.sh [<captures-dir>]` pulls the recordings (`orx pull-logs`) and
    re-scores every message offline with `rayhunter-check --config scripts/calib-analyzers.toml`
-   (**T-OR-113**, which enables all five v1.2.0 default-off detectors), then prints a per-detector
+   (**T-OR-113**; that config enables all eight v1.2.0 default-off NAS/RRC detectors plus the
+   upstream ones, leaving only `test_analyzer` and `no_nas_messages` off), then prints a per-detector
    false-positive table (`scripts/calib-snapshot.py`). It needs the patched tree staged
-   (`scripts/apply-patches.sh`).
+   (`scripts/apply-patches.sh` into `build/rayhunter`), and it refuses `.pcap`/`.pcapng` files in
+   the captures directory. `calib-snapshot` exits 0 only when every tracked detector is covered and
+   none fired; partial coverage is `verdict: PARTIAL`, exit 2.
 
    Offline re-scoring is used rather than the daemon's live analysis NDJSON because the daemon only
    writes an analysis row for a *skipped* or *firing* message (`if !row.is_empty()`), so its NDJSON

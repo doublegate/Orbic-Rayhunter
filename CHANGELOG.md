@@ -40,8 +40,8 @@
   lights a dark screen, so the stock "NO SERVICE / Retrieving data usage info" screen covered
   most of the ~25 s the screen stays lit. On the Orbic the panel driver reports the backlight
   (`bl_gpio`, measured: 1 lit, 0 dark); a press on a dark screen now only wakes it, so Rayhunter's
-  screen stays up (the live status screens and the rain redraw at once; the image levels on their
-  next regular repaint). Key-up and auto-repeat events no longer restart the yield.
+  screen stays up (every level redraws at once: the live status screens and the rain, and the
+  image levels too, whose repaint wait also ends on a press). Key-up and auto-repeat events no longer restart the yield.
 - **Status screens, from review** (patch 0036): the second report of a wake press no longer
   counts as a page turn or a menu press; a press ends a rain batch at once; long running times
   shorten (H:MM:SS, then `12h05m`, then `4d04h`) so no row overlaps; the status subtitle names the
@@ -303,8 +303,8 @@ API authentication. Optional HTTP Basic Auth for the Rayhunter daemon API and we
 `[api_auth]` config section (T-OR-081, patch 0033), off by default (behaviour unchanged when
 unset). When a non-empty password is set, an axum middleware requires a login on every API and
 static-UI route, with an `Origin`-based CSRF check on state-changing requests; the section is
-config-file-only (never settable via the unauthenticated config API, so an attacker cannot enable
-auth and lock out the owner) and the password is redacted from `GET /api/config` and from `Debug`.
+config-file-only (never settable via `POST /api/config`, authenticated or not, so an attacker
+cannot enable auth and lock out the owner) and the password is redacted from `GET /api/config` and from `Debug`.
 `orx` authenticates from `ORX_API_PASSWORD_FILE`/`ORX_API_PASSWORD` (never argv), failing closed.
 Carried forward: T-OR-085 (signed artifacts) and the Bearer-token alternative (T-OR-125).
 
@@ -333,7 +333,7 @@ Carried forward: T-OR-085 (signed artifacts) and the Bearer-token alternative (T
   flag, so it stays out of the process argument list; the file form is preferred because an inline
   `ORX_API_PASSWORD=...` can enter shell history and an env var is readable via `/proc`. The file
   read fails closed (an unreadable/empty/oversized/non-regular file is an error, never silent
-  unauthenticated). `pull-logs`, `doctor`/`check`/`status`, and `alert` all carry the credential,
+  unauthenticated). `pull-logs`, `doctor`/`check`/`status`, `alert` and `purge` all carry the credential,
   which is only ever sent to the daemon port.
 
 ### Documentation
@@ -346,16 +346,17 @@ Carried forward: T-OR-085 (signed artifacts) and the Bearer-token alternative (T
 
 ## [1.6.0] - 2026-11-28
 
-Security hardening. `orx harden` assesses (and `--apply` remediates) the stock-firmware exposure an
-install can leave behind — a setuid `/bin/rootshell`, a stale `:8081` listener, and the carrier OTA
-state — failing closed and gating `--apply` on a verified backup; `orx doctor` gained an OTA
+Security hardening. `orx harden` assesses the stock-firmware exposure an install can leave behind
+-- a setuid `/bin/rootshell`, a stale `:8081` listener, and the carrier OTA state -- failing
+closed; its `--apply` remediates only the setuid bit (the listeners are transient, the OTA block is
+T-OR-018's) and is gated on a verified backup; `orx doctor` gained an OTA
 advisory; `docs/STOCK-HARDENING.md` and a `docs/SECURITY-MODEL.md` pre-release threat-model review
 (grounded in the v1.5.0 NAND-image RE) landed; and the analyzer stops counting LTE MAC frames as
 unsupported skips. Carried forward: T-OR-081 (HTTP API auth) and T-OR-085 (signed artifacts).
 
 ### Changed
 
-- Analysis: LTE MAC-framed GSMTAP frames (`GsmtapType::LteMacFramed`, from a complete RACH attempt)
+- Analysis: LTE MAC GSMTAP frames (`GsmtapType::LteMac` and `GsmtapType::LteMacFramed`; the observed ones were MAC-framed, from a complete RACH attempt)
   are no longer counted as unsupported skips (T-OR-124, patch 0032). They are carried into
   GSMTAP/pcap for `--pcapify` but are not RRC/NAS information elements, so both analysis paths now
   drop them without a `skipped_message_reason` -- a confirm-and-ignore (the observed rate was ~4
@@ -414,7 +415,7 @@ at rest `0600`) landed on `main` ahead of the v1.6.0 security pass and ship here
   unaffected (T-OR-076, patch 0031, upstream rayhunter#1160). The charge-boot
   reasons are the exact values the RC400L's own stock boot scripts test
   (`androidboot.poweronreason` equal to `USB` or `Reset_POFF_CHG`), matched
-  whole (not as substrings); a normal boot reports `Hard_Reset`. A detector
+  whole (not as substrings); a normal boot reports `Hard_Reset` or `Reset_PON_CHG`. A detector
   **warning is still shown** on charge (hiding an alert because the device
   booted to charge would defeat the tool's purpose); only the recording-status
   indicator is suppressed. See
@@ -460,7 +461,7 @@ standalone-battery session and are left **unmeasured rather than estimated**.
   showed QMDL 176 KB + analysis NDJSON 8 KB + log 2 KB over a window where `/data` free space fell
   ~8 MB/hr.
 - **Daemon supervision** (T-OR-074, patch 0027): the init script now runs rayhunter-daemon under a
-  supervisor that restarts it on a crash with capped quadratic backoff, resets the backoff after a
+  supervisor that restarts it on a crash with quadratic backoff (bounded by the attempt limit, not a delay cap), resets the backoff after a
   healthy run, and gives up after repeated rapid failures -- so a daemon crash no longer silently
   stops recording until the next reboot (upstream has no supervision). `stop` still shuts down
   cleanly. Covered by `tests/supervise-respawn.sh`.
@@ -595,8 +596,8 @@ device reinstall.
   `gotify_url` normalize-and-resolve logic is one tested `resolve_gotify` helper.
 - **`orx-cli` hardening** (`orx alert set`): `validate_ntfy_url` rejects embedded `user:pass@`
   userinfo (which leaked when the URL was printed) and checks the authority shape (non-empty host, a
-  bracketed IPv6 literal, an optional numeric non-zero port, and `\` as a path delimiter -- it is a
-  shape check, not full WHATWG host validation);
+  bracketed IPv6 literal, an optional numeric non-zero port) and rejects `\` anywhere in the URL
+  outright -- it is a shape check, not full WHATWG host validation);
   the config snapshot (`pull::write_atomic`) now writes via an O_EXCL, mode-`0600` temp with a unique
   name and removes the partial temp on error; `.gitignore` ignores `orx-config-before-*.json`.
 
@@ -625,13 +626,12 @@ persistent retry queue (T-OR-050) are deferred. On-device validation is batched 
   mismatch, idle-timer implicit detach), so it needs T-OR-061 on-device false-positive calibration.
 - **Authentication failure / reject detector** (T-OR-053, `[UPSTREAM]` patch 0008, config key
   `auth_failure`): flags a NAS Authentication Failure (EMM cause #20 MAC failure -> High, #21 synch
-  failure -> Low, #26 -> Medium) or an Authentication Reject (-> High). A false base station with
+  failure -> Low, #26 non-EPS authentication unacceptable -> Medium) or an Authentication Reject (-> High). A false base station with
   no access to the subscriber's home keys cannot produce a valid AUTN, so the USIM rejects the
   challenge with an Authentication Failure (#20 is the direct signature, near-impossible benignly on
   a home network); an Authentication Reject is sent by a network that cannot validate the UE or
   injected by a rogue base station to invalidate the USIM. Stateless. **Off by default**: #21 also
-  fires on a genuine SQN resync or a
-  SIM swap, and an inactive/unprovisioned SIM draws a legitimate Authentication Reject on every
+  fires on a genuine SQN resync or a SIM swap, and an inactive/unprovisioned SIM draws a legitimate Authentication Reject on every
   attach/auth retry (stateful suppression and dedup are tracked as T-OR-109), so it needs T-OR-061
   calibration.
 - **Null integrity (EIA0) detector** (T-OR-055, `[UPSTREAM]` patch 0009, config key `null_integrity`):
@@ -670,11 +670,13 @@ persistent retry queue (T-OR-050) are deferred. On-device validation is batched 
   so time-based analyzers keep ticking) and a harness dispatch of the `0xB17F`/`0xB180` ML1 log
   bodies. Additive and backward-compatible (no public-enum change); carries no subscriber identity.
   The measurement input a cell-identity-consistency analyzer (T-OR-059) consumes.
-- **RRC null integrity (EIA0) detector** (T-OR-111 part a, `[UPSTREAM]` patch 0016): flags an RRC
-  configuration selecting the null integrity algorithm (EIA0 -> High) in a Security Mode Command or
-  a handover reconfiguration (`securityConfigHO`), leaving access-stratum signalling unauthenticated -- the AS-layer counterpart to the NAS EIA0 that
-  `null_integrity` catches. Off by default (`rrc_null_integrity`); emergency-case suppression is the
-  remaining stateful part of T-OR-111.
+- **RRC null integrity (EIA0) detector** (T-OR-111a, the first part of T-OR-111; `[UPSTREAM]` patch
+  0016): flags an RRC configuration selecting the null integrity algorithm (EIA0 -> High) in a
+  Security Mode Command or a handover reconfiguration (`securityConfigHO`), leaving access-stratum
+  signalling unauthenticated -- the AS-layer counterpart to the NAS EIA0 that `null_integrity`
+  catches. Off by default (`rrc_null_integrity`). T-OR-111 still has two open parts: the "security
+  never activated" check (a DRB set up with no prior Security Mode Command) and stateful
+  emergency-case suppression.
 - **IMSI paging detector** (T-OR-056, `[UPSTREAM]` patch 0015): flags a PCCH paging record that
   addresses a UE by its permanent IMSI instead of a temporary S-TMSI (Medium) -- a known
   IMSI-catcher technique to confirm a target's presence (MME restoration is a benign cause). Reads only the identity type, never the paged digits.
@@ -950,7 +952,7 @@ Adds `orx verify` and the shared backup-gate, so a backup can be proven as a rol
   device access; fully unit-tested (43 orx-cli tests). It fails closed throughout: `parse_manifest`
   errors on a malformed row (< 3 fields, a non-`key=value` token, an empty key, a non-`u64` `size=`,
   a non-64-hex `sha256=`, a duplicate `size=`/`sha256=`, or any control character);
-  a row without a valid `size=` + 64-hex `sha256=` is rejected unchecked; a recorded state other
+  a row without a valid `size=` + 64-hex `sha256=` is rejected before its archive is read or hashed; a recorded state other
   than `ok`/`ok-live` fails the entry; a duplicate rootfs `/` row is ambiguous; an archive that is
   a symlink or non-regular file is rejected (checked before open and re-checked on the open handle,
   portably -- no arch-specific flag); and `orx verify` + `verify::gate()` share one gate policy over

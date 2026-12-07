@@ -54,10 +54,11 @@ mode permits `flash`/`erase` on this locked unit (only the `oem unlock` permissi
 is not a planned route; it would also be reachable only when the boot image fails to load.
 
 **Carve-out (narrow):** the gate does **not** block the **existing shipped install/upgrade flow** --
-`orx install --apply` / `orx uninstall` as it ships today, i.e. the current **whole-file `misc-daemon`
-overwrite** -- which is spare-tested, boot-verified, and **byte-for-byte reversible on a booting
-device** (uninstall restores the stock files, SHA-checked). This carve-out is **only** that existing
-overwrite. It does **NOT** exempt any novel init/rootfs edit whose boot effect is not yet validated
+`orx install --apply` / `orx uninstall` as it ships today, i.e. the **`misc-daemon` bytes that were
+first installed as upstream's whole-file overwrite and are now derived by the T-OR-095 hook** (same
+bytes; see below) -- which is spare-tested, boot-verified, and **byte-for-byte reversible on a booting
+device** (uninstall restores the stock files, SHA-checked). This carve-out is **only** those exact
+bytes. It does **NOT** exempt any novel init/rootfs edit whose boot effect is not yet validated
 -- those remain gated as below.
 
 What the carve-out turns on is the **bytes the device receives**, not how the host computes them.
@@ -114,7 +115,12 @@ dump representation but the unexercised write verb (see
 T-OR-147 (on a spare unit) must:
 
 1. Capture a verified backup of the spare: the logical `edl rl` dump + per-UBI-volume images
-   (`ubireader`). These payload-only images are what the primary restore paths consume.
+   (`ubireader`). These payload-only images are what the primary restore paths consume. For each
+   partition, compare the image size with the partition size from the partition table and record
+   whether it contains a factory bad block; for any that does, confirm on the spare that the read and
+   the `program` write skip it identically before relying on that image (a skipped-vs-padded mismatch
+   shifts every later eraseblock; see the
+   [2026-12-07 errata](../ref-docs/orbic-edl-write-restore-errata-2026-12-07.md)).
 2. Validate a write-capable firehose loader for HWID 000480e1 with a scratch write to the `scrub`
    partition in default ECC mode. **First confirm `scrub` is genuinely unused** (inspect the partition
    table/contents). A read-back byte-match is **necessary but not sufficient** -- the ECC-enabled read
@@ -136,10 +142,12 @@ the EFS/RF-calibration partitions and permanently brick even a spare. All writes
 per-partition. **Writable targets are limited to the `boot` (kernel/ramdisk) partition** (plus the
 **verified-unused, backed-up `scrub` partition on a spare during T-OR-147's scratch rehearsal only** --
 not a production target); **`aboot`, `mibib`, `sbl`, `tz`, `rpm`, EFS and the RF-calibration partitions
-are never written** by the routine flow (`tz`/`rpm`/`sbl` are secure-boot-chain critical, and **`aboot`
-implements the EDL/recovery-entry path** -- corrupting it removes the very recovery route the restore
-depends on). An `aboot` write, if ever needed, is a separate explicitly-gated exercise, not part of
-this tier. The UBI `system`/rootfs partition is **not** a modification target either; the only write
+are never written** by the routine flow (`tz`/`rpm`/`sbl` are secure-boot-chain critical; `sbl` (with the boot ROM) owns the EDL/Sahara entry the restore depends
+on, and **`aboot`** (LK) owns fastboot, stock-recovery entry and kernel boot -- corrupting either
+removes a recovery route). An `aboot` write, if ever needed, is a separate explicitly-gated exercise,
+not part of this tier. The UBI `system`/rootfs partition is **not** a partition-level (EDL)
+modification target either (file-level rootfs/init edits are the Medium tier above); the only
+partition-level write
 to it contemplated anywhere is a **recovery** restore -- stock recovery was ruled out (T-OR-170,
 v1.9.0), which leaves the v2.5.0 T-OR-147-gated EDL write of a **UBI-aware `ubinize` image** (never a raw
 partition image, which would corrupt the UBI erase counters / BBT). An on-device `ubiupdatevol` of a

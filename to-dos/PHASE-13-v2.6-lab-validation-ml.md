@@ -1,6 +1,6 @@
 # Phase 13: Lab validation rig + ML + true-positive calibration (v2.6.0)
 
-Goal: the shielded lab rig produces the labeled true-positive/false-positive corpus that unlocks
+Goal: the shielded lab rig produces the labeled attack/benign (positive/negative) corpus that unlocks
 honest detector claims and the ML fusion layer, and finally calibrates the off-by-default detectors
 (realizes T-OR-061). **The RC400L is a sealed hotspot with no external antenna port**, so its internal
 antenna radiates even in an otherwise-conducted setup -- a purely conducted rig is not realizable
@@ -33,13 +33,16 @@ See [docs/LAB-VALIDATION.md](../docs/LAB-VALIDATION.md),
       the detector(s) it should trip; capture the Orbic's DIAG as labeled QMDL.
 
 Acceptance: the whole radiating setup is inside a certified RF-isolation enclosure (conducted tap, if
-used, is inside it with inline attenuation + DC block) and the **absolute leakage ceiling is characterized FIRST without emitting on licensed
-spectrum** -- an **in-situ** measurement of the assembled enclosure at operating conditions, done
-lawfully under an **FCC Part 5 license/STA or an accredited RF test facility** (a datasheet S21 + paper
-link budget does NOT suffice; an ISM proxy does NOT bound LTE-band leakage; Part 15 §15.209 is NOT a
-safe harbor for cellular-band TX -- ADR 0003, `proposed`). **Never drive a signal generator (or the
-rig) into an unverified enclosure at cellular frequencies**, not an idle check, not merely "sealed";
-resolved in T-OR-155 before the cellular rig is keyed; a stray device cannot attach (test-SIM allowlist); the corpus is
+used, is inside it with inline attenuation + DC block) and the **absolute leakage ceiling is
+characterized FIRST, before the rig is keyed for any calibration work** -- an **in-situ** measurement
+of the assembled enclosure at operating conditions, done lawfully under an **FCC Part 5 license/STA or
+at an accredited RF test facility** (a datasheet S21 + paper link budget does NOT suffice; an ISM proxy
+does NOT bound LTE-band leakage; Part 15 §15.209 is NOT a safe harbor for cellular-band TX -- ADR 0003,
+`proposed`). That measurement is the only cellular-band emission permitted into a not-yet-verified
+enclosure, and only under that authorization or at that facility; **outside it, never drive a signal
+generator (or the rig) into an unverified enclosure at cellular frequencies**, not an idle check, not
+merely "sealed". Resolved in T-OR-155 before the cellular rig is keyed; a stray device cannot attach
+(test-SIM allowlist); the corpus is
 labeled and reproducible; an overshadow vector is included to
 measure the detectors' honest blind spot.
 
@@ -52,8 +55,10 @@ measure the detectors' honest blind spot.
       soak (T-OR-167), NOT the lab -- promote a detector to on-by-default only once BOTH the lab TP
       rate and the field FP baseline justify it. **Scope caveat:** a contained rig has no realistic
       path loss / multipath, so the **propagation/RSRP-dependent detectors (T-OR-133, and the RF side
-      of T-OR-132/135) cannot be true-positive-calibrated in the lab** -- their calibration relies on
-      field observation, not this rig; mark them lab-not-applicable and calibrate from field data.
+      of T-OR-132/135) cannot be true-positive-calibrated in the lab**, and unlabeled field captures
+      give only a false-positive rate, not a TP rate; mark them lab-not-applicable and keep them
+      corroborating-only inside T-OR-139 (never promoted standalone) unless a controlled TP method
+      (programmable attenuation / channel emulation inside the enclosure) is added later.
 - [ ] T-OR-158: ML / graph anomaly fusion (offline/companion host tool; message-transition graph or
       sequence model over the NAS/RRC features) trained on the lab corpus. **Split train vs eval by
       capture/session (never packets/windows from one capture across the split)**; report accuracy +
@@ -65,7 +70,8 @@ measure the detectors' honest blind spot.
 Acceptance: each **lab-applicable** detector's `docs/DETECTION-HEURISTICS.md` row records the measured
 **lab TP rate** + coverage + date and moves to `lab-TP-only`. The propagation/RSRP detectors (T-OR-133,
 and the RF side of T-OR-132/135) are **excluded** -- a contained rig cannot produce their trigger, so
-they are marked lab-not-applicable and take TP evidence from the field, not this acceptance. The ML
+they are marked lab-not-applicable and stay corroborating-only (field captures give FP, not TP,
+evidence), not part of this acceptance. The ML
 layer reports accuracy + FPR on a session-disjoint held-out split. The **false-positive boundary and the on-by-default / `calibrated` decisions are
 DEFERRED** -- they need the live-carrier FP baseline from the T-OR-167 soak, which is not part of
 Phase 13. Phase 13 does not promote any detector to on-by-default.

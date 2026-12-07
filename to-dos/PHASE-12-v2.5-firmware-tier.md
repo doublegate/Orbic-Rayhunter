@@ -53,21 +53,24 @@ procedure is documented and rehearsed; no step full-erases NAND or touches
 ## Sprint 12.2: Low/medium-risk firmware (v2.5.0, part 2) -- backup-gated, reversible, spare-first
 
 > The rootfs/init writes here (T-OR-149/150/151) are **spare-unit-first** (rehearse on a spare,
-> confirm boot + `:24`/ADB before the primary) and, for the **primary**, gated on **T-OR-170** (the
-> v1.9.0 offline rootfs/init recovery proof) -- a boot-breaking init edit has no verified unbrick route
-> until that lands (on-device cannot rewrite a mounted rootfs; EDL UBI-rootfs restore and stock
-> recovery are unproven). See [docs/FIRMWARE-MODIFICATION.md](../docs/FIRMWARE-MODIFICATION.md).
+> confirm boot + `:24`/ADB before the primary). For the **primary**, a novel boot-affecting init edit
+> has no verified unbrick route: T-OR-170 closed negative in v1.9.0 (stock recovery cannot restore
+> rootfs), on-device cannot rewrite a mounted rootfs, and the EDL UBI-rootfs route (T-OR-147 +
+> `ubinize`) is unproven. Until that route passes, such writes stay spare-only. See
+> [docs/FIRMWARE-MODIFICATION.md](../docs/FIRMWARE-MODIFICATION.md).
 
-- [ ] T-OR-149: minimal boot hook replacing the whole-file `misc-daemon` overwrite (preserve the
-      stock script; append only the Rayhunter start line) -- **consolidates T-OR-095** (first delivered
-      in v1.9.0); if v1.9.0 completed it, close as done-in-v1.9.0. Uninstall restores `misc-daemon`
-      byte-for-byte (verify `sha256sum` == stock backup).
-- [ ] T-OR-150: permanent, reboot-persistent OTA suppression across an active SIM -- **consolidates
-      T-OR-096** (first delivered in v1.9.0, builds on the T-OR-018 `.orx-disabled` block). Tested over
-      an extended period with an active SIM.
-- [ ] T-OR-151: disable unneeded stock services one-at-a-time (`init_qcom_audio`, `start_loc_launcher`,
-      FOTA web flow, unused QCMAP) with before/after RAM/CPU/battery and an explicit revert each --
-      **consolidates T-OR-097** (first delivered in v1.9.0). Keep the hotspot + modem + Rayhunter functional.
+T-OR-095/096 shipped in v1.9.0 and T-OR-097's inventory did too; T-OR-149..151 carry only the
+**remaining, net-new** scope, so no deliverable is tracked under two IDs:
+
+- [ ] T-OR-149: extend the T-OR-095 boot hook to firmware builds other than `ORB400L_V1.2.0_BVZRT`
+      (each new build boot-verified on a spare and added to the `check_boot_verified_hook` SHA list).
+      Uninstall still restores `misc-daemon` byte-for-byte (verify `sha256sum` == stock backup).
+- [ ] T-OR-150: the active-SIM part of OTA suppression that T-OR-096 could not test (built-in SIM
+      inactive): reboot-persistent suppression held over an extended period with an active SIM.
+- [ ] T-OR-151: the service **disables** deferred from T-OR-097 (whose inventory shipped in v1.9.0):
+      disable unneeded stock services one-at-a-time (`init_qcom_audio`, `start_loc_launcher`, FOTA web
+      flow, unused QCMAP) with before/after RAM/CPU/battery and an explicit revert each. Keep the
+      hotspot + modem + Rayhunter functional.
 - [ ] T-OR-152: perf/battery/thermal (sysfs cpufreq governor, `lpm_levels`) + display/LED +
       keep-screen-on (upstream #916) -- the firmware-side perf/thermal follow-up to the v1.5.0 UI work
       (T-OR-075). sysfs-runtime tuning only (reversible by reboot); NO cmdline/`boot` reflash here.

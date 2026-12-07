@@ -28,9 +28,10 @@ so they are counted as skipped and never decoded.
 ## Observed impact
 
 On an Orbic RC400L (Qualcomm MDM9207, `ORB400L_V1.2.0_BVZRT`) camped on an LTE
-cell, **every** `0xB114` log carried `version = 1, num_records = 0`. Across a
-~1.05 M-message capture set, this was 224 skipped messages — the entire
-population of `0xB114` logs on that modem. The log is not consumed by any
+cell, **every** `0xB114` log in the capture set examined carried `version = 1,
+num_records = 0`. Across that ~1.05 M-message set, this was 224 skipped messages
+— all of its `0xB114` logs (other states, such as connected mode, were not
+captured, so "every" is limited to that set). The log is not consumed by any
 analyzer today, so there is no detection impact, but it inflates the skipped
 count and loses the serving-cell timing stream for any future consumer.
 

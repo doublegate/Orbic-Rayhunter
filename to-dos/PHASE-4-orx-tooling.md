@@ -93,7 +93,8 @@ diff <(sort backups/<date>-V1.2.0/MANIFEST.sha256) <(sort backups/<date>-V1.2.0-
       rayhunter version/OS/arch, disk/memory/battery, active recording + stored count) and probes
       ports (daemon :8080 open; root shell :24 and installer :8081 expected closed). Read-only;
       `[ok]/[warn]/[fail]` summary; exits non-zero on any failure. Validated live (device healthy).
-      Installed-hash and init-hook checks need the :24 shell (not reboot-persistent) -- deferred.
+      Installed-hash and init-hook checks need the :24 shell (not reboot-persistent) -- deferred
+      to T-OR-190.
 
 Acceptance criteria: install and verify on the real unit from the Phase 2 state; refusal paths
 covered by unit tests.
@@ -155,14 +156,15 @@ cargo run -p orx-cli -- doctor
       An invalid `--pulled` dir (missing, or missing its `.orx-pull-state`/`PULL-MANIFEST.txt`) is a
       hard error; a valid pull dir that lacks a given recording skips it. Dry run and the gate
       validated live on the unit; the delete path is unit-tested against a loopback server (real captures not deleted).
-      Age/size/count policies and a "keep flagged" flag are a follow-up (T-OR-040b).
+      Age/size/count policies and a "keep flagged" flag are a follow-up (T-OR-188, first cited as
+      "T-OR-040b").
 - [x] T-OR-041 (v1.0.6): `orx rescue` is a READ-ONLY diagnostic over the `:24` shell -- it reports
       `df` on `/data` + the stored recordings (oldest first, from `qmdl_store_path`), fails closed if
       `/data` is unmounted or the store is missing, lists the store directly (no glob -> ARG_MAX
       safe), accepts only numeric `<ts>.qmdl.gz` names, and rejects duplicates. Validated live (189M
       free, 4 recordings). The `:24` shell is not reboot-persistent (re-open via
       `installer util orbic-start-telnet`).
-- [ ] T-OR-041b: `orx rescue --apply` to delete the oldest recordings. Deferred from v1.0.6 because
+- [ ] T-OR-189 (first cited as "T-OR-041b"): `orx rescue --apply` to delete the oldest recordings. Deferred from v1.0.6 because
       safe deletion must stop the daemon, remove files AND reconcile the daemon's `manifest.toml`
       (dangling-entry startup behaviour unverified), restart, and be validated on a genuinely wedged
       device -- not from a read of a healthy one. Manual recovery steps are in INSTALL.md section 9.
@@ -215,8 +217,8 @@ gh release view v1.0.0
 Additive hardening for `orx install`, deferred from the v0.8.0 PR as next-PR work (the shipped
 command is backup-gated, dry-run-first, atomic, and validates payloads; these make it stricter):
 
-- [x] T-OR-036a (v1.0.1): `orx install` verifies the daemon against a `SHA256SUMS` beside it when
-      present, (refusing if it is missing unless `--allow-unverified`) and refuses an unstripped (devel)
+- [x] T-OR-036a (v1.0.1): `orx install` verifies the daemon against a `SHA256SUMS` beside it
+      (refusing if it is missing unless `--allow-unverified`) and refuses an unstripped (devel)
       daemon unless `--allow-unstripped` -- catching a corrupted/swapped/missing artifact and the
       ~16 MB debug build staged by mistake.
 - [x] T-OR-036b (v1.0.2): `orx install` deploys our hardened `device/config/config.orbic.toml` by

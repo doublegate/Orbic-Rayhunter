@@ -22,28 +22,27 @@ message; the harness accepts a synthetic non-DIAG event.
       (Attach/TAU/Service Reject + Auth reject, incl. the benign/operational causes #8/#11/#13/#15
       **and** the attack-indicative ones). The 2G/3G GMM/MM messages (LAU/RAU/CM-Service) need legacy
       decoding and are deferred to T-OR-140 (v2.3.0), NOT part of this ticket. v2.1.0 alerts on the attack-indicative
-      **causes** (the pre- vs post-security split is deferred to v2.2.0 -- see the passive-observer
-      limits below) and detects forced frequency/band downgrade (EARFCN change via `redirectedCarrierInfo`). Per-cause **alert severity**
+      **causes** (the pre- vs post-security split is deferred to v2.2.0 as T-OR-171 -- see the
+      passive-observer limits below) and detects forced frequency/band downgrade (EARFCN change via `redirectedCarrierInfo`). Per-cause **alert severity**
       is configurable: benign/operational causes default to **non-alerting (info/score-only)**, the
       identity-forcing/downgrade causes **alert**. Extends `nas_reject_identity` + `rat_downgrade`; off
       by default pending calibration (T-OR-157). The 5G-NSA-release signal is **not observable on the
       LTE-only MDM9207** (no EN-DC); the active NSA-release signal is for 5G-capable targets only. SIB2
       `upperLayerIndication` merely advertises 5G availability (not a downgrade event), so it is a
       documented blind spot here, not a detector -- do not implement a 5G-downgrade alert on it.
-      **Scope in v2.1.0: LTE (EMM/ESM) reject causes only.** The GMM/MM 2G/3G messages
-      (LAU/RAU/CM-Service reject) require legacy decoding, which lands in **T-OR-140 (v2.3.0)** -- the
-      2G/3G cause coverage is gated on it, not implemented here.
+      **Scope in v2.1.0: LTE (EMM/ESM) reject causes only** (2G/3G is T-OR-140, as stated above).
       **Pre- vs post-security classification is DEFERRED to v2.2.0 -- v2.1.0 does not gate alerts on
       it.** Rayhunter is a passive DIAG observer with no `K_NASint`, so it cannot cryptographically
       verify a NAS MAC, and a reliable plain-vs-protected split cannot be done from the NAS
       security-header type (SHT) alone on this modem: Qualcomm emits `0xB0EC` (plain EMM) with `SHT=0`
       **both** for a genuinely unprotected message **and** for the decrypted inner PDU of an
       integrity-protected (`0xB0EA`) message, so "`SHT=0` => plain" would misclassify protected rejects.
-      A sound split therefore needs the security-protected log codes `0xB0EA`/`0xB0EB`, which **T-OR-137
-      enables in v2.2.0**. So in **v2.1.0 this analyzer detects and reports the reject CAUSES and alerts
+      A sound split therefore needs the downlink security-protected log code `0xB0EA`, which **T-OR-137
+      enables in v2.2.0**, paired with its decrypted `0xB0EC` companion (`0xB0EB` is uplink and
+      cannot carry an EMM reject). So in **v2.1.0 this analyzer detects and reports the reject CAUSES and alerts
       on the identity-forcing/attack causes regardless of security phase (it never suppresses a real
       cause)**; the protected/plain phase is recorded as **advisory metadata only, not an alert gate**.
-      The high-confidence pre/post-security gating (using `0xB0EA`/`0xB0EB`) lands in **v2.2.0 as
+      The high-confidence pre/post-security gating (`0xB0EA` <-> `0xB0EC` pairing) lands in **v2.2.0 as
       T-OR-171**.
       Verification vectors for v2.1.0: each attack-indicative cause alerts; the benign causes
       (#8/#11/#13/#15) are non-alerting by default severity (cause-based, not security-phase-based).
