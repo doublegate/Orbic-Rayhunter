@@ -118,11 +118,14 @@
     Retention prunes before the low-space check, continues past a failed delete (a recording
     whose files could not be deleted stays listed and is retried on the next pass), writes the
     manifest once per prune (rolled back if that write fails) and scans reports line by line
-    instead of loading them whole; a report line that cannot be parsed counts as a warning, so
-    a recording with a corrupt analysis file is never auto-deleted. The init script's supervisor now waits for the daemon on
+    instead of loading them whole; a report line that cannot be parsed, or is longer than
+    1 MiB, counts as a warning, so a recording with a corrupt analysis file is never
+    auto-deleted. The init script's supervisor now waits for the daemon on
     stop (KILL after 8 s), including through a second stop signal, caps its backoff, rotates an
-    oversized log and removes its pidfile; `stop` waits for it and resumes the stock UI (not
-    while a stuck supervisor may still hold the input grab), `start`/`stop` ignore and remove a
+    oversized log and removes its pidfile; `stop` waits for it and resumes the stock UI. A
+    supervisor still running after the 10 s wait makes `stop` exit 1 without resuming the
+    stock UI (it may still hold the input grab), so `restart` stops there instead of
+    reporting success with nothing supervising. `start`/`stop` ignore and remove a
     stale pidfile instead of signalling an unrelated process, and `restart` (like `start`) runs
     through `/bin/sh`, so it works on a non-executable copy.
     `tests/supervise-respawn.sh` fails in CI instead of skipping. WebDAV settings are redacted

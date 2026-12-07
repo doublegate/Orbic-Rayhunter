@@ -58,7 +58,10 @@ it after a crash. Knobs (environment variables read by the init script, defaults
 A clean exit (0) or a stop ends supervision. `stop` waits (up to 10 s, with or without the stock-UI
 takeover) for the supervisor, which exits only after the daemon has (KILL after `RH_STOP_TIMEOUT`),
 even if a second stop signal arrives meanwhile, so a restart never overlaps two daemons; the
-supervisor removes its pidfile on the way out. The log cap is checked only when the daemon (re)starts,
+supervisor removes its pidfile on the way out. If the supervisor is still running after those 10 s,
+`stop` warns, exits 1 and leaves the stock UI stopped (the daemon may still hold the input grab), and
+`restart` does not run `start`. A pidfile whose PID is not a live `__supervise` process is removed,
+never signalled. The log cap is checked only when the daemon (re)starts,
 so it does not bound a single long-running session (see the log-rotation note above).
 `tests/supervise-respawn.sh` exercises the shipped script; under CI (or with `--require`) a missing
 staged tree is a failure, not a skip.
