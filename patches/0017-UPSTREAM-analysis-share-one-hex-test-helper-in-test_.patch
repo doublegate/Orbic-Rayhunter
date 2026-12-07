@@ -1,4 +1,4 @@
-From 75cc511932eaf4d593a064a98d766173b8e4feec Mon Sep 17 00:00:00 2001
+From b6e95976d43bb6f471c4b82a5b97a311a3b4ca82 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 03:54:33 -0500
 Subject: [PATCH] [UPSTREAM] analysis: share one hex() test helper in test_util
@@ -48,10 +48,10 @@ index e899b86..62956d2 100644
      fn id_response(value_hex: &str) -> Vec<(usize, Event)> {
          let v = hex(value_hex);
 diff --git a/lib/src/analysis/imsi_paging.rs b/lib/src/analysis/imsi_paging.rs
-index 2f63dfe..c38ee1c 100644
+index 95f03ad..aee1bf8 100644
 --- a/lib/src/analysis/imsi_paging.rs
 +++ b/lib/src/analysis/imsi_paging.rs
-@@ -141,17 +141,9 @@ impl Analyzer for ImsiPagingAnalyzer {
+@@ -148,17 +148,9 @@ impl Analyzer for ImsiPagingAnalyzer {
  #[cfg(test)]
  mod tests {
      use super::*;

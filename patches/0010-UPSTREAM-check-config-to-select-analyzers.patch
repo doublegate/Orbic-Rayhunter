@@ -1,4 +1,4 @@
-From 3504bc94b3023820820150fee2f8d917392b68b4 Mon Sep 17 00:00:00 2001
+From e0b284b3f60621f31a9ba98d1ebea6c6d8bd72d3 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Thu, 26 Nov 2026 13:28:39 -0500
 Subject: [PATCH] [UPSTREAM] check: --config to select analyzers; attribute

@@ -1,4 +1,4 @@
-From 427b3bbc1daf92b9a3883696ecc7af382e90d92b Mon Sep 17 00:00:00 2001
+From 0ffb43cdd75332632251eaaecaf193999413adf3 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 5 Dec 2026 19:38:26 -0500
 Subject: [PATCH] [UPSTREAM] daemon: optional HTTP Basic Auth for API and web
@@ -38,13 +38,13 @@ Signed-off-by: DoubleGate <parobek@gmail.com>
 ---
  Cargo.lock            |   2 +
  daemon/Cargo.toml     |   2 +
- daemon/src/auth.rs    | 432 ++++++++++++++++++++++++++++++++++++++++++
- daemon/src/config.rs  | 382 ++++++++++++++++++++++++++++++++++++-
+ daemon/src/auth.rs    | 432 +++++++++++++++++++++++++++++++++++++
+ daemon/src/config.rs  | 489 +++++++++++++++++++++++++++++++++++++++++-
  daemon/src/error.rs   |   5 +-
  daemon/src/main.rs    |  24 ++-
- daemon/src/server.rs  | 124 ++++++++++++
- daemon/tests/smoke.rs | 171 ++++++++++++++++-
- 8 files changed, 1129 insertions(+), 13 deletions(-)
+ daemon/src/server.rs  | 124 +++++++++++
+ daemon/tests/smoke.rs | 171 ++++++++++++++-
+ 8 files changed, 1236 insertions(+), 13 deletions(-)
  create mode 100644 daemon/src/auth.rs
 
 diff --git a/Cargo.lock b/Cargo.lock
@@ -519,7 +519,7 @@ index 0000000..f242e23
 +    }
 +}
 diff --git a/daemon/src/config.rs b/daemon/src/config.rs
-index 2c29cc5..c395cf9 100644
+index 2c29cc5..38a09b7 100644
 --- a/daemon/src/config.rs
 +++ b/daemon/src/config.rs
 @@ -84,7 +84,10 @@ pub enum KeyInputMode {
@@ -760,7 +760,7 @@ index 2c29cc5..c395cf9 100644
      } else {
          warn!("unable to read config file, using default config");
          Config::default()
-@@ -469,6 +656,195 @@ mod tests {
+@@ -469,6 +656,302 @@ mod tests {
          assert_eq!(cfg.bind_address, "127.0.0.1");
      }
  
@@ -860,6 +860,113 @@ index 2c29cc5..c395cf9 100644
 +                assert!(!rendered.contains("12345678"), "{rendered}");
 +                assert!(rendered.contains("line "), "no location: {rendered}");
 +            }
++        }
++    }
++
++    /// Every serialized `Config` key, as a `/`-separated path, classified as
++    /// secret or not. `Debug` redacts only what `SECRET_CONFIG_KEYS` lists, so a
++    /// new field fails `config_keys_are_all_classified` until it is added here
++    /// (and, if it is a secret, to `SECRET_CONFIG_KEYS`).
++    const NON_SECRET_CONFIG_KEYS: &[&str] = &[
++        "qmdl_store_path",
++        "port",
++        "bind_address",
++        "debug_mode",
++        "device",
++        "ui_level",
++        "colorblind_mode",
++        "key_input_mode",
++        "ntfy_url",
++        "ntfy_headers",
++        "gotify_url",
++        "enabled_notifications",
++        "auto_check_updates",
++        "clock_sync_mode",
++        "analyzers",
++        "capture_profile",
++        "min_space_to_start_recording_mb",
++        "min_space_to_continue_recording_mb",
++        "max_recording_store_size_mb",
++        "max_recording_age_days",
++        "gps_mode",
++        "gps_fixed_latitude",
++        "gps_fixed_longitude",
++        "wifi_ssid",
++        "wifi_security",
++        "wifi_enabled",
++        "dns_servers",
++        "webdav",
++        "webdav/url",
++        "webdav/username",
++        "webdav/upload_timeout_secs",
++        "webdav/poll_interval_secs",
++        "webdav/min_age_secs",
++        "webdav/delete_on_upload",
++        "api_auth",
++        "api_auth/username",
++    ];
++
++    /// Subtrees whose leaves are all booleans (analyzer on/off switches), so
++    /// they cannot hold a secret; the test checks that instead of listing them.
++    const BOOLEAN_CONFIG_SUBTREES: &[&str] = &["analyzers"];
++
++    fn collect_config_keys(prefix: &str, value: &serde_json::Value, out: &mut Vec<String>) {
++        let serde_json::Value::Object(map) = value else {
++            return;
++        };
++        for (key, child) in map {
++            let path = if prefix.is_empty() {
++                key.clone()
++            } else {
++                format!("{prefix}/{key}")
++            };
++            out.push(path.clone());
++            if BOOLEAN_CONFIG_SUBTREES.contains(&path.as_str()) {
++                let serde_json::Value::Object(leaves) = child else {
++                    panic!("{path} is not an object");
++                };
++                for (leaf, v) in leaves {
++                    assert!(v.is_boolean(), "{path}/{leaf} is not a boolean: {v}");
++                }
++                continue;
++            }
++            collect_config_keys(&path, child, out);
++        }
++    }
++
++    #[test]
++    fn config_keys_are_all_classified() {
++        let value = serde_json::to_value(Config::default()).unwrap();
++        let mut actual = Vec::new();
++        collect_config_keys("", &value, &mut actual);
++        let actual: HashSet<&str> = actual.iter().map(String::as_str).collect();
++        let secret: HashSet<&str> = SECRET_CONFIG_KEYS.iter().copied().collect();
++        let non_secret: HashSet<&str> = NON_SECRET_CONFIG_KEYS.iter().copied().collect();
++        assert!(
++            secret.is_disjoint(&non_secret),
++            "a key is classified both ways: {:?}",
++            secret.intersection(&non_secret).collect::<Vec<_>>()
++        );
++        let classified: HashSet<&str> = secret.union(&non_secret).copied().collect();
++        let mut unclassified: Vec<_> = actual.difference(&classified).collect();
++        unclassified.sort();
++        assert!(
++            unclassified.is_empty(),
++            "classify these Config keys in NON_SECRET_CONFIG_KEYS or SECRET_CONFIG_KEYS: \
++             {unclassified:?}"
++        );
++        let mut stale: Vec<_> = classified.difference(&actual).collect();
++        stale.sort();
++        assert!(
++            stale.is_empty(),
++            "classified keys Config no longer has: {stale:?}"
++        );
++        // URL keys are shown reduced to their origin, so they must be keys too.
++        for key in URL_CONFIG_KEYS {
++            assert!(
++                actual.contains(key),
++                "URL_CONFIG_KEYS names a missing key {key}"
++            );
 +        }
 +    }
 +

@@ -1,4 +1,4 @@
-From eb031d109049bd2ee5e8e337253c2fa8f65f8f39 Mon Sep 17 00:00:00 2001
+From 70d0ab2e85420c8147f9a47bfca1b2684d022645 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Fri, 27 Nov 2026 21:42:04 -0500
 Subject: [PATCH] [UPSTREAM] deps: decode mobile identities via pycrate-rs

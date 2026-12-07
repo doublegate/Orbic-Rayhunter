@@ -1,4 +1,4 @@
-From 49f48904e4219c8f5e4056abbe4d541707df6598 Mon Sep 17 00:00:00 2001
+From b9b1880d40cd12c2c1401bb658c3f21b9298f6a4 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 13:55:57 -0500
 Subject: [PATCH] [UPSTREAM] display: suppress recording status on charge-only

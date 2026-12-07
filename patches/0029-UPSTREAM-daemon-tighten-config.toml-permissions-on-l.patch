@@ -1,4 +1,4 @@
-From 3a2d6d953c78603cd3aa531073e2972490c73b07 Mon Sep 17 00:00:00 2001
+From 115ba12a4abc9b7ce96eac453b7cec6bbaaa0b20 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 13:37:04 -0500
 Subject: [PATCH] [UPSTREAM] daemon: tighten config.toml permissions on load

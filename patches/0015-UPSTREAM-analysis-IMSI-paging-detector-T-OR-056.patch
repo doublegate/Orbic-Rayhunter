@@ -1,4 +1,4 @@
-From b842fad0b0b877ee02652a518bbd0ea969135235 Mon Sep 17 00:00:00 2001
+From 9104eccfebf31d8d607a1a7ff8d3fadf54aea212 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 02:48:46 -0500
 Subject: [PATCH] [UPSTREAM] analysis: IMSI paging detector (T-OR-056)
@@ -24,9 +24,9 @@ message (ignored).
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  lib/src/analysis/analyzer.rs    |  44 +++++-
- lib/src/analysis/imsi_paging.rs | 253 ++++++++++++++++++++++++++++++++
+ lib/src/analysis/imsi_paging.rs | 260 ++++++++++++++++++++++++++++++++
  lib/src/analysis/mod.rs         |   1 +
- 3 files changed, 292 insertions(+), 6 deletions(-)
+ 3 files changed, 299 insertions(+), 6 deletions(-)
  create mode 100644 lib/src/analysis/imsi_paging.rs
 
 diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
@@ -128,10 +128,10 @@ index ab58b2c..d61cc4d 100644
          let row: AnalysisRow = serde_json::from_value(json!({
 diff --git a/lib/src/analysis/imsi_paging.rs b/lib/src/analysis/imsi_paging.rs
 new file mode 100644
-index 0000000..2f63dfe
+index 0000000..95f03ad
 --- /dev/null
 +++ b/lib/src/analysis/imsi_paging.rs
-@@ -0,0 +1,253 @@
+@@ -0,0 +1,260 @@
 +//! Flags a network paging a UE by its permanent IMSI on PCCH.
 +//!
 +//! A network normally pages a UE by a temporary identity (an S-TMSI derived
@@ -156,6 +156,13 @@ index 0000000..2f63dfe
 +//! many UEs at once, so after a report further IMSI pages within
 +//! `REPEAT_WINDOW` are counted rather than reported, and the count is carried
 +//! on the next report. Off by default pending per-network calibration.
++//!
++//! Limitation: the `Analyzer` trait has no end-of-recording hook, so pages
++//! suppressed within the last `REPEAT_WINDOW` of a recording (after its last
++//! report) are never reported or counted anywhere. The first IMSI page of a
++//! burst is always reported, so this loses only the repeat count, never the
++//! detection; per-recording totals built from this analyzer's events are a
++//! lower bound on the number of IMSI pages.
 +
 +use std::borrow::Cow;
 +

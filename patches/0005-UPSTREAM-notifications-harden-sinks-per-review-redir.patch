@@ -1,4 +1,4 @@
-From 10a224cc696ad2e4e5238e6e49d5c6c991e96aef Mon Sep 17 00:00:00 2001
+From bceea439f774f66bdc679c3dd31796eeabd43de5 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Thu, 26 Nov 2026 00:24:06 -0500
 Subject: [PATCH] [UPSTREAM] notifications: harden sinks per review (redirects,

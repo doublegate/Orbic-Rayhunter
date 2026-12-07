@@ -1,4 +1,4 @@
-From bd6d699b904a7c4beaf1a4265d9e9177af40d68a Mon Sep 17 00:00:00 2001
+From 55c6b701fa4f4463c59c9f2fed83ec88ba7c0ef7 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 28 Nov 2026 09:20:41 -0500
 Subject: [PATCH] [UPSTREAM] diag: accept ServingCellTiming with zero timing
