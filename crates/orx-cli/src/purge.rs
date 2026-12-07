@@ -328,7 +328,7 @@ mod tests {
             serve(r#"{"entries":[{"name":"1795","qmdl_size_bytes":100}],"current_entry":null}"#);
         let dir = pulled_dir("badstate", "1795", b"AAAAA", 100);
         std::fs::write(dir.join(".orx-pull-state"), "1795\t100\ngarbage line\n").unwrap();
-        let gate = PurgeGate::VerifiedPull(dir.clone());
+        let gate = PurgeGate::VerifiedPull(dir.to_path_buf());
         let err = apply_at(addr, &gate, Duration::from_secs(2)).err().unwrap();
         assert!(err.contains("malformed"), "{err}");
         // Comment and blank lines are fine; a non-hex hash line is not.
@@ -352,7 +352,7 @@ mod tests {
         let mut m = std::fs::read_to_string(dir.join("PULL-MANIFEST.txt")).unwrap();
         m.push_str(&format!("{}  1795.ndjson\n", crate::sha256::hex(report)));
         std::fs::write(dir.join("PULL-MANIFEST.txt"), m).unwrap();
-        let gate = PurgeGate::VerifiedPull(dir.clone());
+        let gate = PurgeGate::VerifiedPull(dir.to_path_buf());
         let out = apply_at(addr, &gate, Duration::from_secs(2)).unwrap();
         assert_eq!((out.deleted, out.skipped), (0, 1));
         assert!(matches!(&out.events[0], PurgeEvent::Skipped { name, .. } if name == "1795"));
@@ -370,7 +370,7 @@ mod tests {
         let (addr, deleted) =
             serve(r#"{"entries":[{"name":"1795","qmdl_size_bytes":100}],"current_entry":null}"#);
         let dir = pulled_dir("dupes", "1795", b"AAAAA", 100);
-        let gate = PurgeGate::VerifiedPull(dir.clone());
+        let gate = PurgeGate::VerifiedPull(dir.to_path_buf());
         // A second state line for the same recording (last-wins would decide).
         std::fs::write(dir.join(".orx-pull-state"), "1795\t7\n1795\t100\n").unwrap();
         let err = apply_at(addr, &gate, Duration::from_secs(2)).err().unwrap();
@@ -396,7 +396,7 @@ mod tests {
         let real = dir.join("elsewhere.bin");
         std::fs::rename(dir.join("1795.qmdl"), &real).unwrap();
         std::os::unix::fs::symlink(&real, dir.join("1795.qmdl")).unwrap();
-        let gate = PurgeGate::VerifiedPull(dir.clone());
+        let gate = PurgeGate::VerifiedPull(dir.to_path_buf());
         let out = apply_at(addr, &gate, Duration::from_secs(2)).unwrap();
         assert_eq!((out.deleted, out.skipped), (0, 1));
         assert!(deleted.lock().unwrap().is_empty());
@@ -451,16 +451,18 @@ mod tests {
         );
     }
 
-    fn tmpdir(tag: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("orx-purge-{tag}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        d
+    fn tmpdir(tag: &str) -> crate::testutil::TestDir {
+        crate::testutil::TestDir::new(&format!("purge-{tag}"))
     }
 
     /// Write a pull dir holding `<name>.qmdl` with the given bytes, a matching
     /// PULL-MANIFEST.txt, and a .orx-pull-state recording `name` at `pulled_size`.
-    fn pulled_dir(tag: &str, name: &str, bytes: &[u8], pulled_size: u64) -> std::path::PathBuf {
+    fn pulled_dir(
+        tag: &str,
+        name: &str,
+        bytes: &[u8],
+        pulled_size: u64,
+    ) -> crate::testutil::TestDir {
         let dir = tmpdir(tag);
         std::fs::write(dir.join(format!("{name}.qmdl")), bytes).unwrap();
         let hash = crate::sha256::hex(bytes);
@@ -486,7 +488,7 @@ mod tests {
         let dir = pulled_dir("vp", "1795", b"AAAAA", 100);
         let out = apply_at(
             addr,
-            &PurgeGate::VerifiedPull(dir.clone()),
+            &PurgeGate::VerifiedPull(dir.to_path_buf()),
             Duration::from_secs(2),
         )
         .unwrap();
@@ -516,7 +518,7 @@ mod tests {
         .unwrap();
         let out = apply_at(
             addr,
-            &PurgeGate::VerifiedPull(dir.clone()),
+            &PurgeGate::VerifiedPull(dir.to_path_buf()),
             Duration::from_secs(2),
         )
         .unwrap();
@@ -536,7 +538,7 @@ mod tests {
         let dir = pulled_dir("changed", "1795", b"AAAAA", 100);
         let out = apply_at(
             addr,
-            &PurgeGate::VerifiedPull(dir.clone()),
+            &PurgeGate::VerifiedPull(dir.to_path_buf()),
             Duration::from_secs(2),
         )
         .unwrap();
@@ -566,7 +568,7 @@ mod tests {
         std::fs::write(dir.join(".orx-pull-state"), "").unwrap(); // no entry for 1795
         let out = apply_at(
             addr,
-            &PurgeGate::VerifiedPull(dir.clone()),
+            &PurgeGate::VerifiedPull(dir.to_path_buf()),
             Duration::from_secs(2),
         )
         .unwrap();
@@ -603,7 +605,7 @@ mod tests {
         assert!(
             apply_at(
                 addr,
-                &PurgeGate::VerifiedPull(dir.clone()),
+                &PurgeGate::VerifiedPull(dir.to_path_buf()),
                 Duration::from_secs(2)
             )
             .is_err()

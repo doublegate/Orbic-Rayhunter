@@ -731,9 +731,7 @@ mod tests {
     #[test]
     fn undo_records_are_private_and_never_overwritten() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("orx-harden-undo-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir(&dir).unwrap();
+        let dir = crate::testutil::TestDir::new("harden-undo");
         let a = write_undo_record(&dir, "-rwsr-xr-x 1 root root /bin/rootshell").unwrap();
         let b = write_undo_record(&dir, "-rwxr-xr-x 1 root root /bin/rootshell").unwrap();
         assert_ne!(a, b);

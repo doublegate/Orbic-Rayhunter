@@ -18,6 +18,8 @@ pub mod reanalyze;
 pub mod rescue;
 pub mod sha256;
 pub mod status;
+#[cfg(test)]
+pub(crate) mod testutil;
 pub mod transport;
 pub mod usb;
 pub mod verify;

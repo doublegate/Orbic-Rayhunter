@@ -1801,13 +1801,8 @@ mod tests {
 
     use std::sync::atomic::{AtomicUsize, Ordering};
     static N: AtomicUsize = AtomicUsize::new(0);
-    fn tmp() -> std::path::PathBuf {
-        let p = std::env::temp_dir().join(format!(
-            "orx-install-{}-{}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&p).unwrap();
-        p
+    fn tmp() -> crate::testutil::TestDir {
+        let _ = N.fetch_add(1, Ordering::Relaxed);
+        crate::testutil::TestDir::new("install")
     }
 }

@@ -422,7 +422,7 @@ mod tests {
 
     #[test]
     fn reanalyze_runs_once_per_qmdl_and_refreshes_the_index() {
-        let dir = std::env::temp_dir().join(format!("orx-reanalyze-{}", std::process::id()));
+        let dir = crate::testutil::TestDir::new("reanalyze");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.qmdl"), b"qa").unwrap();
@@ -478,7 +478,7 @@ mod tests {
 
     #[test]
     fn reanalyze_is_all_or_nothing_on_partial_failure() {
-        let dir = std::env::temp_dir().join(format!("orx-reanalyze-atomic-{}", std::process::id()));
+        let dir = crate::testutil::TestDir::new("reanalyze-atomic");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.qmdl"), b"qa").unwrap();
@@ -577,7 +577,7 @@ mod tests {
 
     #[test]
     fn read_bounded_refuses_an_oversized_report() {
-        let dir = std::env::temp_dir().join(format!("orx-rb-{}", std::process::id()));
+        let dir = crate::testutil::TestDir::new("rb");
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("r.json");
         std::fs::write(&p, "0123456789").unwrap();
@@ -595,7 +595,7 @@ mod tests {
     #[test]
     fn reanalyze_with_a_real_binary_indexes_the_checker_alerts() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("orx-reanalyze-e2e-{}", std::process::id()));
+        let dir = crate::testutil::TestDir::new("reanalyze-e2e");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("1795.qmdl"), b"q").unwrap();
@@ -619,7 +619,7 @@ mod tests {
 
     #[test]
     fn a_failed_commit_leaves_no_part_and_says_how_far_it_got() {
-        let dir = std::env::temp_dir().join(format!("orx-reanalyze-commit-{}", std::process::id()));
+        let dir = crate::testutil::TestDir::new("reanalyze-commit");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.qmdl"), b"qa").unwrap();
@@ -639,7 +639,7 @@ mod tests {
 
     #[test]
     fn a_manifest_error_after_a_partial_commit_still_refreshes_the_index() {
-        let dir = std::env::temp_dir().join(format!("orx-reanalyze-mfail-{}", std::process::id()));
+        let dir = crate::testutil::TestDir::new("reanalyze-mfail");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.qmdl"), b"qa").unwrap();
@@ -660,7 +660,7 @@ mod tests {
 
     #[test]
     fn a_first_commit_failure_is_not_masked_by_a_manifest_error() {
-        let dir = std::env::temp_dir().join(format!("orx-reanalyze-first-{}", std::process::id()));
+        let dir = crate::testutil::TestDir::new("reanalyze-first");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.qmdl"), b"qa").unwrap();
@@ -678,7 +678,7 @@ mod tests {
 
     #[test]
     fn reanalyze_fails_closed_when_a_run_errors() {
-        let dir = std::env::temp_dir().join(format!("orx-reanalyze-err-{}", std::process::id()));
+        let dir = crate::testutil::TestDir::new("reanalyze-err");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("a.qmdl"), b"qa").unwrap();
@@ -692,7 +692,8 @@ mod tests {
 
     #[test]
     fn resolve_check_bin_honors_explicit_path() {
-        let f = std::env::temp_dir().join(format!("orx-fake-check-{}", std::process::id()));
+        let dir = crate::testutil::TestDir::new("fake-check");
+        let f = dir.join("rayhunter-check");
         std::fs::write(&f, b"#!/bin/sh\n").unwrap();
         assert_eq!(
             resolve_check_bin(Some(&f)).unwrap(),
@@ -718,7 +719,7 @@ mod tests {
     fn check_bin_runs_with_config_passthrough() {
         // A stand-in rayhunter-check that records its arguments as the report.
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("orx-reanalyze-cfg-{}", std::process::id()));
+        let dir = crate::testutil::TestDir::new("reanalyze-cfg");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let bin = dir.join("fake-check");
