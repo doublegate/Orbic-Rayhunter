@@ -38,8 +38,9 @@
   press used to hand the screen to the device's own UI for 20 s, including the press that only
   lights a dark screen, so the stock "NO SERVICE / Retrieving data usage info" screen covered
   most of the ~25 s the screen stays lit. On the Orbic the panel driver reports the backlight
-  (`bl_gpio`, measured: 1 lit, 0 dark); a press on a dark screen now only wakes it and Rayhunter's
-  screen is redrawn at once. Key-up and auto-repeat events no longer restart the yield.
+  (`bl_gpio`, measured: 1 lit, 0 dark); a press on a dark screen now only wakes it, so Rayhunter's
+  screen stays up (the live status screens and the rain redraw at once; the image levels on their
+  next regular repaint). Key-up and auto-repeat events no longer restart the yield.
 - **Status screens, from review** (patch 0036): the second report of a wake press no longer
   counts as a page turn or a menu press; a press ends a rain batch at once; long running times
   shorten (H:MM:SS, then `12h05m`, then `4d04h`) so no row overlaps; the status subtitle names the
