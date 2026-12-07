@@ -695,7 +695,7 @@ mod tests {
     /// A config with non-null coordinates (positive and negative floats), a nested
     /// `webdav` object and a JSON-escaped string survives `--apply` unchanged apart
     /// from `ntfy_url`.
-    const RICH_CONFIG: &str = r#"{"qmdl_store_path":"/data/rayhunter/qmdl","port":8080,"enabled_notifications":["Warning"],"ntfy_url":"https://ntfy.sh/old?x=\"q\"","gps_fixed_latitude":45.5231,"gps_fixed_longitude":-122.6765,"webdav":{"url":"https://dav.example/r","username":"u","enabled":true},"note":"tab\there é"}"#;
+    const RICH_CONFIG: &str = r#"{"qmdl_store_path":"/data/rayhunter/qmdl","port":8080,"enabled_notifications":["Warning"],"ntfy_url":"https://ntfy.sh/old?x=\"q\"","gps_fixed_latitude":45.5231,"gps_fixed_longitude":-122.6765,"webdav":{"url":"https://dav.example/r","username":"u","enabled":true},"note":"tab\there \u00e9"}"#;
 
     #[test]
     fn set_apply_round_trips_floats_nested_objects_and_escapes() {

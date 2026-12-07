@@ -487,7 +487,7 @@ fn cmd_rescue(ip: &str) -> ExitCode {
         Err(e) => {
             // The ":24 must be open" hint only when the shell could not be
             // reached; a device-side refusal is reported as itself.
-            if e.starts_with("connect ") {
+            if orx_cli::transport::is_connect_error(&e) {
                 eprintln!(
                     "error: {e}\n(the :24 root shell must be open; see docs/INSTALL.md section 5)"
                 );

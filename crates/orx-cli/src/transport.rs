@@ -148,6 +148,22 @@ pub trait Shell {
     }
 }
 
+/// Error text callers classify (install's reboot check, rescue's `:24` hint). The
+/// producers below use these, and `error_contract_*` tests pin them, so a wording change
+/// cannot silently change a caller's decision.
+pub const NO_END_MARKER: &str = "no end marker in device output";
+const CONNECT_PREFIX: &str = "connect ";
+
+/// The shell could not be reached at all (not a device-side failure).
+pub fn is_connect_error(e: &str) -> bool {
+    e.starts_with(CONNECT_PREFIX)
+}
+
+/// The connection dropped while reading, or ended before the command's end marker.
+pub fn is_dropped_link(e: &str) -> bool {
+    e.starts_with("read") || e == NO_END_MARKER
+}
+
 /// Real transport over TCP 24. Each call opens its own connection, matching the
 /// per-connection `/bin/sh` the device listener forks.
 pub struct TcpShell {
@@ -169,7 +185,7 @@ impl TcpShell {
 
     fn connect(&self) -> Result<TcpStream, String> {
         let s = TcpStream::connect_timeout(&self.addr, self.timeout)
-            .map_err(|e| format!("connect {}: {e}", self.addr))?;
+            .map_err(|e| format!("{CONNECT_PREFIX}{}: {e}", self.addr))?;
         // A zero timeout is EINVAL; propagating it beats silently blocking forever.
         s.set_write_timeout(Some(self.timeout))
             .map_err(|e| format!("set write timeout: {e}"))?;
@@ -298,7 +314,7 @@ impl Shell for TcpShell {
         let text = String::from_utf8_lossy(&raw);
         let at = text
             .find(&marker)
-            .ok_or_else(|| "no end marker in device output".to_string())?;
+            .ok_or_else(|| NO_END_MARKER.to_string())?;
         let output = text[..at].trim_end_matches('\n').to_string();
         // After the marker: " <status>."
         let tail = &text[at + marker.len()..];
@@ -587,6 +603,39 @@ pub mod fake {
 mod tests {
     use super::fake::FakeShell;
     use super::*;
+
+    /// A shell that cannot be reached reports a connect error, which callers classify
+    /// with `is_connect_error` (rescue's ":24 must be open" hint).
+    #[test]
+    fn error_contract_connect_failure_is_a_connect_error() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        drop(l); // nothing listens there now
+        let mut sh = TcpShell::new(addr, Duration::from_secs(2));
+        let e = sh.run("true").unwrap_err();
+        assert!(is_connect_error(&e), "{e}");
+        assert!(!is_dropped_link(&e), "{e}");
+    }
+
+    /// A link that drops before the end marker (as during a reboot) is classified by
+    /// `is_dropped_link`, which install treats as the reboot having been sent.
+    #[test]
+    fn error_contract_link_dropped_before_the_marker() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut buf = [0u8; 256];
+            let _ = std::io::Read::read(&mut s, &mut buf); // take the command
+            let _ = std::io::Write::write_all(&mut s, b"partial output, no marker\n");
+            // dropped here: the link closes before the end marker
+        });
+        let mut sh = TcpShell::new(addr, Duration::from_secs(2));
+        let e = sh.run("reboot").unwrap_err();
+        server.join().unwrap();
+        assert!(is_dropped_link(&e), "{e}");
+        assert!(!is_connect_error(&e), "{e}");
+    }
 
     #[test]
     fn safe_remote_accepts_fixed_paths_rejects_tricks() {

@@ -309,6 +309,11 @@ def _simple_ok(tokens: list[str], depth: int = 0) -> bool:
             for a in args
         ):
             return False
+        # grep also recurses with `-d recurse` / `-drecurse` / `--directories[=]recurse`.
+        # Fail closed on any argument naming it (a pattern containing the word is
+        # refused too, which a read-only inventory never needs).
+        if prog in ("grep", "egrep", "fgrep") and any("recurse" in a for a in args):
+            return False
     return True
 
 
@@ -547,6 +552,10 @@ def selftest() -> int:
         "cat < /dev/mtd0",
         "true < /dev/mtdblock3",
         "grep -r x /",  # recursion reads device nodes no operand names
+        "grep -d recurse x /",
+        "grep -drecurse x /",
+        "grep --directories=recurse x /",
+        "grep --directories recurse x /",
         "grep -Ri x /etc",
         "grep --recursive x /",
         "diff -r /etc /data",

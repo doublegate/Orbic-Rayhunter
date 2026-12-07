@@ -918,7 +918,8 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> Result<(), String> {
 /// hashes in its `PULL-MANIFEST.txt`, so the next `pull-logs` and `purge --pulled` verify
 /// the current files instead of refusing a report that was deliberately rewritten. Only
 /// names the manifest already lists are updated; every other line (comments included) is
-/// kept byte for byte, and the file's mode is preserved. No manifest: nothing to do.
+/// kept byte for byte, and the file is rewritten atomically at mode 0600 (as pull-logs
+/// writes it). No manifest: nothing to do.
 /// Returns how many entries were updated.
 pub fn refresh_pull_manifest(dir: &Path, names: &[String]) -> Result<usize, String> {
     let path = dir.join("PULL-MANIFEST.txt");
@@ -946,17 +947,9 @@ pub fn refresh_pull_manifest(dir: &Path, names: &[String]) -> Result<usize, Stri
     if updated == 0 {
         return Ok(0);
     }
-    let perms = std::fs::metadata(&path)
-        .map_err(|e| format!("stat {}: {e}", path.display()))?
-        .permissions();
-    let tmp = dir.join("PULL-MANIFEST.txt.part");
-    let result = std::fs::write(&tmp, out)
-        .and_then(|()| std::fs::set_permissions(&tmp, perms))
-        .and_then(|()| std::fs::rename(&tmp, &path));
-    if let Err(e) = result {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("update {}: {e}", path.display()));
-    }
+    // The same writer pull-logs uses for this file: a unique O_EXCL temp at mode
+    // 0600, fsynced, then renamed into place.
+    write_atomic(&path, out.as_bytes())?;
     Ok(updated)
 }
 
@@ -1493,7 +1486,16 @@ mod tests {
             after,
             format!("# orx pull-logs manifest\nOLDQ  1.qmdl\n{sha}  1.ndjson\n")
         );
-        assert!(!dir.join("PULL-MANIFEST.txt.part").exists());
+        // Rewritten at mode 0600 and no temp file is left beside it.
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let leftovers = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .count();
+        assert_eq!(leftovers, 0);
         // No manifest at all: nothing to do.
         std::fs::remove_file(&p).unwrap();
         assert_eq!(

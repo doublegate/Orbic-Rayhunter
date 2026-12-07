@@ -390,9 +390,14 @@ mod tests {
     #[test]
     fn unicode_escapes_and_surrogates() {
         // JSON `\uXXXX` escapes (not literal UTF-8), so the escape decoder is exercised.
-        assert_eq!(parse(r#""éA""#).unwrap().as_str(), Some("\u{e9}A"));
+        // The documents are built with an explicit backslash so the source holds plain ASCII
+        // escape sequences, never the decoded characters.
+        const BS: char = '\\';
+        let e_acute = format!("\"{BS}u00e9A\"");
+        assert_eq!(parse(&e_acute).unwrap().as_str(), Some("\u{e9}A"));
         // A surrogate pair decodes to one astral scalar.
-        assert_eq!(parse(r#""😀""#).unwrap().as_str(), Some("\u{1F600}"));
+        let pair = format!("\"{BS}ud83d{BS}ude00\"");
+        assert_eq!(parse(&pair).unwrap().as_str(), Some("\u{1F600}"));
         // Unpaired surrogates become U+FFFD, not an error.
         assert_eq!(parse(r#""\ud83dx""#).unwrap().as_str(), Some("\u{fffd}x"));
         assert_eq!(parse(r#""\ude00""#).unwrap().as_str(), Some("\u{fffd}"));

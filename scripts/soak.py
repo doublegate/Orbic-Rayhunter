@@ -420,7 +420,15 @@ def verdict(samples: list[Sample], min_free_mb: float, use_shell: bool) -> list[
             prev_entry = s.entry
         segments[-1].append(s.qmdl_bytes)
     if not any_note(NOTE_RESTART):
-        if any(len(seg) >= 2 and seg[-1] <= seg[0] for seg in segments):
+        # "Did not grow" needs evidence: the only recording, or one sampled at least
+        # STALL_SAMPLES times. A short earlier recording with one flat interval before a
+        # rollover is the tolerated single flat interval, not a failure.
+        if any(
+            len(seg) >= 2
+            and seg[-1] <= seg[0]
+            and (len(segments) == 1 or len(seg) >= STALL_SAMPLES)
+            for seg in segments
+        ):
             problems.append("the recording did not grow during the soak")
         elif any(
             seg[i + STALL_SAMPLES - 1] <= seg[i]
@@ -612,7 +620,7 @@ def selftest() -> int:
         parse_pid("12;reboot") is None
         and parse_pid("") is None
         and parse_pid("0") is None
-        and parse_pid("²") is None  # a superscript digit: isdigit() but not int()
+        and parse_pid(chr(0xB2)) is None  # superscript two: isdigit() but not int()
     )
     # IP literals only.
     assert valid_ip("192.168.1.1") == "192.168.1.1"
@@ -712,8 +720,14 @@ def selftest() -> int:
     a1.entry = a2.entry = "100"
     b1.entry = b2.entry = "200"
     assert verdict([a1, a2, b1, b2], 32, False) == []
-    b2.qmdl_bytes = 10  # the new recording itself stops growing
-    assert verdict([a1, a2, b1, b2], 32, False) == [
+    # A short earlier recording with one flat interval, then a healthy one: tolerated.
+    a2.qmdl_bytes = 0
+    assert verdict([a1, a2, b1, b2], 32, False) == []
+    # The new recording itself stays flat over STALL_SAMPLES samples: a failure.
+    b3 = rec(4, 10)
+    b2.qmdl_bytes = 10
+    b3.entry = "200"
+    assert verdict([a1, a2, b1, b2, b3], 32, False) == [
         "the recording did not grow during the soak"
     ]
     # An interrupted (partial) sample counts only for a shell left open.

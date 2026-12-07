@@ -81,12 +81,13 @@ import os
 import sys
 
 patches, staged = sys.argv[1], sys.argv[2]
-newest_patch = max(os.path.getmtime(os.path.join(patches, f)) for f in os.listdir(patches))
+# lstat, not getmtime: a dangling symlink in the staged tree must not raise.
+newest_patch = max(os.lstat(os.path.join(patches, f)).st_mtime for f in os.listdir(patches))
 newest_staged = 0.0
 for d, dirs, files in os.walk(staged):
     dirs[:] = [x for x in dirs if x not in ("target", "node_modules", ".git")]
     for f in files:
-        newest_staged = max(newest_staged, os.path.getmtime(os.path.join(d, f)))
+        newest_staged = max(newest_staged, os.lstat(os.path.join(d, f)).st_mtime)
 sys.exit(1 if newest_patch > newest_staged else 0)
 PY
 then
@@ -96,12 +97,17 @@ fi
 
 # rayhunter-check analyzes .pcap/.pcapng as well as .qmdl, so a pcap export left
 # beside the QMDL would be counted twice in the denominator and the firings.
-if [ -d "$cap" ] && [ -n "$(find "$cap" -type f \( -name '*.pcap' -o -name '*.pcapng' \) -print -quit)" ]; then
+# (`| head -n 1` rather than GNU-only `-quit`.)
+if [ -d "$cap" ] && [ -n "$(find "$cap" -type f \( -name '*.pcap' -o -name '*.pcapng' \) -print | head -n 1)" ]; then
     echo "refusing: '$cap' contains .pcap/.pcapng files, which rayhunter-check would" >&2
     echo "analyze in addition to the QMDL (double counting). Move them elsewhere." >&2
     exit 2
 fi
+# Captures hold device identifiers: create the directory private (as `orx
+# pull-logs` would), and keep the report private too.
 mkdir -p "$cap"
+chmod 700 "$cap"
+umask 077
 
 report="$cap/calib-report.json"
 # A report left by an earlier (or interrupted) run must never be scored.

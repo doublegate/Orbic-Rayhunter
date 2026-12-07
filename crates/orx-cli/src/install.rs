@@ -821,7 +821,7 @@ fn validate_steps(steps: &[Step]) -> Result<(), String> {
 /// AFTER the command was sent (the expected success: reboot never returns a
 /// status). A failure to connect or to send the command is NOT success.
 fn reboot_dropped_link(err: &str) -> bool {
-    err.starts_with("read") || err == "no end marker in device output"
+    crate::transport::is_dropped_link(err)
 }
 
 /// Execute a plan. Enforces the backup gate first. With `apply = false` it prints

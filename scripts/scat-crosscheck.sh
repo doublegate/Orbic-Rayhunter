@@ -170,7 +170,8 @@ for q in "${qmdls[@]}"; do
   # NDJSON, with one report PER INPUT FILE; the analysed-message count is the sum of each
   # report's `total_messages` (one per analysed row, the same count the old one-row-per-line
   # layout gave). An unparsable report or a missing count is an error, not a zero.
-  our="$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(sum(int(r["total_messages"]) for r in d["reports"]))' "$nd" 2>/dev/null)" || our=""
+  # No report at all (the checker skipped the file) is an error, not a count of 0.
+  our="$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); r=d["reports"]; assert r; print(sum(int(x["total_messages"]) for x in r))' "$nd" 2>/dev/null)" || our=""
   case "$our" in
     ''|*[!0-9]*)
       printf '%-32s %12s %12s %8s %s\n' "$name" "?" "-" "-" "ERROR(rayhunter-check report)"
