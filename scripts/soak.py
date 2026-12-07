@@ -18,9 +18,13 @@ Per sample:
   --no-shell to sample from the API only.
 
 The run PASSES only if every sample reached the API, saw an active recording, never left free
-space below --min-free-mb, never saw the daemon restart, and (unless --no-shell) read the
-daemon's figures and closed the root shell every time. Anything else is a FAIL with reasons.
-Output never contains identifiers (only counts, sizes, times, PIDs).
+space below --min-free-mb, never saw the daemon restart, saw the recording grow (overall,
+and never flat across 3 consecutive samples), and (unless --no-shell) read the daemon's
+figures and closed the root shell every time. Anything else is a FAIL with reasons.
+Ctrl-C, SIGTERM and SIGHUP stop the run early but still close the shell, keep the
+interrupted sample (a shell left open then is still a FAIL, also warned on stderr at
+once) and write the report. Output never contains identifiers (only counts, sizes,
+times, PIDs).
 
     scripts/soak.py --hours 72 --out backups/<date>-soak
     scripts/soak.py --selftest
@@ -57,6 +61,26 @@ NOTE_NOT_RECORDING = "not recording"
 NOTE_RESTART = "daemon restarted"
 NOTE_SHELL = "shell sample failed"
 NOTE_OPEN_SHELL = ":24 left open"
+PROBLEM_OPEN_SHELL = "the :24 root shell could not be confirmed closed"
+
+# Signals that end the soak early. SIGTERM (kill, systemd stop) and SIGHUP (closed
+# terminal/ssh session) are turned into KeyboardInterrupt by run(), so every one of
+# them still closes the shell and writes the report.
+STOP_SIGNALS = tuple(
+    s
+    for s in (
+        signal.SIGINT,
+        getattr(signal, "SIGTERM", None),
+        getattr(signal, "SIGHUP", None),
+    )
+    if s
+)
+
+# The recording must keep growing. With hourly samples, STALL_SAMPLES = 3 means no
+# growth across two consecutive intervals (2 h) fails the soak: one flat interval can
+# be a quiet cell with a buffered writer, two in a row is a stalled DIAG writer. A soak
+# that grew in hour 1 and then stalled would otherwise pass the first-vs-last check.
+STALL_SAMPLES = 3
 
 
 @dataclass
@@ -74,6 +98,9 @@ class Sample:
     rss_kb: int | None = None
     mem_available_kb: int | None = None
     notes: list[str] = field(default_factory=list)
+    # An interrupt cut this sample short: it is kept (so a ":24 left open" note
+    # still reaches the verdict) but its missing figures are not judged.
+    partial: bool = False
 
 
 def parse_proc_stat_ticks(stat: str) -> int:
@@ -196,14 +223,16 @@ def shell_port_open(ip: str) -> bool:
 def close_shell(ip: str) -> bool:
     """Kill the :24 `nc` listener; True only once the port is verified closed.
 
-    Ctrl-C is ignored while this runs, so a second interrupt cannot abort the close and
-    leave the root shell listening.
+    Ctrl-C (and SIGTERM/SIGHUP, which run() turns into an interrupt) are ignored while
+    this runs, so a second signal cannot abort the close and leave the root shell
+    listening.
     """
-    previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+    previous = {sig: signal.signal(sig, signal.SIG_IGN) for sig in STOP_SIGNALS}
     try:
         return _close_shell(ip)
     finally:
-        signal.signal(signal.SIGINT, previous)
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
 
 
 def _close_shell(ip: str) -> bool:
@@ -272,6 +301,14 @@ def sample_shell(ip: str, s: Sample) -> None:
             closed = False
         if not closed:
             s.notes.append(NOTE_OPEN_SHELL)
+            # Say so NOW: if an interrupt is unwinding through here, the sample row
+            # may never be printed, and an exposed root shell must not go unnoticed.
+            print(
+                f"WARNING: the :24 root shell on {ip} could not be confirmed closed; "
+                "close it by hand (kill the `nc -ll -p 24` listener or reboot)",
+                file=sys.stderr,
+                flush=True,
+            )
 
 
 def compare(s: Sample, last: Sample | None) -> None:
@@ -331,6 +368,13 @@ def verdict(samples: list[Sample], min_free_mb: float, use_shell: bool) -> list[
     if not samples:
         return ["no samples taken"]
     problems = []
+    # An interrupted (partial) sample is judged ONLY on whether it left :24 open: its
+    # other figures are missing because it was cut short, not because they failed.
+    if any(s.partial and NOTE_OPEN_SHELL in s.notes for s in samples):
+        problems.append(PROBLEM_OPEN_SHELL)
+    samples = [s for s in samples if not s.partial]
+    if not samples:
+        return problems or ["no complete samples taken"]
 
     def any_note(prefix: str) -> bool:
         return any(n.startswith(prefix) for s in samples for n in s.notes)
@@ -350,8 +394,8 @@ def verdict(samples: list[Sample], min_free_mb: float, use_shell: bool) -> list[
         problems.append(f"free space fell below {min_free_mb} MiB")
     if use_shell and any_note(NOTE_SHELL):
         problems.append("daemon figures could not be read in at least one sample")
-    if any_note(NOTE_OPEN_SHELL):
-        problems.append("the :24 root shell could not be confirmed closed")
+    if any_note(NOTE_OPEN_SHELL) and PROBLEM_OPEN_SHELL not in problems:
+        problems.append(PROBLEM_OPEN_SHELL)
     # A stalled DIAG writer keeps the API up and an entry open, but the file stops growing.
     recording = [
         s
@@ -361,8 +405,16 @@ def verdict(samples: list[Sample], min_free_mb: float, use_shell: bool) -> list[
     if any(s.qmdl_bytes is None for s in recording):
         problems.append("recording size could not be read in at least one sample")
     sizes = [s.qmdl_bytes for s in recording if s.qmdl_bytes is not None]
-    if not any_note(NOTE_RESTART) and len(sizes) >= 2 and sizes[-1] <= sizes[0]:
-        problems.append("the recording did not grow during the soak")
+    if not any_note(NOTE_RESTART):
+        if len(sizes) >= 2 and sizes[-1] <= sizes[0]:
+            problems.append("the recording did not grow during the soak")
+        elif any(
+            sizes[i + STALL_SAMPLES - 1] <= sizes[i]
+            for i in range(len(sizes) - STALL_SAMPLES + 1)
+        ):
+            problems.append(
+                f"the recording stopped growing for {STALL_SAMPLES} consecutive samples"
+            )
     return problems
 
 
@@ -385,36 +437,143 @@ def run(args: argparse.Namespace) -> int:
     start = time.monotonic()
     count = sample_count(args.hours, args.interval)
     aborted = None
+
+    def stop(signum: int, _frame: object) -> None:
+        raise KeyboardInterrupt(signal.Signals(signum).name)
+
+    # SIGTERM/SIGHUP take the same path as Ctrl-C: close the shell, write the report.
+    previous = {
+        sig: signal.signal(sig, stop) for sig in STOP_SIGNALS if sig != signal.SIGINT
+    }
     try:
         with csv_path.open("x", newline="") as f:
             writer = csv.writer(f)
             writer.writerow(HEADER)
-            for i in range(count):
-                if i:
-                    time.sleep(max(0.0, start + i * args.interval - time.monotonic()))
-                s = Sample(hour=(time.monotonic() - start) / 3600)
-                sample_api(args.ip, s, auth)
-                if not args.no_shell:
-                    sample_shell(args.ip, s)
-                    compare(s, last_daemon)
-                    if s.pid is not None:
-                        last_daemon = s
+
+            def record(s: Sample) -> None:
                 samples.append(s)
                 writer.writerow(row(s))
                 f.flush()
                 print(" | ".join(row(s)), flush=True)
-                if NOTE_OPEN_SHELL in s.notes:
-                    # Never keep sampling with an unauthenticated root shell exposed.
-                    aborted = "stopped early: the :24 root shell could not be confirmed closed"
-                    break
-    except KeyboardInterrupt:
-        aborted = "interrupted"
+
+            current: Sample | None = None
+            try:
+                for i in range(count):
+                    if i:
+                        time.sleep(
+                            max(0.0, start + i * args.interval - time.monotonic())
+                        )
+                    current = Sample(hour=(time.monotonic() - start) / 3600)
+                    sample_api(args.ip, current, auth)
+                    if not args.no_shell:
+                        sample_shell(args.ip, current)
+                        compare(current, last_daemon)
+                        if current.pid is not None:
+                            last_daemon = current
+                    s, current = current, None
+                    record(s)
+                    if NOTE_OPEN_SHELL in s.notes:
+                        # Never keep sampling with an unauthenticated root shell exposed.
+                        aborted = "stopped early: the :24 root shell could not be confirmed closed"
+                        break
+            except KeyboardInterrupt as e:
+                aborted = f"interrupted ({e})" if str(e) else "interrupted"
+                if current is not None:
+                    # The interrupt landed mid-sample: keep what it has -- above all a
+                    # ":24 left open" note from sample_shell's cleanup -- so the
+                    # verdict cannot miss an exposed root shell.
+                    current.partial = True
+                    current.notes.append("interrupted")
+                    record(current)
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
     (out / "soak.md").write_text(markdown(samples))
     problems = verdict(samples, args.min_free_mb, not args.no_shell)
     if aborted:
         problems.insert(0, aborted)
     print("PASS" if not problems else "FAIL: " + "; ".join(problems))
     return 0 if not problems else 1
+
+
+def _selftest_interrupts() -> None:
+    """An interrupt mid-sample (Ctrl-C or a converted SIGTERM) still records the
+    open-shell failure, warns at once, and writes the report. Offline: the network
+    helpers are replaced for the duration of the test."""
+    import contextlib
+    import io
+    import tempfile
+    import types
+
+    g = globals()
+    saved = {
+        k: g[k] for k in ("sample_api", "sample_shell", "close_shell", "subprocess")
+    }
+    try:
+        # 1) sample_shell: the open step is interrupted and the close fails -> the note
+        #    is recorded and a warning printed before the interrupt propagates.
+        def interrupted_run(*_a: object, **_k: object) -> None:
+            raise KeyboardInterrupt
+
+        g["subprocess"] = types.SimpleNamespace(
+            run=interrupted_run, TimeoutExpired=subprocess.TimeoutExpired
+        )
+        g["close_shell"] = lambda _ip: False
+        s = Sample(hour=0)
+        err = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(err):
+                sample_shell("192.0.2.1", s)
+            raise AssertionError("KeyboardInterrupt was swallowed")
+        except KeyboardInterrupt:
+            pass
+        assert (
+            NOTE_OPEN_SHELL in s.notes
+            and "could not be confirmed closed" in err.getvalue()
+        )
+        g["subprocess"] = saved["subprocess"]
+
+        # 2) run(): the interrupted sample is kept and its open shell fails the run,
+        #    for Ctrl-C and for SIGTERM alike.
+        def api_ok(_ip: str, smp: Sample, _auth: object) -> None:
+            smp.api_ok, smp.disk_free_bytes, smp.qmdl_bytes = True, 2**30, 1
+
+        def shell_ctrl_c(_ip: str, smp: Sample) -> None:
+            smp.notes.append(NOTE_OPEN_SHELL)
+            raise KeyboardInterrupt
+
+        def shell_sigterm(_ip: str, smp: Sample) -> None:
+            smp.notes.append(NOTE_OPEN_SHELL)
+            os.kill(os.getpid(), signal.SIGTERM)
+            time.sleep(1)  # the handler raises before this returns
+            raise AssertionError("SIGTERM was not converted to an interrupt")
+
+        for shell_fn, why in (
+            (shell_ctrl_c, "interrupted"),
+            (shell_sigterm, "SIGTERM"),
+        ):
+            g["sample_api"], g["sample_shell"] = api_ok, shell_fn
+            with tempfile.TemporaryDirectory() as td:
+                ns = argparse.Namespace(
+                    ip="192.0.2.1",
+                    out=td,
+                    hours=1.0,
+                    interval=3600.0,
+                    min_free_mb=32.0,
+                    no_shell=False,
+                )
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    rc = run(ns)
+                text = buf.getvalue()
+                assert rc == 1, text
+                assert why in text and PROBLEM_OPEN_SHELL in text, text
+                assert NOTE_OPEN_SHELL in (Path(td) / "soak.csv").read_text()
+                assert (Path(td) / "soak.md").exists()
+        # run() restores the previous SIGTERM handler.
+        assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
+    finally:
+        g.update(saved)
 
 
 def selftest() -> int:
@@ -521,6 +680,18 @@ def selftest() -> int:
     assert verdict([rec(0, 0), rec(1, None)], 32, False) == [
         "recording size could not be read in at least one sample"
     ]
+    # Grew in hour 1, then flat for 3 consecutive samples: a stalled writer fails even
+    # though last > first. One flat interval alone is tolerated.
+    stalled = [rec(0, 0), rec(1, 100), rec(2, 100), rec(3, 100)]
+    assert verdict(stalled, 32, False) == [
+        f"the recording stopped growing for {STALL_SAMPLES} consecutive samples"
+    ]
+    assert verdict([rec(0, 0), rec(1, 100), rec(2, 100), rec(3, 200)], 32, False) == []
+    # An interrupted (partial) sample counts only for a shell left open.
+    cut = Sample(hour=1, partial=True, notes=[NOTE_OPEN_SHELL, "interrupted"])
+    assert verdict([ok, cut], 32, True) == [PROBLEM_OPEN_SHELL]
+    assert verdict([ok, Sample(hour=1, partial=True)], 32, True) == []
+    _selftest_interrupts()
     # The run lasts at least the requested duration.
     assert sample_count(72, 3600) == 73
     assert sample_count(1.5, 3600) == 3
