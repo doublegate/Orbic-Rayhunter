@@ -32,7 +32,9 @@ impl Json {
     /// A non-negative number as u64 (sizes, counts); None if negative/fractional.
     pub fn as_u64(&self) -> Option<u64> {
         match self {
-            Json::Num(n) if *n >= 0.0 && n.fract() == 0.0 && *n <= u64::MAX as f64 => {
+            // `u64::MAX as f64` rounds UP to 2^64, so compare strictly below 2^64:
+            // `<=` would accept 2^64 and saturate it to u64::MAX.
+            Json::Num(n) if *n >= 0.0 && n.fract() == 0.0 && *n < 18_446_744_073_709_551_616.0 => {
                 Some(*n as u64)
             }
             _ => None,
@@ -60,10 +62,16 @@ impl Json {
             _ => None,
         }
     }
-    /// Insert/replace a key in an object (no-op on non-objects).
-    pub fn set(&mut self, key: &str, value: Json) {
-        if let Json::Obj(m) = self {
-            m.insert(key.to_string(), value);
+    /// Insert/replace a key in an object. Setting a key on a non-object is an
+    /// error, not a silent no-op that would leave the caller writing back an
+    /// unchanged value it believes it changed.
+    pub fn set(&mut self, key: &str, value: Json) -> Result<(), String> {
+        match self {
+            Json::Obj(m) => {
+                m.insert(key.to_string(), value);
+                Ok(())
+            }
+            _ => Err(format!("cannot set {key:?}: JSON value is not an object")),
         }
     }
     /// Serialize back to compact JSON. Round-trips what [`parse`] accepts; keys
@@ -277,19 +285,23 @@ impl Parser<'_> {
                         Some(b'b') => out.push('\u{0008}'),
                         Some(b'f') => out.push('\u{000c}'),
                         Some(b'u') => {
-                            let hex = self
-                                .b
-                                .get(self.i + 1..self.i + 5)
-                                .ok_or_else(|| "truncated \\u escape".to_string())?;
-                            let cp = u32::from_str_radix(
-                                std::str::from_utf8(hex)
-                                    .map_err(|_| "bad \\u escape".to_string())?,
-                                16,
-                            )
-                            .map_err(|_| "bad \\u escape".to_string())?;
-                            // Surrogate pairs are not handled; replace with U+FFFD.
-                            out.push(char::from_u32(cp).unwrap_or('\u{fffd}'));
+                            let hi = self.hex4(self.i + 1)?;
                             self.i += 4;
+                            // A UTF-16 high surrogate followed by `\uDC00..DFFF`
+                            // is one astral code point; any unpaired surrogate
+                            // becomes U+FFFD rather than an error.
+                            let ch = if (0xD800..0xDC00).contains(&hi)
+                                && self.b.get(self.i + 1) == Some(&b'\\')
+                                && self.b.get(self.i + 2) == Some(&b'u')
+                                && let Ok(lo) = self.hex4(self.i + 3)
+                                && (0xDC00..0xE000).contains(&lo)
+                            {
+                                self.i += 6;
+                                char::from_u32(0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00))
+                            } else {
+                                char::from_u32(hi)
+                            };
+                            out.push(ch.unwrap_or('\u{fffd}'));
                         }
                         _ => return Err(format!("bad escape at {}", self.i)),
                     }
@@ -315,6 +327,20 @@ impl Parser<'_> {
         }
     }
 
+    /// Exactly four hex digits at byte `at` (`from_str_radix` alone would also
+    /// accept a sign, e.g. `\u+041`).
+    fn hex4(&self, at: usize) -> Result<u32, String> {
+        let hex = self
+            .b
+            .get(at..at + 4)
+            .ok_or_else(|| "truncated \\u escape".to_string())?;
+        if !hex.iter().all(u8::is_ascii_hexdigit) {
+            return Err("bad \\u escape".to_string());
+        }
+        let s = std::str::from_utf8(hex).map_err(|_| "bad \\u escape".to_string())?;
+        u32::from_str_radix(s, 16).map_err(|_| "bad \\u escape".to_string())
+    }
+
     fn number(&mut self) -> Result<Json, String> {
         let start = self.i;
         if self.b.get(self.i) == Some(&b'-') {
@@ -329,9 +355,13 @@ impl Parser<'_> {
         }
         let s =
             std::str::from_utf8(&self.b[start..self.i]).map_err(|_| "bad number".to_string())?;
+        // JSON has no infinities: an overflowing literal such as `1e999` would
+        // parse to inf, so it is rejected rather than carried as a non-number.
         s.parse::<f64>()
+            .ok()
+            .filter(|n| n.is_finite())
             .map(Json::Num)
-            .map_err(|_| format!("invalid number {s:?}"))
+            .ok_or_else(|| format!("invalid number {s:?}"))
     }
 }
 
@@ -355,6 +385,38 @@ mod tests {
     fn string_escapes_and_unicode() {
         let v = parse(r#""a\nA\t\"z""#).unwrap();
         assert_eq!(v.as_str(), Some("a\nA\t\"z"));
+    }
+
+    #[test]
+    fn unicode_escapes_and_surrogates() {
+        assert_eq!(parse(r#""éA""#).unwrap().as_str(), Some("\u{e9}A"));
+        // A surrogate pair decodes to one astral scalar.
+        assert_eq!(parse(r#""😀""#).unwrap().as_str(), Some("\u{1F600}"));
+        // Unpaired surrogates become U+FFFD, not an error.
+        assert_eq!(parse(r#""\ud83dx""#).unwrap().as_str(), Some("\u{fffd}x"));
+        assert_eq!(parse(r#""\ude00""#).unwrap().as_str(), Some("\u{fffd}"));
+        // Malformed escapes are errors.
+        assert!(parse(r#""\u+041""#).is_err());
+        assert!(parse(r#""\u12""#).is_err());
+        assert!(parse(r#""\uZZZZ""#).is_err());
+    }
+
+    #[test]
+    fn rejects_non_finite_numbers_and_bounds_u64() {
+        assert!(parse("1e999").is_err());
+        assert!(parse("-1e999").is_err());
+        // 2^64 is not a u64 (it used to saturate to u64::MAX).
+        assert_eq!(parse("18446744073709551616").unwrap().as_u64(), None);
+        assert_eq!(parse("9007199254740992").unwrap().as_u64(), Some(1 << 53));
+    }
+
+    #[test]
+    fn set_on_a_non_object_is_an_error() {
+        let mut v = parse("[1]").unwrap();
+        assert!(v.set("k", Json::Null).is_err());
+        let mut o = parse("{}").unwrap();
+        assert!(o.set("k", Json::Null).is_ok());
+        assert!(o.get("k").unwrap().is_null());
     }
 
     #[test]
@@ -400,7 +462,8 @@ mod tests {
     #[test]
     fn set_and_serialize() {
         let mut v = parse(r#"{"ntfy_url":null,"x":1}"#).unwrap();
-        v.set("ntfy_url", Json::Str("https://ntfy.sh/t".into()));
+        v.set("ntfy_url", Json::Str("https://ntfy.sh/t".into()))
+            .unwrap();
         let back = parse(&v.to_json()).unwrap();
         assert_eq!(
             back.get("ntfy_url").unwrap().as_str(),

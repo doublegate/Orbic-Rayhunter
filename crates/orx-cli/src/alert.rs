@@ -57,21 +57,43 @@ pub fn status_at(addr: SocketAddr, timeout: Duration) -> Result<AlertStatus, Str
     if !matches!(v, Json::Obj(_)) {
         return Err("unexpected config response (not a JSON object)".to_string());
     }
-    let ntfy_url = v
-        .get("ntfy_url")
-        .and_then(Json::as_str)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    let enabled = v
-        .get("enabled_notifications")
-        .and_then(Json::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(|x| x.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
+    let ntfy_url = ntfy_url_of(&v)?;
+    // Fail on a schema mismatch rather than report "no notifications enabled":
+    // a wrong-typed field means this is not the config shape we understand.
+    let enabled = match v.get("enabled_notifications") {
+        None | Some(Json::Null) => Vec::new(),
+        Some(Json::Arr(a)) => a
+            .iter()
+            .map(|x| {
+                x.as_str().map(str::to_string).ok_or_else(|| {
+                    "config enabled_notifications holds a non-string entry".to_string()
+                })
+            })
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err("config enabled_notifications is not an array".to_string()),
+    };
     Ok(AlertStatus { ntfy_url, enabled })
+}
+
+/// The configured `ntfy_url`: `None` when absent, null, or blank (all mean "no
+/// alerts delivered" to the daemon), an error when it has the wrong JSON type.
+fn ntfy_url_of(v: &Json) -> Result<Option<String>, String> {
+    match v.get("ntfy_url") {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::Str(s)) if s.trim().is_empty() => Ok(None),
+        Some(Json::Str(s)) => Ok(Some(s.clone())),
+        Some(_) => Err("config ntfy_url is not a string".to_string()),
+    }
+}
+
+/// An ntfy URL for display: the query and fragment are replaced, since they can
+/// carry an access token (ntfy accepts `?auth=<token>`). Scheme, host and path
+/// are kept so the operator can still recognise the target.
+pub fn redact_url(url: &str) -> String {
+    match url.find(['?', '#']) {
+        Some(i) => format!("{}?(redacted)", &url[..i]),
+        None => url.to_string(),
+    }
 }
 
 /// Ask the daemon to send a test notification to its configured `ntfy_url`.
@@ -85,9 +107,25 @@ pub fn test(ip: &str, timeout: Duration) -> Result<(), String> {
 pub fn test_at(addr: SocketAddr, timeout: Duration) -> Result<(), String> {
     match pull::http_post(addr, "/api/test-notification", timeout) {
         Ok(_) => Ok(()),
-        Err(PullError::Http(400)) => Err("no ntfy_url is configured on the device; set one with \
-             `orx alert set --ntfy-url <url> --apply` (or in the Rayhunter web UI) first"
-            .to_string()),
+        // A 400 most often means no URL is configured, but the daemon also
+        // answers 400 for other refusals: confirm against the config before
+        // telling the operator what is wrong.
+        Err(PullError::Http(400)) => match status_at(addr, timeout) {
+            Ok(s) if s.ntfy_url.is_none() => {
+                Err("no ntfy_url is configured on the device; set one with \
+                 `orx alert set --ntfy-url <url> --apply` (or in the Rayhunter web UI) first"
+                    .to_string())
+            }
+            Ok(s) => Err(format!(
+                "the daemon refused the test notification (HTTP 400) although ntfy_url is set \
+                 ({}); check the daemon log",
+                redact_url(s.ntfy_url.as_deref().unwrap_or(""))
+            )),
+            Err(e) => Err(format!(
+                "the daemon refused the test notification (HTTP 400), and the config could not \
+                 be read to tell why: {e}"
+            )),
+        },
         Err(e) => Err(format!("test notification failed: {e}")),
     }
 }
@@ -109,6 +147,9 @@ pub struct SetOutcome {
     pub applied: Option<String>,
     /// True once the new config was POSTed to the device (false on a dry run).
     pub written: bool,
+    /// True when the requested value already equals the device's: nothing is
+    /// POSTed (so the daemon is not restarted), even with `--apply`.
+    pub unchanged: bool,
     /// True when the device is in Wi-Fi client mode (`wifi_enabled` + an SSID),
     /// so the caller can warn that the daemon restart re-applies `wpa_sta.conf`.
     pub wifi_client_active: bool,
@@ -125,9 +166,17 @@ pub struct SetOutcome {
 /// mistakes: it must be an http(s) URL with a host and no control/space chars.
 pub fn validate_ntfy_url(url: &str) -> Result<(), String> {
     if url.len() > 2048 {
-        return Err("ntfy_url is too long (max 2048 chars)".to_string());
+        return Err("ntfy_url is too long (max 2048 bytes)".to_string());
     }
-    if url.chars().any(|c| c.is_control() || c == ' ' || c == '\\') {
+    // Any Unicode whitespace (not only ASCII space: NBSP, U+2028, ...) and any
+    // format character that renders invisibly (BiDi overrides, zero-width) is
+    // refused: what the operator sees must be what the daemon gets.
+    if url.chars().any(|c| {
+        c.is_control()
+            || c.is_whitespace()
+            || c == '\\'
+            || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+    }) {
         // Reject '\' outright: WHATWG treats it as a path delimiter but RFC 3986
         // does not, and non-WHATWG proxies/log consumers may parse it
         // differently, so any backslash is a parser-differential risk.
@@ -239,11 +288,7 @@ pub fn set_at(
         }
     }
 
-    let previous = v
-        .get("ntfy_url")
-        .and_then(Json::as_str)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
+    let previous = ntfy_url_of(&v)?;
     let wifi_client_active = v
         .get("wifi_enabled")
         .and_then(Json::as_bool)
@@ -255,20 +300,24 @@ pub fn set_at(
 
     let applied = match &target {
         NtfyTarget::Url(u) => {
-            v.set("ntfy_url", Json::Str(u.clone()));
+            v.set("ntfy_url", Json::Str(u.clone()))?;
             Some(u.clone())
         }
         NtfyTarget::Clear => {
-            v.set("ntfy_url", Json::Null);
+            v.set("ntfy_url", Json::Null)?;
             None
         }
     };
+    // Writing the value the device already has would still restart the daemon
+    // (interrupting the recording) for no change: report it and stop.
+    let unchanged = previous == applied;
 
-    if !apply {
+    if !apply || unchanged {
         return Ok(SetOutcome {
             previous,
             applied,
             written: false,
+            unchanged,
             wifi_client_active,
             backup_path: None,
             backup_sha256: None,
@@ -289,16 +338,23 @@ pub fn set_at(
             previous,
             applied,
             written: true,
+            unchanged: false,
             wifi_client_active,
             backup_path: Some(backup_path),
             backup_sha256: Some(backup_sha256),
         }),
-        Err(PullError::Http(422)) => Err(
+        // The snapshot already exists on these paths; name it, since a failure
+        // after a partial write is exactly when the operator needs the undo.
+        Err(PullError::Http(422)) => Err(format!(
             "the device rejected the config body (HTTP 422): the JSON did not deserialize into \
-             Rayhunter's config schema"
-                .to_string(),
-        ),
-        Err(e) => Err(format!("write config: {e}")),
+             Rayhunter's config schema (prior config saved to {}, sha256 {backup_sha256})",
+            backup_path.display()
+        )),
+        Err(e) => Err(format!(
+            "write config: {e} (prior config saved to {}, sha256 {backup_sha256}; re-POST it to \
+             /api/config to restore if the device state is in doubt)",
+            backup_path.display()
+        )),
     }
 }
 
@@ -312,16 +368,28 @@ fn write_config_snapshot(
 ) -> Result<(PathBuf, String), String> {
     std::fs::create_dir_all(dir)
         .map_err(|e| format!("create backup dir {}: {e}", dir.display()))?;
-    let stamp = std::time::SystemTime::now()
+    let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+        .map_err(|e| format!("system clock before 1970: {e}"))?;
     let label: String = addr
         .to_string()
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
-    let path = dir.join(format!("orx-config-before-{label}-{stamp}.json"));
+    // Sub-second stamp, and never reuse an existing name: `write_atomic` renames
+    // over its target, and an earlier snapshot may be the only copy of an older
+    // config.
+    let path = dir.join(format!(
+        "orx-config-before-{label}-{}.{:09}.json",
+        now.as_secs(),
+        now.subsec_nanos()
+    ));
+    if std::fs::symlink_metadata(&path).is_ok() {
+        return Err(format!(
+            "config snapshot {} already exists; refusing to overwrite it",
+            path.display()
+        ));
+    }
     pull::write_atomic(&path, body)?;
     let back =
         std::fs::read(&path).map_err(|e| format!("re-read backup {}: {e}", path.display()))?;
@@ -686,6 +754,85 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.contains("422"), "got: {err}");
+        // The already-written undo is named in the error.
+        assert!(err.contains("prior config saved to"), "got: {err}");
+    }
+
+    #[test]
+    fn status_rejects_wrong_types_and_treats_blank_as_unset() {
+        let (addr, _) = serve(r#"{"ntfy_url":"   ","enabled_notifications":[]}"#, 200);
+        assert!(
+            status_at(addr, Duration::from_secs(2))
+                .unwrap()
+                .ntfy_url
+                .is_none()
+        );
+        let (addr, _) = serve(r#"{"ntfy_url":7,"enabled_notifications":[]}"#, 200);
+        assert!(status_at(addr, Duration::from_secs(2)).is_err());
+        let (addr, _) = serve(
+            r#"{"ntfy_url":null,"enabled_notifications":"Warning"}"#,
+            200,
+        );
+        assert!(status_at(addr, Duration::from_secs(2)).is_err());
+        let (addr, _) = serve(r#"{"ntfy_url":null,"enabled_notifications":[1]}"#, 200);
+        assert!(status_at(addr, Duration::from_secs(2)).is_err());
+    }
+
+    #[test]
+    fn a_400_with_a_configured_url_is_not_reported_as_missing() {
+        let (addr, _) = serve(
+            r#"{"ntfy_url":"https://ntfy.sh/t?auth=SECRET","enabled_notifications":[]}"#,
+            400,
+        );
+        let err = test_at(addr, Duration::from_secs(2)).unwrap_err();
+        assert!(err.contains("although ntfy_url is set"), "got: {err}");
+        assert!(!err.contains("SECRET"), "token leaked: {err}");
+    }
+
+    #[test]
+    fn redact_url_hides_query_and_fragment() {
+        assert_eq!(redact_url("https://ntfy.sh/topic"), "https://ntfy.sh/topic");
+        assert_eq!(
+            redact_url("https://ntfy.sh/topic?auth=tk_abc"),
+            "https://ntfy.sh/topic?(redacted)"
+        );
+        assert_eq!(redact_url("https://h/t#frag"), "https://h/t?(redacted)");
+    }
+
+    #[test]
+    fn validate_ntfy_url_rejects_unicode_whitespace_and_format_chars() {
+        assert!(validate_ntfy_url("https://ntfy.sh/a\u{a0}b").is_err());
+        assert!(validate_ntfy_url("https://ntfy.sh/a\u{2028}b").is_err());
+        assert!(validate_ntfy_url("https://ntfy.sh/\u{202e}cipot").is_err());
+        assert!(validate_ntfy_url("https://ntfy.sh/a\u{200b}b").is_err());
+    }
+
+    #[test]
+    fn set_apply_of_the_current_value_does_not_post() {
+        let cfg = r#"{"qmdl_store_path":"/d","port":8080,"ntfy_url":"https://ntfy.sh/same","enabled_notifications":[]}"#;
+        let (addr, posts) = serve_set(cfg, 202);
+        let td = tmpdir();
+        let o = set_at(
+            addr,
+            NtfyTarget::Url("https://ntfy.sh/same".to_string()),
+            true,
+            &td,
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert!(o.unchanged && !o.written);
+        assert!(posts.lock().unwrap().is_empty(), "no restart for a no-op");
+        assert_eq!(std::fs::read_dir(&td).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn config_snapshots_do_not_overwrite_each_other() {
+        let td = tmpdir();
+        let addr: SocketAddr = "127.0.0.1:8080".parse().unwrap();
+        let (a, _) = write_config_snapshot(&td, addr, b"{\"v\":1}").unwrap();
+        let (b, _) = write_config_snapshot(&td, addr, b"{\"v\":2}").unwrap();
+        assert_ne!(a, b);
+        assert_eq!(std::fs::read(&a).unwrap(), b"{\"v\":1}");
     }
 
     #[test]

@@ -164,19 +164,21 @@ mod tests {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = l.local_addr().unwrap();
         assert!(tcp_open(addr, Duration::from_millis(500)));
-        // Closed: a port with no listener refuses. Retry with a fresh ephemeral
-        // port each time, so a concurrent test reusing the just-freed port (the
-        // tests run in parallel and all bind 127.0.0.1:0) cannot make this flake.
-        let saw_closed = (0..10).any(|_| {
-            let t = TcpListener::bind("127.0.0.1:0").unwrap();
-            let a = t.local_addr().unwrap();
-            drop(t);
-            !tcp_open(a, Duration::from_millis(200))
-        });
-        assert!(
-            saw_closed,
-            "a freed ephemeral port should refuse connections"
-        );
+        // Closed: probe a port nothing can be listening on, without freeing a
+        // port a parallel test could then bind (connecting to it would steal
+        // that test's single accept()).
+        let (_held, closed) = unconnectable_addr();
+        assert!(!tcp_open(closed, Duration::from_millis(200)));
+    }
+
+    /// An address guaranteed to refuse: hold `127.0.0.1:<p>` (so no other test
+    /// can bind `<p>`, not even on 0.0.0.0) and return `127.0.0.2:<p>`, another
+    /// loopback address on which nothing listens. Keep the listener alive for
+    /// as long as the address is used.
+    fn unconnectable_addr() -> (TcpListener, std::net::SocketAddr) {
+        let held = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = held.local_addr().unwrap().port();
+        (held, std::net::SocketAddr::from(([127, 0, 0, 2], port)))
     }
 
     #[test]
@@ -185,16 +187,12 @@ mod tests {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = l.local_addr().unwrap();
         assert_eq!(tcp_probe(addr, Duration::from_millis(500)), PortState::Open);
-        // Refused: a freed loopback port rejects with RST (retry to dodge reuse).
-        let refused = (0..10).any(|_| {
-            let t = TcpListener::bind("127.0.0.1:0").unwrap();
-            let a = t.local_addr().unwrap();
-            drop(t);
-            tcp_probe(a, Duration::from_millis(200)) == PortState::Refused
-        });
-        assert!(
-            refused,
-            "a freed loopback port should refuse (not time out)"
+        // Refused: a loopback port with no listener rejects with RST.
+        let (_held, closed) = unconnectable_addr();
+        assert_eq!(
+            tcp_probe(closed, Duration::from_millis(200)),
+            PortState::Refused,
+            "a loopback port with no listener should refuse (not time out)"
         );
     }
 
