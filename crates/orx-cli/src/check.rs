@@ -289,7 +289,7 @@ fn report_stats(r: &mut CheckReport, stats: &Json) -> bool {
 /// Strip control characters from an untrusted device string before printing, so
 /// a compromised device or rogue `--ip` target cannot inject ANSI escapes or
 /// forge `[ok]` status lines in the terminal. Also length-bounded.
-fn san(s: &str) -> String {
+pub(crate) fn san(s: &str) -> String {
     // Invisible format characters (BiDi overrides, zero-width) are dropped too:
     // they can reorder or hide what the line shows.
     let is_format = |c: char| {
