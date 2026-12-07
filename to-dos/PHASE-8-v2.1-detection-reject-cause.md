@@ -40,12 +40,21 @@ message; the harness accepts a synthetic non-DIAG event.
       A sound split therefore needs the downlink security-protected log code `0xB0EA`, which **T-OR-137
       enables in v2.2.0**, paired with its decrypted `0xB0EC` companion (`0xB0EB` is uplink and
       cannot carry an EMM reject). So in **v2.1.0 this analyzer detects and reports the reject CAUSES and alerts
-      on the identity-forcing/attack causes regardless of security phase (it never suppresses a real
-      cause)**; the protected/plain phase is recorded as **advisory metadata only, not an alert gate**.
-      The high-confidence pre/post-security gating (`0xB0EA` <-> `0xB0EC` pairing) lands in **v2.2.0 as
-      T-OR-171**.
+      on the identity-forcing/attack causes regardless of security phase**. Recording a cause and
+      raising a warning are separate: every reject's cause is recorded; only the identity-forcing /
+      downgrade causes raise a warning, and that warning is labelled **cause-based** (it is not a
+      claim that the reject was unprotected). v2.1.0 records **no protected/plain value**: the
+      security phase of every reject is `unknown` until T-OR-171, because a `0xB0EC` reject with
+      `SHT=0` may be plain or the decrypted inner PDU of a protected message. Expected result in
+      v2.1.0, identical for a plain, a protected-indicated and an unknown reject: identity-forcing
+      causes (for example #9, #10) warn at their cause-based severity, benign causes record without
+      a warning. T-OR-128 **extends** `nas_reject_identity` (whose current cause-only severities,
+      Medium for #9 and Low for #10 per `docs/ANALYZERS.md`, carry over); it does not add a second,
+      parallel reject alert. The high-confidence pre/post-security gating (`0xB0EA` <-> `0xB0EC`
+      pairing) lands in **v2.2.0 as T-OR-171**, whose expected results per phase are in Phase 9.
       Verification vectors for v2.1.0: each attack-indicative cause alerts; the benign causes
-      (#8/#11/#13/#15) are non-alerting by default severity (cause-based, not security-phase-based).
+      (#8/#11/#13/#15) are non-alerting by default severity (cause-based, not security-phase-based);
+      the recorded security phase is `unknown` for every reject.
 - [ ] T-OR-129: populate `docs/DETECTION-HEURISTICS.md` (scaffolded in this PR: per-detector
       indicator, DIAG source, FP risk, calibration status, severity) and correct the RC400L-is-not-5G
       claims (upstream #1129).

@@ -13,7 +13,9 @@ Parse-only; the one device-touching item (T-OR-137) is config-only. Tickets T-OR
       `capture_profile` config + configurable `DiagDevice` log set (T-OR-067, patch 0024). Config-only
       (low-risk). **Gated on the read-only diagchar-contention check T-OR-099 (v1.9.0, Phase 7).**
       **Enabled FIRST in this phase** because Sprint 9.2's heuristics (T-OR-135: 0xB167/0xB168/0xB062)
-      and T-OR-171 (0xB0EA, paired with 0xB0EC) consume these codes.
+      and T-OR-171 (0xB0EA, paired with 0xB0EC) consume these codes. T-OR-130 does **not** depend on
+      this profile: its ML1 `0xB17F`/`0xB180` are already captured by the default `full` profile and
+      dropped only by `signalling` (patch 0024), so T-OR-130 requires `capture_profile = "full"`.
 - [ ] T-OR-130: adopt/rebase upstream `fix-81-2` -- serving + neighbour RSRP/RSRQ/PCI/EARFCN via ML1
       0xB17F/0xB180, modularizing `lib/diag`. Feeds the `Ml1Measurement`/`report_measurement` trait
       already landed by T-OR-058 (patch 0018, done), extending it to serving + neighbour cells.
@@ -53,17 +55,32 @@ inactive-SIM corpus.
       inner PDU of a protected `0xB0EA` message, and for a ciphered (`SHT=2`) `0xB0EA` the cause is
       readable **only** in that companion `0xB0EC`. So the classification is by **pairing**, not by
       log code alone: a `0xB0EC` reject that is the companion of a `0xB0EA` frame (adjacent in time,
-      inner PDU matching) is **protected**; a `0xB0EC` reject with no paired `0xB0EA` is **plain**.
-      The paired `0xB0EC` must never also raise the plain-reject alert. The pairing rule (window,
-      match key) is confirmed against real T-OR-137 captures first. Gate/weight the reject-cause
-      alerts on that classification. Golden vectors from the T-OR-137 capture profile.
+      inner PDU matching) is **protected**; a `0xB0EC` reject with no paired `0xB0EA` **while the
+      T-OR-137 profile is active and `0xB0EA` frames are being received** is **plain**; anything
+      else (profile off, a missing or ambiguous candidate record, more than one candidate) is
+      **unknown** and keeps the v2.1.0 cause-based severity -- an unrelated or missing record must
+      never change a reject's alert. The paired `0xB0EC` must never also raise the plain-reject
+      alert. **Scope: EMM rejects only.** `0xB0EA`/`0xB0EB` are the EMM security-protected codes;
+      ESM rejects (`0xB0E2`, with the protected ESM codes unvalidated on this modem) keep the
+      cause-only alerts of T-OR-128 and record phase `unknown`, unless their inputs are separately
+      validated under a new ticket. **Prerequisites:** (1) confirm on-device that this modem actually
+      emits `0xB0EA` for downlink EMM (packet version included) before the gate depends on it;
+      (2) add a `0xB0EA` decoder and deliver the pairing result to the analyzer as per-message
+      metadata -- the analysis harness today parses only the plain NAS codes
+      (`0xB0E2`/`0xB0E3`/`0xB0EC`/`0xB0ED`), so capturing more packets alone gives the analyzer
+      nothing. The pairing rule (window, match key) is confirmed against real T-OR-137 captures
+      first. Gate/weight the reject-cause alerts on that classification. Golden vectors from the
+      T-OR-137 capture profile.
 
 Acceptance: golden vectors (test PLMN 001/01) show a `0xB0EA` + companion `0xB0EC` reject pair
 classified **protected** (one event, no plain-reject alert from the companion), including a ciphered
 (`SHT=2`) `0xB0EA` whose cause is read from the companion, and an unpaired `0xB0EC` reject classified
-**plain**, with no misclassification from the security-header type alone; the reject-cause alerts are
-gated/weighted on that classification; off-by-default pending T-OR-157; documented in
-`docs/DETECTION-HEURISTICS.md`.
+**plain**, with no misclassification from the security-header type alone; a reject with a missing
+candidate, an ambiguous candidate (two `0xB0EA` frames in the window) and one captured with the
+profile off are each classified **unknown** and keep their cause-based severity; an ESM reject keeps
+its cause-only alert with phase `unknown`; the `0xB0EA` decoder and the per-message metadata path are
+exercised end to end through `rayhunter-check`; the reject-cause alerts are gated/weighted on that
+classification; off-by-default pending T-OR-157; documented in `docs/DETECTION-HEURISTICS.md`.
 
 ## Verification
 
