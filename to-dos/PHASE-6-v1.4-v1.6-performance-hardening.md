@@ -89,7 +89,9 @@ cargo run -p orx-cli -- status
       authenticates from `ORX_API_PASSWORD_FILE`/`ORX_API_PASSWORD` (never argv). Bearer-token
       alternative deferred to T-OR-125. Released + installed on the device 2026-12-06.
 - [~] T-OR-082: configurable bind address and interface restriction -- **bind address done (v1.5.0,
-      patch 0028):** `bind_address` config, default `0.0.0.0`, unparsable falls back with a warning.
+      patch 0028):** `bind_address` config, default `0.0.0.0`; an unparsable value is logged as an
+      error and the daemon falls back to `0.0.0.0` (all interfaces) and keeps recording, and a bind
+      that fails at cold boot (address not up yet) is retried (see docs/CONFIGURATION.md).
       **Interface restriction not done:** binding selects the destination address only; under
       Linux's weak host model a packet for that address is accepted on any interface unless a
       firewall rule or `SO_BINDTODEVICE` restricts it (see docs/CONFIGURATION.md `bind_address`).

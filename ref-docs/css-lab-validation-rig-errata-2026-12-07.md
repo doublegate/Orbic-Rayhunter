@@ -19,8 +19,11 @@ the not-yet-verified enclosure.
 Corrected rule:
 
 - The in-situ leakage measurement is the **only** cellular-band emission allowed into a not-yet-
-  verified enclosure, and only **under the FCC Part 5 license/STA or at the accredited RF test
-  facility** that T-OR-155 establishes, at the lowest level that resolves the ceiling.
+  verified enclosure, and only **under the documented lawful authorization** (for example an FCC
+  Part 5 license/STA, reviewed by an RF/regulatory specialist) that T-OR-155 establishes, at the
+  lowest level that resolves the ceiling, covering every band the rig uses. An accredited RF test
+  facility may host the measurement under that authorization; accreditation alone is not an
+  authorization to transmit (see Erratum 5).
 - Outside that authorized measurement, the prohibition stands unchanged: never key the cellular rig
   or drive a signal generator at cellular frequencies into an unverified enclosure. An ISM-band proxy
   still does not bound LTE-band leakage, and §15.209 is still only a numeric bound, not a licensing
@@ -59,7 +62,7 @@ measurement, or an opened RC400L, for either cited work. Read the sentence as: t
 active experiments ran in some shielded lab setup; the certified-enclosure, opened-RC400L containment
 specified here is this project's own requirement (ADR 0003), not a reproduction of their method.
 
-## Erratum 5 — accreditation is not authorization; every band (supersedes original lines 15, 25, 48 and 51, and the "or at the accredited RF test facility" wording of Erratum 1)
+## Erratum 5 — accreditation is not authorization; every band (supersedes original lines 15, 25, 48 and 51; Erratum 1 above already states the corrected authorization rule)
 
 - The original pairs "an **FCC Part 5 license/STA** or an **accredited RF test facility**" as
   alternative lawful bases. Facility accreditation is not an authorization to transmit, and a
