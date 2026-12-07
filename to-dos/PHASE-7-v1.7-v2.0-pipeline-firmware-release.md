@@ -182,8 +182,9 @@ Added to v1.10.0 during the sprint (user requests and v1.9.0 review follow-ups):
       and re-read system data every 2 s; H:MM:SS times; 10 fps rain
 - [x] Web UI Auto / Light / Dark theme, patch 0037 (verified in a browser against the unit)
 - [x] T-OR-182: stop polling `/api/gps` while GPS is disabled, patch 0038
-- [x] T-OR-180: seven validated detectors on by default in the shipped config (0 false
-      positives across all 25 recordings with every detector on)
+- [x] T-OR-180: seven detectors on by default in the shipped config (0 warnings across all 25
+      recordings with every detector on; four have a measured false-positive baseline, while
+      auth_failure, null_integrity and rrc_null_integrity have none yet: inactive SIM)
 - [x] T-OR-179: v1.9.0 review deferrals: `AsyncFd` read interest and shutdown-biased `select!`
       (patch 0034); boot-hook gate warns once; CLI tests for `--allow-unverified-hook`;
       `[api_auth]` `.bak` cleanup documented

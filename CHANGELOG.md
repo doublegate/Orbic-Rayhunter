@@ -59,6 +59,11 @@
 
 ### Changed
 
+- **The display hands the screen to the device's menu for 8 s after a press** (was 20 s), so
+  "Back Home" returns to the selected Device UI Level quickly (patch 0036).
+- **The power-button double-tap is off on the technical status screen** (`ui_level = 7`): that
+  screen turns a page on every press of the same button, so two quick page turns no longer
+  restart the recording (patch 0036).
 - **Seven of the project's detectors are now on by default** in the shipped config template
   (`device/config/config.orbic.toml`): `nas_reject_identity`, `auth_failure`, `null_integrity`,
   `rrc_null_integrity`, `imsi_paging`, `rat_downgrade` and `cell_consistency`. Five of them were
@@ -66,8 +71,11 @@
   recordings on the unit (2026-11-28 to 12-06) re-analyzed with every detector on produced 0
   warnings from these seven, and the new template produces 0 warnings in total. `identity_disclosure`
   (24 Low hits) and `no_nas_messages` (3 Low) stay off: both fire on every attach cycle of an
-  unactivated SIM. Calibration is false-positive-side only; true-positive calibration remains
-  T-OR-061. The daemon's code defaults are unchanged (the `[UPSTREAM]` patches stay off by default).
+  unactivated SIM. Calibration is false-positive-side only, and only four of the seven have even
+  that: `auth_failure`, `null_integrity` and `rrc_null_integrity` key on Authentication and
+  Security Mode messages, which this unit's unactivated SIM never reaches, so they have **no**
+  false-positive baseline yet (they are on because each fires only on a message that is itself
+  anomalous; see `docs/CONFIGURATION.md`). True-positive calibration remains T-OR-061. The daemon's code defaults are unchanged (the `[UPSTREAM]` patches stay off by default).
 
 ## [1.9.0] - 2026-12-06
 
