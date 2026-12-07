@@ -1,4 +1,4 @@
-From 440918feaa538acc6279a8670591e8e2a9882947 Mon Sep 17 00:00:00 2001
+From 059a46c62ef90d23ec9df06a01936f630be65847 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Fri, 27 Nov 2026 21:42:04 -0500
 Subject: [PATCH] [UPSTREAM] deps: decode mobile identities via pycrate-rs
@@ -47,8 +47,8 @@ Signed-off-by: DoubleGate <parobek@gmail.com>
 ---
  Cargo.lock                    |   2 +-
  lib/Cargo.toml                |   4 +-
- lib/src/analysis/test_util.rs | 206 ++++++++++++++++++++++++++++++++++
- 3 files changed, 210 insertions(+), 2 deletions(-)
+ lib/src/analysis/test_util.rs | 290 ++++++++++++++++++++++++++++++++++
+ 3 files changed, 294 insertions(+), 2 deletions(-)
 
 diff --git a/Cargo.lock b/Cargo.lock
 index c20d9bb..e5954b7 100644
@@ -64,7 +64,7 @@ index c20d9bb..e5954b7 100644
   "clap",
   "deku 0.18.1",
 diff --git a/lib/Cargo.toml b/lib/Cargo.toml
-index 0466724..4ef8a94 100644
+index 0466724..4d106a6 100644
 --- a/lib/Cargo.toml
 +++ b/lib/Cargo.toml
 @@ -21,7 +21,9 @@ log = "0.4.20"
@@ -72,23 +72,23 @@ index 0466724..4ef8a94 100644
  nix = { version = "0.29.0", features = ["feature"] }
  pcap-file-tokio = "0.1.0"
 -pycrate-rs = { git = "https://github.com/EFForg/pycrate-rs" }
-+# Fork carrying EPS mobile identity / mobile identity decoding (T-OR-110) until it
++# Fork carrying EPS mobile identity / mobile identity decoding until it
 +# lands in EFForg/pycrate-rs; pinned to an exact commit.
 +pycrate-rs = { git = "https://github.com/doublegate/pycrate-rs", rev = "77b1cc8236a6d4a7c0de571c9e550a58e13cb00a" }
  thiserror = "1.0.50"
  telcom-parser = { path = "../telcom-parser" }
  tokio = { version = "1.44.2", default-features = false, features = ["time", "rt", "macros", "fs", "io-util"] }
 diff --git a/lib/src/analysis/test_util.rs b/lib/src/analysis/test_util.rs
-index 1914284..cbbcd84 100644
+index 0db3e7b..33ce369 100644
 --- a/lib/src/analysis/test_util.rs
 +++ b/lib/src/analysis/test_util.rs
-@@ -200,6 +200,212 @@ mod tests {
+@@ -275,6 +275,296 @@ mod tests {
          );
      }
  
-+    // ---- T-OR-110: mobile identities decoded through the live path ----
++    // ---- Mobile identities decoded through the live path ----
 +    //
-+    // Identity analyzers (T-OR-054) need to tell an IMSI/IMEI from a temporary
++    // Identity analyzers need to tell an IMSI/IMEI from a temporary
 +    // identity, so the decoded IE must survive the GSMTAP -> InformationElement
 +    // path for both IE flavours: `ID` (TS 24.008, carried here by an Identity
 +    // Response) and `EPSID` (TS 24.301, carried by a TAU Request's old GUTI).
@@ -119,7 +119,8 @@ index 1914284..cbbcd84 100644
 +        value: &[u8],
 +    ) -> Result<(pycrate_rs::nas::mobile_identity::MobileIdentity, String), String> {
 +        use pycrate_rs::nas::{NASMessage, emm::EMMMessage};
-+        let mut body = vec![value.len() as u8];
++        let mut body =
++            vec![u8::try_from(value.len()).expect("Type4LV value fits one length octet")];
 +        body.extend_from_slice(value);
 +        match decode_emm(0x56, &body)? {
 +            NASMessage::EMMMessage(EMMMessage::EMMIdentityResponse(r)) => {
@@ -137,7 +138,8 @@ index 1914284..cbbcd84 100644
 +    ) -> Result<(pycrate_rs::nas::mobile_identity::EpsMobileIdentity, String), String> {
 +        use pycrate_rs::nas::{NASMessage, emm::EMMMessage};
 +        // 0x61: EPS update type + NAS KSI half-octets, then the LV old GUTI.
-+        let mut body = vec![0x61, value.len() as u8];
++        let len = u8::try_from(value.len()).expect("Type4LV value fits one length octet");
++        let mut body = vec![0x61, len];
 +        body.extend_from_slice(value);
 +        match decode_emm(0x48, &body)? {
 +            NASMessage::EMMMessage(EMMMessage::EMMTrackingAreaUpdateRequest(r)) => {
@@ -146,6 +148,28 @@ index 1914284..cbbcd84 100644
 +                Ok((r.old_guti.inner, out))
 +            }
 +            other => Err(format!("not a TAU Request: {other:?}")),
++        }
++    }
++
++    /// An Attach Request (0x41) whose EPS mobile identity (`EPSID`) is `value`.
++    fn attach_request_epsid(
++        value: &[u8],
++    ) -> Result<(pycrate_rs::nas::mobile_identity::EpsMobileIdentity, String), String> {
++        use pycrate_rs::nas::{NASMessage, emm::EMMMessage};
++        let len = u8::try_from(value.len()).expect("Type4LV value fits one length octet");
++        // 0x71: NAS KSI 7 (none) + EPS attach type 1; then the LV EPS mobile
++        // identity, a 2-octet UE network capability, and an LV-E ESM container
++        // holding a minimal PDN Connectivity Request.
++        let mut body = vec![0x71, len];
++        body.extend_from_slice(value);
++        body.extend_from_slice(&[0x02, 0xe0, 0xe0, 0x00, 0x04, 0x02, 0x01, 0xd0, 0x11]);
++        match decode_emm(0x41, &body)? {
++            NASMessage::EMMMessage(EMMMessage::EMMAttachRequest(r)) => {
++                let json = serde_json::to_string(&r).map_err(|e| e.to_string())?;
++                let out = format!("{json} {r:?}");
++                Ok((r.epsid.inner, out))
++            }
++            other => Err(format!("not an Attach Request: {other:?}")),
 +        }
 +    }
 +
@@ -250,7 +274,7 @@ index 1914284..cbbcd84 100644
 +
 +    #[test]
 +    fn malformed_mobile_identities_still_decode_the_message() {
-+        // Before T-OR-110 these IEs were empty structs that could not fail; the
++        // These IEs used to be empty structs that could not fail; the
 +        // decoder must keep that property so a malformed identity never drops
 +        // the message (which would blind every analyzer that reads it).
 +        let malformed: &[&[u8]] = &[
@@ -263,11 +287,68 @@ index 1914284..cbbcd84 100644
 +            &[0xf4, 0xde, 0xad], // truncated TMSI
 +        ];
 +        for v in malformed {
-+            let (id, _) = identity_response_id(v).unwrap_or_else(|e| panic!("ID {v:02x?}: {e}"));
-+            let (eps, _) = tau_request_epsid(v).unwrap_or_else(|e| panic!("EPSID {v:02x?}: {e}"));
++            let (id, id_msg) =
++                identity_response_id(v).unwrap_or_else(|e| panic!("ID {v:02x?}: {e}"));
++            let (eps, eps_msg) =
++                tau_request_epsid(v).unwrap_or_else(|e| panic!("EPSID {v:02x?}: {e}"));
 +            assert!(!id.is_well_formed(), "ID {v:02x?} accepted");
 +            assert!(!eps.is_well_formed(), "EPSID {v:02x?} accepted");
++            // A malformed identity must not leak its raw octets either.
++            if v.len() >= 2 {
++                let raw: Vec<String> = vec![format!("{v:?}"), format!("{v:02x?}")];
++                let raw: Vec<&str> = raw.iter().map(String::as_str).collect();
++                assert_not_leaked(&rendered(&id, &id_msg), &raw);
++                assert_not_leaked(&rendered(&eps, &eps_msg), &raw);
++            }
 +        }
++        // Valid lengths for a type the OTHER flavour defines are still not
++        // well formed: an 11-octet GUTI as a TS 24.008 identity, a 5-octet TMSI
++        // and a TS 24.008-numbered (type 010) IMEI as an EPS identity.
++        let (id, _) = identity_response_id(&hex_literal_decode("f600f11080010112345678")).unwrap();
++        assert!(!id.is_well_formed(), "GUTI accepted as a 24.008 identity");
++        let (eps, _) = tau_request_epsid(&hex_literal_decode("f4deadbeef")).unwrap();
++        assert!(!eps.is_well_formed(), "TMSI accepted as an EPS identity");
++        let (eps, _) = tau_request_epsid(&hex_literal_decode("4a09512430325781")).unwrap();
++        assert!(
++            !eps.is_well_formed(),
++            "type-010 IMEI accepted as an EPS identity"
++        );
++    }
++
++    #[test]
++    fn identity_accessors_and_guti_rendering() {
++        // tmsi() returns the TMSI; digits() the BCD values behind digit_string().
++        let (tmsi, _) = identity_response_id(&hex_literal_decode("f4deadbeef")).unwrap();
++        assert_eq!(tmsi.tmsi(), Some(0xdead_beef));
++        assert_eq!(tmsi.digits(), None);
++        let (imsi, _) = identity_response_id(&hex_literal_decode("0910101032547698")).unwrap();
++        assert_eq!(
++            imsi.digits(),
++            Some(&[0, 0, 1, 0, 1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9][..])
++        );
++        assert_eq!(imsi.tmsi(), None);
++        // A GUTI with a 3-digit MNC (310/410) and an M-TMSI with hex letters: the
++        // Guti's OWN Debug/Serialize carry the network part, never the M-TMSI.
++        let (eps, msg) = tau_request_epsid(&hex_literal_decode("f6130014800101deadbeef")).unwrap();
++        let g = eps.guti().expect("GUTI");
++        assert_eq!(
++            (g.mcc(), g.mnc(), g.mme_group_id(), g.mme_code(), g.m_tmsi()),
++            ("310", "410", 0x8001, 0x01, 0xdead_beef)
++        );
++        let forbidden = ["deadbeef", "DEADBEEF", "3735928559"];
++        assert_not_leaked(&rendered(g, ""), &forbidden);
++        assert_not_leaked(&rendered(&eps, &msg), &forbidden);
++    }
++
++    #[test]
++    fn attach_request_carries_a_decoded_eps_identity() {
++        let (id, msg) = attach_request_epsid(&hex_literal_decode("0910101032547698")).expect("decodes");
++        assert_eq!(
++            id.identity_type(),
++            pycrate_rs::nas::mobile_identity::IdentityType::Imsi
++        );
++        assert_eq!(id.digit_string().as_deref(), Some("001010123456789"));
++        assert_not_leaked(&rendered(&id, &msg), &["001010123456789", "32547698"]);
 +    }
 +
 +    #[test]
@@ -275,8 +356,11 @@ index 1914284..cbbcd84 100644
 +        // Exhaustive over the identity-type octet and every length up to 12
 +        // (GUTI is 11), with varying payload bytes: decoding must neither panic
 +        // nor fail the surrounding message.
++        // Beyond 12, a few longer lengths up to the Type4LV maximum (255) guard
++        // against fixed-buffer or length-arithmetic assumptions.
++        let lens = (0..=12usize).chain([13, 64, 128, 254, 255]);
 +        for first in 0..=255u8 {
-+            for len in 0..=12usize {
++            for len in lens.clone() {
 +                let v: Vec<u8> = (0..len)
 +                    .map(|i| {
 +                        if i == 0 {
@@ -293,8 +377,8 @@ index 1914284..cbbcd84 100644
 +    }
 +
      #[test]
-     fn collect_events_pairs_each_event_with_its_packet_index() {
-         let mut analyzer = EveryElementAnalyzer;
+     fn packet_time_is_fixed_and_millisecond_exact() {
+         assert_eq!(packet_time(0).to_rfc3339(), "2025-01-01T00:00:00+00:00");
 -- 
 2.56.1
 
