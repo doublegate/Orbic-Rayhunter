@@ -57,6 +57,59 @@
   the flag's handling is covered by tests against the built `orx` binary (T-OR-179).
 - CONFIGURATION: delete the `[api_auth]` `config.toml.bak` once the edited config works
   (T-OR-179).
+- **Review backlog (PRs #1-#66):** every still-open finding from the Antigravity, Codex,
+  CodeRabbit and Copilot reviews of earlier PRs is fixed or answered (one PR, stacked on #66).
+  User-visible results:
+  - **Device scripts:** `orbic-shell.py` closes a read-only-gate bypass (`dmesg '<' -c`) and
+    refuses raw `/dev/mtd*` reads, `grep`/`diff` recursion and `ss`; with `--out-dir` it prints
+    only a status line. The recon command lists are non-executable `.cmds` files.
+    `orbic-backup.py` refuses colliding archive names and `//`-style mount points, and
+    `--allow-live` reports the members that changed between passes (`changed=N`).
+    `orbic-ui-read.py` exits 1 on a failed endpoint and redacts MCC/MNC/PLMN/GPS fields.
+    `$ORBIC_PASSWORD_FILE` overrides the default password file, which is checked on the open
+    descriptor (regular file, owner, mode 600).
+  - **Calibration and cross-checks:** `calib-snapshot.py` reports partial detector coverage as
+    `PARTIAL` (exit 2) instead of clean. `scat-crosscheck.sh` counts `rayhunter-check`'s
+    reports correctly (it compared every recording as 0 messages), compares the tolerance
+    exactly, reports tool failures per recording, and never runs a `rayhunter-check` found on
+    `$PATH`.
+  - **orx:** `<cmd> --help` exits 0; a flag value may not be another option, empty or
+    repeated. Pulled captures are mode 600 in a 700 directory, and `pull-logs` refuses a
+    previously pulled file that changed locally. ntfy tokens in a URL query are redacted in
+    output, and an unchanged `alert set --apply` no longer restarts the daemon. `reanalyze`
+    gains `--config`, and its index now counts the checker's alerts (it always recorded zero).
+    `harden` checks its gate before any device traffic and exits 1 on a failed probe;
+    `doctor --json` gains an `ota` object. `install` refuses a shebang-only init script, stages
+    device files under `umask 077`, and reports a reboot only when the link actually drops.
+    `status` exits 1 on an unreachable or unparsable daemon. A set but unusable
+    `ORX_API_PASSWORD`/`ORX_API_USER` is an error instead of running unauthenticated. The
+    backup gate rejects control and BiDi characters, duplicate mount points and colliding
+    archive names.
+  - **soak.py:** an interrupted sample still fails the run if the `:24` shell could not be
+    confirmed closed; a recording that stops growing for 3 consecutive samples fails the run;
+    SIGTERM and SIGHUP are handled like Ctrl-C.
+  - **Daemon (patches 0005-0036, 0039):** a malformed `config.toml` no longer makes the
+    daemon print the whole file, `[api_auth]` password included (the parse error is sanitised),
+    and the config's `Debug` output redacts every secret. The web/API Origin check fails closed
+    on a repeated or non-UTF-8 Origin, a non-`http://` scheme or a missing/duplicate Host.
+    Config mistakes never stop recording: an unparsable `bind_address` logs an error and falls
+    back to all interfaces; a retention cap too large to represent is disabled with a warning.
+    Retention prunes before the low-space check and continues past a failed delete. The init
+    script's supervisor now waits for the daemon on stop (KILL after 8 s), caps its backoff,
+    rotates an oversized log and removes its pidfile; `stop` always resumes the stock UI.
+    `tests/supervise-respawn.sh` fails in CI instead of skipping.
+  - **Detectors:** `nas_reject` no longer calls cause #10 identity-forcing; `rat_downgrade`
+    (v2) reports a bare SIB8 advert once per run instead of on every broadcast repeat;
+    `imsi_paging` (v1) counts repeats and reports the CN domain; `null_integrity` names the
+    cipher by its 3GPP name. `rayhunter-check --config` rejects misspelled analyzer keys.
+  - **Display:** with the stock-UI takeover, a warning cancels any handover except an
+    explicit 2 s OK hold (power-off stays reachable), and OK keeps turning pages during a
+    warning; the daemon waits up to 20 s for the stock screen program at boot; a wake press
+    ends the yield window. The framebuffer probe prefers the visible mode.
+  - **Reviewer:** the vendored Antigravity reviewer is re-synced (denied egress kept on an
+    early exit; fail-closed proxy and redaction guards).
+  - **Docs:** seven dated errata supplements in `ref-docs/`; tickets T-OR-187..192 minted (one
+    re-mints a duplicate T-OR-044).
 
 ### Changed
 
