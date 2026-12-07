@@ -60,7 +60,7 @@ if grep -q 'ORX-APPLY-PATCHES-TEST-MARKER' "$root/$rel_dest/README.md" 2>/dev/nu
 else
     bad "destination with a trailing '/.' was mishandled"
 fi
-if find "$root/build" -maxdepth 1 -name '.stage-*' | grep -q .; then
+if [ -n "$(find "$root/build" -maxdepth 1 -name '.stage-*' -print -quit)" ]; then
     bad "a scratch staging dir was left behind"
 else
     ok "no scratch staging dir left behind"
