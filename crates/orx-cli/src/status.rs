@@ -136,16 +136,16 @@ pub fn status_lines(daemon: SocketAddr, timeout: Duration) -> Result<Vec<String>
         ));
     }
     if let Some(b) = stats.get("battery_status") {
-        let level = b
-            .get("level")
-            .and_then(Json::as_u64)
-            .map_or_else(|| "?".to_string(), |l| l.to_string());
+        // The same level reader as `orx check` (as_f64, range-checked), so a
+        // fractional or out-of-range level is treated alike in both.
+        let level = crate::check::battery_level(b)
+            .map_or_else(|| "unknown".to_string(), |l| format!("{l}%"));
         let src = match b.get("is_plugged_in").and_then(Json::as_bool) {
             Some(true) => "charging",
             Some(false) => "on battery",
             None => "power source unknown",
         };
-        lines.push(format!("  battery:   {level}% ({src})"));
+        lines.push(format!("  battery:   {level} ({src})"));
     }
 
     Ok(lines)
@@ -332,5 +332,26 @@ mod tests {
         assert!(joined.contains("3.0 GB, 1 warning(s)"), "{joined}");
         assert!(joined.contains("capture_profile=?"), "{joined}");
         assert!(joined.contains("50% (power source unknown)"), "{joined}");
+    }
+
+    #[test]
+    fn a_null_battery_status_reads_unknown() {
+        let stats = r#"{"runtime_metadata":{"rayhunter_version":"0.13.0"},"battery_status":null}"#;
+        let addr = serve(vec![
+            ("/api/system-stats", stats),
+            (
+                "/api/qmdl-manifest",
+                r#"{"entries":[],"current_entry":null}"#,
+            ),
+            ("/api/config", r#"{"analyzers":{}}"#),
+        ]);
+        let joined = status_lines(addr, Duration::from_secs(5))
+            .unwrap()
+            .join("\n");
+        assert!(
+            joined.contains("battery:   unknown (power source unknown)"),
+            "{joined}"
+        );
+        assert!(!joined.contains("?%"), "{joined}");
     }
 }

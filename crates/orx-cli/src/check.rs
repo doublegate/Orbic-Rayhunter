@@ -240,7 +240,8 @@ fn report_stats(r: &mut CheckReport, stats: &Json) -> bool {
             .trim_end_matches('%')
             .parse::<f64>()
             .ok()
-            .filter(|p| p.is_finite());
+            // A negative or >100 percentage is not a real reading: fail closed.
+            .filter(|p| p.is_finite() && (0.0..=100.0).contains(p));
         let level = if used_pct.is_none_or(|p| p >= 90.0) {
             Level::Warn
         } else {
@@ -266,24 +267,36 @@ fn report_stats(r: &mut CheckReport, stats: &Json) -> bool {
         );
     }
     if let Some(bat) = stats.get("battery_status") {
-        let level = bat.get("level").and_then(Json::as_f64).map(|l| l as i64);
+        let level = battery_level(bat);
         let plugged = bat.get("is_plugged_in").and_then(Json::as_bool);
         let pct = level
             .map(|l| format!("{l}%"))
-            .unwrap_or_else(|| "?".to_string());
+            .unwrap_or_else(|| "unknown".to_string());
         let src = match plugged {
             Some(true) => "charging",
             Some(false) => "on battery",
             None => "power source unknown",
         };
-        // Low and not confirmed to be charging: warn.
-        let warn = level.is_some_and(|l| l < 20) && plugged != Some(true);
+        // Fail closed like the disk line: an unreadable level (missing,
+        // wrong-typed, out of range, or a null battery_status) cannot confirm
+        // the battery is fine, so it warns. Low and not confirmed charging warns.
+        let warn = level.is_none_or(|l| l < 20 && plugged != Some(true));
         r.push(
             if warn { Level::Warn } else { Level::Ok },
             format!("battery {pct} ({src})"),
         );
     }
     version.is_some()
+}
+
+/// The battery charge level from a `battery_status` object, as a whole percent:
+/// `None` when it is missing, not a number, non-finite or outside 0..=100. The
+/// one reader `check` and `status` share, so they cannot classify differently.
+pub(crate) fn battery_level(bat: &Json) -> Option<i64> {
+    bat.get("level")
+        .and_then(Json::as_f64)
+        .filter(|l| l.is_finite() && (0.0..=100.0).contains(l))
+        .map(|l| l as i64)
 }
 
 /// Strip control characters from an untrusted device string before printing, so
@@ -571,6 +584,45 @@ mod tests {
                 .iter()
                 .any(|(l, m)| *l == Level::Warn && m.contains("power source unknown"))
         );
+    }
+
+    #[test]
+    fn implausible_disk_and_unreadable_battery_fail_closed_to_warn() {
+        let level_of = |stats: &str, what: &str| {
+            let stats = crate::json::parse(stats).unwrap();
+            let mut r = CheckReport { items: Vec::new() };
+            report_stats(&mut r, &stats);
+            r.items
+                .into_iter()
+                .find(|(_, m)| m.contains(what))
+                .map(|(l, m)| (l, m))
+                .unwrap()
+        };
+        let rt = r#""runtime_metadata":{"rayhunter_version":"1"}"#;
+        // A negative (or >100) used percentage is not a reading.
+        for pct in ["-5%", "150%", "NaN%"] {
+            let s = format!(r#"{{{rt},"disk_stats":{{"used_percent":"{pct}"}}}}"#);
+            assert_eq!(level_of(&s, "disk").0, Level::Warn, "{pct}");
+        }
+        let s = format!(r#"{{{rt},"disk_stats":{{"used_percent":"42%"}}}}"#);
+        assert_eq!(level_of(&s, "disk").0, Level::Ok);
+        // Battery level missing, wrong-typed, out of range, or a null object:
+        // Warn (even when charging), shown as "unknown".
+        for bat in [
+            r#"{"is_plugged_in":true}"#,
+            r#"{"level":"80","is_plugged_in":true}"#,
+            r#"{"level":250,"is_plugged_in":true}"#,
+            r#"{"level":-1,"is_plugged_in":true}"#,
+            "null",
+        ] {
+            let s = format!(r#"{{{rt},"battery_status":{bat}}}"#);
+            let (l, m) = level_of(&s, "battery");
+            assert_eq!(l, Level::Warn, "{bat}: {m}");
+            assert!(m.contains("battery unknown"), "{bat}: {m}");
+        }
+        let s = format!(r#"{{{rt},"battery_status":{{"level":80.6,"is_plugged_in":false}}}}"#);
+        let (l, m) = level_of(&s, "battery");
+        assert_eq!((l, m.as_str()), (Level::Ok, "battery 80% (on battery)"));
     }
 
     #[test]
