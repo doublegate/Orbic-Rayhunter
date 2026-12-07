@@ -98,9 +98,11 @@
     Retention prunes before the low-space check, continues past a failed delete (a recording
     whose files could not be deleted stays listed and is retried on the next pass), writes the
     manifest once per prune (rolled back if that write fails) and scans reports line by line
-    instead of loading them whole. The init script's supervisor now waits for the daemon on
+    instead of loading them whole; a report line that cannot be parsed counts as a warning, so
+    a recording with a corrupt analysis file is never auto-deleted. The init script's supervisor now waits for the daemon on
     stop (KILL after 8 s), including through a second stop signal, caps its backoff, rotates an
-    oversized log and removes its pidfile; `stop` waits for it and always resumes the stock UI.
+    oversized log and removes its pidfile; `stop` waits for it and always resumes the stock UI,
+    and `restart` (like `start`) runs through `/bin/sh`, so it works on a non-executable copy.
     `tests/supervise-respawn.sh` fails in CI instead of skipping. WebDAV settings are redacted
     in `Debug` output too, and an `Origin: http://` with no host is rejected.
   - **rayhunter-check:** a `.pcap` named explicitly is analysed even when a `.qmdl` of the same
