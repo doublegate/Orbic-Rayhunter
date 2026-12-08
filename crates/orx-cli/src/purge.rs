@@ -339,7 +339,6 @@ mod tests {
         let err = apply_at(addr, &gate, Duration::from_secs(2)).err().unwrap();
         assert!(err.contains("malformed"), "{err}");
         assert!(deleted.lock().unwrap().is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -362,7 +361,6 @@ mod tests {
         assert_eq!(out.deleted, 1);
         assert_eq!(out.events, vec![PurgeEvent::Deleted("1795".into())]);
         assert_eq!(deleted.lock().unwrap().len(), 1);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -383,7 +381,6 @@ mod tests {
         let err = apply_at(addr, &gate, Duration::from_secs(2)).err().unwrap();
         assert!(err.contains("repeats"), "{err}");
         assert!(deleted.lock().unwrap().is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -400,7 +397,6 @@ mod tests {
         let out = apply_at(addr, &gate, Duration::from_secs(2)).unwrap();
         assert_eq!((out.deleted, out.skipped), (0, 1));
         assert!(deleted.lock().unwrap().is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Loopback daemon: serves the manifest to GET, records POST delete paths,
@@ -500,7 +496,6 @@ mod tests {
             !paths.iter().any(|p| p.contains("1796")),
             "unverified deleted: {paths:?}"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -525,7 +520,6 @@ mod tests {
         assert_eq!(out.deleted, 0);
         assert_eq!(out.skipped, 1);
         assert!(deleted.lock().unwrap().is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -548,7 +542,6 @@ mod tests {
         );
         assert_eq!(out.skipped, 1);
         assert!(deleted.lock().unwrap().is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -574,7 +567,6 @@ mod tests {
         .unwrap();
         assert_eq!(out.deleted, 0);
         assert_eq!(out.skipped, 1);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -610,7 +602,6 @@ mod tests {
             )
             .is_err()
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

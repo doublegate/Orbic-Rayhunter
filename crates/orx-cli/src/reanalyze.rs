@@ -470,8 +470,6 @@ mod tests {
             manifest,
             format!("# orx pull-logs manifest\n{qq}  a.qmdl\n{sha}  a.ndjson\n")
         );
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -495,7 +493,6 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("a.ndjson")).unwrap(), b"old-a");
         assert_eq!(std::fs::read(dir.join("b.ndjson")).unwrap(), b"old-b");
         assert!(no_temps_left(&dir));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// What `rayhunter-check -p <qmdl> -j <out>` writes, byte-for-byte in the
@@ -584,7 +581,6 @@ mod tests {
         assert!(read_bounded(&p, 9).is_err(), "one byte over is refused");
         std::fs::write(&p, b"\xff\xfe").unwrap();
         assert!(read_bounded(&p, 10).is_err(), "not UTF-8");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -607,7 +603,6 @@ mod tests {
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         let o = reanalyze(&dir, &bin, None).unwrap();
         assert_eq!((o.analyzed, o.index_entries, o.total_alerts), (1, 1, 2));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -625,7 +620,6 @@ mod tests {
         assert!(err.contains("1 of 2"), "got: {err}");
         assert!(no_temps_left(&dir), "uncommitted part removed");
         assert!(dir.join("a.ndjson").is_file());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -644,7 +638,6 @@ mod tests {
         assert!(err.contains("PULL-MANIFEST.txt"), "got: {err}");
         assert!(err.contains("index was refreshed"), "got: {err}");
         assert!(dir.join("archive-index.json").is_file());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -660,7 +653,6 @@ mod tests {
         assert!(err.contains("no report was replaced"), "got: {err}");
         assert!(!err.contains("PULL-MANIFEST"), "got: {err}");
         assert!(no_temps_left(&dir));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -671,8 +663,6 @@ mod tests {
         let run = |_q: &Path, _o: &Path| -> Result<(), String> { Err("analyzer crashed".into()) };
         let err = reanalyze_with(&dir, run).unwrap_err();
         assert!(err.contains("analyzer crashed"), "got: {err}");
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -723,6 +713,5 @@ mod tests {
             "{args}"
         );
         assert!(reanalyze(&dir, &bin, Some(&dir.join("missing.toml"))).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

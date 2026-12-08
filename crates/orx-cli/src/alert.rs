@@ -914,13 +914,7 @@ mod tests {
     #[test]
     fn snapshot_create_never_overwrites_and_retries_on_collision() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!(
-            "orx-alert-snap-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TestDir::new("alert-snap");
         let now = Duration::new(1_700_000_000, 5);
         let first = create_snapshot_file(&dir, "lbl", now, b"old").unwrap();
         // Same clock reading again: the existing snapshot must survive and the
@@ -941,7 +935,6 @@ mod tests {
         let p = create_snapshot_file(&third_dir, "lbl", now, b"x").unwrap();
         assert_ne!(p, planted);
         assert_eq!(std::fs::read(&target).unwrap(), b"keep");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

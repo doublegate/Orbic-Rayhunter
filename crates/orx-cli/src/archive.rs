@@ -489,7 +489,5 @@ mod tests {
             Some(2)
         );
         assert_eq!(parsed.get("version").and_then(|v| v.as_u64()), Some(1));
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

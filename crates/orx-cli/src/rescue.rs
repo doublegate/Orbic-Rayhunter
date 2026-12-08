@@ -354,7 +354,6 @@ mod tests {
             "",
             "a missing store prints nothing"
         );
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

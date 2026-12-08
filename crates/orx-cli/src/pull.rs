@@ -1401,7 +1401,6 @@ mod tests {
         // A second write (unique temp name) overwrites atomically, no EEXIST.
         write_atomic(&target, b"second").unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), b"second");
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -1425,7 +1424,6 @@ mod tests {
             leftover.is_empty(),
             "temp not cleaned up on failure: {leftover:?}"
         );
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -1588,7 +1586,6 @@ mod tests {
         let o2 = pull_logs_at(addr, &dir, Duration::from_secs(3)).unwrap();
         assert_eq!(o2.skipped, 1, "completed 1795 should be skipped");
         assert_eq!(o2.pulled, 1, "live 1796 is always re-pulled");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1632,7 +1629,6 @@ mod tests {
             !text.contains("\n\n"),
             "no blank line in the manifest: {text:?}"
         );
-        let _ = std::fs::remove_dir_all(&parent);
     }
 
     #[test]
@@ -1645,7 +1641,6 @@ mod tests {
         let m = read_pull_manifest(&p).unwrap();
         assert_eq!(m.len(), 2);
         assert_eq!(m.get("1.qmdl"), Some(&a));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1667,7 +1662,6 @@ mod tests {
         let p = dir.join(".orx-pull-state");
         std::fs::write(&p, "1795\t1\n1795\t100\n").unwrap();
         assert!(read_pull_state(&p).is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1710,7 +1704,6 @@ mod tests {
         let (p2, f2) = create_temp_beside(&dest).unwrap();
         assert_ne!(p1, p2);
         drop((f1, f2));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1732,7 +1725,6 @@ mod tests {
             .err()
             .unwrap();
         assert!(err.contains("is a symlink"), "{err}");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1783,7 +1775,6 @@ mod tests {
         std::os::unix::fs::symlink(&p, &link).unwrap();
         assert!(read_pull_metadata(&link).is_err(), "a symlink is refused");
         assert!(read_pull_metadata(&dir).is_err(), "a directory is refused");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1801,7 +1792,6 @@ mod tests {
                 .unwrap_err()
                 .contains("line 3 is malformed")
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1862,7 +1852,6 @@ mod tests {
             refresh_pull_manifest(&dir, &["1.ndjson".into()]).unwrap(),
             0
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
