@@ -632,13 +632,8 @@ mod tests {
     }
 
     /// A fresh, unique temp directory for a test's config snapshot.
-    fn tmpdir() -> PathBuf {
-        use std::sync::atomic::{AtomicU32, Ordering};
-        static N: AtomicU32 = AtomicU32::new(0);
-        let n = N.fetch_add(1, Ordering::Relaxed);
-        let d = std::env::temp_dir().join(format!("orx-alert-test-{}-{n}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
-        d
+    fn tmpdir() -> crate::testutil::TestDir {
+        crate::testutil::TestDir::new("alert-test")
     }
 
     #[test]
@@ -919,13 +914,7 @@ mod tests {
     #[test]
     fn snapshot_create_never_overwrites_and_retries_on_collision() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!(
-            "orx-alert-snap-{}-{:?}",
-            std::process::id(),
-            std::thread::current().id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TestDir::new("alert-snap");
         let now = Duration::new(1_700_000_000, 5);
         let first = create_snapshot_file(&dir, "lbl", now, b"old").unwrap();
         // Same clock reading again: the existing snapshot must survive and the
@@ -946,7 +935,6 @@ mod tests {
         let p = create_snapshot_file(&third_dir, "lbl", now, b"x").unwrap();
         assert_ne!(p, planted);
         assert_eq!(std::fs::read(&target).unwrap(), b"keep");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1061,7 +1049,8 @@ mod tests {
         let (addr, posts) = serve_set(SAMPLE_CONFIG, 202);
         // Point the backup "dir" at a path whose parent is a regular file, so
         // create_dir_all cannot succeed -- the write must fail closed, untouched.
-        let f = tmpdir().join("not-a-dir");
+        let td = tmpdir();
+        let f = td.join("not-a-dir");
         std::fs::write(&f, b"x").unwrap();
         let bad = f.join("sub");
         let err = set_at(

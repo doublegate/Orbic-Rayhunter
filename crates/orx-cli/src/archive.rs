@@ -444,9 +444,7 @@ mod tests {
 
     #[test]
     fn build_index_over_a_dir_with_and_without_reports() {
-        let dir = std::env::temp_dir().join(format!("orx-archive-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TestDir::new("archive-test");
 
         // Recording A: qmdl + a report with one High alert.
         std::fs::write(dir.join("a.qmdl"), b"qmdl-a-bytes").unwrap();
@@ -491,7 +489,5 @@ mod tests {
             Some(2)
         );
         assert_eq!(parsed.get("version").and_then(|v| v.as_u64()), Some(1));
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

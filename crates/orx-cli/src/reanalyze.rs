@@ -422,9 +422,7 @@ mod tests {
 
     #[test]
     fn reanalyze_runs_once_per_qmdl_and_refreshes_the_index() {
-        let dir = std::env::temp_dir().join(format!("orx-reanalyze-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TestDir::new("reanalyze");
         std::fs::write(dir.join("a.qmdl"), b"qa").unwrap();
         std::fs::write(dir.join("b.qmdl"), b"qb").unwrap();
         // Stale device report that re-analysis should overwrite.
@@ -472,15 +470,11 @@ mod tests {
             manifest,
             format!("# orx pull-logs manifest\n{qq}  a.qmdl\n{sha}  a.ndjson\n")
         );
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn reanalyze_is_all_or_nothing_on_partial_failure() {
-        let dir = std::env::temp_dir().join(format!("orx-reanalyze-atomic-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TestDir::new("reanalyze-atomic");
         std::fs::write(dir.join("a.qmdl"), b"qa").unwrap();
         std::fs::write(dir.join("b.qmdl"), b"qb").unwrap();
         // Pre-existing reports that must survive a failed batch untouched.
@@ -499,7 +493,6 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("a.ndjson")).unwrap(), b"old-a");
         assert_eq!(std::fs::read(dir.join("b.ndjson")).unwrap(), b"old-b");
         assert!(no_temps_left(&dir));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// What `rayhunter-check -p <qmdl> -j <out>` writes, byte-for-byte in the
@@ -577,8 +570,7 @@ mod tests {
 
     #[test]
     fn read_bounded_refuses_an_oversized_report() {
-        let dir = std::env::temp_dir().join(format!("orx-rb-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TestDir::new("rb");
         let p = dir.join("r.json");
         std::fs::write(&p, "0123456789").unwrap();
         assert_eq!(
@@ -589,15 +581,12 @@ mod tests {
         assert!(read_bounded(&p, 9).is_err(), "one byte over is refused");
         std::fs::write(&p, b"\xff\xfe").unwrap();
         assert!(read_bounded(&p, 10).is_err(), "not UTF-8");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn reanalyze_with_a_real_binary_indexes_the_checker_alerts() {
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("orx-reanalyze-e2e-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TestDir::new("reanalyze-e2e");
         std::fs::write(dir.join("1795.qmdl"), b"q").unwrap();
         let sample = dir.join("sample.json");
         std::fs::write(&sample, CHECKER_OUTPUT).unwrap();
@@ -614,14 +603,11 @@ mod tests {
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         let o = reanalyze(&dir, &bin, None).unwrap();
         assert_eq!((o.analyzed, o.index_entries, o.total_alerts), (1, 1, 2));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_failed_commit_leaves_no_part_and_says_how_far_it_got() {
-        let dir = std::env::temp_dir().join(format!("orx-reanalyze-commit-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TestDir::new("reanalyze-commit");
         std::fs::write(dir.join("a.qmdl"), b"qa").unwrap();
         std::fs::write(dir.join("b.qmdl"), b"qb").unwrap();
         // `b.ndjson` is a non-empty DIRECTORY, so renaming a file onto it fails
@@ -634,14 +620,11 @@ mod tests {
         assert!(err.contains("1 of 2"), "got: {err}");
         assert!(no_temps_left(&dir), "uncommitted part removed");
         assert!(dir.join("a.ndjson").is_file());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_manifest_error_after_a_partial_commit_still_refreshes_the_index() {
-        let dir = std::env::temp_dir().join(format!("orx-reanalyze-mfail-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TestDir::new("reanalyze-mfail");
         std::fs::write(dir.join("a.qmdl"), b"qa").unwrap();
         std::fs::write(dir.join("b.qmdl"), b"qb").unwrap();
         std::fs::create_dir_all(dir.join("b.ndjson/x")).unwrap();
@@ -655,14 +638,11 @@ mod tests {
         assert!(err.contains("PULL-MANIFEST.txt"), "got: {err}");
         assert!(err.contains("index was refreshed"), "got: {err}");
         assert!(dir.join("archive-index.json").is_file());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_first_commit_failure_is_not_masked_by_a_manifest_error() {
-        let dir = std::env::temp_dir().join(format!("orx-reanalyze-first-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TestDir::new("reanalyze-first");
         std::fs::write(dir.join("a.qmdl"), b"qa").unwrap();
         std::fs::create_dir_all(dir.join("a.ndjson/x")).unwrap();
         std::fs::create_dir_all(dir.join("PULL-MANIFEST.txt")).unwrap();
@@ -673,26 +653,22 @@ mod tests {
         assert!(err.contains("no report was replaced"), "got: {err}");
         assert!(!err.contains("PULL-MANIFEST"), "got: {err}");
         assert!(no_temps_left(&dir));
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn reanalyze_fails_closed_when_a_run_errors() {
-        let dir = std::env::temp_dir().join(format!("orx-reanalyze-err-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TestDir::new("reanalyze-err");
         std::fs::write(dir.join("a.qmdl"), b"qa").unwrap();
 
         let run = |_q: &Path, _o: &Path| -> Result<(), String> { Err("analyzer crashed".into()) };
         let err = reanalyze_with(&dir, run).unwrap_err();
         assert!(err.contains("analyzer crashed"), "got: {err}");
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn resolve_check_bin_honors_explicit_path() {
-        let f = std::env::temp_dir().join(format!("orx-fake-check-{}", std::process::id()));
+        let dir = crate::testutil::TestDir::new("fake-check");
+        let f = dir.join("rayhunter-check");
         std::fs::write(&f, b"#!/bin/sh\n").unwrap();
         assert_eq!(
             resolve_check_bin(Some(&f)).unwrap(),
@@ -718,9 +694,7 @@ mod tests {
     fn check_bin_runs_with_config_passthrough() {
         // A stand-in rayhunter-check that records its arguments as the report.
         use std::os::unix::fs::PermissionsExt;
-        let dir = std::env::temp_dir().join(format!("orx-reanalyze-cfg-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::testutil::TestDir::new("reanalyze-cfg");
         let bin = dir.join("fake-check");
         std::fs::write(
             &bin,
@@ -739,6 +713,5 @@ mod tests {
             "{args}"
         );
         assert!(reanalyze(&dir, &bin, Some(&dir.join("missing.toml"))).is_err());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

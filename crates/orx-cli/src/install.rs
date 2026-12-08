@@ -1001,7 +1001,6 @@ mod tests {
         let err = execute(&mut sh, &plan(&d), || Ok(()), true).unwrap_err();
         assert!(err.contains("free") && err.contains("/data"), "got: {err}");
         assert!(sh.fs.is_empty()); // refused before any write
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -1182,7 +1181,6 @@ mod tests {
             assert!(verify_daemon_against_sums(&daemon, &bytes).is_err());
             let _ = std::fs::remove_file(&link);
         }
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     fn write_artifacts(d: &Path) {
@@ -1399,7 +1397,6 @@ mod tests {
             Err(e) => assert!(e.contains("anchor")),
             Ok(_) => panic!("expected an error for an unrecognised stock misc-daemon"),
         }
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -1415,7 +1412,6 @@ mod tests {
             })
             .unwrap();
         assert_eq!(misc, insert_hook(&sample_stock()).unwrap());
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     /// The synthetic stock script is not the boot-verified one, so these plans opt
@@ -1451,7 +1447,6 @@ mod tests {
         assert!(matches!(allowed, HookVerification::Unverified { .. }));
         assert!(allowed.warning().unwrap().contains("spare units only"));
         assert_eq!(HookVerification::BootVerified.warning(), None);
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     fn plan(d: &Path) -> Vec<Step> {
@@ -1477,7 +1472,6 @@ mod tests {
         // A non-shebang init script is rejected.
         std::fs::write(d.join("rayhunter_daemon"), b"oops\n").unwrap();
         assert!(plan_res(&d).is_err());
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -1496,7 +1490,6 @@ mod tests {
         write_artifacts(&d);
         execute(&mut sh, &plan(&d), || Ok(()), false).unwrap();
         assert!(sh.fs.is_empty());
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -1516,7 +1509,6 @@ mod tests {
         );
         assert!(sh.fs.contains_key("/etc/init.d/misc-daemon.orx-new"));
         assert!(sh.fs.contains_key("/data/rayhunter/config.toml.orx-new"));
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -1549,7 +1541,6 @@ mod tests {
         // A foreign hook (not ours) -> rejected; never guess at a stock script.
         make_tar(b"#!/bin/sh\nstart() { /etc/init.d/rayhunter_daemon start; }\n");
         assert!(stock_misc_daemon(&d).unwrap_err().contains("hook"));
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -1575,7 +1566,6 @@ mod tests {
         );
         assert_eq!(*seq[seq.len() - 2], "sync");
         assert_eq!(*seq[seq.len() - 1], "reboot");
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -1590,7 +1580,6 @@ mod tests {
                 .iter()
                 .any(|c| c.starts_with("rm -f ") && c.contains(".orx-new"))
         );
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -1663,7 +1652,6 @@ mod tests {
         let err = execute(&mut garbled, &plan(&d), || Ok(()), true).unwrap_err();
         assert!(err.contains("could not parse"), "{err}");
         assert!(garbled.fs.is_empty());
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -1720,7 +1708,6 @@ mod tests {
             verify_daemon_against_sums(&d.join("daemon"), bytes),
             Ok(true)
         );
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -1749,7 +1736,6 @@ mod tests {
             plan_daemon_bytes(&uninstall_plan(b"#!/bin/sh\nx\n".to_vec())),
             None
         );
-        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
@@ -1796,18 +1782,9 @@ mod tests {
             .success();
         assert!(ok);
         assert_eq!(stock_misc_daemon(&d).unwrap(), sample_stock());
-        let _ = std::fs::remove_dir_all(&d);
     }
 
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static N: AtomicUsize = AtomicUsize::new(0);
-    fn tmp() -> std::path::PathBuf {
-        let p = std::env::temp_dir().join(format!(
-            "orx-install-{}-{}",
-            std::process::id(),
-            N.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir_all(&p).unwrap();
-        p
+    fn tmp() -> crate::testutil::TestDir {
+        crate::testutil::TestDir::new("install")
     }
 }

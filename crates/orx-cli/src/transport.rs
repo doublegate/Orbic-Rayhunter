@@ -901,13 +901,7 @@ mod tests {
         nc_exit: i32,
     ) -> (String, Option<(Vec<u8>, u32)>) {
         use std::os::unix::fs::PermissionsExt;
-        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let dir = std::env::temp_dir().join(format!(
-            "orx-listener-{}-{}",
-            std::process::id(),
-            N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = crate::testutil::TestDir::new("listener");
         std::fs::create_dir_all(dir.join("bin")).unwrap();
         std::fs::write(dir.join("payload"), payload).unwrap();
         let nc = dir.join("bin/nc");
@@ -944,7 +938,6 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().ends_with(".ncpart"))
             .count();
         assert_eq!(leftovers, 0, "a .ncpart temp was left behind");
-        let _ = std::fs::remove_dir_all(&dir);
         (String::from_utf8_lossy(&out.stdout).into_owned(), committed)
     }
 
