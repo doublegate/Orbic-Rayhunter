@@ -177,10 +177,10 @@ Added to v1.10.0 during the sprint (user requests and v1.9.0 review follow-ups):
 
 - [x] T-OR-176/177/178: three new display modes (glyph rain, live status, technical status),
       patch 0035; layouts unit-tested with PNG previews; installed and checked on the unit
-- [x] Display follow-ups, patch 0036: the button pages the technical screen (30 s hold); a press
+- [x] T-OR-184 and display follow-ups, patch 0036: the button pages the technical screen (30 s hold); a press
       on a dark screen only wakes it (backlight GPIO, measured); live screens redraw every 1 s
       and re-read system data every 2 s; H:MM:SS times; 10 fps rain
-- [x] Web UI Auto / Light / Dark theme, patch 0037 (verified in a browser against the unit)
+- [x] T-OR-185: Web UI Auto / Light / Dark theme, patch 0037 (verified in a browser against the unit)
 - [x] T-OR-182: stop polling `/api/gps` while GPS is disabled, patch 0038
 - [x] T-OR-186: Orbic stock-UI takeover (`stock_ui_takeover`, patch 0039): grab `qt_daemon`'s
       inputs, pause it, own the backlight, 8 s Menu handover; blinking `HH:MM` clock; verified
@@ -197,15 +197,25 @@ Added to v1.10.0 during the sprint (user requests and v1.9.0 review follow-ups):
       on #66): scripts and CI hardening, orx-cli fail-closed fixes, daemon/lib patch fixes,
       docs/roadmap reconciliation with dated ref-docs errata, reviewer re-sync; comments on every
       original PR
-- [ ] T-OR-195: post-convergence hardening deferred from the PR #67 review's last round (none
-      blocking): config read via the tightened descriptor, no log rotation over a running
-      supervisor, portable permission check, staging-file reuse, stricter header/argument checks
+- [x] T-OR-195 (host part): the non-blocking review leftovers of PRs #66, #67 and #69 that live
+      in orx-cli, `scripts/` and `tests/`: stricter HTTP framing and status lines, clipped device
+      tokens in errors, per-subcommand `--help` parsing, `purge --apply` verifies every copy
+      before deleting any, no-follow reads in `archive`/`purge`, one transfer deadline in
+      `TcpShell::put`, `check` names the network error, `rescue` steps over multi-line TOML and
+      refuses a duplicate key, `alert set --clear` clears a blank URL, `reanalyze` reuses its
+      staging file; `soak.py`, `orbic-shell.py`, `orbic-backup.py`, `scat-crosscheck.sh`,
+      `calib-run.sh` and `supervise-respawn.sh` fixes; the `TestDir` round-3 items. The daemon
+      and template items are T-OR-196 (Sprint 7.5), so v1.10.0 ships the soaked daemon
 - [x] Merge #67 into #66 and #66 to `main` (d104378, 2026-12-07); install the merged build with the
       device's own config from a verified backup; `orx check` healthy
 - [~] Re-run the 72 h soak (T-OR-102) on the merged build: the takeover hardening of review
       rounds 3-5 changed the firmware the 2026-12-06 soak was testing. **Running** since
-      2026-12-07 08:29 EST (`backups/2026-12-07-soak-v1.10.0`); the superseded 2026-12-06 run stopped
-      at 11 h with steady figures
+      2026-12-07 08:29 EST, ending 2026-12-10 08:29 EST. A host reboot stopped the sampler
+      after 10.3 h of clean samples (`backups/2026-12-07-soak-v1.10.0`); the device kept
+      recording without a restart, and sampling resumed 2026-12-08 13:27 to the same end time
+      under a reboot-surviving user unit, one segment per start
+      (`backups/2026-12-08-soak-v1.10.0-resume/segment-*`). The superseded 2026-12-06 run
+      stopped at 11 h with steady figures
 - [ ] After the soak: confirm technical-screen paging after the press debounce (`ui_level` 7)
 
 Acceptance criteria: soak with no daemon exit, no storage exhaustion, hotspot reachable
@@ -225,6 +235,9 @@ cargo run -p orx-cli -- verify
 
 ## Sprint 7.5: v2.0.0
 
+- [ ] T-OR-196: the daemon / web-UI items split from T-OR-195 (patches 0005, 0025, 0027, 0028,
+      0029, 0035-0037, 0039) and the two reviewer-template items; built and host-tested on their
+      own branch, installed only after the v1.10.0 soak verdict
 - [ ] T-OR-104: final security audit (SECURITY-MODEL.md walked end to end) and docs sweep
 - [ ] T-OR-105: release v2.0.0 per [docs/RELEASE-PROCESS.md](../docs/RELEASE-PROCESS.md)
 
