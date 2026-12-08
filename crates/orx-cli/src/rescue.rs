@@ -332,7 +332,6 @@ mod tests {
         // Run the exact check under a local shell against a temp tree in which an
         // intermediate component is a symlink (as /data/rayhunter is on a device).
         let root = crate::testutil::TestDir::new("rescue");
-        let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("real/qmdl")).unwrap();
         std::os::unix::fs::symlink(root.join("real"), root.join("link")).unwrap();
         let run = |p: &std::path::Path| {

@@ -1682,7 +1682,7 @@ mod tests {
         let peer = std::thread::spawn(move || {
             let (mut s, _) = l.accept().unwrap();
             let mut buf = [0u8; 16 * 1024];
-            while !stop2.load(Ordering::Relaxed) {
+            while !stop2.load(std::sync::atomic::Ordering::Relaxed) {
                 if matches!(s.read(&mut buf), Ok(0) | Err(_)) {
                     break;
                 }
@@ -1696,7 +1696,7 @@ mod tests {
         let err = write_until_deadline(&mut c, &data, start + Duration::from_millis(400), "t")
             .unwrap_err();
         let took = start.elapsed();
-        stop.store(true, Ordering::Relaxed);
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
         drop(c);
         peer.join().unwrap();
         assert!(took < Duration::from_secs(3), "took {took:?}: {err}");
@@ -1891,10 +1891,7 @@ mod tests {
         assert!(http_get_to(addr, "/big", &mut buf, 4, Duration::from_secs(2)).is_err());
     }
 
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static N: AtomicUsize = AtomicUsize::new(0);
     fn tmp() -> crate::testutil::TestDir {
-        let _ = N.fetch_add(1, Ordering::Relaxed);
         crate::testutil::TestDir::new("pull")
     }
 }

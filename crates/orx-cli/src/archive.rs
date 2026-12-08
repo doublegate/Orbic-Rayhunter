@@ -445,8 +445,6 @@ mod tests {
     #[test]
     fn build_index_over_a_dir_with_and_without_reports() {
         let dir = crate::testutil::TestDir::new("archive-test");
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
 
         // Recording A: qmdl + a report with one High alert.
         std::fs::write(dir.join("a.qmdl"), b"qmdl-a-bytes").unwrap();

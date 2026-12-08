@@ -1799,10 +1799,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    static N: AtomicUsize = AtomicUsize::new(0);
     fn tmp() -> crate::testutil::TestDir {
-        let _ = N.fetch_add(1, Ordering::Relaxed);
         crate::testutil::TestDir::new("install")
     }
 }
