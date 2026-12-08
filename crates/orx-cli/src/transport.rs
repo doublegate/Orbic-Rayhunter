@@ -379,6 +379,11 @@ impl Shell for TcpShell {
         let data_port = self.data_port;
         let data_addr = SocketAddr::new(self.addr.ip(), data_port);
         let marker = make_marker();
+        // One deadline for the whole transfer (data write AND the completion
+        // status), matching the device-side watchdog, which kills the listener
+        // `self.timeout` after it starts: a fresh full timeout per phase would
+        // let a slow peer stretch the put to several times that.
+        let transfer_deadline = Instant::now() + self.timeout;
         let mut ctl = self.connect()?;
         // Build a self-bounding, atomic, cleaned-up listener command:
         //  - write into an internal `.ncpart`, and `mv` onto `{remote}` ONLY on a
@@ -463,17 +468,14 @@ impl Shell for TcpShell {
                 return Err(format!("could not connect to device data port {data_port}"));
             }
         };
-        data.set_write_timeout(Some(self.timeout))
-            .map_err(|e| format!("set write timeout: {e}"))?;
-        data.write_all(bytes)
-            .map_err(|e| format!("write data: {e}"))?;
+        crate::pull::write_until_deadline(&mut data, bytes, transfer_deadline, "data")?;
         data.shutdown(Shutdown::Write)
             .map_err(|e| format!("data shutdown: {e}"))?;
         drop(data); // EOF -> device nc writes the file and exits
 
         // Read the listener's completion: wait for the full `{marker} <status>.`
         // (the trailing '.' guarantees the status is complete even if TCP split it).
-        let deadline = Instant::now() + self.timeout;
+        let deadline = transfer_deadline;
         let end = format!("{marker} ");
         let mut raw: Vec<u8> = Vec::new(); // the peek consumed nothing on the healthy path
         let mut rbuf = [0u8; 256];

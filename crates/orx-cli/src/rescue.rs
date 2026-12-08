@@ -72,7 +72,17 @@ fn store_path(shell: &mut dyn Shell) -> Result<String, String> {
 /// inside a `[table]` are not top-level and are ignored. A present key whose
 /// value is not a string this can read is an error, never a guess.
 fn toml_top_level_string(doc: &str, key: &str) -> Result<Option<String>, String> {
+    let mut found: Option<String> = None;
+    // Multi-line constructs a line-based scan must step over: an open array
+    // (`[` depth) and an open multi-line string (its closing delimiter). A line
+    // inside either is neither a key nor a table header.
+    let mut depth = 0usize;
+    let mut ml: Option<&'static str> = None;
     for line in doc.lines() {
+        if depth > 0 || ml.is_some() {
+            scan_toml_value(line, &mut depth, &mut ml);
+            continue;
+        }
         let line = line.trim();
         if line.starts_with('[') {
             break; // first table header: no more top-level keys
@@ -84,44 +94,110 @@ fn toml_top_level_string(doc: &str, key: &str) -> Result<Option<String>, String>
             continue;
         };
         if k.trim() != key {
+            scan_toml_value(v, &mut depth, &mut ml);
             continue;
         }
-        let v = v.trim();
-        let bad = || format!("{key} in the device config is not a plain TOML string");
-        let (value, rest) = if let Some(body) = v.strip_prefix('"') {
-            let mut out = String::new();
-            let mut chars = body.char_indices();
-            let mut end = None;
-            while let Some((i, c)) = chars.next() {
-                match c {
-                    '"' => {
-                        end = Some(i + 1);
-                        break;
+        if found.is_some() {
+            return Err(format!("{key} appears more than once in the device config"));
+        }
+        found = Some(parse_toml_plain_string(key, v)?);
+    }
+    Ok(found)
+}
+
+/// Track array depth and multi-line-string state across one line (or the value
+/// part of a `key = value` line), skipping single-line strings and comments.
+fn scan_toml_value(s: &str, depth: &mut usize, ml: &mut Option<&'static str>) {
+    let mut rest = s;
+    loop {
+        if let Some(delim) = *ml {
+            match rest.find(delim) {
+                Some(i) => {
+                    rest = &rest[i + delim.len()..];
+                    *ml = None;
+                }
+                None => return,
+            }
+        }
+        let Some(c) = rest.chars().next() else {
+            return;
+        };
+        if rest.starts_with("\"\"\"") || rest.starts_with("'''") {
+            *ml = Some(if c == '"' { "\"\"\"" } else { "'''" });
+            rest = &rest[3..];
+            continue;
+        }
+        rest = &rest[c.len_utf8()..];
+        match c {
+            '#' => return,
+            '[' => *depth += 1,
+            ']' => *depth = depth.saturating_sub(1),
+            '\'' => match rest.find('\'') {
+                Some(i) => rest = &rest[i + 1..],
+                None => return,
+            },
+            '"' => {
+                let mut it = rest.char_indices();
+                let mut end = None;
+                while let Some((i, ch)) = it.next() {
+                    match ch {
+                        '\\' => {
+                            it.next();
+                        }
+                        '"' => {
+                            end = Some(i + 1);
+                            break;
+                        }
+                        _ => {}
                     }
-                    '\\' => match chars.next() {
-                        Some((_, '"')) => out.push('"'),
-                        Some((_, '\\')) => out.push('\\'),
-                        _ => return Err(bad()),
-                    },
-                    c => out.push(c),
+                }
+                match end {
+                    Some(e) => rest = &rest[e..],
+                    None => return,
                 }
             }
-            let end = end.ok_or_else(bad)?;
-            (out, &body[end..])
-        } else if let Some(body) = v.strip_prefix('\'') {
-            let end = body.find('\'').ok_or_else(bad)?;
-            (body[..end].to_string(), &body[end + 1..])
-        } else {
-            return Err(bad());
-        };
-        // Only whitespace or a comment may follow the closing quote.
-        let rest = rest.trim();
-        if !rest.is_empty() && !rest.starts_with('#') {
-            return Err(bad());
+            _ => {}
         }
-        return Ok(Some(value));
     }
-    Ok(None)
+}
+
+/// Parse the value part of `key = "plain string"` (basic or literal, no
+/// escapes beyond `\"` and `\\`, only a comment after it).
+fn parse_toml_plain_string(key: &str, v: &str) -> Result<String, String> {
+    let v = v.trim();
+    let bad = || format!("{key} in the device config is not a plain TOML string");
+    let (value, rest) = if let Some(body) = v.strip_prefix('"') {
+        let mut out = String::new();
+        let mut chars = body.char_indices();
+        let mut end = None;
+        while let Some((i, c)) = chars.next() {
+            match c {
+                '"' => {
+                    end = Some(i + 1);
+                    break;
+                }
+                '\\' => match chars.next() {
+                    Some((_, '"')) => out.push('"'),
+                    Some((_, '\\')) => out.push('\\'),
+                    _ => return Err(bad()),
+                },
+                c => out.push(c),
+            }
+        }
+        let end = end.ok_or_else(bad)?;
+        (out, &body[end..])
+    } else if let Some(body) = v.strip_prefix('\'') {
+        let end = body.find('\'').ok_or_else(bad)?;
+        (body[..end].to_string(), &body[end + 1..])
+    } else {
+        return Err(bad());
+    };
+    // Only whitespace or a comment may follow the closing quote.
+    let rest = rest.trim();
+    if !rest.is_empty() && !rest.starts_with('#') {
+        return Err(bad());
+    }
+    Ok(value)
 }
 
 /// A store path must be a safe absolute path with at least one component beneath
@@ -325,6 +401,32 @@ mod tests {
         assert!(get("qmdl_store_path = /data/bare\n").is_err());
         assert!(get("qmdl_store_path = \"/data/x\" junk\n").is_err());
         assert!(get("qmdl_store_path = \"/data/unterminated\n").is_err());
+        // A duplicate top-level key is refused, not first-wins.
+        assert!(get("qmdl_store_path = \"/data/a\"\nqmdl_store_path = \"/etc\"\n").is_err());
+        // A multi-line array is stepped over: a nested `[...]` line inside it is
+        // not a table header that ends the top-level scan.
+        assert_eq!(
+            get("enabled_notifications = [\n  [\"x\"],\n  \"y\",\n]\nqmdl_store_path = \"/data/z\"\n")
+                .unwrap(),
+            Some("/data/z".into())
+        );
+        // A key-like line inside a multi-line string is not a key.
+        assert_eq!(
+            get(
+                "note = \"\"\"\nqmdl_store_path = \"/etc\"\n\"\"\"\nqmdl_store_path = \"/data/w\"\n"
+            )
+            .unwrap(),
+            Some("/data/w".into())
+        );
+        assert_eq!(
+            get("note = '''\nqmdl_store_path = '/etc'\n'''\n").unwrap(),
+            None
+        );
+        // Brackets inside strings and comments do not open an array.
+        assert_eq!(
+            get("a = \"[\" # [\nqmdl_store_path = \"/data/v\"\n").unwrap(),
+            Some("/data/v".into())
+        );
     }
 
     #[test]

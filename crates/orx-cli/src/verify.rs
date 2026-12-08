@@ -328,10 +328,9 @@ fn check_root_verdict(root: &ManifestEntry, verdict: &Verdict) -> Result<(), Str
 /// `gate` can refuse a failed backup before hashing its archive.
 fn check_root_state(root: &ManifestEntry) -> Result<(), String> {
     if root.state != "ok" && root.state != "ok-live" {
-        return Err(format!(
-            "rootfs '/' state is {:?}, not ok/ok-live",
-            root.state
-        ));
+        // The state comes from the backup's manifest: clip it in the error.
+        let state: String = root.state.chars().take(64).collect();
+        return Err(format!("rootfs '/' state is {state:?}, not ok/ok-live"));
     }
     Ok(())
 }

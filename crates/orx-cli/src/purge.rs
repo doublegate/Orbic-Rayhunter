@@ -160,23 +160,32 @@ pub fn apply_at(
         skipped: 0,
         events: Vec::new(),
     };
-    for (name, size) in &plan.completed {
+    // Verify EVERY local copy before deleting anything: a read error on the
+    // fifth copy must not abort the run after four recordings are already gone
+    // (the error would then hide which ones were deleted).
+    let verified: Vec<bool> = match &pulled {
+        Some(pulled) => plan
+            .completed
+            .iter()
+            .map(|(name, size)| pulled.verifies(name, *size))
+            .collect::<Result<_, _>>()
+            .map_err(|e| format!("{e} (nothing was deleted)"))?,
+        None => vec![true; plan.completed.len()],
+    };
+    for ((name, _size), verified) in plan.completed.iter().zip(verified) {
         // Safety gate: under VerifiedPull, only delete a recording we hold a
         // hash-verified local copy of that corresponds to THIS completed
         // recording; skip (never delete) anything unverified.
-        if let Some(pulled) = &pulled {
-            let verified = pulled.verifies(name, *size)?;
-            if !verified {
-                out.events.push(PurgeEvent::Skipped {
-                    name: name.clone(),
-                    reason: format!(
-                        "no verified current pull in {} (pull it first)",
-                        pulled.dir.display()
-                    ),
-                });
-                out.skipped += 1;
-                continue;
-            }
+        if let Some(pulled) = pulled.as_ref().filter(|_| !verified) {
+            out.events.push(PurgeEvent::Skipped {
+                name: name.clone(),
+                reason: format!(
+                    "no verified current pull in {} (pull it first)",
+                    pulled.dir.display()
+                ),
+            });
+            out.skipped += 1;
+            continue;
         }
         // `safe_name` was already enforced in `plan`, so the path is clean.
         let path = format!("/api/delete-recording/{name}");
@@ -284,7 +293,9 @@ impl PulledDir {
             if !pull::is_regular_file(&path) {
                 return Ok(false);
             }
-            Ok(pull::file_sha256(&path)?.eq_ignore_ascii_case(want))
+            // Hash through a no-follow open, so a file swapped for a symlink
+            // after the check above is refused rather than hashed.
+            Ok(pull::regular_file_sha256(&path)?.is_some_and(|got| got.eq_ignore_ascii_case(want)))
         };
         if !matches(&format!("{name}.qmdl"))? {
             return Ok(false);
@@ -495,6 +506,40 @@ mod tests {
         assert!(
             !paths.iter().any(|p| p.contains("1796")),
             "unverified deleted: {paths:?}"
+        );
+    }
+
+    #[test]
+    fn a_verify_error_deletes_nothing_even_after_a_verified_copy() {
+        use std::os::unix::fs::PermissionsExt;
+        let (addr, deleted) = serve(
+            r#"{"entries":[{"name":"1795","qmdl_size_bytes":100},{"name":"1796","qmdl_size_bytes":200}],"current_entry":null}"#,
+        );
+        // 1795 verifies; 1796 is listed but its copy cannot be read.
+        let dir = pulled_dir("vp-err", "1795", b"AAAAA", 100);
+        let bad = dir.join("1796.qmdl");
+        std::fs::write(&bad, b"BBBBB").unwrap();
+        let mut m = std::fs::read_to_string(dir.join("PULL-MANIFEST.txt")).unwrap();
+        m.push_str(&format!("{}  1796.qmdl\n", crate::sha256::hex(b"BBBBB")));
+        std::fs::write(dir.join("PULL-MANIFEST.txt"), m).unwrap();
+        let mut s = std::fs::read_to_string(dir.join(".orx-pull-state")).unwrap();
+        s.push_str("1796\t200\n");
+        std::fs::write(dir.join(".orx-pull-state"), s).unwrap();
+        std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(&bad).is_ok() {
+            return; // running as root: the unreadable copy cannot be simulated
+        }
+        let Err(err) = apply_at(
+            addr,
+            &PurgeGate::VerifiedPull(dir.to_path_buf()),
+            Duration::from_secs(2),
+        ) else {
+            panic!("an unreadable copy must fail the run");
+        };
+        assert!(err.contains("nothing was deleted"), "{err}");
+        assert!(
+            deleted.lock().unwrap().is_empty(),
+            "deleted before the error"
         );
     }
 

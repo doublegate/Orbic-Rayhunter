@@ -79,7 +79,7 @@ fn parse_status_line(head: &str) -> Result<u16, String> {
     let mut parts = line.split_whitespace();
     match (parts.next(), parts.next()) {
         (Some(v), Some(code))
-            if v.starts_with("HTTP/1.")
+            if (v == "HTTP/1.1" || v == "HTTP/1.0")
                 && code.len() == 3
                 && code.bytes().all(|b| b.is_ascii_digit()) =>
         {
@@ -88,6 +88,12 @@ fn parse_status_line(head: &str) -> Result<u16, String> {
         }
         _ => Err("malformed HTTP status line".to_string()),
     }
+}
+
+/// A device-supplied token clipped for an error message (headers may be up to
+/// 64 KiB; an error should name the value, not reproduce it).
+fn clip(s: &str) -> String {
+    s.chars().take(64).collect()
 }
 
 /// A decimal length field: digits only (`u64::from_str` would also take `+5`).
@@ -127,7 +133,7 @@ fn read_until_deadline(
 /// partial write re-arms SO_SNDTIMEO with only the time still left, so a peer
 /// that drains slowly cannot stretch the transfer past `deadline` (`write_all`
 /// would give every underlying `send` the full original timeout).
-fn write_until_deadline(
+pub(crate) fn write_until_deadline(
     stream: &mut TcpStream,
     data: &[u8],
     deadline: Instant,
@@ -187,16 +193,21 @@ fn body_framing(head_str: &str) -> Result<(bool, Option<u64>), String> {
         let key = k.trim().to_ascii_lowercase();
         let val = val.trim();
         match key.as_str() {
+            // Exactly one `Transfer-Encoding: chunked`: an empty or repeated
+            // header is ambiguous framing, not something to guess past.
+            "transfer-encoding" if chunked => {
+                return Err("repeated Transfer-Encoding header".into());
+            }
             "transfer-encoding" if val.eq_ignore_ascii_case("chunked") => chunked = true,
-            "transfer-encoding" if !val.is_empty() => {
-                return Err(format!("unsupported transfer-encoding: {val:?}"));
+            "transfer-encoding" => {
+                return Err(format!("unsupported transfer-encoding: {:?}", clip(val)));
             }
             "content-encoding" if !val.is_empty() && !val.eq_ignore_ascii_case("identity") => {
-                return Err(format!("unsupported content-encoding: {val:?}"));
+                return Err(format!("unsupported content-encoding: {:?}", clip(val)));
             }
             "content-length" => {
-                let len =
-                    parse_decimal(val).ok_or_else(|| format!("invalid Content-Length: {val:?}"))?;
+                let len = parse_decimal(val)
+                    .ok_or_else(|| format!("invalid Content-Length: {:?}", clip(val)))?;
                 if content_length.is_some_and(|prev| prev != len) {
                     return Err("conflicting Content-Length headers".into());
                 }
@@ -361,10 +372,16 @@ fn post_impl(
     // Content-Length bounds the drain exactly, so a server that keeps the
     // connection open despite `Connection: close` does not stall us until the
     // deadline. Drain errors are not the action's failure: the status is final.
-    let limit = body_framing(head_str)
-        .ok()
-        .and_then(|(_, cl)| cl)
-        .map_or(MAX_DRAIN, |cl| cl.min(MAX_DRAIN));
+    // A 204 or 205 never has a body (RFC 9110 15.3.5/15.3.6), so there is
+    // nothing to drain even without a Content-Length.
+    let limit = if status == 204 || status == 205 {
+        0
+    } else {
+        body_framing(head_str)
+            .ok()
+            .and_then(|(_, cl)| cl)
+            .map_or(MAX_DRAIN, |cl| cl.min(MAX_DRAIN))
+    };
     let mut drained = early_body.len() as u64;
     let mut buf = [0u8; 8192];
     while drained < limit {
@@ -626,7 +643,10 @@ fn parse_manifest(body: &str) -> Result<Vec<Recording>, String> {
             .ok_or_else(|| "manifest entry missing name".to_string())?
             .to_string();
         if !safe_name(&name) {
-            return Err(format!("unsafe recording name in manifest: {name:?}"));
+            return Err(format!(
+                "unsafe recording name in manifest: {:?}",
+                clip(&name)
+            ));
         }
         // Duplicate names would make two recordings share one `<name>.qmdl` and
         // corrupt PULL-MANIFEST.txt / .orx-pull-state -- fail closed.
@@ -683,19 +703,56 @@ fn download_to(
 /// sha256 of a local file, hashed incrementally in 64 KiB chunks (never loading
 /// the whole capture into RAM).
 pub fn file_sha256(path: &Path) -> Result<String, String> {
-    let mut f = std::fs::File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
+    let f = std::fs::File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
+    reader_sha256(f, path)
+}
+
+/// Open `path` for reading only if it is a regular file, never through a
+/// symlink: `lstat` first, then open, then confirm the descriptor is the same
+/// `(dev, ino)` (portable, no arch-specific `O_NOFOLLOW`). `Ok(None)` when the
+/// path does not exist; an error for a symlink, a non-regular file, or a file
+/// swapped between the `lstat` and the open.
+pub(crate) fn open_regular_nofollow(path: &Path) -> Result<Option<std::fs::File>, String> {
+    use std::os::unix::fs::MetadataExt;
+    let pre = match std::fs::symlink_metadata(path) {
+        Ok(m) if !m.file_type().is_file() => {
+            return Err(format!("{} is not a regular file", path.display()));
+        }
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("stat {}: {e}", path.display())),
+    };
+    let f = std::fs::File::open(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    match f.metadata() {
+        Ok(m) if m.is_file() && m.dev() == pre.dev() && m.ino() == pre.ino() => Ok(Some(f)),
+        Ok(_) => Err(format!("{} is not a regular file", path.display())),
+        Err(e) => Err(format!("stat {}: {e}", path.display())),
+    }
+}
+
+/// SHA-256 of an open file, streamed.
+pub(crate) fn reader_sha256(mut f: impl Read, what: &Path) -> Result<String, String> {
     let mut h = crate::sha256::Sha256::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
         let n = f
             .read(&mut buf)
-            .map_err(|e| format!("read {}: {e}", path.display()))?;
+            .map_err(|e| format!("read {}: {e}", what.display()))?;
         if n == 0 {
             break;
         }
         h.update(&buf[..n]);
     }
     Ok(crate::sha256::hex_of(h))
+}
+
+/// [`file_sha256`] of a regular file opened with [`open_regular_nofollow`]:
+/// `Ok(None)` when absent, an error for a symlink or non-regular file.
+pub(crate) fn regular_file_sha256(path: &Path) -> Result<Option<String>, String> {
+    match open_regular_nofollow(path)? {
+        Some(f) => reader_sha256(f, path).map(Some),
+        None => Ok(None),
+    }
 }
 
 pub struct PullOutcome {
@@ -1005,21 +1062,9 @@ const MAX_PULL_METADATA: u64 = 4 * 1024 * 1024;
 /// `verify::read_manifest_text` uses, no arch-specific `O_NOFOLLOW`), and is capped.
 pub(crate) fn read_pull_metadata(path: &Path) -> Result<Option<String>, String> {
     use std::io::Read;
-    use std::os::unix::fs::MetadataExt;
-    let pre = match std::fs::symlink_metadata(path) {
-        Ok(m) if m.file_type().is_symlink() || !m.is_file() => {
-            return Err(format!("{} is not a regular file", path.display()));
-        }
-        Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("stat {}: {e}", path.display())),
+    let Some(f) = open_regular_nofollow(path)? else {
+        return Ok(None);
     };
-    let f = std::fs::File::open(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    match f.metadata() {
-        Ok(m) if m.is_file() && m.dev() == pre.dev() && m.ino() == pre.ino() => {}
-        Ok(_) => return Err(format!("{} is not a regular file", path.display())),
-        Err(e) => return Err(format!("stat {}: {e}", path.display())),
-    }
     let mut buf = Vec::new();
     f.take(MAX_PULL_METADATA + 1)
         .read_to_end(&mut buf)
@@ -1291,6 +1336,11 @@ mod tests {
         assert!(parse_status_line("ICY 200 OK").is_err());
         assert!(parse_status_line("HTTP/1.1 2000 OK").is_err());
         assert!(parse_status_line("HTTP/1.1 +20 OK").is_err());
+        // Only HTTP/1.0 and HTTP/1.1, with the version token exact.
+        assert!(parse_status_line("HTTP/1.9 200 OK").is_err());
+        assert!(parse_status_line("HTTP/1.1x 200 OK").is_err());
+        assert!(parse_status_line("HTTP/1. 200 OK").is_err());
+        assert_eq!(parse_status_line("HTTP/1.1 204"), Ok(204));
         assert_eq!(parse_decimal("42"), Some(42));
         assert_eq!(parse_decimal("+42"), None);
         assert_eq!(parse_decimal(""), None);
@@ -1307,6 +1357,21 @@ mod tests {
             body_framing("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n"),
             Ok((false, Some(5)))
         );
+        // An empty or repeated Transfer-Encoding is ambiguous framing too.
+        assert!(body_framing("HTTP/1.1 200 OK\r\nTransfer-Encoding: \r\n").is_err());
+        assert!(
+            body_framing(
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n"
+            )
+            .is_err()
+        );
+        // A device-supplied token is clipped in the error, never echoed whole.
+        let long = format!(
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: {}\r\n",
+            "x".repeat(5000)
+        );
+        let err = body_framing(&long).unwrap_err();
+        assert!(err.len() < 200, "error not clipped: {} bytes", err.len());
     }
 
     #[test]
@@ -1367,6 +1432,30 @@ mod tests {
             t0.elapsed() < Duration::from_secs(5),
             "drain waited for close"
         );
+        let _ = tx.send(());
+    }
+
+    #[test]
+    fn http_post_drains_nothing_after_a_204_without_content_length() {
+        // A 204 has no body; with no Content-Length the drain must not wait for
+        // the peer to close (it holds the socket open here).
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = l.accept() {
+                let mut req = [0u8; 1024];
+                let _ = s.read(&mut req);
+                let _ = s.write_all(b"HTTP/1.1 204 No Content\r\n\r\n");
+                let _ = rx.recv();
+            }
+        });
+        let t0 = Instant::now();
+        assert_eq!(
+            http_post(addr, "/api/x", Duration::from_secs(20)).unwrap(),
+            204
+        );
+        assert!(t0.elapsed() < Duration::from_secs(5), "drained a 204");
         let _ = tx.send(());
     }
 

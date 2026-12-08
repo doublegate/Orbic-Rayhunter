@@ -253,7 +253,9 @@ pub fn build_index(dir: &Path) -> Result<Vec<ArchiveEntry>, String> {
     let mut entries = Vec::new();
     for ent in std::fs::read_dir(dir).map_err(|e| format!("read {}: {e}", dir.display()))? {
         let path = ent.map_err(|e| format!("read dir entry: {e}"))?.path();
-        if !path.is_file() {
+        // Regular files only, never through a symlink (a link could point at
+        // anything outside the archive directory).
+        if !crate::pull::is_regular_file(&path) {
             continue;
         }
         let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
@@ -263,18 +265,31 @@ pub fn build_index(dir: &Path) -> Result<Vec<ArchiveEntry>, String> {
         if name.is_empty() {
             continue; // a literal ".qmdl" file has no recording name
         }
-        let qmdl_size = std::fs::metadata(&path)
+        let Some(qf) = crate::pull::open_regular_nofollow(&path)? else {
+            continue; // removed since the directory was listed
+        };
+        let qmdl_size = qf
+            .metadata()
             .map_err(|e| format!("stat {}: {e}", path.display()))?
             .len();
-        let qmdl_sha256 = crate::pull::file_sha256(&path)?;
+        let qmdl_sha256 = crate::pull::reader_sha256(qf, &path)?;
 
         let nd = dir.join(format!("{name}.ndjson"));
-        let (report_present, report_version, analyzers, alerts) = if nd.is_file() {
+        // A report reached through a symlink is an error, not silently read or
+        // absent; a missing or non-regular one (a directory) is not present.
+        let report = match std::fs::symlink_metadata(&nd) {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(format!("{} is a symlink", nd.display()));
+            }
+            Ok(m) if m.file_type().is_file() => crate::pull::open_regular_nofollow(&nd)?,
+            _ => None,
+        };
+        let (report_present, report_version, analyzers, alerts) = if let Some(f) = report {
             // Stream it line by line (reports can be large; never hold the whole
             // file), decoding each line lossily: a live-pulled report may be
             // truncated mid multi-byte UTF-8, and summarize_lines tolerates a
-            // partial line rather than failing the whole index.
-            let f = std::fs::File::open(&nd).map_err(|e| format!("open {}: {e}", nd.display()))?;
+            // partial line rather than failing the whole index. Each line is
+            // capped (MAX_REPORT_LINE).
             let (rv, an, al) = summarize_lines(read_lines_lossy(std::io::BufReader::new(f)))
                 .map_err(|e| format!("read {}: {e}", nd.display()))?;
             (true, rv, an, al)
@@ -440,6 +455,20 @@ mod tests {
         );
         let (_, _, alerts) = summarize_report(&ndjson);
         assert_eq!(alerts.high, 1);
+    }
+
+    #[test]
+    fn build_index_never_follows_a_symlink() {
+        let outside = crate::testutil::TestDir::new("archive-outside");
+        std::fs::write(outside.join("secret"), b"not a recording").unwrap();
+        let dir = crate::testutil::TestDir::new("archive-links");
+        // A linked .qmdl is skipped, never hashed.
+        std::os::unix::fs::symlink(outside.join("secret"), dir.join("l.qmdl")).unwrap();
+        std::fs::write(dir.join("r.qmdl"), b"q").unwrap();
+        assert_eq!(build_index(&dir).unwrap().len(), 1);
+        // A report reached through a symlink is refused, not read.
+        std::os::unix::fs::symlink(outside.join("secret"), dir.join("r.ndjson")).unwrap();
+        assert!(build_index(&dir).is_err());
     }
 
     #[test]

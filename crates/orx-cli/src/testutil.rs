@@ -16,21 +16,26 @@ pub struct TestDir(PathBuf);
 
 impl TestDir {
     /// Create `<tmp>/orx-<label>-<pid>-<n>`, unique per call in this process.
-    /// A stale entry at that path (an earlier run whose PID was reused) is
-    /// cleared first; the directory itself is then created with `create_dir`, so
-    /// any other collision fails loudly instead of sharing an existing path.
+    /// The label is one path component (no `/`, no NUL, not empty); spaces are
+    /// fine. The directory is created with `create_dir`, which never reuses an
+    /// existing path: an entry left by an earlier run whose PID was reused is
+    /// skipped (the next `n` is tried), never deleted -- it may not be ours.
     pub fn new(label: &str) -> Self {
         assert!(
-            !label.contains('/') && !label.is_empty(),
+            !label.is_empty() && !label.contains(['/', '\0']),
             "TestDir label must be one non-empty path component: {label:?}"
         );
         static N: AtomicUsize = AtomicUsize::new(0);
-        let n = N.fetch_add(1, Ordering::Relaxed);
-        let p = std::env::temp_dir().join(format!("orx-{label}-{}-{n}", std::process::id()));
-        remove_tree(&p);
-        std::fs::create_dir(&p)
-            .unwrap_or_else(|e| panic!("create test temp dir {}: {e}", p.display()));
-        TestDir(p)
+        for _ in 0..1000 {
+            let n = N.fetch_add(1, Ordering::Relaxed);
+            let p = std::env::temp_dir().join(format!("orx-{label}-{}-{n}", std::process::id()));
+            match std::fs::create_dir(&p) {
+                Ok(()) => return TestDir(p),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => panic!("create test temp dir {}: {e}", p.display()),
+            }
+        }
+        panic!("no free test temp dir name for label {label:?} after 1000 tries");
     }
 }
 
@@ -165,9 +170,63 @@ mod tests {
     }
 
     #[test]
+    fn cleanup_never_follows_a_symlink_to_a_directory() {
+        // A directory OUTSIDE the guard, linked from inside it: dropping the
+        // guard removes the link, never the linked directory or its contents.
+        let outside = TestDir::new("testutil-outdir");
+        std::fs::write(outside.join("keep"), b"k").unwrap();
+        let kept;
+        {
+            let d = TestDir::new("testutil-dirlink");
+            std::os::unix::fs::symlink(&*outside, d.join("link")).unwrap();
+            kept = d.to_path_buf();
+        }
+        assert!(gone(&kept));
+        assert_eq!(std::fs::read(outside.join("keep")).unwrap(), b"k");
+    }
+
+    #[test]
+    fn an_existing_path_is_skipped_not_cleared() {
+        // Pre-create the next few candidate names (as a stale earlier run with
+        // this PID would have): new() must pick a free name and leave them alone.
+        let probe = TestDir::new("testutil-collide");
+        let next = probe
+            .file_name()
+            .and_then(|n| n.to_str())
+            .and_then(|n| n.rsplit('-').next())
+            .and_then(|n| n.parse::<usize>().ok())
+            .unwrap();
+        let stale: Vec<PathBuf> = (1..=50)
+            .map(|k| {
+                std::env::temp_dir().join(format!(
+                    "orx-testutil-collide-{}-{}",
+                    std::process::id(),
+                    next + k
+                ))
+            })
+            .collect();
+        for s in &stale {
+            let _ = std::fs::create_dir(s);
+            std::fs::write(s.join("theirs"), b"t").unwrap();
+        }
+        let d = TestDir::new("testutil-collide");
+        assert!(!stale.contains(&d.to_path_buf()), "reused a stale path");
+        for s in &stale {
+            assert!(s.join("theirs").exists(), "a stale entry was cleared");
+            std::fs::remove_dir_all(s).unwrap();
+        }
+    }
+
+    #[test]
     #[should_panic(expected = "one non-empty path component")]
     fn test_dir_label_must_not_contain_a_separator() {
         let _d = TestDir::new("a/b");
+    }
+
+    #[test]
+    #[should_panic(expected = "one non-empty path component")]
+    fn test_dir_label_must_not_contain_a_nul() {
+        let _d = TestDir::new("a\0b");
     }
 
     /// `#[must_use]` does not fire when the guard is a method receiver, so scan
@@ -177,21 +236,17 @@ mod tests {
     #[test]
     fn no_unbound_test_dir_chains() {
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        collect_rs(&src, &mut files);
         let mut bad = Vec::new();
-        for entry in std::fs::read_dir(&src).unwrap().flatten() {
-            let path = entry.path();
+        for path in files {
             // testutil.rs itself holds the detector's example strings.
-            if path.extension().is_none_or(|e| e != "rs")
-                || path.file_name().is_some_and(|n| n == "testutil.rs")
-            {
+            if path.file_name().is_some_and(|n| n == "testutil.rs") {
                 continue;
             }
             let text = std::fs::read_to_string(&path).unwrap();
-            for (i, line) in text.lines().enumerate() {
-                let code = line.split("//").next().unwrap_or("");
-                if unbound_chain(code) {
-                    bad.push(format!("{}:{}: {}", path.display(), i + 1, line.trim()));
-                }
+            for line in unbound_chains(&strip_comments(&text)) {
+                bad.push(format!("{}:{line}", path.display()));
             }
         }
         assert!(
@@ -201,19 +256,119 @@ mod tests {
         );
     }
 
-    /// True when `code` calls a guard-returning helper and immediately chains a
-    /// method on the result: `tmp().`, `tmpdir().`, `tmpdir(<args>).`,
-    /// `pulled_dir(<args>).` or `TestDir::new(<args>).`.
-    fn unbound_chain(code: &str) -> bool {
+    /// Every `.rs` file under `dir`, recursively.
+    fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                collect_rs(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+
+    /// `text` with `//` and `/* */` comments blanked (newlines kept, so line
+    /// numbers survive), leaving string, raw-string and char literals intact: a
+    /// `//` inside `"http://x"` is not a comment.
+    fn strip_comments(text: &str) -> String {
+        let b = text.as_bytes();
+        let mut out = String::with_capacity(text.len());
+        let mut i = 0;
+        let copy = |out: &mut String, from: usize, to: usize| out.push_str(&text[from..to]);
+        while i < b.len() {
+            match b[i] {
+                b'/' if b.get(i + 1) == Some(&b'/') => {
+                    while i < b.len() && b[i] != b'\n' {
+                        i += 1;
+                    }
+                }
+                b'/' if b.get(i + 1) == Some(&b'*') => {
+                    i += 2;
+                    while i < b.len() && !(b[i] == b'*' && b.get(i + 1) == Some(&b'/')) {
+                        if b[i] == b'\n' {
+                            out.push('\n');
+                        }
+                        i += 1;
+                    }
+                    i = (i + 2).min(b.len());
+                }
+                b'r' if matches!(b.get(i + 1), Some(b'"' | b'#'))
+                    && (i == 0 || !is_ident(b[i - 1])) =>
+                {
+                    // Raw string: r"..." or r#"..."#.
+                    let start = i;
+                    let mut j = i + 1;
+                    let mut hashes = 0;
+                    while b.get(j) == Some(&b'#') {
+                        hashes += 1;
+                        j += 1;
+                    }
+                    if b.get(j) != Some(&b'"') {
+                        copy(&mut out, i, i + 1);
+                        i += 1;
+                        continue;
+                    }
+                    let close = format!("\"{}", "#".repeat(hashes));
+                    let end = text[j + 1..]
+                        .find(&close)
+                        .map_or(b.len(), |k| j + 1 + k + close.len());
+                    copy(&mut out, start, end);
+                    i = end;
+                }
+                b'"' => {
+                    let start = i;
+                    i += 1;
+                    while i < b.len() && b[i] != b'"' {
+                        i += if b[i] == b'\\' { 2 } else { 1 };
+                    }
+                    i = (i + 1).min(b.len());
+                    copy(&mut out, start, i);
+                }
+                b'\'' => {
+                    // A char literal ('x', '\n', '"') or a lifetime ('a).
+                    let start = i;
+                    let end = if b.get(i + 1) == Some(&b'\\') {
+                        text[i + 3..].find('\'').map(|k| i + 3 + k + 1)
+                    } else {
+                        let len = text[i + 1..].chars().next().map_or(0, char::len_utf8);
+                        (b.get(i + 1 + len) == Some(&b'\'')).then_some(i + 2 + len)
+                    };
+                    i = end.unwrap_or(i + 1);
+                    copy(&mut out, start, i);
+                }
+                _ => {
+                    let len = text[i..].chars().next().map_or(1, char::len_utf8);
+                    copy(&mut out, i, i + len);
+                    i += len;
+                }
+            }
+        }
+        out
+    }
+
+    fn is_ident(c: u8) -> bool {
+        c.is_ascii_alphanumeric() || c == b'_'
+    }
+
+    /// The 1-based line numbers (with the line text) where `code` calls a
+    /// guard-returning helper and chains a method on the result -- `tmp().`,
+    /// `tmpdir(..).`, `pulled_dir(..).`, `TestDir::new(..).` -- including a
+    /// chain continued on the next line. A name that is only a suffix of a
+    /// longer identifier (`my_tmp(`) or a definition (`fn tmp(`) is not a call.
+    fn unbound_chains(code: &str) -> Vec<String> {
+        let b = code.as_bytes();
+        let mut hits = Vec::new();
         for name in ["TestDir::new(", "tmpdir(", "tmp(", "pulled_dir("] {
             let mut from = 0;
             while let Some(at) = code[from..].find(name) {
                 let start = from + at;
-                // A function definition (`fn tmp(`) is not a call.
-                let before = code[..start].trim_end();
                 let open = start + name.len() - 1;
                 from = open + 1;
-                if before.ends_with("fn") {
+                if start > 0 && (is_ident(b[start - 1]) || b[start - 1] == b':') {
+                    continue;
+                }
+                if code[..start].trim_end().ends_with("fn") {
                     continue;
                 }
                 let mut depth = 0usize;
@@ -223,9 +378,11 @@ mod tests {
                         ')' => {
                             depth -= 1;
                             if depth == 0 {
-                                let rest = &code[open + k + 1..];
+                                let rest = code[open + k + 1..].trim_start();
                                 if rest.starts_with('.') && !rest.starts_with("..") {
-                                    return true;
+                                    let line_no = code[..start].matches('\n').count() + 1;
+                                    let line = code.lines().nth(line_no - 1).unwrap_or("");
+                                    hits.push(format!("{line_no}: {}", line.trim()));
                                 }
                                 break;
                             }
@@ -235,7 +392,11 @@ mod tests {
                 }
             }
         }
-        false
+        hits
+    }
+
+    fn unbound_chain(code: &str) -> bool {
+        !unbound_chains(&strip_comments(code)).is_empty()
     }
 
     #[test]
@@ -245,10 +406,23 @@ mod tests {
         assert!(unbound_chain(
             r#"let p = pulled_dir("t", "n", b"x", 1).to_path_buf();"#
         ));
+        // A chain continued on the next line.
+        assert!(unbound_chain("let f = tmpdir()\n    .join(\"x\");"));
+        // A `//` inside a string does not hide the rest of the line.
+        assert!(unbound_chain(
+            r#"let f = tmpdir_url("http://x", tmpdir().join("y"));"#
+        ));
         assert!(!unbound_chain(r#"let d = tmpdir();"#));
         assert!(!unbound_chain(r#"fn tmp() -> TestDir {"#));
         assert!(!unbound_chain(
             r#"let d = TestDir::new(&format!("p-{t}"));"#
         ));
+        // Identifier boundary: `my_tmp(` / `x::tmp(` are other functions.
+        assert!(!unbound_chain(r#"let s = my_tmp().len();"#));
+        // A commented-out chain is not code.
+        assert!(!unbound_chain("// let f = tmpdir().join(\"x\");"));
+        assert!(!unbound_chain("/* tmpdir().join(\"x\") */ let a = 1;"));
+        // A range after the call is not a method chain.
+        assert!(!unbound_chain("for _ in tmp()..10 {}"));
     }
 }

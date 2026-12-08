@@ -33,10 +33,30 @@ pub enum PortState {
 
 /// Probe `addr`, returning whether it is open, confirmed-closed, or unreachable.
 pub fn tcp_probe(addr: SocketAddr, timeout: Duration) -> PortState {
+    tcp_probe_reason(addr, timeout).0
+}
+
+/// [`tcp_probe`] plus, for `Unreachable`, why: a timeout, or an immediate
+/// `ENETUNREACH`/`EHOSTUNREACH` (no route, or the link is down), which must not
+/// be reported as "timed out".
+pub fn tcp_probe_reason(addr: SocketAddr, timeout: Duration) -> (PortState, &'static str) {
     match TcpStream::connect_timeout(&addr, timeout) {
-        Ok(_) => PortState::Open,
-        Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => PortState::Refused,
-        Err(_) => PortState::Unreachable,
+        Ok(_) => (PortState::Open, "open"),
+        Err(e) => match e.kind() {
+            std::io::ErrorKind::ConnectionRefused => (PortState::Refused, "refused"),
+            kind => (PortState::Unreachable, unreachable_reason(kind)),
+        },
+    }
+}
+
+fn unreachable_reason(kind: std::io::ErrorKind) -> &'static str {
+    use std::io::ErrorKind as K;
+    match kind {
+        K::TimedOut | K::WouldBlock => "timed out",
+        K::NetworkUnreachable => "network unreachable",
+        K::HostUnreachable => "host unreachable",
+        K::NetworkDown => "network down",
+        _ => "connect failed",
     }
 }
 
@@ -179,6 +199,18 @@ mod tests {
         let held = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = held.local_addr().unwrap().port();
         (held, std::net::SocketAddr::from(([127, 0, 0, 2], port)))
+    }
+
+    #[test]
+    fn unreachable_reason_names_the_errno_not_a_timeout() {
+        use std::io::ErrorKind as K;
+        assert_eq!(unreachable_reason(K::TimedOut), "timed out");
+        assert_eq!(
+            unreachable_reason(K::NetworkUnreachable),
+            "network unreachable"
+        );
+        assert_eq!(unreachable_reason(K::HostUnreachable), "host unreachable");
+        assert_eq!(unreachable_reason(K::PermissionDenied), "connect failed");
     }
 
     #[test]

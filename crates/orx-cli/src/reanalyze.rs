@@ -208,6 +208,49 @@ where
     })
 }
 
+/// Make `out` an empty, private (0600) regular file for the checker to write:
+/// the checker opens and truncates it, which keeps the mode, so the report never
+/// exists under the default umask. The caller's staging file (created O_EXCL by
+/// `create_temp_beside`) is reused in place -- never unlinked and recreated,
+/// which would let another process claim the name in between. A symlink, or a
+/// file swapped between the `lstat` and the open, is refused.
+fn prepare_private_output(out: &Path) -> Result<(), String> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
+    let err = |e: std::io::Error| format!("prepare {}: {e}", out.display());
+    match std::fs::symlink_metadata(out) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(out)
+                .map_err(err)?;
+            Ok(())
+        }
+        Err(e) => Err(err(e)),
+        Ok(m) if !m.file_type().is_file() => Err(format!(
+            "refusing to write the report through non-regular {}",
+            out.display()
+        )),
+        Ok(m) => {
+            // Open WITHOUT truncating, confirm it is still the file we lstat-ed,
+            // and only then truncate and chmod: truncating at open would empty a
+            // symlink target swapped in after the lstat.
+            let f = std::fs::OpenOptions::new()
+                .write(true)
+                .open(out)
+                .map_err(err)?;
+            let now = f.metadata().map_err(err)?;
+            if (now.dev(), now.ino()) != (m.dev(), m.ino()) {
+                return Err(format!("{} changed while being opened", out.display()));
+            }
+            f.set_permissions(std::fs::Permissions::from_mode(0o600))
+                .map_err(err)?;
+            f.set_len(0).map_err(err)
+        }
+    }
+}
+
 /// Run the real `rayhunter-check` once over `qmdl`, writing its report to `out`.
 /// `out` is the caller's staging path (`reanalyze_with` owns the atomic rename);
 /// on any failure the partial `out` is removed so nothing stale is committed.
@@ -219,18 +262,7 @@ pub fn run_check_bin(
     qmdl: &Path,
     out: &Path,
 ) -> Result<(), String> {
-    let _ = std::fs::remove_file(out);
-    // Pre-create the output private (0600, O_EXCL): the checker opens and truncates
-    // it, which keeps the mode, so the report never exists under the default umask.
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(out)
-            .map_err(|e| format!("create {}: {e}", out.display()))?;
-    }
+    prepare_private_output(out)?;
     let mut cmd = std::process::Command::new(bin);
     if let Some(c) = config {
         cmd.arg("--config").arg(c);
@@ -361,7 +393,7 @@ fn read_bounded(path: &Path, cap: u64) -> Result<String, String> {
     use std::io::Read;
     let f = std::fs::File::open(path).map_err(|e| format!("read {}: {e}", path.display()))?;
     let mut buf = Vec::new();
-    f.take(cap + 1)
+    f.take(cap.saturating_add(1))
         .read_to_end(&mut buf)
         .map_err(|e| format!("read {}: {e}", path.display()))?;
     if buf.len() as u64 > cap {
@@ -566,6 +598,36 @@ mod tests {
                 .unwrap_err()
                 .contains("repeats")
         );
+    }
+
+    #[test]
+    fn prepare_private_output_reuses_the_staging_file_and_refuses_a_symlink() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = crate::testutil::TestDir::new("prep-out");
+        // An existing staging file keeps its inode, is emptied and made 0600.
+        let p = dir.join("stage.tmp");
+        std::fs::write(&p, b"old").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let ino = std::fs::metadata(&p).unwrap().ino();
+        prepare_private_output(&p).unwrap();
+        let m = std::fs::metadata(&p).unwrap();
+        assert_eq!(m.ino(), ino, "reused in place, not recreated");
+        assert_eq!(m.len(), 0);
+        assert_eq!(m.permissions().mode() & 0o777, 0o600);
+        // A missing path is created 0600.
+        let q = dir.join("new.tmp");
+        prepare_private_output(&q).unwrap();
+        assert_eq!(
+            std::fs::metadata(&q).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        // A symlink is refused and its target left alone.
+        let target = dir.join("target");
+        std::fs::write(&target, b"keep").unwrap();
+        let link = dir.join("link.tmp");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(prepare_private_output(&link).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep");
     }
 
     #[test]
