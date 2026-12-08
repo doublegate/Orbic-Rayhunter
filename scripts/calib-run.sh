@@ -112,7 +112,8 @@ fi
 # they are wider than owner-only.
 umask 077
 if [ -d "$cap" ]; then
-    if [ -n "$(find "$cap" -maxdepth 0 -perm /077 -print 2>/dev/null)" ]; then
+    # Portable mode test (`find -perm /077` is GNU-only; BSD/macOS find lacks it).
+    if python3 -I -c 'import os, sys; sys.exit(0 if os.stat(sys.argv[1]).st_mode & 0o077 else 1)' "$cap" 2>/dev/null; then
         echo "warning: '$cap' is readable by group/others; the report written there is private (0600), but the captures beside it are not." >&2
     fi
 else

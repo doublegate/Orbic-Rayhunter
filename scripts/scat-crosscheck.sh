@@ -71,6 +71,12 @@ if [ -n "$scat_cmd" ] && [ -f "$scat_cmd" ] && [ -x "$scat_cmd" ]; then
   scat_argv=("$scat_cmd")
 elif [ -n "$scat_cmd" ]; then
   read -r -a scat_argv <<< "$scat_cmd"
+  # A whitespace-only --scat splits to NOTHING: running "${scat_argv[@]}" would
+  # then execute the first SCAT option as a command. Refuse it.
+  if [ "${#scat_argv[@]}" -eq 0 ]; then
+    echo "error: --scat is empty or whitespace only" >&2
+    exit 2
+  fi
 elif command -v scat >/dev/null 2>&1; then
   scat_argv=(scat)
 elif command -v scat.py >/dev/null 2>&1; then
@@ -101,8 +107,10 @@ pcap_count() {
   local pcap="$1" out
   if command -v tshark >/dev/null 2>&1; then
     # Stream one short field per frame into wc instead of holding the whole
-    # decode in a shell variable; tshark's own status (not wc's) decides.
-    out="$(tshark -r "$pcap" -T fields -e frame.number 2>/dev/null | wc -l; exit "${PIPESTATUS[0]}")" \
+    # decode in a shell variable. `set -o pipefail` (inherited by the command
+    # substitution) makes a tshark failure fail the pipeline even though wc
+    # succeeds.
+    out="$(tshark -r "$pcap" -T fields -e frame.number 2>/dev/null | wc -l)" \
       || return 1
     printf '%s\n' "$out" | tr -d ' '
   elif command -v capinfos >/dev/null 2>&1; then
@@ -183,7 +191,17 @@ for q in "${qmdls[@]}"; do
   # report's `total_messages` (one per analysed row, the same count the old one-row-per-line
   # layout gave). An unparsable report or a missing count is an error, not a zero.
   # No report at all (the checker skipped the file) is an error, not a count of 0.
-  our="$(python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); r=d["reports"]; assert r; print(sum(int(x["total_messages"]) for x in r))' "$nd" 2>/dev/null)" || our=""
+  # The count must be a real non-negative JSON integer: int() would also take
+  # `true` (1), `"5"` and `5.7`, silently fabricating a count.
+  our="$(python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+r = d["reports"]
+assert r
+counts = [x["total_messages"] for x in r]
+assert all(type(c) is int and c >= 0 for c in counts)
+print(sum(counts))
+' "$nd" 2>/dev/null)" || our=""
   case "$our" in
     ''|*[!0-9]*)
       printf '%-32s %12s %12s %8s %s\n' "$name" "?" "-" "-" "ERROR(rayhunter-check report)"

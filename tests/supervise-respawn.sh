@@ -23,7 +23,28 @@ if [ ! -f "$init" ] || ! grep -q '__supervise' "$init"; then
 fi
 
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+# On ANY exit (a failed assertion included), kill what this test started -- the
+# background supervisors and stand-ins (`jobs -p`) and the fake daemons they
+# spawned (pids published in $work) -- so a failure never leaves processes
+# looping behind it. The fake daemons publish their pid only after installing
+# their TERM trap, so KILL (not TERM) is used here.
+cleanup() {
+    local p f
+    for p in $(jobs -p); do kill -KILL "$p" 2>/dev/null || true; done
+    for f in "$work"/dpid "$work"/*.pid; do
+        [ -s "$f" ] || continue
+        p="$(cat "$f" 2>/dev/null)"
+        case "$p" in ''|*[!0-9]*) continue ;; esac
+        # Only this test's processes: a stale pidfile may name an unrelated pid.
+        if grep -qxz "TEST_TAG=$test_tag" "/proc/$p/environ" 2>/dev/null; then
+            kill -KILL "$p" 2>/dev/null || true
+        fi
+    done
+    rm -rf "$work"
+}
+test_tag="supervise-respawn-$$"
+export TEST_TAG="$test_tag"
+trap cleanup EXIT
 log="$work/rayhunter.log"
 count="$work/count"
 pidfile="$work/rayhunter.pid"
@@ -137,8 +158,8 @@ if grep -q "restart #0" "$log"; then fail "logged a meaningless 'restart #0'"; f
 slowfake="$work/slow-daemon"
 cat >"$slowfake" <<'EOF'
 #!/bin/sh
-echo "$$" >"$DPID"
 trap 'sleep 1; echo stopped >>"$DSTOPPED"; exit 0' TERM
+echo "$$" >"$DPID"
 while :; do sleep 0.1; done
 EOF
 chmod +x "$slowfake"
@@ -168,8 +189,8 @@ fi
 slower="$work/slower-daemon"
 cat >"$slower" <<'EOF'
 #!/bin/sh
-echo "$$" >"$DPID"
 trap 'sleep 2; echo stopped >>"$DSTOPPED"; exit 0' TERM
+echo "$$" >"$DPID"
 while :; do sleep 0.1; done
 EOF
 chmod +x "$slower"
@@ -209,8 +230,8 @@ fi
 stubborn="$work/stubborn-daemon"
 cat >"$stubborn" <<'EOF'
 #!/bin/sh
-echo "$$" >"$DPID"
 trap '' TERM
+echo "$$" >"$DPID"
 while :; do sleep 0.1; done
 EOF
 chmod +x "$stubborn"

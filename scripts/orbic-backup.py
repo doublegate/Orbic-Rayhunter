@@ -177,7 +177,11 @@ def open_private_new(path: Path) -> int:
     hold IMEI, Wi-Fi keys and hashes, so the file is 0600 from creation.
     """
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    os.fchmod(fd, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+    except OSError:
+        os.close(fd)  # never leak the descriptor
+        raise
     return fd
 
 
@@ -202,6 +206,21 @@ def label_collisions(mount_points: list[str]) -> list[str]:
         else:
             seen[label] = mp
     return clashes
+
+
+def recorded_mount_points(manifest_text: str) -> list[str]:
+    """Mount points an existing MANIFEST.txt already holds archives for.
+
+    A `--only` run adds to an output directory, so its archive names must not
+    collide with the ones ALREADY there either: `--only /a-b` into a directory
+    holding `/a/b`'s `a-b.tar` would overwrite that archive while the manifest
+    kept describing it as `/a/b`."""
+    mps = []
+    for ln in manifest_text.splitlines():
+        s = ln.strip()
+        if s and not s.startswith("#"):
+            mps.append(s.split()[0])
+    return mps
 
 
 class ShellTar:
@@ -725,6 +744,15 @@ def selftest() -> int:
         "archive-name collisions detected",
     )
     check(label_collisions(["/", "/data", "/firmware"]) == [], "no false collision")
+    recorded = recorded_mount_points(
+        "# header\n/a/b ubifs size=1 entries=1 sha256=x ok\n\n/data ubifs ABORT\n"
+    )
+    check(recorded == ["/a/b", "/data"], "recorded_mount_points")
+    # `--only /a-b` into a directory that already holds /a/b's a-b.tar collides.
+    check(
+        label_collisions(["/a-b"] + [m for m in recorded if m != "/a-b"]) != [],
+        "a collision with an archive already in the output directory",
+    )
 
     # An orbic-shell.py transcript fed as --proc-mounts: the `$ cmd` header and
     # `# exit=0` footer are not mounts, and only 6-column rows are read.
@@ -833,7 +861,13 @@ def main(argv: list[str]) -> int:
     try:
         for mp, _, _ in targets:
             tar_command(mp, excludes_for(mp, all_mps))
-        clashes = label_collisions([mp for mp, _, _ in targets])
+        selected = [mp for mp, _, _ in targets]
+        manifest = Path(args.out_dir) / "MANIFEST.txt"
+        existing = manifest.read_text(encoding="utf-8") if manifest.is_file() else ""
+        # The same mount point re-backed-up replaces its own archive: only a
+        # DIFFERENT mount point with the same label is a collision.
+        prior = [mp for mp in recorded_mount_points(existing) if mp not in selected]
+        clashes = label_collisions(selected + prior)
     except ValueError as e:
         ap.error(str(e))
     if clashes:
