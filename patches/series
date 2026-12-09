@@ -52,3 +52,4 @@
 0049-UPSTREAM-deps-refresh-Cargo.lock-past-the-RustSec-ad.patch
 0050-UPSTREAM-analysis-allow-more-than-one-event-per-anal.patch
 0051-UPSTREAM-analysis-the-harness-accepts-non-DIAG-obser.patch
+0052-UPSTREAM-analysis-nas_reject_identity-classifies-eve.patch
