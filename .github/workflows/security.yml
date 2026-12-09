@@ -38,6 +38,7 @@ jobs:
       pull-requests: read
     outputs:
       deps: ${{ steps.f.outputs.deps }}
+      daemon_deps: ${{ steps.f.outputs.daemon_deps }}
       code: ${{ steps.f.outputs.code }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -59,6 +60,12 @@ jobs:
               - 'Cargo.toml'
               - 'Cargo.lock'
               - 'crates/**/Cargo.toml'
+              - '.github/workflows/security.yml'
+            daemon_deps:
+              - 'upstream'
+              - 'patches/**'
+              - 'scripts/apply-patches.sh'
+              - '.github/daemon-audit-ignore.txt'
               - '.github/workflows/security.yml'
             code:
               - 'crates/**'
@@ -114,6 +121,36 @@ jobs:
           tool: cargo-audit@0.23.0
       - name: cargo audit
         run: cargo audit --deny warnings
+
+  daemon-audit:
+    # The device daemon's own dependencies (the staged upstream + patches/
+    # workspace), which the orx-cli audit above never sees (T-OR-197). Fails on
+    # any vulnerability not listed, with a reason, in
+    # .github/daemon-audit-ignore.txt; unmaintained/unsound/yanked warnings
+    # are reported but not blocking. Weekly via the schedule, like cargo-audit.
+    needs: changes
+    if: needs.changes.outputs.daemon_deps == 'true' || (github.event_name != 'push' && github.event_name != 'pull_request')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: true
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-audit@0.23.0
+      - name: Stage the patched daemon workspace
+        run: scripts/apply-patches.sh
+      - name: cargo audit (daemon workspace)
+        run: |
+          ignores=()
+          while read -r id _; do
+            case "$id" in RUSTSEC-*) ignores+=(--ignore "$id") ;; esac
+          done < .github/daemon-audit-ignore.txt
+          cargo audit --file build/rayhunter/Cargo.lock "${ignores[@]}"
 
   codeql:
     needs: changes
