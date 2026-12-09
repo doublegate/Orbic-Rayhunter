@@ -343,7 +343,11 @@ mod tests {
                     // A char literal ('x', '\n', '"') or a lifetime ('a).
                     let start = i;
                     let end = if b.get(i + 1) == Some(&b'\\') {
-                        text[i + 3..].find('\'').map(|k| i + 3 + k + 1)
+                        // `get`: a truncated `'\` or one followed by a multi-byte
+                        // char must not panic on a non-char boundary.
+                        text.get(i + 3..)
+                            .and_then(|t| t.find('\''))
+                            .map(|k| i + 3 + k + 1)
                     } else {
                         let len = text[i + 1..].chars().next().map_or(0, char::len_utf8);
                         (b.get(i + 1 + len) == Some(&b'\'')).then_some(i + 2 + len)

@@ -214,13 +214,7 @@ where
 /// `create_temp_beside`) is reused in place -- never unlinked and recreated,
 /// which would let another process claim the name in between. A symlink, or a
 /// file swapped between the `lstat` and the open, is refused.
-/// `O_NONBLOCK` for `open(2)` (orx-cli carries no `libc`): 0o4000 on Linux
-/// (every architecture orx-cli is built for; MIPS differs and is not one),
-/// 0x0004 on macOS and the BSDs.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-const O_NONBLOCK: i32 = 0o4000;
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-const O_NONBLOCK: i32 = 0x0004;
+use crate::pull::O_NONBLOCK;
 
 fn prepare_private_output(out: &Path) -> Result<(), String> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -253,7 +247,12 @@ fn prepare_private_output(out: &Path) -> Result<(), String> {
                 .open(out)
                 .map_err(err)?;
             let now = f.metadata().map_err(err)?;
-            if (now.dev(), now.ino()) != (m.dev(), m.ino()) {
+            // The path must still name that regular file AFTER the open (as in
+            // `pull::open_regular_nofollow`): a file renamed away and replaced by
+            // a symlink to itself keeps its (dev, ino) behind the link.
+            let post = std::fs::symlink_metadata(out).map_err(err)?;
+            let same = |x: &std::fs::Metadata| (x.dev(), x.ino()) == (now.dev(), now.ino());
+            if !now.is_file() || !post.file_type().is_file() || !same(&m) || !same(&post) {
                 return Err(format!("{} changed while being opened", out.display()));
             }
             f.set_permissions(std::fs::Permissions::from_mode(0o600))

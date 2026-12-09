@@ -707,6 +707,15 @@ pub fn file_sha256(path: &Path) -> Result<String, String> {
     reader_sha256(f, path)
 }
 
+/// `O_NONBLOCK` for `open(2)` (orx-cli carries no `libc`): 0o4000 on Linux
+/// (every architecture orx-cli is built for; MIPS differs and is not one),
+/// 0x0004 on macOS and the BSDs. Used so a FIFO swapped in for a checked
+/// regular file cannot block an open waiting for its other end.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) const O_NONBLOCK: i32 = 0o4000;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+pub(crate) const O_NONBLOCK: i32 = 0x0004;
+
 /// Open `path` for reading only if it is a regular file, never through a
 /// symlink. Portable (no arch-specific `O_NOFOLLOW`): `lstat`, open, `fstat`,
 /// then `lstat` again. The descriptor must be the `(dev, ino)` the path names
@@ -715,7 +724,7 @@ pub fn file_sha256(path: &Path) -> Result<String, String> {
 /// `Ok(None)` when the path does not exist, including when it disappears
 /// during the check; an error for a symlink, a non-regular file, or a swap.
 pub(crate) fn open_regular_nofollow(path: &Path) -> Result<Option<std::fs::File>, String> {
-    use std::os::unix::fs::MetadataExt;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let lstat_regular = |what: &str| -> Result<Option<std::fs::Metadata>, String> {
         match std::fs::symlink_metadata(path) {
             Ok(m) if !m.file_type().is_file() => {
@@ -729,7 +738,14 @@ pub(crate) fn open_regular_nofollow(path: &Path) -> Result<Option<std::fs::File>
     let Some(pre) = lstat_regular("")? else {
         return Ok(None);
     };
-    let f = match std::fs::File::open(path) {
+    // Non-blocking, so a FIFO swapped in after the lstat cannot hang the open
+    // (it is then refused by the identity checks). O_NONBLOCK has no effect on
+    // reads from a regular file.
+    let f = match std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NONBLOCK)
+        .open(path)
+    {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("read {}: {e}", path.display())),

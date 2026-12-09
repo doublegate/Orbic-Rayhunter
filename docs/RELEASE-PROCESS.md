@@ -17,17 +17,18 @@ every release note.
    `PROJECT-STATUS.md` updated; version bumped in `Cargo.toml`.
 6. Tag does not already exist (`git tag -l vX.Y.Z`, `gh release view vX.Y.Z`).
 7. Annotated tag with summary, key changes, upstream pin, test evidence:
-   `git tag -a vX.Y.Z -F notes.txt`, then push the tag; `release.yml` builds and attaches
+   `git tag -a vX.Y.Z -F notes.txt`, then push the tag; `release.yml` builds a draft release and attaches
    `orx`, `rayhunter-daemon`, `rootshell` and `SHA256SUMS`.
-8. Verify the release page assets and checksums.
+8. Verify the draft release's assets and checksums.
 9. **The released daemon is the tested daemon.** `release.yml` rebuilds `rayhunter-daemon` from
-   the tag, and a rebuild is not guaranteed to be byte-identical. Before the release is final,
-   compare the asset's SHA-256 with the daemon that passed on-device verification (and the soak,
-   when the release has one; for v1.10.0 that is `06c7833b...`, the installed build, recorded
-   in `PROJECT-STATUS.md`). If they differ, replace the asset with the tested build
-   (`gh release upload vX.Y.Z <file> --clobber`, then regenerate `SHA256SUMS`), and record in the
-   notes which build shipped and why; never ship an untested daemon under a tested version.
-   Do this as soon as `release.yml` finishes, before the release is announced or installed.
+   the tag (it reproduces a build only to within a few hundred bytes, see
+   `re/notes/reproducible-build.md`) and creates the release as a **draft**. While it is a
+   draft, compare the asset's SHA-256 with the daemon that passed on-device verification (and
+   the soak, when the release has one; for v1.10.0 that is `06c7833b...`, the installed build,
+   recorded in `PROJECT-STATUS.md`). If they differ, replace the draft's asset with the tested
+   build (`gh release upload vX.Y.Z <file> --clobber`), regenerate and re-upload `SHA256SUMS`,
+   and say in the notes which build shipped and why; never ship an untested daemon under a
+   tested version. Then publish: `gh release edit vX.Y.Z --draft=false`.
 
 A published version is immutable: fix forward with a new patch version.
 

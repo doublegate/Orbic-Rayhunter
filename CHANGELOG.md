@@ -189,8 +189,12 @@
   - **`orx check`** names an immediate `ENETUNREACH`/`EHOSTUNREACH` ("network unreachable",
     "host unreachable") instead of reporting every unreachable device as "timed out".
   - **`orx rescue`** steps over multi-line arrays and multi-line strings when it scans the
-    device's `config.toml` for `qmdl_store_path`, and refuses a duplicate key instead of
-    taking the first.
+    device's `config.toml` for `qmdl_store_path`, refuses a duplicate key instead of taking
+    the first, and refuses an array or string left open to the end of the file instead of
+    falling back to the default path.
+  - **Releases are created as drafts** (`release.yml`): the releaser checks that the rebuilt
+    daemon is the tested one, swapping in the tested build if not, then publishes
+    (`docs/RELEASE-PROCESS.md` step 9).
   - **`orx alert set --clear --apply`** clears a whitespace-only `ntfy_url` (it reported
     "unchanged" before).
   - **`orx <command> --help`** uses each subcommand's own value options, so `orx status --out -h`
@@ -207,7 +211,9 @@
   - **`scripts/orbic-shell.py`:** `diff` refuses glob operands (`diff d* x` would expand to
     `dev` on the device) and accepts `--`, checking what follows as operands. Fixed a gap in
     the existing directory check: `diff //proc /etc` passed, because `normpath` keeps two
-    leading slashes, which Linux resolves as one.
+    leading slashes, which Linux resolves as one. Every dash-led word is checked as an option
+    even after `--`, since an argument-taking option (`diff -L -- -N ...`) swallows the `--`
+    and getopt keeps parsing options.
   - **`scripts/orbic-backup.py`:** archive-name collisions are checked against the archives
     already in the output directory (whose `MANIFEST.txt` is read without following a
     symlink), not only the `--only` selection; the descriptor is closed if `fchmod` fails or is

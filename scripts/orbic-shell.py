@@ -356,12 +356,15 @@ def _simple_ok(tokens: list[str], depth: int = 0) -> bool:
         # opens device nodes. Refuse the system directories as operands, and the
         # options that create or redirect operands.
         if prog == "diff":
-            # `--` ends the options: everything after it is an operand, even when
-            # dash-led, and is checked as one.
+            # `--` ends the options only when getopt reaches it as an option: an
+            # option that takes an argument (`-L --`, `-U --`) swallows it and
+            # parsing goes on. So no split is trusted. Every dash-led word, even
+            # after a `--`, is checked as an option; every word after the first
+            # `--`, and every non-dash word, is also checked as a path.
             cut = args.index("--") if "--" in args else len(args)
-            options, operands = args[:cut], args[cut + 1 :]
-            operands = [a for a in options if not a.startswith("-")] + operands
-            options = [a for a in options if a.startswith("-")]
+            options = [a for a in args if a.startswith("-") and a != "--"]
+            operands = [a for a in args[:cut] if not a.startswith("-")]
+            operands += [a for a in args[cut + 1 :] if a != "--"]
             for a in operands:
                 # A glob operand (`diff d* x`) expands on the device -- to `dev`,
                 # `proc` or `sys` -- after this lexical check, so refuse any.
@@ -701,12 +704,20 @@ def selftest() -> int:
         # `//proc` is `/proc` on Linux (normpath keeps two leading slashes)
         "diff //proc /etc",
         "diff -- //sys /etc",
+        # an argument-taking option swallows `--`, so getopt keeps parsing
+        # options after it: they are checked anyway
+        "diff -L -- -N /etc/hosts /etc/passwd",
+        "diff -L -- --from-file=/dev/kmsg /etc/hosts",
+        "diff -U -- --new-file /a /b",
+        # a dash-led word after `--` is refused when it looks like a blocked
+        # option, even if it would be a file name (fail closed)
+        "diff -- -N /etc/passwd",
         "diff ///dev/ /etc",
         "diff // /etc",
     ]
     # `diff --` itself (end of options) with ordinary operands is a read.
     reads.append("diff -- /etc/hosts /etc/passwd")
-    reads.append("diff -- -N /etc/passwd")
+    reads.append("diff -u -- /etc/hosts /etc/passwd")
     # The shipped recon command lists must stay runnable through the gate.
     recon = Path(__file__).resolve().parent / "recon"
     lists = sorted(recon.glob("*.cmds"))

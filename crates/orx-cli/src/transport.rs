@@ -379,11 +379,6 @@ impl Shell for TcpShell {
         let data_port = self.data_port;
         let data_addr = SocketAddr::new(self.addr.ip(), data_port);
         let marker = make_marker();
-        // One deadline for the whole transfer (data write AND the completion
-        // status), matching the device-side watchdog, which kills the listener
-        // `self.timeout` after it starts: a fresh full timeout per phase would
-        // let a slow peer stretch the put to several times that.
-        let transfer_deadline = Instant::now() + self.timeout;
         let mut ctl = self.connect()?;
         // Build a self-bounding, atomic, cleaned-up listener command:
         //  - write into an internal `.ncpart`, and `mv` onto `{remote}` ONLY on a
@@ -407,6 +402,12 @@ impl Shell for TcpShell {
         let len = bytes.len();
         ctl.write_all(listener_command(data_port, remote, &marker, len, listen_secs).as_bytes())
             .map_err(|e| format!("start device listener: {e}"))?;
+        // One deadline for the whole transfer (data write AND the completion
+        // status), started with the device-side listener whose watchdog kills it
+        // `listen_secs` later (the control connect above does not count): a fresh
+        // full timeout per phase would let a slow peer stretch the put to several
+        // times that.
+        let transfer_deadline = Instant::now() + Duration::from_secs(listen_secs);
 
         // Peek the control channel BEFORE connecting: a healthy listener is silent
         // (nc blocks in accept(), nothing is printed until the transfer ends), so

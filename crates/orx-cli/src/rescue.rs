@@ -102,6 +102,12 @@ fn toml_top_level_string(doc: &str, key: &str) -> Result<Option<String>, String>
         }
         found = Some(parse_toml_plain_string(key, v)?);
     }
+    // An array or multi-line string still open at the end of the file swallowed
+    // everything after it, possibly the key: fail closed rather than fall back
+    // to the default path.
+    if depth > 0 || ml.is_some() {
+        return Err("the device config has an unterminated array or multi-line string".into());
+    }
     Ok(found)
 }
 
@@ -471,6 +477,9 @@ mod tests {
             get("s = '''x''''' # a' [\nqmdl_store_path = \"/data/lit\"\n").unwrap(),
             Some("/data/lit".into())
         );
+        // An array or multi-line string left open to EOF is an error, not None.
+        assert!(get("a = [\nqmdl_store_path = \"/data/x\"\n").is_err());
+        assert!(get("s = \"\"\"\nqmdl_store_path = \"/data/x\"\n").is_err());
     }
 
     #[test]

@@ -195,7 +195,8 @@ for q in "${qmdls[@]}"; do
   # `true` (1), `"5"` and `5.7`, silently fabricating a count.
   our="$(python3 -I -c '
 import json, sys
-d = json.load(open(sys.argv[1]))
+with open(sys.argv[1], encoding="utf-8") as f:
+    d = json.load(f)
 r = d["reports"]
 assert r
 counts = [x["total_messages"] for x in r]

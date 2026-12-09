@@ -172,6 +172,9 @@ pub fn apply_at(
             .map_err(|e| format!("{e} (nothing was deleted)"))?,
         None => vec![true; plan.completed.len()],
     };
+    // Set once a DELETE has gone to the device (from then on the preflight
+    // verification may be stale).
+    let mut posted = false;
     for ((name, size), verified) in plan.completed.iter().zip(verified) {
         // Safety gate: under VerifiedPull, only delete a recording we hold a
         // hash-verified local copy of that corresponds to THIS completed
@@ -187,11 +190,13 @@ pub fn apply_at(
             out.skipped += 1;
             continue;
         }
-        // Re-verify right before THIS delete: the preflight result is minutes old
-        // after earlier deletes, and the local copy may have been removed or
-        // changed since. A copy that no longer verifies is skipped; a read error
-        // now fails only this recording (earlier deletes are already reported).
-        if let Some(pulled) = &pulled {
+        // Re-verify right before THIS delete once an earlier DELETE has been sent:
+        // the preflight result may then be minutes old, and the local copy may
+        // have been removed or changed meanwhile. (Before the first request the
+        // preflight hash is fresh, so it is not computed twice.) A copy that no
+        // longer verifies is skipped; a read error now fails only this recording
+        // (earlier deletes are already reported).
+        if let Some(pulled) = pulled.as_ref().filter(|_| posted) {
             match pulled.verifies(name, *size) {
                 Ok(true) => {}
                 Ok(false) => {
@@ -217,6 +222,7 @@ pub fn apply_at(
         }
         // `safe_name` was already enforced in `plan`, so the path is clean.
         let path = format!("/api/delete-recording/{name}");
+        posted = true;
         match pull::http_post(addr, &path, timeout) {
             Ok(_) => {
                 out.events.push(PurgeEvent::Deleted(name.clone()));

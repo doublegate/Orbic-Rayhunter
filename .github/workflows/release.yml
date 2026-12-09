@@ -135,5 +135,8 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" dist/* --clobber
           else
-            gh release create "$TAG" dist/* --title "Orbic-Rayhunter $TAG" --notes-file notes.md
+            # A DRAFT: the releaser first checks that the rebuilt daemon is the
+            # tested one (docs/RELEASE-PROCESS.md step 9), swapping in the tested
+            # build if not, and only then publishes (`gh release edit --draft=false`).
+            gh release create "$TAG" dist/* --draft --title "Orbic-Rayhunter $TAG" --notes-file notes.md
           fi

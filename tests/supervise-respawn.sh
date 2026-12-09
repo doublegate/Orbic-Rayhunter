@@ -37,7 +37,9 @@ cleanup() {
         p="$(cat "$f" 2>/dev/null)" || continue
         case "$p" in ''|*[!0-9]*) continue ;; esac
         # Only this test's processes: a stale pidfile may name an unrelated pid.
-        if grep -qxz "TEST_TAG=$test_tag" "/proc/$p/environ" 2>/dev/null; then
+        # Fixed-string match (the tag is not a regex). Linux-only (/proc,
+        # GNU grep -z), like the supervisor this test exercises.
+        if grep -qFxz "TEST_TAG=$test_tag" "/proc/$p/environ" 2>/dev/null; then
             kill -KILL "$p" 2>/dev/null || true
         fi
     done

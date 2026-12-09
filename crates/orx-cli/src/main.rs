@@ -1736,7 +1736,11 @@ mod tests {
         // `value!` macro must be exactly its `value_flags`: a missing one makes
         // `orx <cmd> --x -h` print help; an extra one swallows the next word.
         let src = include_str!("main.rs");
-        let main_src = &src[src.find("fn main()").unwrap()..];
+        // From `fn main()` up to the test module, so this test's own text is
+        // never scanned as a parser arm.
+        let from = src.find("fn main()").unwrap();
+        let to = src.rfind("#[cfg(test)]").unwrap();
+        let main_src = &src[from..to];
         let mut seen = std::collections::BTreeSet::new();
         for arm in main_src.split("\n        Some(").skip(1) {
             let head = &arm[..arm.find("=>").unwrap()];
