@@ -10,7 +10,17 @@ every release note.
 
 1. Clean tree on `main`, CI green on the release commit (all jobs ran their real gate).
 2. `cargo fmt --all --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`.
-3. `scripts/apply-patches.sh` and `scripts/build.sh firmware` succeed locally.
+3. `scripts/apply-patches.sh` and `scripts/build.sh firmware` succeed locally, then
+   `scripts/daemon-audit.sh list && scripts/daemon-audit.sh guard && scripts/daemon-audit.sh audit`
+   passes against the staged workspace on the release commit, and so does `cargo audit
+   --deny warnings` at the repository root (the host crates), both run the same day. A PR that
+   does not touch the dependencies skips `daemon-audit` and `cargo-audit`, so an advisory
+   published since the last weekly run would otherwise reach the release. Any finding stops the
+   release until it is fixed (or, for the daemon, added with a reason to
+   `.github/daemon-audit-ignore.txt`). The host crates have no exception list: a host finding
+   with no upstream fix is either resolved by replacing the crate or waived for this release
+   only, in writing, in the release notes with the advisory ID and the reason. Also check that no
+   `security`-labelled issue from a failed scheduled run is still open.
 4. On-device verification on `ORB400L_V1.2.0_BVZRT` per [TESTING.md](TESTING.md) smoke list,
    including a reboot and an uninstall/restore rehearsal for releases that change the install.
 5. `CHANGELOG.md`: rename `[Unreleased]` to `[X.Y.Z] - YYYY-MM-DD`; README support matrix and

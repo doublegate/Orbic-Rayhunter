@@ -88,6 +88,18 @@ lockfile are still caught. It is a required check in the `main` ruleset (since 2
 a failure blocks the merge; on a PR that changes none of its inputs it is skipped, which GitHub
 counts as passing.
 
+That leaves a gap: an advisory published against a crate the daemon already uses does not
+block unrelated PRs. Two things close it. The `alert` job in `security.yml` runs only on the
+weekly schedule and, when any audit, gitleaks, CodeQL or change-detection job failed, was
+cancelled or was skipped (every job must run on the schedule; a run cancelled by hand does not
+alert), opens a
+`Scheduled security run failed` issue labelled `security` (or comments on the open one) with
+the run link and each job's result, so the failure does not depend on anyone's notification
+settings. The open issue is found by a hidden marker in its body, so retitling it during triage
+does not cause a duplicate. To check the path end to end, dispatch `security` with
+`alert_test` set: the job opens a separate test issue and closes it. And `docs/RELEASE-PROCESS.md` step 3 re-runs the audit locally on the release commit
+and refuses to release while such an issue is open.
+
 `tests/daemon-audit.sh`, run offline by the `shellcheck` job, covers the parser and the guard.
 It feeds the guard a fixed tree listing, so each failure mode is exercised without cargo or a
 network.

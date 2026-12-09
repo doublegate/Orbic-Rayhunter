@@ -199,6 +199,12 @@
     advisory now blocks the merge of any PR that changes the daemon's dependency inputs
     instead of only showing a red check; other PRs skip the job (counted as passing) and the
     weekly scheduled run covers them.
+  - **A failed weekly `security` run opens an issue** (`alert` job): a `security`-labelled
+    "Scheduled security run failed" issue with the run link and job results, or a comment on
+    the open one, so a newly published advisory is visible without relying on email settings.
+  - **Releases re-run the daemon audit** (`docs/RELEASE-PROCESS.md` step 3): `list`, `guard`
+    and `audit` on the release commit the same day, plus `cargo audit` for the host crates,
+    and no open `security` issue.
   - **`orx alert set --clear --apply`** clears a whitespace-only `ntfy_url` (it reported
     "unchanged" before).
   - **`orx <command> --help`** uses each subcommand's own value options, so `orx status --out -h`
