@@ -17,7 +17,9 @@ every release note.
    does not touch the dependencies skips `daemon-audit` and `cargo-audit`, so an advisory
    published since the last weekly run would otherwise reach the release. Any finding stops the
    release until it is fixed (or, for the daemon, added with a reason to
-   `.github/daemon-audit-ignore.txt`). Also check that no
+   `.github/daemon-audit-ignore.txt`). The host crates have no exception list: a host finding
+   with no upstream fix is either resolved by replacing the crate or waived for this release
+   only, in writing, in the release notes with the advisory ID and the reason. Also check that no
    `security`-labelled issue from a failed scheduled run is still open.
 4. On-device verification on `ORB400L_V1.2.0_BVZRT` per [TESTING.md](TESTING.md) smoke list,
    including a reboot and an uninstall/restore rehearsal for releases that change the install.

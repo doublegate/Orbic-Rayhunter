@@ -224,7 +224,7 @@ jobs:
             cargo-audit=${{ needs.cargo-audit.result }}
             daemon-audit=${{ needs.daemon-audit.result }}
             codeql=${{ needs.codeql.result }}
-          TEST: ${{ github.event_name == 'workflow_dispatch' }}
+          TEST: ${{ github.event_name == 'workflow_dispatch' && inputs.alert_test }}
         run: |
           set -euo pipefail
           # The issue is found by this body marker, so editing its title while
@@ -237,13 +237,17 @@ jobs:
           fi
           # shellcheck disable=SC2016 # the backticks are literal Markdown
           body="$(printf '%s\nThe weekly `security` run failed: %s\n\nJob results: %s\n\nA failing `daemon-audit` or `cargo-audit` usually means a newly published advisory: fix or add a reviewed exception (docs/CI.md), then close this issue.\n' "$marker" "$RUN_URL" "$RESULTS")"
+          if [ "$TEST" = true ]; then
+            # shellcheck disable=SC2016 # the backticks are literal Markdown
+            body="$(printf '%s\nTest of the `security` alert path (manual `alert_test` dispatch, %s); nothing failed. This issue closes itself.\n\nJob results: %s\n' "$marker" "$RUN_URL" "$RESULTS")"
+          fi
           # --force: create, or update an existing label of any case in place
           # (label names are case-insensitive, so a plain create could 422).
           gh label create security --force --color B60205 \
             --description "Security findings and failed security runs"
           # Plain list (not the search API: no indexing lag on a quick re-run).
           issues="$(gh issue list --state open --label security --limit 100 --json number,body)"
-          num="$(jq -r --arg m "$marker" 'map(select(.body | contains($m))) | .[0].number // empty' <<<"$issues")"
+          num="$(jq -r --arg m "$marker" 'map(select((.body // "") | startswith($m))) | .[0].number // empty' <<<"$issues")"
           if [ -n "$num" ]; then
             gh issue comment "$num" --body "$body"
           else
