@@ -370,6 +370,10 @@ def _simple_ok(tokens: list[str], depth: int = 0) -> bool:
                 # `proc` or `sys` -- after this lexical check, so refuse any.
                 if _GLOB.search(a):
                     return False
+                # A leading `~` expands on the device (`~` and `~root` are `/`,
+                # root's home), also after this lexical check: refuse it.
+                if a.startswith("~"):
+                    return False
                 # Canonical absolute form. POSIX normpath keeps exactly two leading
                 # slashes (`//proc`), which Linux resolves as `/proc`, so strip
                 # every leading slash first; a relative operand is cwd-relative
@@ -709,6 +713,11 @@ def selftest() -> int:
         "diff -L -- -N /etc/hosts /etc/passwd",
         "diff -L -- --from-file=/dev/kmsg /etc/hosts",
         "diff -U -- --new-file /a /b",
+        "diff -L -- -r /etc /data",
+        # `~` expands to root's home (`/`) on the device
+        "diff ~ /etc",
+        "diff ~root/proc /etc",
+        "diff -- ~/sys /etc",
         # a dash-led word after `--` is refused when it looks like a blocked
         # option, even if it would be a file name (fail closed)
         "diff -- -N /etc/passwd",

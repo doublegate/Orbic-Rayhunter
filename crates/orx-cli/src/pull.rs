@@ -713,8 +713,39 @@ pub fn file_sha256(path: &Path) -> Result<String, String> {
 /// regular file cannot block an open waiting for its other end.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 pub(crate) const O_NONBLOCK: i32 = 0o4000;
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
 pub(crate) const O_NONBLOCK: i32 = 0x0004;
+// Anywhere the value is not known to be one of the above, refuse to build
+// rather than pass a wrong flag to open(2).
+#[cfg(any(
+    all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "mips",
+            target_arch = "mips64",
+            target_arch = "sparc",
+            target_arch = "sparc64"
+        )
+    ),
+    not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))
+))]
+compile_error!("orx-cli: O_NONBLOCK is not known for this target; add its value in pull.rs");
 
 /// Open `path` for reading only if it is a regular file, never through a
 /// symlink. Portable (no arch-specific `O_NOFOLLOW`): `lstat`, open, `fstat`,
@@ -765,9 +796,17 @@ pub(crate) fn open_regular_nofollow(path: &Path) -> Result<Option<std::fs::File>
 }
 
 /// SHA-256 of an open file, streamed.
-pub(crate) fn reader_sha256(mut f: impl Read, what: &Path) -> Result<String, String> {
+pub(crate) fn reader_sha256(f: impl Read, what: &Path) -> Result<String, String> {
+    reader_sha256_len(f, what).map(|(h, _)| h)
+}
+
+/// [`reader_sha256`] plus the number of bytes hashed, from the same pass, so a
+/// size recorded beside the hash always describes exactly the hashed bytes
+/// (a file still growing cannot give a size that disagrees with its hash).
+pub(crate) fn reader_sha256_len(mut f: impl Read, what: &Path) -> Result<(String, u64), String> {
     let mut h = crate::sha256::Sha256::new();
     let mut buf = [0u8; 64 * 1024];
+    let mut len = 0u64;
     loop {
         let n = f
             .read(&mut buf)
@@ -776,8 +815,9 @@ pub(crate) fn reader_sha256(mut f: impl Read, what: &Path) -> Result<String, Str
             break;
         }
         h.update(&buf[..n]);
+        len += n as u64;
     }
-    Ok(crate::sha256::hex_of(h))
+    Ok((crate::sha256::hex_of(h), len))
 }
 
 /// [`file_sha256`] of a regular file opened with [`open_regular_nofollow`]:

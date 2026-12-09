@@ -26,7 +26,9 @@ every release note.
    draft, compare the asset's SHA-256 with the daemon that passed on-device verification (and
    the soak, when the release has one; for v1.10.0 that is `06c7833b...`, the installed build,
    recorded in `PROJECT-STATUS.md`). If they differ, replace the draft's asset with the tested
-   build (`gh release upload vX.Y.Z <file> --clobber`), regenerate and re-upload `SHA256SUMS`,
+   build: copy it to a file named exactly `rayhunter-daemon` (`gh` names an asset after the
+   file's basename, so any other name adds a second asset instead of replacing it), run
+   `gh release upload vX.Y.Z rayhunter-daemon --clobber`, then regenerate and re-upload `SHA256SUMS`,
    and say in the notes which build shipped and why; never ship an untested daemon under a
    tested version. Then publish: `gh release edit vX.Y.Z --draft=false`.
 

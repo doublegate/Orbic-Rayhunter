@@ -476,7 +476,11 @@ impl Shell for TcpShell {
 
         // Read the listener's completion: wait for the full `{marker} <status>.`
         // (the trailing '.' guarantees the status is complete even if TCP split it).
-        let deadline = transfer_deadline;
+        // A short floor past the shared deadline: if the data write ended right at
+        // it, the device's status may already be in the socket, and reading it
+        // must not count as a timeout. (The device watchdog bounds the transfer;
+        // this only bounds how long we wait to hear the outcome.)
+        let deadline = transfer_deadline.max(Instant::now() + Duration::from_secs(2));
         let end = format!("{marker} ");
         let mut raw: Vec<u8> = Vec::new(); // the peek consumed nothing on the healthy path
         let mut rbuf = [0u8; 256];

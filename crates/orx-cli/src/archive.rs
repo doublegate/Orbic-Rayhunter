@@ -268,11 +268,8 @@ pub fn build_index(dir: &Path) -> Result<Vec<ArchiveEntry>, String> {
         let Some(qf) = crate::pull::open_regular_nofollow(&path)? else {
             continue; // removed since the directory was listed
         };
-        let qmdl_size = qf
-            .metadata()
-            .map_err(|e| format!("stat {}: {e}", path.display()))?
-            .len();
-        let qmdl_sha256 = crate::pull::reader_sha256(qf, &path)?;
+        // Size and hash from one pass, so they always describe the same bytes.
+        let (qmdl_sha256, qmdl_size) = crate::pull::reader_sha256_len(qf, &path)?;
 
         let nd = dir.join(format!("{name}.ndjson"));
         // A report reached through a symlink is an error, not silently read or

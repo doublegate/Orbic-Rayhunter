@@ -226,6 +226,9 @@ def recorded_mount_points(manifest_text: str) -> list[str]:
     return list(dict.fromkeys(mps))
 
 
+MANIFEST_MAX = 1 << 20
+
+
 def read_existing_manifest(path: Path) -> str:
     """The output directory's MANIFEST.txt, or "" when there is none.
 
@@ -239,7 +242,11 @@ def read_existing_manifest(path: Path) -> str:
     with os.fdopen(fd, "rb") as fh:
         if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
             raise ValueError(f"{path} is not a regular file")
-        return fh.read().decode("utf-8")
+        # Bounded: a manifest is a few lines; a huge file is corrupt, not read.
+        data = fh.read(MANIFEST_MAX + 1)
+        if len(data) > MANIFEST_MAX:
+            raise ValueError(f"{path} is larger than {MANIFEST_MAX} bytes")
+        return data.decode("utf-8")
 
 
 class ShellTar:
