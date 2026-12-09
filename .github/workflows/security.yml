@@ -182,3 +182,44 @@ jobs:
           languages: actions, rust
           build-mode: none
       - uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+
+  alert:
+    # A failed scheduled run is the only place a newly published advisory
+    # against an unchanged lockfile shows up (PRs that do not touch the
+    # dependencies skip the audits), and GitHub's own failure email depends on
+    # the account's notification settings. Open one tracking issue, labelled
+    # `security`, or comment on the open one, so the failure is visible in the
+    # repository. Only on the schedule: PR and push failures are already in
+    # front of whoever pushed.
+    needs: [gitleaks, cargo-audit, daemon-audit, codeql]
+    if: >-
+      always() && github.event_name == 'schedule' &&
+      (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open or update the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RESULTS: >-
+            gitleaks=${{ needs.gitleaks.result }}
+            cargo-audit=${{ needs.cargo-audit.result }}
+            daemon-audit=${{ needs.daemon-audit.result }}
+            codeql=${{ needs.codeql.result }}
+        run: |
+          set -euo pipefail
+          title="Scheduled security run failed"
+          body="$(printf 'The weekly \x60security\x60 run failed: %s\n\nJob results: %s\n\nA failing \x60daemon-audit\x60 or \x60cargo-audit\x60 usually means a newly published advisory: fix or add a reviewed exception (docs/CI.md), then close this issue.\n' "$RUN_URL" "$RESULTS")"
+          gh label create security --color B60205 \
+            --description "Security findings and failed security runs" 2>/dev/null || true
+          num="$(gh issue list --state open --label security --search "\"$title\" in:title" \
+            --json number,title --jq "map(select(.title == \"$title\")) | .[0].number // empty")"
+          if [ -n "$num" ]; then
+            gh issue comment "$num" --body "$body"
+          else
+            gh issue create --title "$title" --label security --body "$body"
+          fi
