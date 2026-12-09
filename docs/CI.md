@@ -24,7 +24,7 @@ check pending forever and blocks merges. The required checks on `main` are liste
 | `docs` | `links` | any `*.md`, `lychee.toml`, `docs.yml`, and any deletion or rename anywhere (link targets are not only Markdown) |
 | `security` | `gitleaks` | always (fast; a secret can land in any file) |
 | `security` | `cargo-audit` (pinned `cargo-audit` 0.23.0 CLI, `--deny warnings`) | Cargo manifests or lockfile, `security.yml` |
-| `security` | `daemon-audit` (not required; see [Daemon dependency audit](#daemon-dependency-audit)) | `upstream` (submodule pointer), `patches/**`, `scripts/apply-patches.sh`, `scripts/daemon-audit.sh`, `.github/daemon-audit-ignore.txt`, `security.yml` (output `daemon_deps`) |
+| `security` | `daemon-audit` (not required; see [Daemon dependency audit](#daemon-dependency-audit)) | `upstream` (submodule pointer), `.gitmodules`, `patches/**`, `scripts/apply-patches.sh`, `scripts/build.sh`, `scripts/daemon-audit.sh`, `.github/daemon-audit-ignore.txt`, `security.yml` (output `daemon_deps`) |
 | `security` | `codeql` | `crates/**`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.github/**` |
 
 A workflow file change re-runs that workflow's jobs. `workflow_dispatch` runs every job. The
@@ -53,15 +53,22 @@ staged in `build/rayhunter`, with its own `Cargo.lock` (refreshed by patch 0049)
    It matches the exact version, because the firmware legitimately carries a newer release of
    an excepted crate (rustls-webpki 0.103 while 0.102.8 is excepted). An empty tree, or one
    without the daemon, is a failure rather than a pass.
-4. `audit` runs `cargo audit --file build/rayhunter/Cargo.lock --deny yanked` with each listed
-   ID passed to `--ignore`.
+4. `audit` runs `cargo audit --json --file build/rayhunter/Cargo.lock` with no `--ignore`. It
+   then matches each reported vulnerability against the list by its exact (advisory ID, crate,
+   version). An exception covers that one triple, nothing else. If the same advisory is
+   reported for another crate version (for example the firmware's own rustls-webpki line after
+   a pin-back), that is an ordinary failure. `cargo audit --ignore` would have hidden it, since
+   `--ignore` drops an ID for every package in the lockfile.
 
 The job fails on:
 
-- an unlisted vulnerability;
+- a vulnerability no entry matches exactly;
+- a stale entry, meaning an advisory that is no longer reported, or an entry whose crate or
+  version differs from what cargo audit reports for that ID (a typo, for example);
 - a yanked crate;
 - a malformed list entry;
-- an excepted crate in the firmware tree.
+- an unreadable cargo-audit report;
+- an excepted crate version in the firmware tree.
 
 Unmaintained and unsound advisories are printed but do not fail it. `--deny unsound` is not
 set because one unsound advisory remains in the workspace: glib 0.18 (RUSTSEC-2024-0429), which
@@ -69,8 +76,9 @@ comes only from the experimental `installer-gui` desktop installer, never built 
 Revisit that once installer-gui moves to glib 0.20 or later.
 
 Exception policy: an advisory may be listed only when the affected crate version is outside the
-shipped firmware daemon (the guard enforces this) or the vulnerable code path is shown to be
-unreachable. The entry carries the reason, and the comment block above it says where the crate
+shipped firmware daemon, and the guard enforces that. A vulnerable crate inside the firmware is
+never excepted, even if its vulnerable code looks unreachable. Allowing that would mean
+changing the guard, in a reviewed change of its own. The entry carries the reason, and the comment block above it says where the crate
 comes from. Remove the entry as soon as the crate can be upgraded. The list was last re-checked
 2026-12-09.
 

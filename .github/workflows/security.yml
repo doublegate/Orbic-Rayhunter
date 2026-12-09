@@ -63,6 +63,9 @@ jobs:
               - '.github/workflows/security.yml'
             daemon_deps:
               - 'upstream'
+              - '.gitmodules'
+              # the firmware feature set the guard mirrors is chosen there
+              - 'scripts/build.sh'
               - 'patches/**'
               - 'scripts/apply-patches.sh'
               - 'scripts/daemon-audit.sh'
@@ -126,8 +129,9 @@ jobs:
   daemon-audit:
     # The device daemon's own dependencies (the staged upstream + patches/
     # workspace), which the orx-cli audit above never sees (T-OR-197). Fails on
-    # any vulnerability not listed, with a reason, in
-    # .github/daemon-audit-ignore.txt, on any yanked crate, on a malformed
+    # any vulnerability whose exact (advisory, crate, version) is not listed,
+    # with a reason, in .github/daemon-audit-ignore.txt, on a listed entry
+    # cargo audit no longer reports, on any yanked crate, on a malformed
     # ignore-list line, and if an ignored crate version is in the shipped
     # firmware daemon's tree (every exception rests on it not being there).
     # Unmaintained and unsound advisories are reported but not blocking (one

@@ -278,6 +278,8 @@
 - **The daemon's dependencies are now audited in CI** (`daemon-audit` job in `security.yml`):
   `cargo audit` over the staged upstream + patches workspace, blocking on any vulnerability not
   in that list and on yanked crates, on every change to `patches/` or `upstream/` and weekly.
+  An entry excepts one exact (advisory, crate, version), so the same advisory in another
+  version still fails, and a stale or mistyped entry fails as well.
   The job also fails if an excepted crate version appears in the firmware daemon's
   dependency tree, the invariant the exceptions rest on, and it fails on any ignore-list line
   that is not `RUSTSEC-YYYY-NNNN <crate> <version>: <reason>` (`scripts/daemon-audit.sh`,
