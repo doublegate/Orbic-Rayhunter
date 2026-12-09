@@ -257,7 +257,9 @@
     never signalled; its inputs are re-checked after pausing it (failing closed if they cannot
     be listed); a mid-boot takeover starts with no pending press state; the re-sent menu press
     is ignored explicitly rather than through the debounce, and that mark is set only when a
-    press can be and was re-sent; every queued display state is applied each pass; an
+    press can be and was re-sent, lapses after 500 ms, and is cleared when a warning cancels
+    the handover; the re-sent press starts with a key-up, so it still reaches the stock menu
+    while Menu is physically held (the input core drops a key-down for a key already down); every queued display state is applied each pass; an
     abandoned takeover ends at once and waits the 2 s retry interval before another start; a
     button device whose descriptor cannot be shared is never grabbed through a second open
     (that would blind the daemon's own watcher), so the takeover is refused; the init script
