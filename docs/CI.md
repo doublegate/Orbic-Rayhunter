@@ -90,7 +90,9 @@ counts as passing.
 
 That leaves a gap: an advisory published against a crate the daemon already uses does not
 block unrelated PRs. Two things close it. The `alert` job in `security.yml` runs only on the
-weekly schedule and, when any audit, gitleaks or CodeQL job failed or was cancelled, opens a
+weekly schedule and, when any audit, gitleaks, CodeQL or change-detection job failed, was
+cancelled or was skipped (every job must run on the schedule; a run cancelled by hand does not
+alert), opens a
 `Scheduled security run failed` issue labelled `security` (or comments on the open one) with
 the run link and each job's result, so the failure does not depend on anyone's notification
 settings. And `docs/RELEASE-PROCESS.md` step 3 re-runs the audit locally on the release commit
