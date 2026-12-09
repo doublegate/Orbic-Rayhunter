@@ -1,4 +1,4 @@
-From a0d35a1642971714cd299e05e06a61aea99ee875 Mon Sep 17 00:00:00 2001
+From 561003c73f88a3f9d037d22b923f36edf5aa06d0 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Tue, 8 Dec 2026 21:22:55 -0500
 Subject: [PATCH] [UPSTREAM] diag: bound device-supplied counts before deku
@@ -18,31 +18,40 @@ before any bounds check. Four such counts:
 - The ML1 V5 neighbour-report header's 26-bit cell count (0xb180): up
   to ~67M cells (~2 GB), a "capacity overflow" panic on 32-bit.
 
-Bounds, each a deku assert so the record is a parse error instead:
+Bounds, each turning the record into a parse error (an assertion):
 
-- container entries: at most `MAX_CONTAINER_BYTES / 4` (each entry
-  takes at least its 4-byte length), and an entry at most
-  `MAX_CONTAINER_BYTES` long -- the device read buffer, which
-  `diag_device` now takes from the same constant (10 MiB, unchanged);
-- UMTS NAS: no longer than the log body (`hdr_len`);
+- container entries: at most `MAX_CONTAINER_MESSAGES` = 10 MiB / 32
+  (327,680), so the entry `Vec` deku reserves (16 bytes an entry on the
+  device, 32 on a 64-bit host) stays within `MAX_CONTAINER_BYTES` on
+  every platform, and no more than the bytes actually left can hold (4
+  per entry, checked before the reservation);
+- an entry: at most `MAX_CONTAINER_BYTES` long and no longer than the
+  bytes left. `MAX_CONTAINER_BYTES` is the device read buffer, which
+  `diag_device` now takes from the same constant (10 MiB, unchanged).
+  So a 12-byte header can no longer reserve megabytes: what is
+  reserved is bounded by what was received;
+- UMTS NAS: no longer than the log body less its 5 header bytes;
 - ML1 neighbour cells: at most `MAX_NEIGHBOR_CELLS` = 32 (TS 36.331
   maxCellMeas); the 65,293 neighbour reports recorded on the
   development unit carry 1-5 cells.
 
-Valid containers, logs and ML1 records parse as before. Tests: one per
-bound, each verified to fail with its bound removed (the container
-count one aborts the test binary), plus every truncation of a valid
-serving/neighbour record and pure garbage returning an error, never a
-panic.
+Valid containers, logs and ML1 records parse as before; a container
+truncated mid-entry is now an assertion error instead of an EOF error
+(the daemon maps both to the same parse error). Tests: every bound at
+its exact edge (MAX accepted, MAX + 1 rejected; the bytes-left checks
+one byte short and exact), the 12-byte header, u32::MAX, every
+truncation of a valid serving/neighbour record and pure garbage
+returning an error, never a panic. Each bound's test fails with that
+bound loosened by one.
 ---
- lib/src/diag/diaglog/ml1.rs | 69 +++++++++++++++++++++++++++++++++++++
- lib/src/diag/diaglog/mod.rs |  4 +++
- lib/src/diag/mod.rs         | 67 +++++++++++++++++++++++++++++++++++
- lib/src/diag_device.rs      |  3 +-
- 4 files changed, 142 insertions(+), 1 deletion(-)
+ lib/src/diag/diaglog/ml1.rs |  94 ++++++++++++++++++
+ lib/src/diag/diaglog/mod.rs |   5 +
+ lib/src/diag/mod.rs         | 183 +++++++++++++++++++++++++++++++++++-
+ lib/src/diag_device.rs      |   3 +-
+ 4 files changed, 282 insertions(+), 3 deletions(-)
 
 diff --git a/lib/src/diag/diaglog/ml1.rs b/lib/src/diag/diaglog/ml1.rs
-index 2dd2c97..235110e 100644
+index 2dd2c97..3a898a8 100644
 --- a/lib/src/diag/diaglog/ml1.rs
 +++ b/lib/src/diag/diaglog/ml1.rs
 @@ -139,8 +139,17 @@ pub mod neighbor_cells {
@@ -63,7 +72,7 @@ index 2dd2c97..235110e 100644
          pub header: MeasurementsHeader,
          #[deku(count = "header.get_n_cells()")]
          pub cells: Vec<MeasurementsCell>,
-@@ -334,6 +343,66 @@ mod test {
+@@ -334,6 +343,91 @@ mod test {
          }
      }
  
@@ -86,6 +95,31 @@ index 2dd2c97..235110e 100644
 +        );
 +        // The cap covers every report seen on the unit (1-5 cells).
 +        const { assert!(neighbor_cells::MAX_NEIGHBOR_CELLS >= 5) };
++    }
++
++    #[test]
++    fn the_neighbor_cell_cap_is_exact() {
++        // A V5 header whose last word is q_rxlevmin (low 6 bits, 8 here) and
++        // n_cells (high 26 bits), followed by n copies of one valid 32-byte cell.
++        let cell = "6cea413bb4433b00b4f3cc33cf3c130200000000ffefc00fffefc00f45081600";
++        let record = |n: u32| {
++            let word = (n << 6) | 8;
++            let mut hex = String::from("05010000160d0000");
++            for b in word.to_le_bytes() {
++                hex.push_str(&format!("{b:02x}"));
++            }
++            hex.push_str(&cell.repeat(n as usize));
++            hex
++        };
++        // Literal, not the constant, so a changed cap fails here: maxCellMeas.
++        let max = 32;
++        let (_, mut r) = unhexlify(&record(max + 1));
++        let err = neighbor_cells::Measurements::from_reader_with_ctx(&mut r, ()).unwrap_err();
++        assert!(matches!(err, DekuError::Assertion(_)), "{err:?}");
++        let (_, mut r) = unhexlify(&record(max));
++        let ok =
++            neighbor_cells::Measurements::from_reader_with_ctx(&mut r, ()).expect("MAX parses");
++        assert_eq!(ok.cells.len(), max as usize);
 +    }
 +
 +    #[test]
@@ -131,25 +165,26 @@ index 2dd2c97..235110e 100644
      fn test_ncell_meas() {
          ncell_meas_case(
 diff --git a/lib/src/diag/diaglog/mod.rs b/lib/src/diag/diaglog/mod.rs
-index c18d4a2..46a7bd5 100644
+index c18d4a2..77666cf 100644
 --- a/lib/src/diag/diaglog/mod.rs
 +++ b/lib/src/diag/diaglog/mod.rs
-@@ -69,6 +69,10 @@ pub enum LogBody {
+@@ -69,6 +69,11 @@ pub enum LogBody {
      #[deku(id = "0x713a")]
      UmtsNasOtaMessage {
          is_uplink: u8,
 +        // A device-supplied u32: the message cannot be longer than this log's
-+        // body, and deku reserves `count` before reading, so a garbled length
-+        // would otherwise ask for up to 4 GiB ("capacity overflow" on 32-bit).
-+        #[deku(assert = "*length <= u32::from(hdr_len)")]
++        // body less `is_uplink` and `length` (5 bytes), and deku reserves
++        // `count` before reading, so a garbled length would otherwise ask for
++        // up to 4 GiB ("capacity overflow" on 32-bit).
++        #[deku(assert = "*length <= u32::from(hdr_len.saturating_sub(5))")]
          length: u32,
          #[deku(count = "length")]
          msg: Vec<u8>,
 diff --git a/lib/src/diag/mod.rs b/lib/src/diag/mod.rs
-index 6a1ca3b..66b5662 100644
+index 6a1ca3b..082b8b2 100644
 --- a/lib/src/diag/mod.rs
 +++ b/lib/src/diag/mod.rs
-@@ -79,9 +79,19 @@ pub const CRC_CCITT_ALG: Algorithm<u16> = Algorithm {
+@@ -79,11 +79,72 @@ pub const CRC_CCITT_ALG: Algorithm<u16> = Algorithm {
  };
  
  pub const CRC_CCITT: Crc<u16> = Crc::<u16>::new(&CRC_CCITT_ALG);
@@ -161,23 +196,80 @@ index 6a1ca3b..66b5662 100644
 +/// on 32-bit).
 +pub const MAX_CONTAINER_BYTES: u32 = 10 * 1024 * 1024;
 +
++/// The most entries one container may declare. deku reserves the entry `Vec`
++/// (`size_of::<HdlcEncapsulatedMessage>()` per entry: 16 bytes on the 32-bit
++/// device, 32 on a 64-bit host) before reading any entry, so the count is
++/// bounded by element size, keeping that reservation within
++/// `MAX_CONTAINER_BYTES` on every platform. The same limit everywhere, so a
++/// container parses or fails alike on the device and on a host.
++pub const MAX_CONTAINER_MESSAGES: u32 = MAX_CONTAINER_BYTES / 32;
++const _: () = assert!(std::mem::size_of::<HdlcEncapsulatedMessage>() <= 32);
++
++/// Bytes left in the input under `reader`. Called only between whole-byte
++/// fields, so no bits are pending in the reader; the position is restored.
++fn remaining_bytes<R: deku::no_std_io::Read + deku::no_std_io::Seek>(
++    reader: &mut Reader<R>,
++) -> Result<u64, DekuError> {
++    use deku::no_std_io::SeekFrom;
++    let inner = reader.as_mut();
++    let io = |e: deku::no_std_io::Error| DekuError::Io(e.kind());
++    let pos = inner.stream_position().map_err(io)?;
++    let end = inner.seek(SeekFrom::End(0)).map_err(io)?;
++    inner.seek(SeekFrom::Start(pos)).map_err(io)?;
++    Ok(end.saturating_sub(pos))
++}
++
++/// Read `count` container entries, after checking the input can hold them
++/// (each takes at least its 4-byte length), so the reservation deku makes for
++/// them is bounded by the bytes actually received, not by the header alone.
++fn read_messages<R: deku::no_std_io::Read + deku::no_std_io::Seek>(
++    reader: &mut Reader<R>,
++    count: u32,
++) -> Result<Vec<HdlcEncapsulatedMessage>, DekuError> {
++    if u64::from(count) * 4 > remaining_bytes(reader)? {
++        return Err(DekuError::Assertion(
++            "container declares more entries than its bytes can hold".into(),
++        ));
++    }
++    Vec::from_reader_with_ctx(reader, deku::ctx::Limit::new_count(count as usize))
++}
++
++/// Read one entry's `len` bytes, after checking that many bytes remain, so a
++/// garbled length cannot reserve more than was received.
++fn read_entry<R: deku::no_std_io::Read + deku::no_std_io::Seek>(
++    reader: &mut Reader<R>,
++    len: u32,
++) -> Result<Vec<u8>, DekuError> {
++    if u64::from(len) > remaining_bytes(reader)? {
++        return Err(DekuError::Assertion(
++            "container entry is longer than the bytes left".into(),
++        ));
++    }
++    Vec::from_reader_with_ctx(reader, deku::ctx::Limit::new_count(len as usize))
++}
++
  #[derive(Debug, Clone, PartialEq, DekuRead, DekuWrite)]
  pub struct MessagesContainer {
      pub data_type: DataType,
-+    // Each entry takes at least its 4-byte length field.
-+    #[deku(assert = "*num_messages <= MAX_CONTAINER_BYTES / 4")]
++    #[deku(assert = "*num_messages <= MAX_CONTAINER_MESSAGES")]
      pub num_messages: u32,
-     #[deku(count = "num_messages")]
+-    #[deku(count = "num_messages")]
++    #[deku(reader = "read_messages(deku::reader, *num_messages)")]
      pub messages: Vec<HdlcEncapsulatedMessage>,
-@@ -101,6 +111,7 @@ impl MessagesContainer {
+ }
+ 
+@@ -101,8 +162,9 @@ impl MessagesContainer {
  
  #[derive(Debug, Clone, PartialEq, DekuRead, DekuWrite)]
  pub struct HdlcEncapsulatedMessage {
 +    #[deku(assert = "*len <= MAX_CONTAINER_BYTES")]
      pub len: u32,
-     #[deku(count = "len")]
+-    #[deku(count = "len")]
++    #[deku(reader = "read_entry(deku::reader, *len)")]
      pub data: Vec<u8>,
-@@ -203,3 +214,59 @@ pub fn build_log_mask_request(
+ }
+ 
+@@ -203,3 +265,120 @@ pub fn build_log_mask_request(
          log_mask,
      })
  }
@@ -190,22 +282,81 @@ index 6a1ca3b..66b5662 100644
 +        v.to_le_bytes()
 +    }
 +
-+    #[test]
-+    fn a_container_count_beyond_the_buffer_is_an_assertion_error() {
-+        // DataType::UserSpace (32), num_messages = u32::MAX, nothing else.
++    /// DataType::UserSpace (32), `count` entries, then `rest`.
++    fn container(count: u32, rest: &[u8]) -> Vec<u8> {
 +        let mut b = le(32).to_vec();
-+        b.extend(le(u32::MAX));
-+        let err = MessagesContainer::from_bytes((&b, 0)).unwrap_err();
++        b.extend(le(count));
++        b.extend(rest);
++        b
++    }
++
++    fn assertion(b: &[u8]) {
++        let err = MessagesContainer::from_bytes((b, 0)).unwrap_err();
 +        assert!(matches!(err, DekuError::Assertion(_)), "{err:?}");
 +    }
 +
 +    #[test]
++    fn a_container_count_beyond_the_buffer_is_an_assertion_error() {
++        assertion(&container(u32::MAX, &[]));
++    }
++
++    #[test]
++    fn the_container_count_cap_is_exact() {
++        // MAX + 1 is rejected by the cap even with the bytes for every entry.
++        let n = MAX_CONTAINER_MESSAGES;
++        assert_eq!(n, 327_680, "10 MiB / 32-byte entries");
++        assertion(&container(n + 1, &vec![0; (n as usize + 1) * 4]));
++        // MAX zero-length entries parse.
++        let (_, c) = MessagesContainer::from_bytes((&container(n, &vec![0; n as usize * 4]), 0))
++            .expect("MAX entries parse");
++        assert_eq!(c.messages.len(), n as usize);
++    }
++
++    #[test]
++    fn a_container_count_must_fit_the_bytes_received() {
++        // Three zero-length entries need 12 bytes: 11 is rejected before any
++        // reservation, 12 parses.
++        assertion(&container(3, &[0; 11]));
++        let (_, c) = MessagesContainer::from_bytes((&container(3, &[0; 12]), 0)).expect("parses");
++        assert_eq!(c.messages.len(), 3);
++    }
++
++    #[test]
++    fn a_twelve_byte_header_cannot_reserve_megabytes() {
++        // The old cap (MAX_CONTAINER_BYTES / 4 entries) and a 10 MiB first
++        // entry: ~50 MiB reserved on the device from 12 bytes. Now rejected.
++        assertion(&container(
++            MAX_CONTAINER_BYTES / 4,
++            &le(MAX_CONTAINER_BYTES),
++        ));
++        assertion(&container(1, &le(MAX_CONTAINER_BYTES)));
++    }
++
++    #[test]
 +    fn an_entry_length_beyond_the_buffer_is_an_assertion_error() {
-+        let mut b = le(32).to_vec();
-+        b.extend(le(1));
-+        b.extend(le(u32::MAX));
-+        let err = MessagesContainer::from_bytes((&b, 0)).unwrap_err();
-+        assert!(matches!(err, DekuError::Assertion(_)), "{err:?}");
++        assertion(&container(1, &le(u32::MAX)));
++    }
++
++    #[test]
++    fn the_entry_length_cap_is_exact() {
++        let max = MAX_CONTAINER_BYTES as usize;
++        let mut rest = le(MAX_CONTAINER_BYTES + 1).to_vec();
++        rest.resize(4 + max + 1, 0xab);
++        assertion(&container(1, &rest));
++        let mut rest = le(MAX_CONTAINER_BYTES).to_vec();
++        rest.resize(4 + max, 0xab);
++        let (_, c) = MessagesContainer::from_bytes((&container(1, &rest), 0)).expect("MAX parses");
++        assert_eq!(c.messages[0].data.len(), max);
++    }
++
++    #[test]
++    fn an_entry_length_must_fit_the_bytes_left() {
++        let mut rest = le(3).to_vec();
++        rest.extend([1, 2]);
++        assertion(&container(1, &rest));
++        rest.push(3);
++        let (_, c) = MessagesContainer::from_bytes((&container(1, &rest), 0)).expect("parses");
++        assert_eq!(c.messages[0].data, vec![1, 2, 3]);
 +    }
 +
 +    #[test]
@@ -220,20 +371,22 @@ index 6a1ca3b..66b5662 100644
 +
 +    #[test]
 +    fn a_umts_nas_length_beyond_its_log_body_is_an_assertion_error() {
-+        // is_uplink, length = u32::MAX, under a 7-byte body.
-+        let mut b = vec![0u8];
-+        b.extend(le(u32::MAX));
-+        let mut cur = std::io::Cursor::new(b);
-+        let mut r = Reader::new(&mut cur);
-+        let err = LogBody::from_reader_with_ctx(&mut r, (0x713a, 7)).unwrap_err();
-+        assert!(matches!(err, DekuError::Assertion(_)), "{err:?}");
-+        // A length that fits its body parses.
-+        let mut b = vec![1u8];
-+        b.extend(le(2));
-+        b.extend([0xaa, 0xbb]);
-+        let mut cur = std::io::Cursor::new(b);
-+        let mut r = Reader::new(&mut cur);
-+        let ok = LogBody::from_reader_with_ctx(&mut r, (0x713a, 7)).expect("parses");
++        // A 7-byte body: is_uplink (1) + length (4) leave 2 bytes of message.
++        let nas = |length: u32, msg: &[u8]| {
++            let mut b = vec![1u8];
++            b.extend(le(length));
++            b.extend(msg);
++            let mut cur = std::io::Cursor::new(b);
++            let mut r = Reader::new(&mut cur);
++            LogBody::from_reader_with_ctx(&mut r, (0x713a, 7))
++        };
++        for length in [u32::MAX, 3] {
++            // 3 = the body + 1, even with the bytes present.
++            let err = nas(length, &[0xaa, 0xbb, 0xcc]).unwrap_err();
++            assert!(matches!(err, DekuError::Assertion(_)), "{length}: {err:?}");
++        }
++        // Exactly the body's room parses.
++        let ok = nas(2, &[0xaa, 0xbb]).expect("parses");
 +        assert!(matches!(ok, LogBody::UmtsNasOtaMessage { .. }));
 +    }
 +}

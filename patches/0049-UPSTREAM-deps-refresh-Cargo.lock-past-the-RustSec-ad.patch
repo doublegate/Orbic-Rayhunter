@@ -1,4 +1,4 @@
-From 3fe69e7b7ad461b475c3a8b8d70fdaee90e4e84e Mon Sep 17 00:00:00 2001
+From 02a477ede2dc12f147820657a25218f01a0b1518 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Tue, 8 Dec 2026 21:33:39 -0500
 Subject: [PATCH] [UPSTREAM] deps: refresh Cargo.lock past the RustSec
@@ -44,8 +44,8 @@ installer's adb_client, and quick-xml 0.38.3 via installer-gui. The
 project's CI lists them, each with its reason, as accepted.
 ---
  Cargo.lock                                | 263 ++++++++++------------
- daemon/src/display/generic_framebuffer.rs |  10 +-
- 2 files changed, 123 insertions(+), 150 deletions(-)
+ daemon/src/display/generic_framebuffer.rs |  13 +-
+ 2 files changed, 126 insertions(+), 150 deletions(-)
 
 diff --git a/Cargo.lock b/Cargo.lock
 index 7b33b0e..bcaa59a 100644
@@ -890,10 +890,10 @@ index 7b33b0e..bcaa59a 100644
  
  [[package]]
 diff --git a/daemon/src/display/generic_framebuffer.rs b/daemon/src/display/generic_framebuffer.rs
-index ddbb4b1..002ae34 100644
+index ddbb4b1..b00897c 100644
 --- a/daemon/src/display/generic_framebuffer.rs
 +++ b/daemon/src/display/generic_framebuffer.rs
-@@ -494,7 +494,15 @@ fn spawn_input_watchers(
+@@ -494,7 +494,18 @@ fn spawn_input_watchers(
          let wake = wake.clone();
          task_tracker.spawn(async move {
              // Read interest only: an input device is never written.
@@ -901,7 +901,10 @@ index ddbb4b1..002ae34 100644
 +            // SAFETY: `file` is an owned, open `std::fs::File` moved into the
 +            // `AsyncFd`, which keeps it (and so the same open descriptor, the
 +            // value `as_raw_fd` returns) until the AsyncFd is dropped; nothing
-+            // else closes or replaces that descriptor in the meantime. This is
++            // else closes or replaces that descriptor in the meantime: this task
++            // only reads through `get_ref()`, and never calls `get_mut()` or
++            // `into_inner()` or touches the raw descriptor while it is
++            // registered. This is
 +            // the I/O-safety contract tokio 1.51.6+ requires (RUSTSEC unsound
 +            // advisory on the old safe `with_interest`, tokio PR #8587).
 +            let device = match unsafe {
