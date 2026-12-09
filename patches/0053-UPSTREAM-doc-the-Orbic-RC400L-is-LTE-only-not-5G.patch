@@ -1,0 +1,51 @@
+From 6561ef7b7d4123a85c43b693cd4884c0f1983d66 Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Tue, 8 Dec 2026 19:40:29 -0500
+Subject: [PATCH] [UPSTREAM] doc: the Orbic RC400L is LTE-only, not 5G
+
+T-OR-129, fixes EFForg/rayhunter#1129. doc/orbic.md listed 5G NR bands
+(n260/n261, n77, n2/5/48/66, n257/n78) and Wi-Fi 6 / 802.11ax for the
+RC400L. Its Qualcomm MDM9207 modem is LTE Category 4 with no NR radio, and
+its FCC grant (2ABGH-RC400L) covers LTE bands 2/4/5/13/66 and Wi-Fi
+802.11b/g/n (2.4 GHz) and 802.11a/n/ac (5 GHz). Bands 12 and 48 are often
+listed but are not in the grant (band 48/CBRS would need a Part 96 grant).
+
+The table now says so, and a sentence states plainly that the device does
+not see 5G cells -- which matters for what Rayhunter can detect on it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: DoubleGate <parobek@gmail.com>
+---
+ doc/orbic.md | 14 ++++++++------
+ 1 file changed, 8 insertions(+), 6 deletions(-)
+
+diff --git a/doc/orbic.md b/doc/orbic.md
+index b9b368b..148587b 100644
+--- a/doc/orbic.md
++++ b/doc/orbic.md
+@@ -13,14 +13,16 @@ pay more than 30 USD for such a device (without shipping).
+ 
+ ## Supported Bands
+ 
+-| Frequency | Band          |
++The RC400L is an **LTE-only** device: its Qualcomm MDM9207 modem is LTE
++Category 4 and has no 5G (NR) radio, so it does not see 5G cells at all.
++Some retail listings show 5G bands for it; those are wrong for this hardware.
++
++| Radio | Bands |
+ | ------- | ------------------ |
+-| 5G (wideband,midband,nationwide)  | n260/n261, n77, n2/5/48/66 |
+-| 4G |    2/4/5/12/13/48/66       |
+-| Global & Roaming | n257/n78     |
++| 4G LTE (Cat 4) | 2/4/5/13/66 in the FCC grant (2ABGH-RC400L); 12 and 48 are often listed but do not appear in the grant |
++| 5G | none |
+ | Wifi 2.4Ghz | b/g/n |
+-| Wifi 5Ghz | a/ac/ax |
+-| Wifi 6 | 🮱 |
++| Wifi 5Ghz | a/n/ac (Wi-Fi 5) |
+ 
+ ## WiFi client mode
+ 
+-- 
+2.56.1
+

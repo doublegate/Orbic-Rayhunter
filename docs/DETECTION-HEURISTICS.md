@@ -56,11 +56,37 @@ is an **informational per-connection summary**, not an off-by-default alerting d
 `ANALYZERS.md` for exact names/defaults and `PROJECT-STATUS.md` for the current landed set; the
 calibration catalog (severities, TP/FP) is **pending Phase 13** (T-OR-157).
 
+Per-detector view (T-OR-129). DIAG sources: LTE RRC OTA is log code 0xB0C0 (it also carries
+paging and the system information blocks); plain LTE NAS is 0xB0EC/0xB0ED (EMM) and 0xB0E2/0xB0E3
+(ESM). "FP spot check" is the false-positive-side evidence from this project's unit (inactive
+SIM): the 52 recordings pulled 2026-12-08 (567,729 messages) re-analyzed with every detector on.
+It is not calibration (see Calibration below); every row is `uncalibrated`.
+
+| Detector (config key) | Indicator | DIAG source | Severity | FP risk | FP spot check (52 recordings) |
+|---|---|---|---|---|---|
+| `imsi_requested` | NAS Identity Request for IMSI/IMEI in a suspicious sequence (new cell, request, no authentication, release) | NAS 0xB0EC/0xB0ED + RRC 0xB0C0 | High / Medium per sequence | medium (weak-signal spurious hits reported upstream, #543) | 0 warnings |
+| `connection_redirect_2g_downgrade` | RRC Connection Release redirecting to GERAN | RRC 0xB0C0 | High (GERAN), else Informational | low | 0 warnings |
+| `lte_sib6_and_7_downgrade` | SIB6/SIB7 giving 3G/2G higher reselection priority than LTE | RRC 0xB0C0 (BCCH) | Low-High per priority gap | medium | 0 warnings |
+| `null_cipher` | RRC security mode or reconfiguration selecting EEA0 | RRC 0xB0C0 | High | low (emergency calls) | 0 warnings; no Security Mode traffic on this SIM |
+| `nas_null_cipher` | NAS Security Mode Command selecting EEA0 | NAS 0xB0EC | High | low | 0 warnings; no Security Mode traffic |
+| `incomplete_sib` | SIB1 scheduling without the full SIB chain | RRC 0xB0C0 (BCCH) | Informational | n/a (never warns) | -- |
+| `nas_reject_identity` | EMM cause of every Attach/TAU/Service Reject: #9 identity-forcing, #10 implicit detach, #3/#6/#7/#12/#14/#35 downgrade/denial; other causes recorded (T-OR-052, T-OR-128) | NAS 0xB0EC | #9 Medium; #10 and downgrade/denial Low; others Informational; per-cause configurable | medium: cause-based, security phase unknown (T-OR-171) | 0 warnings; 37 rejects recorded (#8 x27, #15 x5, #13 x4, #11 x1) |
+| `auth_failure` | UE Authentication Failure #20/#21/#26; network Authentication Reject | NAS 0xB0EC/0xB0ED | #20 High, #21 Low, #26 Medium, reject High | low for failures; reject storms on an unprovisioned SIM until T-OR-109 | 0 warnings; **no trigger traffic** (no authentication on this SIM), so no FP evidence |
+| `null_integrity` | NAS Security Mode Command selecting EIA0 | NAS 0xB0EC | High | low (emergency attach) | 0 warnings; **no trigger traffic** |
+| `rrc_null_integrity` | RRC Security Mode Command or handover reconfiguration selecting EIA0 | RRC 0xB0C0 | High | low (emergency call) | 0 warnings; **no trigger traffic** |
+| `identity_disclosure` | UE Identity Response with IMSI/IMEI; Attach Request using the IMSI as its EPS identity | NAS 0xB0ED | IMSI response Medium, IMEI response High, IMSI attach Low | high on an inactive SIM (it never receives a GUTI) | 37 Low (every attach), hence off in the template |
+| `imsi_paging` | Paging record addressing a UE by IMSI instead of S-TMSI | RRC 0xB0C0 (PCCH) | Medium | low (MME restoration is a benign cause) | 0 warnings over 16,450 paging records in one 34 h recording, all S-TMSI |
+| `rat_downgrade` | MobilityFromEUTRACommand to GERAN/UTRA/CDMA2000; SIB8 advert | RRC 0xB0C0 | GERAN High, CDMA2000 Low, UTRA and SIB8 Informational | low in the US | 0 warnings (SIB8 adverts Informational, once per run) |
+| `cell_consistency` | Same ECGI advertised with two tracking area codes in one recording | RRC 0xB0C0 (SIB1) | Low | low-medium (TAC re-homing) | 0 warnings |
+| `no_nas_messages` | Five minutes of DIAG traffic with no NAS message | all (timer) | Low | high on a missing or inactive SIM | 9 Low, hence off in the template |
+| `diagnostic_analyzer` | Identity-exposing message types (Marlin-derived list) | NAS + RRC | Informational | n/a (never warns) | -- |
+| identity-exposure summary (`rayhunter-check`) | Per-recording count of identity-exposure events (T-OR-060) | derived | report only | n/a | -- |
+
 ### Planned v2.1.0-v2.3.0 (detection depth)
 
 | Heuristic | Flags | Source | FP risk | Ticket |
 |---|---|---|---|---|
-| Reject-cause / bidding-down | **LTE EMM/ESM reject causes only** + forced freq/band downgrade (per-cause severity). 2G/3G GMM/MM causes are **deferred to T-OR-140** (not in v2.1.0); there is **no 5G/NSA-release signal** on this LTE-only device (out of scope, not a detector) | NAS/RRC OTA | med; v2.1.0 alerts on cause only (security phase recorded as `unknown`) -- the pre/post-security split is deferred to v2.2.0 for **EMM rejects only** (needs T-OR-137's downlink 0xB0EA code paired with its decrypted 0xB0EC companion; SHT alone misclassifies, passive observer can't verify the NAS MAC; an unpaired-but-unverifiable reject stays `unknown` with cause-based severity; ESM rejects stay cause-only) | T-OR-128 (cause); T-OR-171 (v2.2.0 pre/post-security split) |
+| Reject-cause / bidding-down -- **LTE EMM cause part landed** (patch 0050, inside `nas_reject_identity`, see the table above); ESM causes and the forced frequency/band redirect are follow-ups | **LTE EMM/ESM reject causes only** + forced freq/band downgrade (per-cause severity). 2G/3G GMM/MM causes are **deferred to T-OR-140** (not in v2.1.0); there is **no 5G/NSA-release signal** on this LTE-only device (out of scope, not a detector) | NAS/RRC OTA | med; v2.1.0 alerts on cause only (security phase recorded as `unknown`) -- the pre/post-security split is deferred to v2.2.0 for **EMM rejects only** (needs T-OR-137's downlink 0xB0EA code paired with its decrypted 0xB0EC companion; SHT alone misclassifies, passive observer can't verify the NAS MAC; an unpaired-but-unverifiable reject stays `unknown` with cause-based severity; ESM rejects stay cause-only) | T-OR-128 (cause); T-OR-171 (v2.2.0 pre/post-security split) |
 | Cell-identity consistency | ECGI/PCI/EARFCN/TAC churn; TAC-change-while-stationary | RRC/ML1 + GPS | med-high; corroborating | T-OR-132 |
 | Anomalous propagation / RSRP | impossible power; post-reselection dominance | ML1 0xB17F/0xB180 | high alone; weighted | T-OR-133 |
 | SIB/MIB distribution | per-operator SIB1/SIB2 outliers | RRC OTA | med; needs baseline period | T-OR-134 |
