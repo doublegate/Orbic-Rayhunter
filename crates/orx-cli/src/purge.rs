@@ -160,26 +160,69 @@ pub fn apply_at(
         skipped: 0,
         events: Vec::new(),
     };
-    for (name, size) in &plan.completed {
+    // Verify EVERY local copy before deleting anything: a read error on the
+    // fifth copy must not abort the run after four recordings are already gone
+    // (the error would then hide which ones were deleted).
+    let verified: Vec<bool> = match &pulled {
+        Some(pulled) => plan
+            .completed
+            .iter()
+            .map(|(name, size)| pulled.verifies(name, *size))
+            .collect::<Result<_, _>>()
+            .map_err(|e| format!("{e} (nothing was deleted)"))?,
+        None => vec![true; plan.completed.len()],
+    };
+    // Set once a DELETE has gone to the device (from then on the preflight
+    // verification may be stale).
+    let mut posted = false;
+    for ((name, size), verified) in plan.completed.iter().zip(verified) {
         // Safety gate: under VerifiedPull, only delete a recording we hold a
         // hash-verified local copy of that corresponds to THIS completed
         // recording; skip (never delete) anything unverified.
-        if let Some(pulled) = &pulled {
-            let verified = pulled.verifies(name, *size)?;
-            if !verified {
-                out.events.push(PurgeEvent::Skipped {
-                    name: name.clone(),
-                    reason: format!(
-                        "no verified current pull in {} (pull it first)",
-                        pulled.dir.display()
-                    ),
-                });
-                out.skipped += 1;
-                continue;
+        if let Some(pulled) = pulled.as_ref().filter(|_| !verified) {
+            out.events.push(PurgeEvent::Skipped {
+                name: name.clone(),
+                reason: format!(
+                    "no verified current pull in {} (pull it first)",
+                    pulled.dir.display()
+                ),
+            });
+            out.skipped += 1;
+            continue;
+        }
+        // Re-verify right before THIS delete once an earlier DELETE has been sent:
+        // the preflight result may then be minutes old, and the local copy may
+        // have been removed or changed meanwhile. (Before the first request the
+        // preflight hash is fresh, so it is not computed twice.) A copy that no
+        // longer verifies is skipped; a read error now fails only this recording
+        // (earlier deletes are already reported).
+        if let Some(pulled) = pulled.as_ref().filter(|_| posted) {
+            match pulled.verifies(name, *size) {
+                Ok(true) => {}
+                Ok(false) => {
+                    out.events.push(PurgeEvent::Skipped {
+                        name: name.clone(),
+                        reason: format!(
+                            "the local copy in {} changed after verification",
+                            pulled.dir.display()
+                        ),
+                    });
+                    out.skipped += 1;
+                    continue;
+                }
+                Err(e) => {
+                    out.events.push(PurgeEvent::Failed {
+                        name: name.clone(),
+                        error: format!("re-verify the local copy: {e} (not deleted)"),
+                    });
+                    out.failed += 1;
+                    continue;
+                }
             }
         }
         // `safe_name` was already enforced in `plan`, so the path is clean.
         let path = format!("/api/delete-recording/{name}");
+        posted = true;
         match pull::http_post(addr, &path, timeout) {
             Ok(_) => {
                 out.events.push(PurgeEvent::Deleted(name.clone()));
@@ -284,7 +327,9 @@ impl PulledDir {
             if !pull::is_regular_file(&path) {
                 return Ok(false);
             }
-            Ok(pull::file_sha256(&path)?.eq_ignore_ascii_case(want))
+            // Hash through a no-follow open, so a file swapped for a symlink
+            // after the check above is refused rather than hashed.
+            Ok(pull::regular_file_sha256(&path)?.is_some_and(|got| got.eq_ignore_ascii_case(want)))
         };
         if !matches(&format!("{name}.qmdl"))? {
             return Ok(false);
@@ -495,6 +540,96 @@ mod tests {
         assert!(
             !paths.iter().any(|p| p.contains("1796")),
             "unverified deleted: {paths:?}"
+        );
+    }
+
+    #[test]
+    fn a_verify_error_deletes_nothing_even_after_a_verified_copy() {
+        use std::os::unix::fs::PermissionsExt;
+        let (addr, deleted) = serve(
+            r#"{"entries":[{"name":"1795","qmdl_size_bytes":100},{"name":"1796","qmdl_size_bytes":200}],"current_entry":null}"#,
+        );
+        // 1795 verifies; 1796 is listed but its copy cannot be read.
+        let dir = pulled_dir("vp-err", "1795", b"AAAAA", 100);
+        let bad = dir.join("1796.qmdl");
+        std::fs::write(&bad, b"BBBBB").unwrap();
+        let mut m = std::fs::read_to_string(dir.join("PULL-MANIFEST.txt")).unwrap();
+        m.push_str(&format!("{}  1796.qmdl\n", crate::sha256::hex(b"BBBBB")));
+        std::fs::write(dir.join("PULL-MANIFEST.txt"), m).unwrap();
+        let mut s = std::fs::read_to_string(dir.join(".orx-pull-state")).unwrap();
+        s.push_str("1796\t200\n");
+        std::fs::write(dir.join(".orx-pull-state"), s).unwrap();
+        std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(&bad).is_ok() {
+            return; // running as root: the unreadable copy cannot be simulated
+        }
+        let Err(err) = apply_at(
+            addr,
+            &PurgeGate::VerifiedPull(dir.to_path_buf()),
+            Duration::from_secs(2),
+        ) else {
+            panic!("an unreadable copy must fail the run");
+        };
+        assert!(err.contains("nothing was deleted"), "{err}");
+        assert!(
+            deleted.lock().unwrap().is_empty(),
+            "deleted before the error"
+        );
+    }
+
+    #[test]
+    fn a_copy_removed_during_an_earlier_delete_is_not_deleted() {
+        // Both copies verify up front; while 1795's DELETE is in flight the
+        // operator removes 1796's copy. 1796 must then be skipped, not deleted.
+        let dir = pulled_dir("vp-recheck", "1795", b"AAAAA", 100);
+        let second = dir.join("1796.qmdl");
+        std::fs::write(&second, b"BBBBB").unwrap();
+        let mut m = std::fs::read_to_string(dir.join("PULL-MANIFEST.txt")).unwrap();
+        m.push_str(&format!("{}  1796.qmdl\n", crate::sha256::hex(b"BBBBB")));
+        std::fs::write(dir.join("PULL-MANIFEST.txt"), m).unwrap();
+        let mut s = std::fs::read_to_string(dir.join(".orx-pull-state")).unwrap();
+        s.push_str("1796\t200\n");
+        std::fs::write(dir.join(".orx-pull-state"), s).unwrap();
+
+        let manifest = r#"{"entries":[{"name":"1795","qmdl_size_bytes":100},{"name":"1796","qmdl_size_bytes":200}],"current_entry":null}"#;
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let deleted = Arc::new(Mutex::new(Vec::new()));
+        let d2 = Arc::clone(&deleted);
+        let victim = second.clone();
+        std::thread::spawn(move || {
+            while let Ok((mut s, _)) = l.accept() {
+                let mut req = [0u8; 2048];
+                let n = s.read(&mut req).unwrap_or(0);
+                let line = String::from_utf8_lossy(&req[..n]).to_string();
+                let resp = if line.starts_with("POST") {
+                    let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
+                    if path.ends_with("/1795") {
+                        let _ = std::fs::remove_file(&victim);
+                    }
+                    d2.lock().unwrap().push(path);
+                    "HTTP/1.1 202 Accepted\r\nContent-Length: 2\r\n\r\nok".to_string()
+                } else {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{manifest}",
+                        manifest.len()
+                    )
+                };
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+        let out = apply_at(
+            addr,
+            &PurgeGate::VerifiedPull(dir.to_path_buf()),
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert_eq!(out.deleted, 1);
+        assert_eq!(out.skipped, 1);
+        let paths = deleted.lock().unwrap();
+        assert!(
+            !paths.iter().any(|p| p.contains("1796")),
+            "deleted without a local copy: {paths:?}"
         );
     }
 

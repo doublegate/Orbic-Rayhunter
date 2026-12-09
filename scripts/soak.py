@@ -37,6 +37,7 @@ import base64
 import csv
 import http.client
 import ipaddress
+import itertools
 import json
 import math
 import os
@@ -57,6 +58,9 @@ SHELL_PORT = 24
 # One shell command's total time and output budget (the reads are a few KiB).
 SHELL_DEADLINE = 30.0
 SHELL_MAX_OUTPUT = 1 << 20
+# After an open that was cut short, how long to wait before re-checking :24 for a
+# listener the device bound late.
+LATE_BIND_SETTLE = 5.0
 
 # Notes that make a sample a failure for the verdict.
 NOTE_API = "API failed"
@@ -277,16 +281,24 @@ def shell_port_open(ip: str) -> bool:
         return False
 
 
-def close_shell(ip: str) -> bool:
+def close_shell(ip: str, settle: float = 0.0) -> bool:
     """Kill the :24 `nc` listener; True only once the port is verified closed.
 
     Ctrl-C (and SIGTERM/SIGHUP, which run() turns into an interrupt) are ignored while
     this runs, so a second signal cannot abort the close and leave the root shell
-    listening.
+    listening. With `settle` > 0 (an open that was cut short), wait that long and
+    check again: the device may bind the listener AFTER the first check found the
+    port closed.
     """
     previous = {sig: signal.signal(sig, signal.SIG_IGN) for sig in STOP_SIGNALS}
     try:
-        return _close_shell(ip)
+        closed = _close_shell(ip)
+        if settle > 0:
+            time.sleep(settle)
+            # The later check is the verified state: it kills any listener that
+            # bound late and confirms :24 is closed now, so it decides.
+            closed = _close_shell(ip)
+        return closed
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
@@ -332,6 +344,9 @@ def sample_api(ip: str, s: Sample, auth: str | None) -> None:
 
 
 def sample_shell(ip: str, s: Sample) -> None:
+    # True once the opener has run to completion; an open cut short (interrupt,
+    # timeout) may still bind :24 on the device after we look.
+    open_finished = False
     try:
         opened = subprocess.run(
             [sys.executable, str(SCRIPTS / "orbic-open-shell.py"), "--ip", ip],
@@ -340,6 +355,9 @@ def sample_shell(ip: str, s: Sample) -> None:
             text=True,
             timeout=120,
         )
+        # Only a SUCCESSFUL open is final: a non-zero exit (its own wait timed
+        # out after triggering the device) can still be followed by a late bind.
+        open_finished = opened.returncode == 0
         if opened.returncode != 0:
             s.notes.append(f"{NOTE_SHELL}: could not open :24")
             return
@@ -358,7 +376,7 @@ def sample_shell(ip: str, s: Sample) -> None:
         s.notes.append(f"{NOTE_SHELL}: {type(e).__name__}")
     finally:
         try:
-            closed = close_shell(ip)
+            closed = close_shell(ip, settle=0.0 if open_finished else LATE_BIND_SETTLE)
         except OSError:
             closed = False
         if not closed:
@@ -388,6 +406,24 @@ def compare(s: Sample, last: Sample | None) -> None:
         s.cpu_pct = cpu_percent(
             last.cpu_ticks, s.cpu_ticks, s.cpu_read_at - last.cpu_read_at
         )
+
+
+def next_baseline(last: Sample | None, s: Sample) -> Sample | None:
+    """The sample the NEXT one compares against (restart and CPU share).
+
+    A sample that found the daemon but could not read its CPU ticks does not
+    replace a baseline of the same pid: the next sample then measures CPU over two
+    intervals instead of not at all. A new pid always becomes the baseline."""
+    if s.pid is None:
+        return last
+    if (
+        s.cpu_ticks is None
+        and last is not None
+        and last.pid == s.pid
+        and last.cpu_ticks is not None
+    ):
+        return last
+    return s
 
 
 def mb(v: int | None, unit: int) -> str:
@@ -477,6 +513,9 @@ def verdict(samples: list[Sample], min_free_mb: float, use_shell: bool) -> list[
             segments.append([])
             prev_entry = s.entry
         segments[-1].append(s.qmdl_bytes)
+    if any(b < a for seg in segments for a, b in itertools.pairwise(seg)):
+        # The same recording got SMALLER: truncated or rewritten under the daemon.
+        problems.append("the recording shrank between two samples")
     if not any_note(NOTE_RESTART):
         # "Did not grow" needs evidence: the only recording, or one sampled at least
         # STALL_SAMPLES times. A short earlier recording with one flat interval before a
@@ -515,14 +554,25 @@ def sample_count(hours: float, interval: float) -> int:
 
 
 def run(args: argparse.Namespace) -> int:
-    auth = auth_header(dict(os.environ))
+    try:
+        auth = auth_header(dict(os.environ))
+    except (OSError, ValueError) as e:
+        # A missing, unreadable or unsafe credential file is a usage error, not a
+        # traceback (the messages name the variable or path, never the content).
+        print(f"error: API credential: {e}", file=sys.stderr)
+        return 2
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     csv_path = out / "soak.csv"
-    if csv_path.exists():
-        # One run per directory: appending would restart the Hour column mid-file.
-        print(f"error: {csv_path} exists; use a new --out directory", file=sys.stderr)
-        return 2
+    for existing in (csv_path, out / "soak.md"):
+        # One run per directory: appending would restart the Hour column
+        # mid-file, and a stale soak.md would only be found after a 72 h run.
+        if os.path.lexists(existing):
+            print(
+                f"error: {existing} exists; use a new --out directory",
+                file=sys.stderr,
+            )
+            return 2
     samples: list[Sample] = []
     last_daemon: Sample | None = None
     start = time.monotonic()
@@ -559,8 +609,7 @@ def run(args: argparse.Namespace) -> int:
                     if not args.no_shell:
                         sample_shell(args.ip, current)
                         compare(current, last_daemon)
-                        if current.pid is not None:
-                            last_daemon = current
+                        last_daemon = next_baseline(last_daemon, current)
                     s, current = current, None
                     record(s)
                     if NOTE_OPEN_SHELL in s.notes:
@@ -579,8 +628,13 @@ def run(args: argparse.Namespace) -> int:
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)
-    (out / "soak.md").write_text(markdown(samples))
     problems = verdict(samples, args.min_free_mb, not args.no_shell)
+    # Created exclusively, like soak.csv: never overwrite another run's report.
+    try:
+        with (out / "soak.md").open("x", encoding="utf-8") as md:
+            md.write(markdown(samples))
+    except OSError as e:
+        problems.append(f"could not write soak.md: {e}")
     if aborted:
         problems.insert(0, aborted)
     print("PASS" if not problems else "FAIL: " + "; ".join(problems))
@@ -601,7 +655,8 @@ def _selftest_interrupts() -> None:
     # run() must restore exactly that, not necessarily SIG_DFL.
     sigterm_before = signal.getsignal(signal.SIGTERM)
     saved = {
-        k: g[k] for k in ("sample_api", "sample_shell", "close_shell", "subprocess")
+        k: g[k]
+        for k in ("sample_api", "sample_shell", "close_shell", "subprocess", "shell")
     }
     try:
         # 1) sample_shell: the open step is interrupted and the close fails -> the note
@@ -612,7 +667,13 @@ def _selftest_interrupts() -> None:
         g["subprocess"] = types.SimpleNamespace(
             run=interrupted_run, TimeoutExpired=subprocess.TimeoutExpired
         )
-        g["close_shell"] = lambda _ip: False
+        settles: list[float] = []
+
+        def failing_close(_ip: str, settle: float = 0.0) -> bool:
+            settles.append(settle)
+            return False
+
+        g["close_shell"] = failing_close
         s = Sample(hour=0)
         err = io.StringIO()
         try:
@@ -625,6 +686,20 @@ def _selftest_interrupts() -> None:
             NOTE_OPEN_SHELL in s.notes
             and "could not be confirmed closed" in err.getvalue()
         )
+        # The open was cut short, so the close waits and re-checks for a late bind.
+        assert settles == [LATE_BIND_SETTLE], settles
+        # An opener that EXITS non-zero (its own wait timed out) also gets the
+        # late-bind re-check; a successful one does not need it.
+        for rc, want in ((1, LATE_BIND_SETTLE), (0, 0.0)):
+            settles.clear()
+            g["subprocess"] = types.SimpleNamespace(
+                run=lambda *_a, rc=rc, **_k: types.SimpleNamespace(returncode=rc),
+                TimeoutExpired=subprocess.TimeoutExpired,
+            )
+            g["shell"] = lambda _ip, _cmd: ""  # no daemon pid: sample ends early
+            with contextlib.redirect_stderr(io.StringIO()):
+                sample_shell("192.0.2.1", Sample(hour=0))
+            assert settles == [want], (rc, settles)
         g["subprocess"] = saved["subprocess"]
 
         # 2) run(): the interrupted sample is kept and its open shell fails the run,
@@ -846,6 +921,55 @@ def selftest() -> int:
     ]
     # A single sample alone is not judged.
     assert verdict(singles[:1], 32, False) == []
+    # The same recording getting smaller is a failure even though it grew overall.
+    shrank = [rec(0, 0), rec(1, 500), rec(2, 300), rec(3, 900)]
+    assert verdict(shrank, 32, False) == ["the recording shrank between two samples"]
+    # A failed CPU read keeps the previous baseline of the same pid; a new pid
+    # (or a first sample) always becomes the baseline.
+    base = Sample(hour=0, pid=7, cpu_ticks=100, cpu_read_at=0.0)
+    no_ticks = Sample(hour=1, pid=7)
+    assert next_baseline(base, no_ticks) is base
+    assert next_baseline(None, no_ticks) is no_ticks
+    restarted = Sample(hour=1, pid=8)
+    assert next_baseline(base, restarted) is restarted
+    assert next_baseline(base, Sample(hour=1)) is base
+    # An unusable credential file is a usage error (exit 2), not a traceback.
+    import contextlib
+    import io
+
+    with tempfile.TemporaryDirectory() as td:
+        keys = ("ORX_API_PASSWORD_FILE", "ORX_API_PASSWORD", "ORX_API_USER")
+        env_before = {k: os.environ.get(k) for k in keys}
+        for k in keys:
+            os.environ.pop(k, None)
+        os.environ["ORX_API_PASSWORD_FILE"] = str(Path(td) / "missing")
+        try:
+            ns = argparse.Namespace(out=str(Path(td) / "o"))
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                assert run(ns) == 2
+            assert "API credential" in err.getvalue()
+        finally:
+            for k, v in env_before.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        # A leftover soak.md is refused before the run starts, not after it.
+        for k in keys:
+            os.environ.pop(k, None)
+        try:
+            o = Path(td) / "stale"
+            o.mkdir()
+            (o / "soak.md").write_text("old")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                assert run(argparse.Namespace(out=str(o))) == 2
+            assert "soak.md exists" in err.getvalue()
+        finally:
+            for k, v in env_before.items():
+                if v is not None:
+                    os.environ[k] = v
     # An interrupted (partial) sample counts only for a shell left open.
     cut = Sample(hour=1, partial=True, notes=[NOTE_OPEN_SHELL, "interrupted"])
     assert verdict([ok, cut], 32, True) == [PROBLEM_OPEN_SHELL]

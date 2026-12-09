@@ -172,6 +172,62 @@
   - **Docs:** seven dated errata supplements in `ref-docs/`; tickets T-OR-187..195 minted (187
     re-mints a duplicate T-OR-044; 193 is this backlog; 194 the EDL UBI-rootfs recovery drill;
     195 the non-blocking hardening deferred from the backlog PR's last review round).
+- **Host-side review leftovers** (T-OR-195, host part; the daemon-side items are T-OR-196 for
+  v2.0.0, so this release ships exactly the daemon build the 72 h soak measured):
+  - **orx HTTP:** only `HTTP/1.0` and `HTTP/1.1` status lines are accepted; an empty or repeated
+    `Transfer-Encoding` is refused as ambiguous framing; device-supplied header values and
+    recording names are clipped in error messages; a `204` or `205` reply to a POST (which
+    never has a body) is not drained. Local files are opened through an lstat / open / fstat /
+    lstat check, so a file renamed away and replaced by a symlink to itself is refused.
+  - **`orx purge --apply --pulled`** verifies every local copy before deleting anything: a read
+    error now stops the run with "nothing was deleted" instead of after some deletions. Copies
+    are hashed through a no-follow open, so a file swapped for a symlink is refused. Each copy
+    is verified again right before its own delete, so a copy removed while an earlier delete
+    was in flight is skipped, not deleted.
+  - **`orx` archive index** never follows a symlinked `.qmdl` or report (a linked report is an
+    error); hashes and sizes come from the same no-follow descriptor.
+  - **`orx check`** names an immediate `ENETUNREACH`/`EHOSTUNREACH` ("network unreachable",
+    "host unreachable") instead of reporting every unreachable device as "timed out".
+  - **`orx rescue`** steps over multi-line arrays and multi-line strings when it scans the
+    device's `config.toml` for `qmdl_store_path`, refuses a duplicate key instead of taking
+    the first, and refuses an array or string left open to the end of the file instead of
+    falling back to the default path.
+  - **Releases are created as drafts** (`release.yml`): the releaser checks that the rebuilt
+    daemon is the tested one, swapping in the tested build if not, then publishes
+    (`docs/RELEASE-PROCESS.md` step 9).
+  - **`orx alert set --clear --apply`** clears a whitespace-only `ntfy_url` (it reported
+    "unchanged" before).
+  - **`orx <command> --help`** uses each subcommand's own value options, so `orx status --out -h`
+    prints help while `orx backup --out -h` is reported as a missing value; an empty value is
+    malformed.
+  - **`orx reanalyze`** reuses its exclusive staging file instead of deleting and recreating it,
+    and refuses a staging path that is a symlink.
+  - The upload in the `:24` transport (`TcpShell::put`) has one deadline for the data and the
+    completion status, matching the device-side listener's watchdog.
+  - **`scripts/soak.py`:** fails a recording that shrinks between samples; keeps its CPU
+    baseline when one `/proc/<pid>/stat` read fails; after an interrupted shell open it waits and
+    re-checks `:24` for a late-binding listener; an unusable credential file is an error (exit 2),
+    not a traceback; `soak.md` is created exclusively.
+  - **`scripts/orbic-shell.py`:** `diff` refuses glob operands (`diff d* x` would expand to
+    `dev` on the device) and accepts `--`, checking what follows as operands. Fixed a gap in
+    the existing directory check: `diff //proc /etc` passed, because `normpath` keeps two
+    leading slashes, which Linux resolves as one. Every dash-led word is checked as an option
+    even after `--`, since an argument-taking option (`diff -L -- -N ...`) swallows the `--`
+    and getopt keeps parsing options.
+  - **`scripts/orbic-backup.py`:** archive-name collisions are checked against the archives
+    already in the output directory (whose `MANIFEST.txt` is read without following a
+    symlink), not only the `--only` selection; the descriptor is closed if `fchmod` fails or is
+    interrupted (also in `orbic-shell.py`).
+  - **`scripts/scat-crosscheck.sh`:** a whitespace-only `--scat` is refused (it would have run
+    the first SCAT option as a command); `total_messages` must be a non-negative JSON integer
+    (`true`, `"5"` and `5.7` are refused); the tshark count relies on `pipefail`.
+  - **`scripts/calib-run.sh`:** the capture-directory permission warning uses a portable
+    `st_mode` check instead of GNU-only `find -perm /077`.
+  - **Tests:** `tests/supervise-respawn.sh` kills every process it started on any exit, and its
+    fake daemons install their TERM trap before publishing their pid; the `TestDir` helper skips
+    a colliding name instead of clearing it, refuses a NUL in a label, and its unbound-chain
+    scanner recurses into subdirectories, follows a chain onto the next line, respects
+    identifier boundaries and ignores `//` inside strings.
 
 ### Changed
 

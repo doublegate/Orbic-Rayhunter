@@ -359,7 +359,7 @@ repo (see [SECURITY-MODEL.md](SECURITY-MODEL.md)).
 ## 8. Purge recordings from the device
 
 ```sh
-orx purge [--apply --pulled <dir>|--force] [--ip <addr>]   # T-OR-040 (v1.0.5)
+orx purge [--apply (--pulled <dir> | --force)] [--ip <addr>]   # T-OR-040 (v1.0.5)
 ```
 
 `orx purge` deletes COMPLETED recordings from the device (`POST /api/delete-recording/{name}`) and
@@ -370,8 +370,9 @@ present in that `orx pull-logs` directory (SHA-256 matched against its `PULL-MAN
 it was still active, or whose size changed since, is skipped), or `--force` to delete without
 keeping a local copy. A `--pulled` directory missing either file, or whose `.orx-pull-state` or
 `PULL-MANIFEST.txt` has a malformed line, is refused; a `<name>.ndjson` listed in the manifest must
-also match its hash. `--apply` on its
-own is refused; it always needs exactly one of `--pulled <dir>` or `--force`.
+also match its hash. Every local copy is verified before anything is deleted: if one cannot be
+read, the run stops with "nothing was deleted". Copies are read without following symlinks.
+`--apply` on its own is refused; it always needs exactly one of `--pulled <dir>` or `--force`.
 
 Captures hold real identifiers (IMSI/IMEI/ICCID), so pull anything you want to keep with
 `orx pull-logs --to <dir>` before purging. If the daemon is in debug mode it refuses deletes with a

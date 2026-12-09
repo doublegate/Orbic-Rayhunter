@@ -1328,16 +1328,21 @@ const COMMANDS: &[&str] = &[
 /// unknown command with `--help` falls through to the unknown-command usage error
 /// (exit 2) instead of reporting success.
 fn wants_help(args: &[String]) -> bool {
-    if !args.first().is_some_and(|c| COMMANDS.contains(&c.as_str())) {
+    let Some(cmd) = args.first().filter(|c| COMMANDS.contains(&c.as_str())) else {
         return false;
-    }
-    // A value flag followed by anything dash-led (`--ip -h`, `--dir --apply`) is a
-    // malformed command, not a help request: fall through to option parsing,
-    // which reports the missing value (`take_value` rejects dash-led values).
+    };
+    let flags = value_flags(cmd);
+    // A value flag followed by nothing, an empty string or anything dash-led
+    // (`--ip -h`, `--dir --apply`) is a malformed command, not a help request:
+    // fall through to option parsing, which reports it (`take_value` rejects
+    // empty and dash-led values).
     let mut rest = args.iter().skip(1);
     while let Some(a) = rest.next() {
-        if VALUE_FLAGS.contains(&a.as_str()) {
-            if rest.next().is_none_or(|v| v.starts_with('-')) {
+        if flags.contains(&a.as_str()) {
+            if rest
+                .next()
+                .is_none_or(|v| v.is_empty() || v.starts_with('-'))
+            {
                 return false;
             }
         } else if a == "--help" || a == "-h" {
@@ -1347,20 +1352,25 @@ fn wants_help(args: &[String]) -> bool {
     false
 }
 
-/// Options that take a value (keep in step with the `value!` uses below).
-const VALUE_FLAGS: &[&str] = &[
-    "--backup-dir",
-    "--check-bin",
-    "--config",
-    "--daemon",
-    "--dir",
-    "--dist",
-    "--ip",
-    "--ntfy-url",
-    "--out",
-    "--pulled",
-    "--to",
-];
+/// The options that take a value for subcommand `cmd` (keep in step with the
+/// `value!` uses in `main`): a flag that is a value flag for one subcommand is
+/// an unknown option for another, not a reason to skip the next argument.
+fn value_flags(cmd: &str) -> &'static [&'static str] {
+    match cmd {
+        "backup" => &["--ip", "--out"],
+        "verify" => &["--dir"],
+        "alert" => &["--ip", "--ntfy-url", "--backup-dir"],
+        "purge" => &["--pulled", "--ip"],
+        "harden" => &["--backup-dir", "--ip"],
+        "pull-logs" => &["--ip", "--to"],
+        "reanalyze" => &["--dir", "--check-bin", "--config"],
+        "install" => &["--ip", "--dir", "--dist", "--daemon", "--config"],
+        "uninstall" => &["--ip", "--dir"],
+        "doctor" | "rescue" | "check" | "status" => &["--ip"],
+        // Not a subcommand: `wants_help` never gets here (it checks COMMANDS).
+        _ => &[],
+    }
+}
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -1721,6 +1731,55 @@ mod tests {
     }
 
     #[test]
+    fn value_flags_cover_every_value_option_main_parses() {
+        // For EACH subcommand, the flags its own `main` arm parses with the
+        // `value!` macro must be exactly its `value_flags`: a missing one makes
+        // `orx <cmd> --x -h` print help; an extra one swallows the next word.
+        let src = include_str!("main.rs");
+        // From `fn main()` up to the test module, so this test's own text is
+        // never scanned as a parser arm.
+        let from = src.find("fn main()").unwrap();
+        let to = src.rfind("#[cfg(test)]").unwrap();
+        let main_src = &src[from..to];
+        let mut seen = std::collections::BTreeSet::new();
+        for arm in main_src.split("\n        Some(").skip(1) {
+            let head = &arm[..arm.find("=>").unwrap()];
+            let cmds: Vec<&str> = COMMANDS
+                .iter()
+                .copied()
+                .filter(|c| head.contains(&format!("\"{c}\"")))
+                .collect();
+            for cmd in &cmds {
+                let mut parsed: Vec<&str> = Vec::new();
+                for line in arm.lines() {
+                    let Some(at) = line.find("value!(rest, \"") else {
+                        continue;
+                    };
+                    // `"--dist" if cmd == "install" => value!(..)` is install-only.
+                    if line.contains("if cmd == \"install\"") && *cmd != "install" {
+                        continue;
+                    }
+                    let rest = &line[at + "value!(rest, \"".len()..];
+                    parsed.push(&rest[..rest.find('"').unwrap()]);
+                }
+                parsed.sort_unstable();
+                let mut declared = value_flags(cmd).to_vec();
+                declared.sort_unstable();
+                assert_eq!(
+                    parsed, declared,
+                    "value_flags({cmd:?}) out of step with main"
+                );
+                seen.insert(*cmd);
+            }
+        }
+        assert_eq!(
+            seen.len(),
+            COMMANDS.len(),
+            "every subcommand arm checked: {seen:?}"
+        );
+    }
+
+    #[test]
     fn wants_help_only_for_known_commands_and_not_as_a_flag_value() {
         // Known command, help anywhere among its arguments.
         assert!(wants_help(&args(&["status", "--help"])));
@@ -1741,6 +1800,14 @@ mod tests {
             "install", "--dir", "--apply", "--help"
         ])));
         assert!(!wants_help(&args(&["status", "--ip"])));
+        // An empty value is malformed too (option parsing reports it).
+        assert!(!wants_help(&args(&["verify", "--dir", "", "--help"])));
+        // Value flags are per subcommand: `--out` takes a value only for
+        // `backup`, so for `status` the following `-h` is a help request.
+        assert!(!wants_help(&args(&["backup", "--out", "-h"])));
+        assert!(wants_help(&args(&["status", "--out", "-h"])));
+        assert!(!wants_help(&args(&["install", "--dist", "-h"])));
+        assert!(wants_help(&args(&["uninstall", "--dist", "-h"])));
         // No help flag at all.
         assert!(!wants_help(&args(&["status", "--ip", "1.2.3.4"])));
     }

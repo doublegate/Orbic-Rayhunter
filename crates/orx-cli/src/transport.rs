@@ -402,6 +402,12 @@ impl Shell for TcpShell {
         let len = bytes.len();
         ctl.write_all(listener_command(data_port, remote, &marker, len, listen_secs).as_bytes())
             .map_err(|e| format!("start device listener: {e}"))?;
+        // One deadline for the whole transfer (data write AND the completion
+        // status), started with the device-side listener whose watchdog kills it
+        // `listen_secs` later (the control connect above does not count): a fresh
+        // full timeout per phase would let a slow peer stretch the put to several
+        // times that.
+        let transfer_deadline = Instant::now() + Duration::from_secs(listen_secs);
 
         // Peek the control channel BEFORE connecting: a healthy listener is silent
         // (nc blocks in accept(), nothing is printed until the transfer ends), so
@@ -463,17 +469,18 @@ impl Shell for TcpShell {
                 return Err(format!("could not connect to device data port {data_port}"));
             }
         };
-        data.set_write_timeout(Some(self.timeout))
-            .map_err(|e| format!("set write timeout: {e}"))?;
-        data.write_all(bytes)
-            .map_err(|e| format!("write data: {e}"))?;
+        crate::pull::write_until_deadline(&mut data, bytes, transfer_deadline, "data")?;
         data.shutdown(Shutdown::Write)
             .map_err(|e| format!("data shutdown: {e}"))?;
         drop(data); // EOF -> device nc writes the file and exits
 
         // Read the listener's completion: wait for the full `{marker} <status>.`
         // (the trailing '.' guarantees the status is complete even if TCP split it).
-        let deadline = Instant::now() + self.timeout;
+        // A short floor past the shared deadline: if the data write ended right at
+        // it, the device's status may already be in the socket, and reading it
+        // must not count as a timeout. (The device watchdog bounds the transfer;
+        // this only bounds how long we wait to hear the outcome.)
+        let deadline = transfer_deadline.max(Instant::now() + Duration::from_secs(2));
         let end = format!("{marker} ");
         let mut raw: Vec<u8> = Vec::new(); // the peek consumed nothing on the healthy path
         let mut rbuf = [0u8; 256];

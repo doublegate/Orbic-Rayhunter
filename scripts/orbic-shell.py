@@ -356,7 +356,37 @@ def _simple_ok(tokens: list[str], depth: int = 0) -> bool:
         # opens device nodes. Refuse the system directories as operands, and the
         # options that create or redirect operands.
         if prog == "diff":
-            for a in args:
+            # `--` ends the options only when getopt reaches it as an option: an
+            # option that takes an argument (`-L --`, `-U --`) swallows it and
+            # parsing goes on. So no split is trusted. Every dash-led word, even
+            # after a `--`, is checked as an option; every word after the first
+            # `--`, and every non-dash word, is also checked as a path.
+            cut = args.index("--") if "--" in args else len(args)
+            options = [a for a in args if a.startswith("-") and a != "--"]
+            operands = [a for a in args[:cut] if not a.startswith("-")]
+            operands += [a for a in args[cut + 1 :] if a != "--"]
+            for a in operands:
+                # A glob operand (`diff d* x`) expands on the device -- to `dev`,
+                # `proc` or `sys` -- after this lexical check, so refuse any.
+                if _GLOB.search(a):
+                    return False
+                # A leading `~` expands on the device (`~` and `~root` are `/`,
+                # root's home), also after this lexical check: refuse it.
+                if a.startswith("~"):
+                    return False
+                # Canonical absolute form. POSIX normpath keeps exactly two leading
+                # slashes (`//proc`), which Linux resolves as `/proc`, so strip
+                # every leading slash first; a relative operand is cwd-relative
+                # (cwd is `/`).
+                p = posixpath.normpath("/" + a.lstrip("/"))
+                top = p.split("/")[1:2]
+                if p == "/" or top in (
+                    ["dev"],
+                    ["proc"],
+                    ["sys"],
+                ):
+                    return False
+            for a in options:
                 if a.startswith("--") and any(
                     full.startswith(a[2:].split("=", 1)[0])
                     for full in (
@@ -369,15 +399,6 @@ def _simple_ok(tokens: list[str], depth: int = 0) -> bool:
                     return False
                 if a.startswith("-") and not a.startswith("--") and "N" in a:
                     return False
-                if not a.startswith("-"):
-                    p = a if a.startswith("/") else "/" + a
-                    top = posixpath.normpath(p).split("/")[1:2]
-                    if posixpath.normpath(p) == "/" or top in (
-                        ["dev"],
-                        ["proc"],
-                        ["sys"],
-                    ):
-                        return False
         # grep also recurses with `-d recurse` (any abbreviation of the value is
         # accepted): refuse `-d` in any form, and any argument naming "recurse"
         # (a pattern containing the word is refused too, which a read-only
@@ -677,7 +698,35 @@ def selftest() -> int:
         "grep -Ri x /etc",
         "grep --recursive x /",
         "diff -r /etc /data",
+        # diff glob operands expand on the device (`d*` -> dev), after the check.
+        "diff d* x",
+        "diff /etc /pro?",
+        "diff '/[ps]*' /etc",
+        # after `--`, dash-led words are operands and are checked as such
+        "diff -- /proc /etc",
+        "diff -- dev x",
+        # `//proc` is `/proc` on Linux (normpath keeps two leading slashes)
+        "diff //proc /etc",
+        "diff -- //sys /etc",
+        # an argument-taking option swallows `--`, so getopt keeps parsing
+        # options after it: they are checked anyway
+        "diff -L -- -N /etc/hosts /etc/passwd",
+        "diff -L -- --from-file=/dev/kmsg /etc/hosts",
+        "diff -U -- --new-file /a /b",
+        "diff -L -- -r /etc /data",
+        # `~` expands to root's home (`/`) on the device
+        "diff ~ /etc",
+        "diff ~root/proc /etc",
+        "diff -- ~/sys /etc",
+        # a dash-led word after `--` is refused when it looks like a blocked
+        # option, even if it would be a file name (fail closed)
+        "diff -- -N /etc/passwd",
+        "diff ///dev/ /etc",
+        "diff // /etc",
     ]
+    # `diff --` itself (end of options) with ordinary operands is a read.
+    reads.append("diff -- /etc/hosts /etc/passwd")
+    reads.append("diff -u -- /etc/hosts /etc/passwd")
     # The shipped recon command lists must stay runnable through the gate.
     recon = Path(__file__).resolve().parent / "recon"
     lists = sorted(recon.glob("*.cmds"))
@@ -805,7 +854,11 @@ def main(argv: list[str]) -> int:
             fd = os.open(
                 target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600
             )
-            os.fchmod(fd, 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+            except BaseException:  # an interrupt too: never leak the descriptor
+                os.close(fd)
+                raise
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(header + f"\n# exit={status}\n")
         if status != 0:

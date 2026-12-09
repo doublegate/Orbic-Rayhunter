@@ -49,6 +49,7 @@ import re
 import secrets
 import shlex
 import socket
+import stat
 import sys
 import tarfile
 import time
@@ -177,7 +178,11 @@ def open_private_new(path: Path) -> int:
     hold IMEI, Wi-Fi keys and hashes, so the file is 0600 from creation.
     """
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    os.fchmod(fd, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+    except BaseException:  # an interrupt too: never leak the descriptor
+        os.close(fd)
+        raise
     return fd
 
 
@@ -202,6 +207,46 @@ def label_collisions(mount_points: list[str]) -> list[str]:
         else:
             seen[label] = mp
     return clashes
+
+
+def recorded_mount_points(manifest_text: str) -> list[str]:
+    """Mount points an existing MANIFEST.txt already holds archives for.
+
+    A `--only` run adds to an output directory, so its archive names must not
+    collide with the ones ALREADY there either: `--only /a-b` into a directory
+    holding `/a/b`'s `a-b.tar` would overwrite that archive while the manifest
+    kept describing it as `/a/b`."""
+    mps = []
+    for ln in manifest_text.splitlines():
+        s = ln.strip()
+        if s and not s.startswith("#"):
+            mps.append(s.split()[0])
+    # One entry per mount point (a manifest may list one twice, e.g. an ABORT
+    # then an ok), so a repeat is never mistaken for a label collision.
+    return list(dict.fromkeys(mps))
+
+
+MANIFEST_MAX = 1 << 20
+
+
+def read_existing_manifest(path: Path) -> str:
+    """The output directory's MANIFEST.txt, or "" when there is none.
+
+    Read without following a symlink (O_NOFOLLOW), like every write here; a
+    non-regular file, an unreadable one or one that is not UTF-8 is an error the
+    caller reports, not a crash."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return ""
+    with os.fdopen(fd, "rb") as fh:
+        if not stat.S_ISREG(os.fstat(fh.fileno()).st_mode):
+            raise ValueError(f"{path} is not a regular file")
+        # Bounded: a manifest is a few lines; a huge file is corrupt, not read.
+        data = fh.read(MANIFEST_MAX + 1)
+        if len(data) > MANIFEST_MAX:
+            raise ValueError(f"{path} is larger than {MANIFEST_MAX} bytes")
+        return data.decode("utf-8")
 
 
 class ShellTar:
@@ -725,6 +770,33 @@ def selftest() -> int:
         "archive-name collisions detected",
     )
     check(label_collisions(["/", "/data", "/firmware"]) == [], "no false collision")
+    recorded = recorded_mount_points(
+        "# header\n/a/b ubifs size=1 entries=1 sha256=x ok\n\n/data ubifs ABORT\n"
+    )
+    check(recorded == ["/a/b", "/data"], "recorded_mount_points")
+    # `--only /a-b` into a directory that already holds /a/b's a-b.tar collides.
+    check(
+        label_collisions(["/a-b"] + [m for m in recorded if m != "/a-b"]) != [],
+        "a collision with an archive already in the output directory",
+    )
+    # A mount point listed twice (an ABORT, then an ok) counts once.
+    check(
+        recorded_mount_points("/x ubifs ABORT\n/x ubifs size=1 ok\n") == ["/x"],
+        "recorded_mount_points dedupes",
+    )
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as td:
+        m = Path(td) / "MANIFEST.txt"
+        check(read_existing_manifest(m) == "", "a missing manifest reads empty")
+        real = Path(td) / "real.txt"
+        real.write_text("/ ubifs ok\n", encoding="utf-8")
+        m.symlink_to(real)
+        try:
+            read_existing_manifest(m)
+            check(False, "a symlinked manifest was followed")
+        except OSError:
+            pass  # ELOOP: refused, never followed
 
     # An orbic-shell.py transcript fed as --proc-mounts: the `$ cmd` header and
     # `# exit=0` footer are not mounts, and only 6-column rows are read.
@@ -833,7 +905,16 @@ def main(argv: list[str]) -> int:
     try:
         for mp, _, _ in targets:
             tar_command(mp, excludes_for(mp, all_mps))
-        clashes = label_collisions([mp for mp, _, _ in targets])
+        selected = [mp for mp, _, _ in targets]
+        manifest = Path(args.out_dir) / "MANIFEST.txt"
+        try:
+            existing = read_existing_manifest(manifest)
+        except (OSError, UnicodeDecodeError) as e:
+            raise ValueError(f"cannot read the existing {manifest}: {e}") from e
+        # The same mount point re-backed-up replaces its own archive: only a
+        # DIFFERENT mount point with the same label is a collision.
+        prior = [mp for mp in recorded_mount_points(existing) if mp not in selected]
+        clashes = label_collisions(selected + prior)
     except ValueError as e:
         ap.error(str(e))
     if clashes:

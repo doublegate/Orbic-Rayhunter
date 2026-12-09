@@ -74,13 +74,11 @@ pub fn check_inner(
     // wait out its own timeout in turn (~5 x timeout). Probe the daemon port
     // once first; if the host is unreachable (timeout, not a refusal), stop and
     // fail every check explicitly -- none of them can be confirmed.
-    if probe::tcp_probe(daemon, timeout) == probe::PortState::Unreachable {
+    let (state, why) = probe::tcp_probe_reason(daemon, timeout);
+    if state == probe::PortState::Unreachable {
         r.push(
             Level::Fail,
-            format!(
-                "device unreachable at {} (daemon port timed out)",
-                daemon.ip()
-            ),
+            format!("device unreachable at {} (daemon port: {why})", daemon.ip()),
         );
         for what in [
             "system stats",

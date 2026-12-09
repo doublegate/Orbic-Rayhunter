@@ -3,16 +3,21 @@
 Single source of truth for the current state of Orbic-Rayhunter. Other files point here instead
 of restating status. Updated at every sprint and phase boundary.
 
-- Last updated: 2026-12-07 (v1.10.0 **merged to `main`** as d104378, PR #66, which carries the
-  review-backlog PR #67, T-OR-193; not yet released). The merged firmware build (daemon sha256
-  `06c7833b...`) is **installed on the unit** with the device's own `config.toml` (`--config`),
-  from a verified backup; `orx check` healthy, stock-UI takeover active, `:24`/`:8081` closed.
-  **The 72 h soak (T-OR-102) on that build is running**, started 2026-12-07 08:29 EST, due
-  about 2026-12-10 08:29 EST. Remaining for v1.10.0: the soak verdict; then confirm
-  technical-screen paging after the press debounce on the device (it needs `ui_level` 7, a
-  daemon restart, so it waits for the soak to end); then the release. Non-blocking review
-  leftovers are T-OR-195. Earlier states are in
-  [Status history](#status-history) below; full release notes in [CHANGELOG.md](CHANGELOG.md).
+- Last updated: 2026-12-08 (v1.10.0 on `main`, **release PR in preparation**, not yet
+  released). The merged firmware build (daemon sha256 `06c7833b...`, from d104378) is
+  **installed on the unit** with the device's own `config.toml`, from the verified backup
+  `backups/2026-12-07-pre-v1.10.0-install` (see Device backup below). **The 72 h soak
+  (T-OR-102) on that build is running**, 2026-12-07 08:29 EST to 2026-12-10 08:29 EST: a host
+  reboot stopped the sampler after 10.3 clean hours, the device kept recording into the same
+  file without a daemon restart, and sampling resumed 2026-12-08 13:27 to the same end under a
+  reboot-surviving user unit. The verdict will state the **~18.7 h without hourly samples**
+  (2026-12-07 18:48 to 2026-12-08 13:27): across it the evidence is the device's own (one
+  unbroken recording, same daemon process), not host-side CPU/RSS figures. The host-side review leftovers (T-OR-195) are fixed in the
+  release PR; the daemon-side ones are T-OR-196 (v2.0.0), so v1.10.0 ships exactly the soaked
+  daemon. Remaining for v1.10.0: the soak verdict; then confirm technical-screen paging after
+  the press debounce (`ui_level` 7, a daemon restart, so after the soak); then the release.
+  Earlier states are in [Status history](#status-history) below; full release notes in
+  [CHANGELOG.md](CHANGELOG.md).
 - Version: 1.10.0 on `main` (`Cargo.toml` `workspace.package.version = "1.10.0"`, merged in PR #66, not yet released); latest release v1.9.0 -- v1.9.0 released 2026-12-06 (tag v1.9.0, firmware tier first pass + display menu fix); v1.8.0 released 2026-12-06 (tag v1.8.0, host data pipeline T-OR-089/090/093; scrub/bundle T-OR-091/092 deferred to T-OR-145)
 - Upstream pin: EFForg/rayhunter v0.13.0 (cd462a1)
 - Target: Orbic RC400L, `ORB400L_V1.2.0_BVZRT`
@@ -22,6 +27,9 @@ of restating status. Updated at every sprint and phase boundary.
 Dated snapshots of the "Last updated" line, newest first. They record what was true on that date
 and are not updated afterwards.
 
+- **2026-12-07, v1.10.0 merged to `main`** as d104378 (PR #66, carrying the review-backlog PR #67,
+  T-OR-193); the merged build (daemon `06c7833b...`) installed with the device's own config from
+  a verified backup, `orx check` healthy, `:24`/`:8081` closed; the 72 h soak started 08:29 EST.
 - **2026-12-07, v1.10.0 in review**: development build with patches 0001-0039 installed, `orx check`
   healthy; the review-backlog PR #67 (T-OR-193) merged into #66 (976e6cd). Remaining then: merge
   #66, install the merged build, re-run the 72 h soak.
@@ -151,7 +159,7 @@ write-restore proof (T-OR-147). Phases 8-14 (v2.1.0-v3.0.0) are planned in
 | Verified device backup | on-device `tar` archives of every writable fs captured and verified (`backups/2026-11-23-V1.2.0/fs/`, two-pass + tar-exit-status + readable); encrypted off-repo copy on the DS-1621+ (GPG to the owner's key) | T-OR-015..T-OR-017 done | gates every device write |
 | OTA block | applied & reboot-persistent (oma_dm/dmclient/mdm-daemon disabled) | T-OR-018 | reversible; undo manifest in backups/ |
 | Rayhunter on device | **our reproducible build installed & validated** (reboot-persistent, capturing; device-side SHA-256 verified at install) | T-OR-022, T-OR-036 | replaced upstream v0.13.0 on 2026-11-23 |
-| `orx` ops: doctor/backup/verify/install/uninstall/pull-logs/check/purge/rescue/alert | present (zero-dep; device writes are gated: install/uninstall/harden `--apply` on a verified backup, purge on a verified pull or `--force`, alert set on a config snapshot; the rest are read-only) | T-OR-032 (partial, see ROADMAP), T-OR-033..T-OR-036, T-OR-037 (check), T-OR-038 (pull-logs), T-OR-039, T-OR-040 (purge), T-OR-041 (rescue), T-OR-187 (alert status/test, first minted as a duplicate T-OR-044), T-OR-107 (alert set) | rescue is read-only (destructive `--apply` = T-OR-189); purge policies (T-OR-188) remain; test counts: see Metrics snapshot |
+| `orx` ops: doctor/backup/verify/install/uninstall/pull-logs/check/purge/rescue/alert/harden/status/reanalyze | present (zero-dep; device writes are gated: install/uninstall/harden `--apply` on a verified backup, purge on a verified pull or `--force`, alert set on a config snapshot; the rest are read-only; `reanalyze` works on a pulled directory, never the device) | T-OR-032 (partial, see ROADMAP), T-OR-033..T-OR-036, T-OR-037 (check), T-OR-038 (pull-logs), T-OR-039, T-OR-040 (purge), T-OR-041 (rescue), T-OR-187 (alert status/test, first minted as a duplicate T-OR-044), T-OR-107 (alert set), T-OR-083/086 (harden), T-OR-079 (status), T-OR-089/090 (archive index, reanalyze) | rescue is read-only (destructive `--apply` = T-OR-189); purge policies (T-OR-188) remain; test counts: see Metrics snapshot |
 | New analyzers | harness (0006, T-OR-051) + 4 NAS detectors landed: NAS Reject identity-forcing (0007, T-OR-052), auth failure/reject (0008, T-OR-053), null integrity EIA0 (0009, T-OR-055), permanent-identity disclosure (0013, T-OR-054); + 3 RRC detectors: inter-RAT downgrade (0014, T-OR-057), IMSI paging (0015, T-OR-056), RRC null integrity (0016, T-OR-111a); + ML1 measurement plumbing (0018, T-OR-058) + cell-identity consistency (0019, T-OR-059, SIB1 ECGI<->TAC; ECGI<->PCI deferred to T-OR-118) + identity-exposure summary (0020, T-OR-060). **Off-device v1.2.0 tranche complete.** Remaining follow-ups: T-OR-117/118 (realized in v2.2.0 as T-OR-135/132) | T-OR-051..T-OR-064 | off in the daemon's code defaults pending calibration (T-OR-061/157); seven of them (all but identity disclosure, which stays off) on in the project's Orbic template since v1.10.0 (T-OR-180), see [docs/ANALYZERS.md](docs/ANALYZERS.md) |
 
 ## Metrics snapshot
@@ -159,15 +167,15 @@ write-restore proof (T-OR-147). Phases 8-14 (v2.1.0-v3.0.0) are planned in
 | Metric | Value | Source |
 |---|---|---|
 | Commits | see `git rev-list --count main` (a count here drifts with every merge) | `git log` |
-| Tickets | 195 minted (T-OR-195 = post-convergence hardening deferred from the PR #67 review, v1.10.0; T-OR-194 = EDL UBI-rootfs recovery drill on a spare, after T-OR-147, Phase 12 / v2.5.0; T-OR-193 is the review-backlog remediation itself; T-OR-187..192 minted 2026-12-07 from the PR #1-#65 review audit: 187 re-mints the duplicate T-OR-044 used for `orx alert status`/`test` (done v1.1.0), 188 purge policies + pull-dir follow-ups (was cited as "T-OR-040b"), 189 `orx rescue --apply` (was "T-OR-041b"), 190 `orx check` deferred :24 checks, 191 T-OR-054/110 deferred tests (done, patches 0012/0013), 192 collect `rayhunter.log` in `orx pull-logs`; T-OR-176..186 minted in v1.10.0: display modes 176-178, review deferrals 179, detector defaults 180, technical-screen radio fields 181, GPS poll 182, shutdown NoCurrentEntry 183, wake press 184, web theme 185, stock-UI takeover 186; T-OR-126..169 added 2026-12-06 for the planned v2.1.0->v3.0.0 arc, Phases 8-14; T-OR-170 = v1.9.0 offline rootfs/init recovery proof, closed negative; T-OR-171 = v2.2.0 pre/post-security reject gating deferred from T-OR-128; T-OR-172..175 minted in v1.9.0: display menu fix (done), install config preservation, uninstall helper removal, goahead upload path); v1.9.0 done: T-OR-094, T-OR-095, T-OR-096, T-OR-099, T-OR-170, T-OR-172 (T-OR-097 inventory done, disables deferred); done: T-OR-001..T-OR-022, T-OR-030, T-OR-032..T-OR-041, T-OR-187, T-OR-045, T-OR-046, T-OR-047, T-OR-049, T-OR-051, T-OR-052, T-OR-053, T-OR-055, T-OR-081, T-OR-106, T-OR-107, T-OR-110, T-OR-112, T-OR-113, T-OR-114, T-OR-054, T-OR-057, T-OR-056, T-OR-111a, T-OR-058, T-OR-059, T-OR-060, T-OR-089, T-OR-090, T-OR-093 (v1.8.0 host data pipeline: archive index, reanalyze, SCAT cross-check; T-OR-091/092 scrub/bundle deferred to the T-OR-145 decoder follow-up), T-OR-120, T-OR-121, T-OR-122 (v1.2.1 real-capture calibration: 0xB114 fix 120 + NAS cause-8 vector 121 + SIB8 FP fix 122; T-OR-123 end-to-end DIAG-frame NAS vector open; v1.2.0 sinks 045/046/047/049 + analyzer harness 051 + detectors 052/053/054/055/056/057/111a + ML1 plumbing 058 + cell-consistency 059 + identity-exposure summary 060 + check --config 113 + RRC harness 112 + mobile-identity parsing 110 done at patch level, on-device validation/calibration pending; 0x11EB-empirical part of T-OR-019, MQTT T-OR-048, queue T-OR-050, analyzers T-OR-061..064, T-OR-052 precision follow-ups T-OR-108, T-OR-053 stateful follow-up T-OR-109, T-OR-055 RRC/emergency follow-up T-OR-111, T-OR-057 dedicated-priority/sunset-policy follow-up T-OR-115, T-OR-056 self-IMSI compare T-OR-116, T-OR-058 RACH-TA/RSRP-outlier follow-up T-OR-117, T-OR-059 connected-mode/GPS/MCC follow-ups T-OR-118, T-OR-060 per-connection-rate follow-up T-OR-119, rescue delete T-OR-189, purge policies T-OR-188 open) | [ROADMAP.md](ROADMAP.md) |
+| Tickets | 196 minted (T-OR-196 = the daemon / web-UI / reviewer-template items split from T-OR-195, v2.0.0; T-OR-195 = the non-blocking review leftovers of PRs #66, #67 and #69, host part done in the v1.10.0 release PR; T-OR-194 = EDL UBI-rootfs recovery drill on a spare, after T-OR-147, Phase 12 / v2.5.0; T-OR-193 is the review-backlog remediation itself; T-OR-187..192 minted 2026-12-07 from the PR #1-#65 review audit: 187 re-mints the duplicate T-OR-044 used for `orx alert status`/`test` (done v1.1.0), 188 purge policies + pull-dir follow-ups (was cited as "T-OR-040b"), 189 `orx rescue --apply` (was "T-OR-041b"), 190 `orx check` deferred :24 checks, 191 T-OR-054/110 deferred tests (done, patches 0012/0013), 192 collect `rayhunter.log` in `orx pull-logs`; T-OR-176..186 minted in v1.10.0: display modes 176-178, review deferrals 179, detector defaults 180, technical-screen radio fields 181, GPS poll 182, shutdown NoCurrentEntry 183, wake press 184, web theme 185, stock-UI takeover 186; T-OR-126..169 added 2026-12-06 for the planned v2.1.0->v3.0.0 arc, Phases 8-14; T-OR-170 = v1.9.0 offline rootfs/init recovery proof, closed negative; T-OR-171 = v2.2.0 pre/post-security reject gating deferred from T-OR-128; T-OR-172..175 minted in v1.9.0: display menu fix (done), install config preservation, uninstall helper removal, goahead upload path); v1.9.0 done: T-OR-094, T-OR-095, T-OR-096, T-OR-099, T-OR-170, T-OR-172 (T-OR-097 inventory done, disables deferred); done: T-OR-001..T-OR-022, T-OR-030, T-OR-032..T-OR-041, T-OR-187, T-OR-045, T-OR-046, T-OR-047, T-OR-049, T-OR-051, T-OR-052, T-OR-053, T-OR-055, T-OR-081, T-OR-106, T-OR-107, T-OR-110, T-OR-112, T-OR-113, T-OR-114, T-OR-054, T-OR-057, T-OR-056, T-OR-111a, T-OR-058, T-OR-059, T-OR-060, T-OR-089, T-OR-090, T-OR-093 (v1.8.0 host data pipeline: archive index, reanalyze, SCAT cross-check; T-OR-091/092 scrub/bundle deferred to the T-OR-145 decoder follow-up), T-OR-120, T-OR-121, T-OR-122 (v1.2.1 real-capture calibration: 0xB114 fix 120 + NAS cause-8 vector 121 + SIB8 FP fix 122; T-OR-123 end-to-end DIAG-frame NAS vector open; v1.2.0 sinks 045/046/047/049 + analyzer harness 051 + detectors 052/053/054/055/056/057/111a + ML1 plumbing 058 + cell-consistency 059 + identity-exposure summary 060 + check --config 113 + RRC harness 112 + mobile-identity parsing 110 done at patch level, on-device validation/calibration pending; 0x11EB-empirical part of T-OR-019, MQTT T-OR-048, queue T-OR-050, analyzers T-OR-061..064, T-OR-052 precision follow-ups T-OR-108, T-OR-053 stateful follow-up T-OR-109, T-OR-055 RRC/emergency follow-up T-OR-111, T-OR-057 dedicated-priority/sunset-policy follow-up T-OR-115, T-OR-056 self-IMSI compare T-OR-116, T-OR-058 RACH-TA/RSRP-outlier follow-up T-OR-117, T-OR-059 connected-mode/GPS/MCC follow-ups T-OR-118, T-OR-060 per-connection-rate follow-up T-OR-119, rescue delete T-OR-189, purge policies T-OR-188 open) | [ROADMAP.md](ROADMAP.md) |
 | Patches in series | 39 on `main` (0035 status screens + glyph rain, 0036 button paging / wake press / redraw / 8 s handover, 0037 web theme, 0038 GPS poll fix, 0039 `[LOCAL]` Orbic stock-UI takeover); 34 released in v1.9.0 (`[UPSTREAM]`/`[LOCAL]` series 0001-0034, 0034 = display yields to the device menu (T-OR-172): notification sinks + review hardening + analyzer harness + 12 detectors + host check/harness + mobile-identity parsing + storage retention/log-rotation + daemon supervision + configurable bind address (0028) + config 0600 (0029) + framebuffer geometry probe (0030) + charge-only-boot display (0031) + LTE-MAC confirm-and-ignore (0032) + optional HTTP Basic Auth (0033, T-OR-081)) | `patches/series` |
 | Host crates | 1 (`orx-cli`) | `Cargo.toml` workspace members |
-| Host unit tests | 267 orx-cli tests (248 lib + 11 bin + 8 CLI integration against the built binary) plus 1 env-gated golden test; 7 Python tool self-tests in CI (incl. `scripts/soak.py` and `scripts/calib-snapshot.py`), the supervisor test (`tests/supervise-respawn.sh`, fails rather than skips in CI) and the vendored reviewer self-test | `cargo test` (local and CI) |
-| CI runs | `ci` run 45041852700 green (the 8 checks required at the time passed; the `main` ruleset now requires 11, see docs/CI.md) | GitHub Actions on `b982d00` |
+| Host unit tests | 285 orx-cli tests (265 lib + 12 bin + 8 CLI integration against the built binary) plus 1 env-gated golden test; 7 Python tool self-tests in CI (incl. `scripts/soak.py` and `scripts/calib-snapshot.py`), the supervisor test (`tests/supervise-respawn.sh`, fails rather than skips in CI) and the vendored reviewer self-test | `cargo test` (local and CI) |
+| CI runs | `ci` run 48130596982 green on `main` (all 11 checks the `main` ruleset requires, see docs/CI.md) | GitHub Actions on `b41dcdd` (PR #69 merge) |
 | Latest release | v1.9.0 (2026-12-06, firmware-level tier first pass: hash-gated minimal boot hook T-OR-095, aboot/recovery/diagchar RE T-OR-094/099/170, OTA reversal T-OR-096, service inventory T-OR-097, display menu fix T-OR-172 patch 0034; installed and verified on the unit). Previous: v1.8.0 (2026-12-06, host data pipeline: `orx` archive index + reanalyze + SCAT cross-check, T-OR-089/090/093; scrub/bundle T-OR-091/092 deferred to T-OR-145; host tool only, no device change) | `gh release list` |
 | Local devel daemon build | not tracked here: local `dist/` builds change with every build; the installed build's SHA-256 is in the Device firmware row (the 2026-11-22 entry, 16291376 bytes unstripped, `1bad88b8...a091c`, is historical) | `ls -l dist/`, `dist/SHA256SUMS` |
 | Device firmware | `ORB400L_V1.2.0_BVZRT`; **now: the merged v1.10.0 build** (patches 0001-0039 from `main` d104378, daemon SHA `06c7833b...`, installed 2026-12-07; see the header); before it the **v1.9.0 release** (daemon SHA `3d189359...` = released asset, `misc-daemon` `dc8a6e99...` = boot-verified hook; see [Status history](#status-history)). Earlier record, kept for its detail: **v1.7.0 patched daemon installed & verified 2026-12-06** (stripped release, 33 patches; on-device `sha256sum /data/rayhunter/rayhunter-daemon` = `6d89ba60b49b2e76ab3f1f269f4274442a3979ac7bcc922749821f664c40d043`, byte-identical to the released asset; install gated on the original stock backup (which stays the rollback to stock and was not replaced), fresh verified pre-install backup in `backups/2026-12-06-pre-v1.7.0/`). Config active-settings preserved byte-for-byte (`capture_profile=full`, 128 MB retention, 7 detectors); `[api_auth]` left UNSET (auth off, no lockout). `orx check` healthy post-reboot: daemon up, recording, `:24` and `:8081` closed. Prior **v1.6.0** install verified 2026-11-28 (SHA `feab2b84...`). T-OR-061 FP-baseline recordings preserved | [docs/DEVICE-PROFILE.md](docs/DEVICE-PROFILE.md) |
-| Device backup | verified (`backups/2026-11-23-V1.2.0/fs/`) + encrypted off-repo copy | `backups/` |
+| Device backup | latest: `backups/2026-12-07-pre-v1.10.0-install/` (verified before the v1.10.0 install: `/`, `/data`, `/usrdata`, `/cache` all `ok`; `MANIFEST.txt` sha256 `60ed728bc4965ee926bd5058c18230ce44807d0b0bb741276994df629a80fa04`; no off-repo copy, by the owner's decision of 2026-12-07); the rollback to stock stays the original verified `backups/2026-11-23-V1.2.0/fs/` with its encrypted off-repo copy | `backups/` |
 | Performance baseline | measured on the unit from v1.4.0 (T-OR-069) onward, plus the v1.10.0 display CPU figures; runs, conditions and open cells are in the table there | [docs/PERFORMANCE.md](docs/PERFORMANCE.md) |
 
 ## Timeline
@@ -197,13 +205,16 @@ write-restore proof (T-OR-147). Phases 8-14 (v2.1.0-v3.0.0) are planned in
 
 ## Prioritized remaining work
 
-1. Finish v1.10.0: the 72 h soak (T-OR-102), the on-device check of the takeover hardening, merge
-   PR #66, release.
-2. The remaining Phase 7 releases up to v2.0.0 (see [ROADMAP.md](ROADMAP.md)), including
-   install config preservation (T-OR-173).
-3. Active-SIM work as soon as a SIM is activated: T-OR-019 (0x11EB), T-OR-061 (true-positive
+1. Finish v1.10.0: the 72 h soak verdict (T-OR-102, due 2026-12-10), the technical-screen
+   paging check, the release PR, tag and publish.
+2. T-OR-196 (daemon-side review leftovers) on its own branch, installed after the soak; then
+   v2.0.0 (T-OR-104/105).
+3. The remaining Phase 7 work up to v2.0.0 (see [ROADMAP.md](ROADMAP.md)), including
+   install config preservation (T-OR-173), and v2.1.0 detection work (Phase 8), which needs no
+   device.
+4. Active-SIM work as soon as a SIM is activated: T-OR-019 (0x11EB), T-OR-061 (true-positive
    calibration), T-OR-150 (OTA suppression under an active SIM).
-4. The T-OR-147 EDL write-restore proof on a spare unit, which gates the v2.5.0 firmware tier.
+5. The T-OR-147 EDL write-restore proof on a spare unit, which gates the v2.5.0 firmware tier.
 
 ## Next steps
 

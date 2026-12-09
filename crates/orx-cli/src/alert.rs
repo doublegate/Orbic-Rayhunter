@@ -343,6 +343,9 @@ pub fn set_at(
             .and_then(Json::as_str)
             .map(|s| !s.is_empty())
             .unwrap_or(false);
+    // A whitespace-only `ntfy_url` reads as "no URL" (`previous == None`), but
+    // `--clear` must still replace it with null rather than report "unchanged".
+    let raw_is_string = matches!(v.get("ntfy_url"), Some(Json::Str(_)));
 
     let applied = match &target {
         NtfyTarget::Url(u) => {
@@ -356,7 +359,7 @@ pub fn set_at(
     };
     // Writing the value the device already has would still restart the daemon
     // (interrupting the recording) for no change: report it and stop.
-    let unchanged = previous == applied;
+    let unchanged = previous == applied && !(applied.is_none() && raw_is_string);
 
     if !apply || unchanged {
         return Ok(SetOutcome {
@@ -802,6 +805,26 @@ mod tests {
         );
         // The prior value (with its escaped quotes) is what the snapshot holds.
         assert_eq!(o.previous.as_deref(), Some("https://ntfy.sh/old?x=\"q\""));
+    }
+
+    #[test]
+    fn set_clear_replaces_a_whitespace_only_url() {
+        let cfg =
+            r#"{"qmdl_store_path":"/d","port":8080,"ntfy_url":"   ","enabled_notifications":[]}"#;
+        let (addr, posts) = serve_set(cfg, 202);
+        let o = set_at(
+            addr,
+            NtfyTarget::Clear,
+            true,
+            &tmpdir(),
+            Duration::from_secs(2),
+        )
+        .unwrap();
+        assert!(!o.unchanged, "a blank string is not the same as null");
+        assert!(o.written);
+        let posts = posts.lock().unwrap();
+        let parsed = crate::json::parse(&posts[0].1).unwrap();
+        assert!(parsed.get("ntfy_url").map(Json::is_null) == Some(true));
     }
 
     #[test]
