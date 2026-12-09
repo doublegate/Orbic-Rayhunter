@@ -140,6 +140,10 @@ jobs:
       # checks the reviewer workflow's timeout budget against the script's lock wait.
       - name: Antigravity reviewer self-test
         run: bash scripts/agy-review-selftest.sh
+      # Offline: the daemon-audit ignore-list parser and firmware-tree guard
+      # (fed a tree listing; the real run is the security workflow's job).
+      - name: daemon-audit script tests
+        run: bash tests/daemon-audit.sh
       # Every host Python tool under scripts/ carries its own offline self-test
       # (no device, no network): the read-only command classifier and recon
       # lists (orbic-shell), the password encoding against upstream vectors and

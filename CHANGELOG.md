@@ -233,8 +233,8 @@
   ticket now appears in a phase to-do (back-filled sections in Phases 4-7); `to-dos/README.md`
   gains a per-phase status column and complete ticket ranges; README and PROJECT-STATUS
   describe the v1.10.0 re-soak plan.
-- **Daemon-side review leftovers** (T-OR-196, patches 0040-0047; NOT part of the daemon build
-  the v1.10.0 soak measured, so they ship in the release after it):
+- **Daemon-side review leftovers** (T-OR-196, patches 0040-0047; part of the re-soaked v1.10.0
+  build):
   - `config.toml` is read through the same descriptor whose permissions are tightened; a
     symlinked config whose target is a FIFO or device is neither read nor waited on (0040).
   - `GET /api/config` reports `ntfy_url` trimmed, a blank value as unset, and notifications use
@@ -264,6 +264,36 @@
     button device whose descriptor cannot be shared is never grabbed through a second open
     (that would blind the daemon's own watcher), so the takeover is refused; the init script
     leaves the stock UI paused while an orphaned daemon still runs (0047).
+- **Daemon dependency advisories fixed** (T-OR-197, patch 0049): the daemon's `Cargo.lock`,
+  inherited from upstream v0.13.0, carried 20 RustSec vulnerabilities, including rustls
+  (unauthenticated ServerHello downgrade, pre-authentication Brotli allocation, handshake
+  messages across encryption levels), rustls-webpki (distrusted intermediates) and serde_json
+  (stack overflow on untrusted input). They are fixed by semver-compatible updates: rustls
+  0.23.46, rustls-webpki 0.103.17, serde_json 1.0.157, url 2.5.9, webpki-roots 1.0.12,
+  tokio 1.54.1, with aws-lc-rs 1.18.0 / aws-lc-sys 0.44.0, the smallest step the patched rustls
+  allows. The button poller moved off tokio's deprecated, unsound `AsyncFd::with_interest`.
+  The advisories that remain are not in the shipped firmware daemon (the devel `rustcrypto-tls`
+  backend, the host installer, the installer GUI); each is listed with its reason in
+  `.github/daemon-audit-ignore.txt`.
+- **The daemon's dependencies are now audited in CI** (`daemon-audit` job in `security.yml`):
+  `cargo audit` over the staged upstream + patches workspace, blocking on any vulnerability not
+  in that list and on yanked crates, on every change to `patches/` or `upstream/` and weekly.
+  An entry excepts one exact (advisory, crate, version), so the same advisory in another
+  version still fails, and a stale or mistyped entry fails as well.
+  The job also fails if an excepted crate version appears in the firmware daemon's
+  dependency tree, the invariant the exceptions rest on, and it fails on any ignore-list line
+  that is not `RUSTSEC-YYYY-NNNN <crate> <version>: <reason>` (`scripts/daemon-audit.sh`,
+  offline tests in `tests/daemon-audit.sh`, documented in `docs/CI.md`). Before this, only
+  orx-cli's own (dependency-free) lockfile was audited.
+- **DIAG parser no longer sizes allocations from unchecked device counts** (patch 0048): four
+  counts read from DIAG bytes could make the parser reserve memory before reading anything:
+  container entries, container entry length, UMTS-NAS length, and ML1 neighbour cells. The
+  worst case was 128 GiB, a process abort on any platform; the others ran to 2-4 GB, a panic
+  on the 32-bit device. Each is now bounded and a violating record is a parse error. A
+  container's entry count and entry lengths must also fit the bytes actually received, and
+  the entry count is capped so its reservation stays within the 10 MiB read buffer. A 12-byte
+  header can therefore no longer make the parser reserve megabytes. Found in the v2.2.0
+  measurement work and pulled forward into v1.10.0.
 
 ### Changed
 
