@@ -54,3 +54,6 @@
 0051-UPSTREAM-analysis-the-harness-accepts-non-DIAG-obser.patch
 0052-UPSTREAM-analysis-nas_reject_identity-classifies-eve.patch
 0053-UPSTREAM-doc-the-Orbic-RC400L-is-LTE-only-not-5G.patch
+0054-UPSTREAM-analysis-ML1-measurements-carry-RSRQ-RSSI.patch
+0055-UPSTREAM-daemon-show-the-serving-and-neighbour-cells.patch
+0056-UPSTREAM-gsmtap-export-LTE-MAC-DL-UL-transport-block.patch

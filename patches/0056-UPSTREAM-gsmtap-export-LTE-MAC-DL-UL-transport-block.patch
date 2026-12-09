@@ -1,0 +1,598 @@
+From baefb84fd4ac125eb381cf16be798ff773b284e6 Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Tue, 8 Dec 2026 20:23:53 -0500
+Subject: [PATCH] [UPSTREAM] gsmtap: export LTE MAC DL/UL transport blocks to
+ pcap
+
+T-OR-131. Will Greenberg's `fix-457` branch (f858155, 9b60513,
+6b07b4e) first wrote 0xb063/0xb064 MAC logs to GSMTAP; upstream then
+removed DL/UL support (00eed6d, "These weren't parsing correctly despite
+the parser seemingly matching SCATs") while keeping the generic
+`mac::Packet` parse, so v0.13.0 logs these codes and drops them.
+
+Checked against 40,602 DL and 32 UL logs from an Orbic RC400L (all
+packet version 1, one subpacket each: DL id 0x07 v2, UL id 0x08 v1):
+
+- The outer framing in v0.13.0's mac.rs is right for this modem: the
+  subpacket `size` includes its 4-byte header (it consumes every record
+  exactly; SCAT's "size excludes the header" would not).
+- fix-457's writer was the part that did not decode: it wrote the raw
+  Qualcomm subpacket TLVs as the GSMTAP payload, which Wireshark parses
+  as a (garbage) MAC PDU.
+
+This patch decodes the transport-block samples per SCAT's layouts (DL v2
+and v4, UL v1 and v2/3/5/8), each a fixed record ending in `header_len`
+plus that many MAC-header bytes, with the subpacket padded to a 4-byte
+boundary. With that padding allowed (0-3 bytes), all 40,634 logs parse
+exactly. Each sample becomes a framed MAC-LTE GSMTAP message (FDD,
+direction, RNTI type mapped as SCAT does, a frame/subframe tag, then the
+logged MAC header -- a truncated PDU, as in SCAT).
+
+- `gsmtap::parser::parse_all` returns every GSMTAP message a DIAG
+  message yields (several per MAC log); the daemon's pcap download and
+  `rayhunter-check --pcapify` use it.
+- `gsmtap::parser::parse` (the analyzer path) is unchanged: MAC
+  transport blocks still yield no message, so the analysis harness and
+  its skip counts are byte-identical (analyzers do not read MAC frames;
+  see the local LTE-MAC confirm-and-ignore patch).
+- Bounds-checked by hand (no deku counts); an unknown layout, a
+  truncated sample or more than 3 trailing bytes skips that subpacket
+  with a debug log, so one odd record cannot abort an export.
+
+Tests: DL v2 with padding, UL v1 with several samples, every
+truncation, trailing bytes, unsupported ids/versions, the exact framed
+bytes, RNTI mapping, and parse_all vs parse on a synthetic MAC log.
+---
+ check/src/main.rs           |  13 +-
+ daemon/src/pcap.rs          |   4 +-
+ lib/src/diag/diaglog/mac.rs | 251 ++++++++++++++++++++++++++++++++++++
+ lib/src/gsmtap/mac.rs       | 173 +++++++++++++++++++++++++
+ lib/src/gsmtap/parser.rs    |  31 ++++-
+ 5 files changed, 464 insertions(+), 8 deletions(-)
+
+diff --git a/check/src/main.rs b/check/src/main.rs
+index ab8d485..6354415 100644
+--- a/check/src/main.rs
++++ b/check/src/main.rs
+@@ -392,13 +392,16 @@ async fn pcapify(qmdl_path: &PathBuf) {
+         .await
+         .expect("failed to get message")
+     {
++        // `parse_all`: one MAC log can carry several transport blocks.
+         if let Ok(msg) = maybe_message
+-            && let Ok(Some((timestamp, parsed))) = gsmtap_parser::parse(msg)
++            && let Ok(messages) = gsmtap_parser::parse_all(msg)
+         {
+-            pcap_writer
+-                .write_gsmtap_message(parsed, timestamp, None)
+-                .await
+-                .expect("failed to write");
++            for (timestamp, parsed) in messages {
++                pcap_writer
++                    .write_gsmtap_message(parsed, timestamp, None)
++                    .await
++                    .expect("failed to write");
++            }
+         }
+     }
+     info!("wrote pcap to {:?}", pcap_path);
+diff --git a/daemon/src/pcap.rs b/daemon/src/pcap.rs
+index 50a4c30..5a5caf1 100644
+--- a/daemon/src/pcap.rs
++++ b/daemon/src/pcap.rs
+@@ -145,8 +145,8 @@ where
+     while let Some(maybe_msg) = reader.get_next_message().await? {
+         match maybe_msg {
+             Ok(msg) => {
+-                let maybe_gsmtap_msg = gsmtap_parser::parse(msg)?;
+-                if let Some((timestamp, gsmtap_msg)) = maybe_gsmtap_msg {
++                // `parse_all`: one MAC log can carry several transport blocks.
++                for (timestamp, gsmtap_msg) in gsmtap_parser::parse_all(msg)? {
+                     let packet_unix_ts = timestamp.to_datetime().timestamp();
+                     let gps = find_nearest_gps(&gps_records, packet_unix_ts);
+                     pcap_writer
+diff --git a/lib/src/diag/diaglog/mac.rs b/lib/src/diag/diaglog/mac.rs
+index d219b24..8b680f5 100644
+--- a/lib/src/diag/diaglog/mac.rs
++++ b/lib/src/diag/diaglog/mac.rs
+@@ -216,6 +216,133 @@ pub mod rach {
+     }
+ }
+ 
++pub mod transport_block {
++    //! LTE MAC DL/UL transport-block subpackets (subpacket ids 0x07/0x08 in the
++    //! 0xb063/0xb064 logs), parsed by hand from the raw subpacket body that
++    //! [`SubpacketBody::Other`] carries. Layouts from SCAT's
++    //! `parse_lte_mac_subpkt_v1_dl_transport_block` /
++    //! `parse_lte_mac_subpkt_v1_ul_transport_block`:
++    //! <https://github.com/fgsect/scat/blob/9763cb5b1dcd5ee980f5b0ead9a8d520c8c51a51/src/scat/parsers/qualcomm/diagltelogparser.py#L644>
++    //!
++    //! A body is a sample count, then that many samples, each a fixed-size
++    //! record ending in `header_len` followed by `header_len` bytes of the MAC
++    //! PDU's header, then 0-3 bytes of padding to a 4-byte boundary. Checked
++    //! against 40,602 DL and 32 UL logs from an Orbic RC400L: with the padding
++    //! allowed, every one is consumed exactly. Every offset and length is
++    //! bounds-checked; anything else is an error, never a panic.
++    //!
++    //! `header_len` bytes are the MAC header only (subheaders and control
++    //! elements), not the SDUs, so a GSMTAP frame built from them is a
++    //! truncated MAC PDU, as in SCAT.
++    //!
++    //! [`SubpacketBody::Other`]: super::SubpacketBody::Other
++
++    /// Subpacket id of a DL transport block.
++    pub const DL_TRANSPORT_BLOCK: u8 = 0x07;
++    /// Subpacket id of a UL transport block.
++    pub const UL_TRANSPORT_BLOCK: u8 = 0x08;
++
++    /// One logged transport block.
++    #[derive(Debug, Clone, PartialEq, Eq)]
++    pub struct Sample {
++        pub sfn: u16,
++        pub subfn: u8,
++        /// Qualcomm RNTI type: 0 C-RNTI, 2 P-RNTI, 3 RA-RNTI, 4 temporary
++        /// C-RNTI, 5 SI-RNTI.
++        pub rnti_type: u8,
++        pub harq_id: u8,
++        /// The logged MAC header bytes.
++        pub mac_header: Vec<u8>,
++    }
++
++    #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
++    pub enum TransportBlockError {
++        #[error("unsupported MAC transport-block subpacket id {id:#04x} version {version}")]
++        Unsupported { id: u8, version: u8 },
++        #[error("MAC transport-block subpacket is empty")]
++        Empty,
++        #[error("MAC transport-block sample {index} runs past the subpacket end")]
++        Truncated { index: usize },
++        #[error("{0} unexpected bytes after the MAC transport-block samples")]
++        Trailing(usize),
++    }
++
++    /// Byte offsets within one fixed-size sample record.
++    struct Layout {
++        size: usize,
++        sfn_subfn: usize,
++        rnti_type: usize,
++        harq_id: usize,
++    }
++
++    fn layout(id: u8, version: u8) -> Option<Layout> {
++        // `header_len` is always the record's last byte.
++        match (id, version) {
++            (DL_TRANSPORT_BLOCK, 0x02) => Some(Layout {
++                size: 12,
++                sfn_subfn: 0,
++                rnti_type: 2,
++                harq_id: 3,
++            }),
++            (DL_TRANSPORT_BLOCK, 0x04) => Some(Layout {
++                size: 14,
++                sfn_subfn: 2,
++                rnti_type: 4,
++                harq_id: 5,
++            }),
++            (UL_TRANSPORT_BLOCK, 0x01) => Some(Layout {
++                size: 12,
++                sfn_subfn: 2,
++                rnti_type: 1,
++                harq_id: 0,
++            }),
++            (UL_TRANSPORT_BLOCK, 0x02 | 0x03 | 0x05 | 0x08) => Some(Layout {
++                size: 14,
++                sfn_subfn: 4,
++                rnti_type: 3,
++                harq_id: 2,
++            }),
++            _ => None,
++        }
++    }
++
++    /// Parse every sample of a DL or UL transport-block subpacket `body` (the
++    /// bytes after the 4-byte subpacket header).
++    pub fn parse_samples(
++        id: u8,
++        version: u8,
++        body: &[u8],
++    ) -> Result<Vec<Sample>, TransportBlockError> {
++        let layout = layout(id, version).ok_or(TransportBlockError::Unsupported { id, version })?;
++        let (&count, mut rest) = body.split_first().ok_or(TransportBlockError::Empty)?;
++        let mut samples = Vec::with_capacity(usize::from(count));
++        for index in 0..usize::from(count) {
++            let record = rest
++                .get(..layout.size)
++                .ok_or(TransportBlockError::Truncated { index })?;
++            let header_len = usize::from(record[layout.size - 1]);
++            let mac_header = rest
++                .get(layout.size..layout.size + header_len)
++                .ok_or(TransportBlockError::Truncated { index })?;
++            let sfn_subfn =
++                u16::from_le_bytes([record[layout.sfn_subfn], record[layout.sfn_subfn + 1]]);
++            samples.push(Sample {
++                sfn: sfn_subfn >> 4,
++                subfn: (sfn_subfn & 0x0f) as u8,
++                rnti_type: record[layout.rnti_type],
++                harq_id: record[layout.harq_id],
++                mac_header: mac_header.to_vec(),
++            });
++            rest = &rest[layout.size + header_len..];
++        }
++        // The subpacket is padded to a 4-byte boundary; more is not padding.
++        if rest.len() > 3 {
++            return Err(TransportBlockError::Trailing(rest.len()));
++        }
++        Ok(samples)
++    }
++}
++
+ #[cfg(test)]
+ pub(crate) mod test {
+     //! These tests were adapted from SCAT's MAC RACH parser's unit tests,
+@@ -486,3 +613,127 @@ pub(crate) mod test {
+         );
+     }
+ }
++
++#[cfg(test)]
++mod transport_block_test {
++    //! Synthetic records built from SCAT's layouts (no captured bytes).
++    use super::transport_block::*;
++
++    /// One DL v2 sample record (12 bytes) plus its MAC header bytes.
++    fn dl_v2(sfn: u16, subfn: u8, rnti_type: u8, harq: u8, hdr: &[u8]) -> Vec<u8> {
++        let sfn_subfn = (sfn << 4) | u16::from(subfn);
++        let mut r = Vec::new();
++        r.extend(sfn_subfn.to_le_bytes());
++        r.push(rnti_type);
++        r.push(harq);
++        r.extend(0u16.to_le_bytes()); // pmch_id
++        r.extend(0x0110u16.to_le_bytes()); // dl_tbs
++        r.push(1); // rlc_pdus
++        r.extend(0u16.to_le_bytes()); // padding
++        r.push(hdr.len() as u8);
++        r.extend(hdr);
++        r
++    }
++
++    /// One UL v1 sample record (12 bytes) plus its MAC header bytes.
++    fn ul_v1(sfn: u16, subfn: u8, rnti_type: u8, harq: u8, hdr: &[u8]) -> Vec<u8> {
++        let sfn_subfn = (sfn << 4) | u16::from(subfn);
++        let mut r = vec![harq, rnti_type];
++        r.extend(sfn_subfn.to_le_bytes());
++        r.extend(0x0040u16.to_le_bytes()); // grant
++        r.push(0); // rlc_pdus
++        r.extend(0u16.to_le_bytes()); // padding
++        r.push(0); // bsr_event
++        r.push(0); // bsr_trig
++        r.push(hdr.len() as u8);
++        r.extend(hdr);
++        r
++    }
++
++    fn body(samples: &[Vec<u8>], pad: usize) -> Vec<u8> {
++        let mut b = vec![samples.len() as u8];
++        for s in samples {
++            b.extend(s);
++        }
++        b.extend(std::iter::repeat_n(0u8, pad));
++        b
++    }
++
++    #[test]
++    fn dl_v2_sample_with_alignment_padding() {
++        // 1 + 12 + 2 = 15 bytes, padded to 16.
++        let b = body(&[dl_v2(500, 3, 0, 5, &[0x3d, 0x1f])], 1);
++        let samples = parse_samples(DL_TRANSPORT_BLOCK, 2, &b).expect("parses");
++        assert_eq!(
++            samples,
++            vec![Sample {
++                sfn: 500,
++                subfn: 3,
++                rnti_type: 0,
++                harq_id: 5,
++                mac_header: vec![0x3d, 0x1f],
++            }]
++        );
++    }
++
++    #[test]
++    fn ul_v1_several_samples() {
++        let b = body(
++            &[
++                ul_v1(1023, 9, 0, 1, &[0x3e, 0x01, 0x02]),
++                ul_v1(0, 0, 4, 2, &[]),
++            ],
++            0,
++        );
++        let s = parse_samples(UL_TRANSPORT_BLOCK, 1, &b).expect("parses");
++        assert_eq!(s.len(), 2);
++        assert_eq!((s[0].sfn, s[0].subfn, s[0].harq_id), (1023, 9, 1));
++        assert_eq!(s[0].mac_header, vec![0x3e, 0x01, 0x02]);
++        assert_eq!((s[1].rnti_type, s[1].mac_header.len()), (4, 0));
++    }
++
++    #[test]
++    fn every_truncation_and_extra_bytes_are_errors_not_panics() {
++        let full = body(&[dl_v2(7, 1, 2, 0, &[1, 2, 3, 4, 5, 6, 7])], 0);
++        assert!(parse_samples(DL_TRANSPORT_BLOCK, 2, &full).is_ok());
++        for cut in 0..full.len() {
++            assert!(
++                parse_samples(DL_TRANSPORT_BLOCK, 2, &full[..cut]).is_err(),
++                "cut {cut}"
++            );
++        }
++        // Up to 3 trailing bytes are padding; 4 are not.
++        let mut padded = full.clone();
++        padded.extend([0, 0, 0]);
++        assert!(parse_samples(DL_TRANSPORT_BLOCK, 2, &padded).is_ok());
++        padded.push(0);
++        assert_eq!(
++            parse_samples(DL_TRANSPORT_BLOCK, 2, &padded),
++            Err(TransportBlockError::Trailing(4))
++        );
++        // A count larger than the samples present is truncation.
++        let mut lying = full.clone();
++        lying[0] = 255;
++        assert!(matches!(
++            parse_samples(DL_TRANSPORT_BLOCK, 2, &lying),
++            Err(TransportBlockError::Truncated { index: 1 })
++        ));
++    }
++
++    #[test]
++    fn unsupported_ids_and_versions_are_refused() {
++        let b = body(&[dl_v2(1, 1, 0, 0, &[])], 0);
++        assert!(matches!(
++            parse_samples(DL_TRANSPORT_BLOCK, 3, &b),
++            Err(TransportBlockError::Unsupported { .. })
++        ));
++        assert!(matches!(
++            parse_samples(0x06, 1, &b),
++            Err(TransportBlockError::Unsupported { .. })
++        ));
++        assert_eq!(
++            parse_samples(DL_TRANSPORT_BLOCK, 2, &[]),
++            Err(TransportBlockError::Empty)
++        );
++    }
++}
+diff --git a/lib/src/gsmtap/mac.rs b/lib/src/gsmtap/mac.rs
+index f5eb8ba..7745f23 100644
+--- a/lib/src/gsmtap/mac.rs
++++ b/lib/src/gsmtap/mac.rs
+@@ -82,6 +82,81 @@ pub struct RACHResponse {
+     pub tc_rnti: u16,
+ }
+ 
++/// Wireshark MAC-LTE framing tag: frame/subframe, two bytes, `sfn << 4 | subfn`.
++const MAC_LTE_FRAME_SUBFRAME_TAG: u8 = 0x04;
++/// Wireshark MAC-LTE framing tag: the MAC PDU follows.
++const MAC_LTE_PAYLOAD_TAG: u8 = 0x01;
++
++/// Wireshark's RNTI type for a Qualcomm transport-block RNTI type (as SCAT maps
++/// it: a temporary C-RNTI is shown as a C-RNTI); unknown values are "no RNTI".
++fn rnti_type_for_wireshark(qualcomm: u8) -> RntiType {
++    match qualcomm {
++        0 | 4 => RntiType::C,
++        2 => RntiType::P,
++        3 => RntiType::Ra,
++        5 => RntiType::Si,
++        _ => RntiType::No,
++    }
++}
++
++/// One logged LTE MAC transport block as a framed MAC-LTE GSMTAP message: the
++/// MAC-LTE context header (FDD, direction, RNTI type, frame/subframe), then the
++/// logged MAC header bytes. The SDUs are not in the log, so Wireshark sees a
++/// truncated PDU, as with SCAT's output.
++pub fn transport_block_to_gsmtap(
++    sample: &crate::diag::diaglog::mac::transport_block::Sample,
++    downlink: bool,
++) -> Result<GsmtapMessage, DekuError> {
++    let mut payload = Header {
++        radio_type: RadioType::Fdd,
++        direction: if downlink {
++            Direction::Downlink
++        } else {
++            Direction::Uplink
++        },
++        rnti_type: rnti_type_for_wireshark(sample.rnti_type),
++    }
++    .to_bytes()?;
++    payload.push(MAC_LTE_FRAME_SUBFRAME_TAG);
++    let frame = ((sample.sfn & 0x03ff) << 4) | u16::from(sample.subfn & 0x0f);
++    payload.extend(frame.to_be_bytes());
++    payload.push(MAC_LTE_PAYLOAD_TAG);
++    payload.extend(&sample.mac_header);
++    let mut header = GsmtapHeader::new(GsmtapType::LteMacFramed);
++    header.uplink = !downlink;
++    Ok(GsmtapMessage { header, payload })
++}
++
++/// Every transport block in a MAC DL (0xb063) or UL (0xb064) log packet, as
++/// framed MAC-LTE GSMTAP messages. A subpacket that is not a transport block
++/// (or whose layout is unknown or malformed) is skipped with a debug log, not
++/// an error: these frames are an export for Wireshark, not analyzer input, and
++/// one odd record must not stop a whole capture's export.
++pub fn mac_transport_blocks_to_gsmtap(
++    packet: &crate::diag::diaglog::mac::Packet,
++    downlink: bool,
++) -> Vec<GsmtapMessage> {
++    use crate::diag::diaglog::mac::transport_block::parse_samples;
++    let mut out = Vec::new();
++    for sub in &packet.subpackets {
++        let SubpacketBody::Other { data } = &sub.body else {
++            continue;
++        };
++        match parse_samples(sub.id, sub.version, data) {
++            Ok(samples) => {
++                for s in &samples {
++                    match transport_block_to_gsmtap(s, downlink) {
++                        Ok(m) => out.push(m),
++                        Err(e) => log::debug!("MAC transport block not framed: {e}"),
++                    }
++                }
++            }
++            Err(e) => log::debug!("MAC subpacket skipped: {e}"),
++        }
++    }
++    out
++}
++
+ pub fn mac_subpacket_to_gsmtap(
+     subpacket: &SubpacketBody,
+ ) -> Result<Option<GsmtapMessage>, DekuError> {
+@@ -185,3 +260,101 @@ mod tests {
+         );
+     }
+ }
++
++#[cfg(test)]
++mod transport_block_tests {
++    use super::*;
++    use crate::diag::Message;
++    use crate::diag::diaglog::mac::transport_block::Sample;
++    use crate::diag::diaglog::mac::{Packet, Subpacket};
++    use crate::diag::diaglog::{LogBody, Timestamp};
++    use crate::gsmtap::parser::{parse, parse_all};
++
++    #[test]
++    fn a_dl_transport_block_becomes_a_framed_mac_lte_payload() {
++        let s = Sample {
++            sfn: 500,
++            subfn: 3,
++            rnti_type: 0, // C-RNTI
++            harq_id: 5,
++            mac_header: vec![0x3d, 0x1f],
++        };
++        let m = transport_block_to_gsmtap(&s, true).expect("frames");
++        assert!(matches!(m.header.gsmtap_type, GsmtapType::LteMacFramed));
++        assert!(!m.header.uplink);
++        // FDD(1), downlink(1), C-RNTI(3), frame/subframe tag, 500<<4|3 BE,
++        // payload tag, then the logged MAC header.
++        assert_eq!(m.payload, vec![1, 1, 3, 0x04, 0x1f, 0x43, 0x01, 0x3d, 0x1f]);
++        // Uplink, temporary C-RNTI (Qualcomm 4) shown as C-RNTI; P-RNTI; unknown.
++        let ul = transport_block_to_gsmtap(
++            &Sample {
++                rnti_type: 4,
++                ..s.clone()
++            },
++            false,
++        )
++        .expect("frames");
++        assert!(ul.header.uplink);
++        assert_eq!(&ul.payload[..3], &[1, 0, 3]);
++        let p = transport_block_to_gsmtap(
++            &Sample {
++                rnti_type: 2,
++                ..s.clone()
++            },
++            true,
++        )
++        .unwrap();
++        assert_eq!(p.payload[2], 1);
++        let unk = transport_block_to_gsmtap(&Sample { rnti_type: 9, ..s }, true).unwrap();
++        assert_eq!(unk.payload[2], 0);
++    }
++
++    fn dl_log(data: Vec<u8>, id: u8, version: u8) -> Message {
++        Message::Log {
++            pending_msgs: 0,
++            outer_length: 0,
++            inner_length: 0,
++            log_type: 0xb063,
++            timestamp: Timestamp { ts: 0 },
++            body: LogBody::LteMacDl {
++                packet: Packet {
++                    version: 1,
++                    num_subpackets: 1,
++                    subpackets: vec![Subpacket {
++                        id,
++                        version,
++                        size: data.len() as u16 + 4,
++                        body: SubpacketBody::Other { data },
++                    }],
++                },
++            },
++        }
++    }
++
++    #[test]
++    fn parse_all_yields_one_message_per_transport_block_and_parse_none() {
++        // Two DL v2 samples (12-byte records + 1 and 0 header bytes), padded.
++        let mut data = vec![2u8];
++        for (sfn, hdr) in [(10u16, vec![0x1f]), (11, vec![])] {
++            data.extend((sfn << 4).to_le_bytes());
++            data.extend([0, 0, 0, 0, 0, 0, 0, 0, 0]);
++            data.push(hdr.len() as u8);
++            data.extend(hdr);
++        }
++        data.extend([0, 0]);
++        let all = parse_all(dl_log(data.clone(), 0x07, 2)).expect("ok");
++        assert_eq!(all.len(), 2);
++        assert!(
++            all.iter()
++                .all(|(_, m)| matches!(m.header.gsmtap_type, GsmtapType::LteMacFramed))
++        );
++        // The analyzer path is unchanged: no GSMTAP message for MAC transport blocks.
++        assert!(parse(dl_log(data, 0x07, 2)).expect("ok").is_none());
++        // An unknown subpacket version is skipped, not an error.
++        assert!(
++            parse_all(dl_log(vec![1, 2, 3], 0x07, 9))
++                .expect("ok")
++                .is_empty()
++        );
++    }
++}
+diff --git a/lib/src/gsmtap/parser.rs b/lib/src/gsmtap/parser.rs
+index 493de5f..1da28aa 100644
+--- a/lib/src/gsmtap/parser.rs
++++ b/lib/src/gsmtap/parser.rs
+@@ -1,6 +1,6 @@
+ use crate::diag::Message;
+ use crate::diag::diaglog::{LogBody, Nas4GMessageDirection, Timestamp};
+-use crate::gsmtap::mac::mac_subpacket_to_gsmtap;
++use crate::gsmtap::mac::{mac_subpacket_to_gsmtap, mac_transport_blocks_to_gsmtap};
+ use crate::gsmtap::{GsmtapHeader, GsmtapMessage, GsmtapType, LteNasSubtype, LteRrcSubtype};
+ 
+ use log::{debug, warn};
+@@ -30,6 +30,35 @@ pub fn parse(msg: Message) -> Result<Option<(Timestamp, GsmtapMessage)>, GsmtapP
+     }
+ }
+ 
++/// Every GSMTAP message one DIAG message yields, for pcap export. Same as
++/// [`parse`] except that an LTE MAC DL/UL log (0xb063/0xb064), which `parse`
++/// leaves out (analyzers do not read MAC transport blocks), becomes one framed
++/// MAC-LTE message per logged transport block -- several per log. A malformed
++/// transport-block subpacket is skipped, never an error, so one odd record
++/// cannot stop an export.
++pub fn parse_all(msg: Message) -> Result<Vec<(Timestamp, GsmtapMessage)>, GsmtapParserError> {
++    let Message::Log {
++        timestamp, body, ..
++    } = msg
++    else {
++        return Ok(Vec::new());
++    };
++    let blocks = |packet: &crate::diag::diaglog::mac::Packet, downlink: bool| {
++        mac_transport_blocks_to_gsmtap(packet, downlink)
++            .into_iter()
++            .map(|m| (timestamp.clone(), m))
++            .collect()
++    };
++    match body {
++        LogBody::LteMacDl { packet } => Ok(blocks(&packet, true)),
++        LogBody::LteMacUl { packet } => Ok(blocks(&packet, false)),
++        other => Ok(log_to_gsmtap(other)?
++            .map(|m| (timestamp.clone(), m))
++            .into_iter()
++            .collect()),
++    }
++}
++
+ fn log_to_gsmtap(value: LogBody) -> Result<Option<GsmtapMessage>, GsmtapParserError> {
+     match value {
+         LogBody::LteRrcOtaMessage {
+-- 
+2.56.1
+
