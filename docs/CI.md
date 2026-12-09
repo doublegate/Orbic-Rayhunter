@@ -95,7 +95,9 @@ cancelled or was skipped (every job must run on the schedule; a run cancelled by
 alert), opens a
 `Scheduled security run failed` issue labelled `security` (or comments on the open one) with
 the run link and each job's result, so the failure does not depend on anyone's notification
-settings. And `docs/RELEASE-PROCESS.md` step 3 re-runs the audit locally on the release commit
+settings. The open issue is found by a hidden marker in its body, so retitling it during triage
+does not cause a duplicate. To check the path end to end, dispatch `security` with
+`alert_test` set: the job opens a separate test issue and closes it. And `docs/RELEASE-PROCESS.md` step 3 re-runs the audit locally on the release commit
 and refuses to release while such an issue is open.
 
 `tests/daemon-audit.sh`, run offline by the `shellcheck` job, covers the parser and the guard.

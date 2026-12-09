@@ -12,6 +12,11 @@ on:
   schedule:
     - cron: "41 5 * * 3"
   workflow_dispatch:
+    inputs:
+      alert_test:
+        description: "Exercise the alert job end to end (opens and closes a test issue)"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -192,13 +197,17 @@ jobs:
     # repository. Only on the schedule: PR and push failures are already in
     # front of whoever pushed. Fails closed: on the schedule every job must run,
     # so a skipped one (e.g. after `changes` failed) also alerts. A run someone
-    # cancels by hand does not (!cancelled()); a job timeout is a failure.
+    # cancels by hand does not (!cancelled()); a job that hits its timeout is
+    # reported as failed or cancelled, and both alert. A manual dispatch with
+    # alert_test=true runs the same path against a test issue it then closes.
     # Keep `needs` and RESULTS in step with the jobs above when adding one.
     needs: [changes, gitleaks, cargo-audit, daemon-audit, codeql]
     if: >-
-      !cancelled() && github.event_name == 'schedule' &&
+      !cancelled() && (
+      (github.event_name == 'schedule' &&
       (contains(needs.*.result, 'failure') || contains(needs.*.result, 'skipped') ||
-      contains(needs.*.result, 'cancelled'))
+      contains(needs.*.result, 'cancelled'))) ||
+      (github.event_name == 'workflow_dispatch' && inputs.alert_test))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -215,20 +224,32 @@ jobs:
             cargo-audit=${{ needs.cargo-audit.result }}
             daemon-audit=${{ needs.daemon-audit.result }}
             codeql=${{ needs.codeql.result }}
+          TEST: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
           set -euo pipefail
+          # The issue is found by this body marker, so editing its title while
+          # triaging does not cause a duplicate on the next failure.
+          marker="<!-- security-schedule-alert -->"
           title="Scheduled security run failed"
-          # shellcheck disable=SC2016 # the backticks are literal Markdown
-          body="$(printf 'The weekly `security` run failed: %s\n\nJob results: %s\n\nA failing `daemon-audit` or `cargo-audit` usually means a newly published advisory: fix or add a reviewed exception (docs/CI.md), then close this issue.\n' "$RUN_URL" "$RESULTS")"
-          if ! gh label list --limit 200 --json name | jq -e 'any(.[]; .name == "security")' >/dev/null; then
-            gh label create security --color B60205 \
-              --description "Security findings and failed security runs"
+          if [ "$TEST" = true ]; then
+            marker="<!-- security-schedule-alert-test -->"
+            title="Security alert test (closes itself)"
           fi
+          # shellcheck disable=SC2016 # the backticks are literal Markdown
+          body="$(printf '%s\nThe weekly `security` run failed: %s\n\nJob results: %s\n\nA failing `daemon-audit` or `cargo-audit` usually means a newly published advisory: fix or add a reviewed exception (docs/CI.md), then close this issue.\n' "$marker" "$RUN_URL" "$RESULTS")"
+          # --force: create, or update an existing label of any case in place
+          # (label names are case-insensitive, so a plain create could 422).
+          gh label create security --force --color B60205 \
+            --description "Security findings and failed security runs"
           # Plain list (not the search API: no indexing lag on a quick re-run).
-          num="$(gh issue list --state open --label security --limit 100 --json number,title |
-            jq -r --arg t "$title" 'map(select(.title == $t)) | .[0].number // empty')"
+          issues="$(gh issue list --state open --label security --limit 100 --json number,body)"
+          num="$(jq -r --arg m "$marker" 'map(select(.body | contains($m))) | .[0].number // empty' <<<"$issues")"
           if [ -n "$num" ]; then
             gh issue comment "$num" --body "$body"
           else
-            gh issue create --title "$title" --label security --body "$body"
+            url="$(gh issue create --title "$title" --label security --body "$body")"
+            num="${url##*/}"
+          fi
+          if [ "$TEST" = true ]; then
+            gh issue close "$num" --comment "Alert path verified; closing the test issue."
           fi
