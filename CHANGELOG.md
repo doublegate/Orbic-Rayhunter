@@ -235,23 +235,33 @@
   describe the v1.10.0 re-soak plan.
 - **Daemon-side review leftovers** (T-OR-196, patches 0040-0047; NOT part of the daemon build
   the v1.10.0 soak measured, so they ship in the release after it):
-  - `config.toml` is read through the same descriptor whose permissions are tightened (0040).
-  - `GET /api/config` reports `ntfy_url` trimmed, a blank value as unset (0041).
-  - Retention never deletes a recording that shares the current recording's name and files,
-    and removes entries by index, not by name (0042).
+  - `config.toml` is read through the same descriptor whose permissions are tightened; a
+    symlinked config whose target is a FIFO or device is neither read nor waited on (0040).
+  - `GET /api/config` reports `ntfy_url` trimmed, a blank value as unset, and notifications use
+    that same trimmed URL (0041).
+  - Retention removes entries by index, not by name, and never deletes files another listed
+    recording still uses: recordings that share a name share their files, so a namesake of the
+    current, a flagged, or a kept recording is kept too, and namesakes deleted together have
+    their files removed once (0042).
   - The repeating HTTP bind-retry warning is rate-limited: attempts 1-4, then 8, 16, 32, ...
     (0043).
   - The web UI's Auto theme follows the system setting on old WebKit (`addListener`
     fallback) (0044).
-  - Status screens: a count never overlaps its label, the alert counts fit a 128 px screen, the
-    battery's good level is blue in colourblind mode, and an empty rule draws nothing (0045).
+  - Status screens: a count never overlaps its label; the alert counts fit a 128 px screen by
+    dropping whole groups lowest severity first (High last), never by cutting a count
+    mid-number; the battery's good level is blue in colourblind mode; an empty rule draws
+    nothing (0045).
   - Supervisor: `start` over a running supervisor does nothing (no log rotation, no prestart);
     `stop` waits `RH_STOP_TIMEOUT` + 2 s; no stray `sleep` survives a stop (0046).
   - Stock-UI takeover: the screen program is identified by PID and start time and a PID <= 0 is
-    never signalled; its inputs are re-checked after pausing it; a mid-boot takeover starts with
-    no pending press state; the re-sent menu press is ignored explicitly rather than through the
-    debounce; every queued display state is applied each pass; an abandoned takeover ends at
-    once; the init script leaves the stock UI paused while an orphaned daemon still runs (0047).
+    never signalled; its inputs are re-checked after pausing it (failing closed if they cannot
+    be listed); a mid-boot takeover starts with no pending press state; the re-sent menu press
+    is ignored explicitly rather than through the debounce, and that mark is set only when a
+    press can be and was re-sent; every queued display state is applied each pass; an
+    abandoned takeover ends at once and waits the 2 s retry interval before another start; a
+    button device whose descriptor cannot be shared is never grabbed through a second open
+    (that would blind the daemon's own watcher), so the takeover is refused; the init script
+    leaves the stock UI paused while an orphaned daemon still runs (0047).
 
 ### Changed
 

@@ -1,4 +1,4 @@
-From 93f3ee766479043a38a3a707ec53b7c7510437c2 Mon Sep 17 00:00:00 2001
+From a15696193ed5cf3050ae3ee448bb3c5abb8ee5aa Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Tue, 8 Dec 2026 19:02:00 -0500
 Subject: [PATCH] [UPSTREAM] display: status-screen layout fixes from review
@@ -15,12 +15,12 @@ Follow-up to T-OR-176..178/184:
   state, instead of green beside a red low level;
 - Canvas::hline with x1 < x0 draws nothing instead of one stray pixel.
 ---
- daemon/src/display/font5x7.rs |  24 ++++++-
- daemon/src/display/screens.rs | 119 ++++++++++++++++++++++++++++++----
- 2 files changed, 128 insertions(+), 15 deletions(-)
+ daemon/src/display/font5x7.rs |  24 ++++-
+ daemon/src/display/screens.rs | 162 +++++++++++++++++++++++++++++++---
+ 2 files changed, 171 insertions(+), 15 deletions(-)
 
 diff --git a/daemon/src/display/font5x7.rs b/daemon/src/display/font5x7.rs
-index f8abff5..d738b6b 100644
+index f8abff5..45684f7 100644
 --- a/daemon/src/display/font5x7.rs
 +++ b/daemon/src/display/font5x7.rs
 @@ -188,9 +188,14 @@ impl Canvas<'_> {
@@ -36,7 +36,7 @@ index f8abff5..d738b6b 100644
 +        if x1 < x0 {
 +            return;
 +        }
-+        self.fill_rect(x0, y, x1 - x0 + 1, 1, rgb);
++        self.fill_rect(x0, y, (x1 - x0).saturating_add(1), 1, rgb);
      }
  
      /// A bar gauge in `rect` (x, y, w, h): outline in `frame`, filled to `fraction`
@@ -61,7 +61,7 @@ index f8abff5..d738b6b 100644
 +    }
  }
 diff --git a/daemon/src/display/screens.rs b/daemon/src/display/screens.rs
-index b70c138..a002756 100644
+index b70c138..faf12be 100644
 --- a/daemon/src/display/screens.rs
 +++ b/daemon/src/display/screens.rs
 @@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
@@ -73,16 +73,45 @@ index b70c138..a002756 100644
  use crate::live_status::{LiveStatus, MsgKind};
  
  pub type Rgb = (u8, u8, u8);
-@@ -289,25 +289,65 @@ fn label(canvas: &mut Canvas, y: u32, text: &str) {
+@@ -289,25 +289,85 @@ fn label(canvas: &mut Canvas, y: u32, text: &str) {
  }
  
  /// Severity counts "L0 M1 H0", each number coloured when non-zero; returns the end x.
 +///
 +/// Three five-character counts ("L12.3k M12.3k H12.3k") are wider than the
 +/// space right of the label on a 128 px screen, so the groups are fitted to
-+/// `canvas.width - MARGIN`: first the gaps between groups shrink to one
-+/// pixel, then zero-count groups are left out, and anything still too wide is
-+/// cut at the right edge rather than drawn past it.
++/// `canvas.width - MARGIN` (see [`fit_severity_groups`]): first the extra gap
++/// between groups goes (leaving a 2 px gap: each glyph's own trailing pixel
++/// plus one), then zero-count groups are left out, then whole groups are
++/// dropped lowest severity first. A count is never cut mid-number (that would
++/// misreport it), and High is the last group to go.
++/// Which severity groups (indices 0 = L, 1 = M, 2 = H, in drawing order) to draw in
++/// `space` pixels, and the gap between them. `widths[i]` is group i's text width and
++/// `nonzero[i]` whether its count is non-zero. Prefers every group at full spacing, then
++/// at the tight 2 px gap, then only the non-zero ones, then drops whole groups lowest
++/// severity first until they fit; one group is always kept (the highest available),
++/// and the caller clips that one only if it alone is wider than the space.
++fn fit_severity_groups(space: u32, widths: &[u32], nonzero: &[bool]) -> (Vec<usize>, u32) {
++    let width = |groups: &[usize], gap: u32| -> u32 {
++        groups.iter().map(|&i| widths[i]).sum::<u32>() + gap * groups.len().saturating_sub(1) as u32
++    };
++    let every: Vec<usize> = (0..widths.len()).collect();
++    if width(&every, CELL_W + 1) <= space {
++        return (every, CELL_W + 1);
++    }
++    let tight = 1 + 1;
++    let nz: Vec<usize> = every.iter().copied().filter(|&i| nonzero[i]).collect();
++    let mut groups = if width(&every, tight) <= space || nz.is_empty() {
++        every
++    } else {
++        nz
++    };
++    while groups.len() > 1 && width(&groups, tight) > space {
++        groups.remove(0); // lowest severity first; High stays longest
++    }
++    (groups, tight)
++}
++
  fn severity_counts(canvas: &mut Canvas, x: u32, y: u32, live: &LiveStatus) -> u32 {
 -    let mut cx = x;
 -    for (i, (tag, color)) in [("L", YELLOW), ("M", ORANGE), ("H", RED)]
@@ -101,22 +130,13 @@ index b70c138..a002756 100644
 +            (*tag, fmt_count(n), *color, n > 0)
 +        })
 +        .collect();
-+    let width = |groups: &[&(&str, String, Rgb, bool)], gap: u32| -> u32 {
-+        let text: u32 = groups
-+            .iter()
-+            .map(|(tag, count, _, _)| Canvas::text_width(&format!("{tag}{count}"), 1))
-+            .sum();
-+        text + gap * groups.len().saturating_sub(1) as u32
-+    };
-+    let every: Vec<_> = all.iter().collect();
-+    let nonzero: Vec<_> = all.iter().filter(|g| g.3).collect();
-+    let (groups, gap) = if x + width(&every, CELL_W + 1) <= right {
-+        (every, CELL_W + 1)
-+    } else if x + width(&every, 1 + 1) <= right || nonzero.is_empty() {
-+        (every, 1 + 1)
-+    } else {
-+        (nonzero, 1 + 1)
-+    };
++    let widths: Vec<u32> = all
++        .iter()
++        .map(|(tag, count, _, _)| Canvas::text_width(&format!("{tag}{count}"), 1))
++        .collect();
++    let nonzero: Vec<bool> = all.iter().map(|g| g.3).collect();
++    let (chosen, gap) = fit_severity_groups(right.saturating_sub(x), &widths, &nonzero);
++    let groups: Vec<_> = chosen.iter().map(|&i| &all[i]).collect();
 +    let mut cx = x;
 +    for (tag, count, color, hit) in groups {
 +        // Every glyph is CELL_W wide including its trailing gap pixel, so a
@@ -148,7 +168,7 @@ index b70c138..a002756 100644
          _ => GREEN,
      }
  }
-@@ -380,7 +420,7 @@ pub fn render_status(
+@@ -380,7 +440,7 @@ pub fn render_status(
              canvas.gauge(
                  (VALUE_X, y, 46, 7),
                  p as f32 / 100.0,
@@ -157,7 +177,7 @@ index b70c138..a002756 100644
                  LABEL,
              );
              let text = if sys.plugged_in == Some(true) {
-@@ -497,6 +537,16 @@ pub fn render_tech(
+@@ -497,6 +557,16 @@ pub fn render_tech(
      page_dots(canvas, page % TECH_PAGES, TECH_PAGES, accent);
  }
  
@@ -174,7 +194,7 @@ index b70c138..a002756 100644
  fn tech_stream(canvas: &mut Canvas, live: &LiveStatus, sys: &SysInfo, now: Instant, accent: Rgb) {
      let w = canvas.width;
      let mid = w / 2;
-@@ -520,8 +570,10 @@ fn tech_stream(canvas: &mut Canvas, live: &LiveStatus, sys: &SysInfo, now: Insta
+@@ -520,8 +590,10 @@ fn tech_stream(canvas: &mut Canvas, live: &LiveStatus, sys: &SysInfo, now: Insta
              } else {
                  w.saturating_sub(MARGIN)
              };
@@ -187,7 +207,7 @@ index b70c138..a002756 100644
          }
          y += 10;
      }
-@@ -876,6 +928,47 @@ mod tests {
+@@ -876,6 +948,70 @@ mod tests {
          }
      }
  
@@ -214,6 +234,29 @@ index b70c138..a002756 100644
 +        let end = severity_counts(&mut c, VALUE_X + 6, 10, &s);
 +        // Each "X0" group is two cells plus one cell of gap, as before.
 +        assert_eq!(end, VALUE_X + 6 + 3 * (2 * CELL_W + CELL_W));
++    }
++
++    #[test]
++    fn severity_groups_are_dropped_whole_lowest_severity_first() {
++        // Three 6-cell groups ("L12.3k"), 30 px each: at a 2 px gap they need 94 px.
++        let w = [30, 30, 30];
++        let all = [true, true, true];
++        // Plenty of room: all three, full spacing.
++        assert_eq!(
++            fit_severity_groups(200, &w, &all),
++            (vec![0, 1, 2], CELL_W + 1)
++        );
++        // 70 px: L goes, M and H stay whole (62 px).
++        assert_eq!(fit_severity_groups(70, &w, &all), (vec![1, 2], 2));
++        // 40 px: only High.
++        assert_eq!(fit_severity_groups(40, &w, &all), (vec![2], 2));
++        // Even narrower: High is still the group kept (clipped by the caller).
++        assert_eq!(fit_severity_groups(10, &w, &all), (vec![2], 2));
++        // Zero-count groups leave before any non-zero one is dropped.
++        assert_eq!(
++            fit_severity_groups(70, &w, &[true, false, true]),
++            (vec![0, 2], 2)
++        );
 +    }
 +
 +    #[test]

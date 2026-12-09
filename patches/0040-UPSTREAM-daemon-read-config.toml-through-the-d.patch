@@ -1,4 +1,4 @@
-From 4105efa75f719716077f117c3a773d1683bcfc34 Mon Sep 17 00:00:00 2001
+From eac77edc7d6a2109ef54a7ad14e2934a0f92130f Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Tue, 8 Dec 2026 18:52:54 -0500
 Subject: [PATCH] [UPSTREAM] daemon: read config.toml through the descriptor it
@@ -12,14 +12,14 @@ symlinked config is still read through the link (its target's mode is never
 changed); a FIFO or other non-regular file is not read, and the default
 config is used with a warning, as for an unreadable file.
 ---
- daemon/src/config.rs | 114 ++++++++++++++++++++++++++++++++++---------
- 1 file changed, 92 insertions(+), 22 deletions(-)
+ daemon/src/config.rs | 138 ++++++++++++++++++++++++++++++++++++-------
+ 1 file changed, 116 insertions(+), 22 deletions(-)
 
 diff --git a/daemon/src/config.rs b/daemon/src/config.rs
-index 442bc49..ccc47a9 100644
+index 442bc49..4eacc12 100644
 --- a/daemon/src/config.rs
 +++ b/daemon/src/config.rs
-@@ -469,31 +469,63 @@ fn resolve_bin(name: &str) -> Option<String> {
+@@ -469,31 +469,77 @@ fn resolve_bin(name: &str) -> Option<String> {
  /// A symlink is left alone rather than followed, so this never changes the
  /// mode of some other file. Logs and continues on failure (not owner, unusual
  /// filesystem); never fatal.
@@ -80,7 +80,21 @@ index 442bc49..ccc47a9 100644
 -            return;
 +        Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
 +            warn!("config file is a symlink; reading it without changing permissions through it");
-+            tokio::fs::read_to_string(&path).await.ok()
++            // Follow the link, but non-blocking (an open of a FIFO target would wait for
++            // a writer forever) and only into a regular file: no FIFO or device is read.
++            let mut file = tokio::fs::OpenOptions::new()
++                .read(true)
++                .custom_flags(libc::O_NONBLOCK)
++                .open(&path)
++                .await
++                .ok()?;
++            if !file.metadata().await.ok()?.file_type().is_file() {
++                warn!("config symlink does not point at a regular file; not reading it");
++                return None;
++            }
++            let mut text = String::new();
++            file.read_to_string(&mut text).await.ok()?;
++            Some(text)
          }
 -    };
 +        Err(_) => None,
@@ -98,7 +112,7 @@ index 442bc49..ccc47a9 100644
          }
          Ok(meta) if meta.permissions().mode() & 0o077 != 0 => {
              let mode = meta.permissions().mode() & 0o700;
-@@ -507,9 +539,13 @@ async fn tighten_secret_file<P: AsRef<std::path::Path>>(path: P) {
+@@ -507,9 +553,13 @@ async fn tighten_secret_file<P: AsRef<std::path::Path>>(path: P) {
                      "tightened config file permissions to {mode:04o} (it held group/other access)"
                  );
              }
@@ -114,7 +128,7 @@ index 442bc49..ccc47a9 100644
      }
  }
  
-@@ -549,11 +585,11 @@ pub async fn parse_config<P>(path: P) -> Result<Config, RayhunterError>
+@@ -549,11 +599,11 @@ pub async fn parse_config<P>(path: P) -> Result<Config, RayhunterError>
  where
      P: AsRef<std::path::Path>,
  {
@@ -131,7 +145,7 @@ index 442bc49..ccc47a9 100644
          toml::from_str(&config_file).map_err(|e| {
              RayhunterError::ConfigFileParsingError(describe_toml_error(&e, &config_file))
          })?
-@@ -1046,4 +1082,38 @@ mod tests {
+@@ -1046,4 +1096,48 @@ mod tests {
          .expect("tighten_secret_file blocked on a FIFO");
          assert_eq!(mode_of(&fifo), 0o644);
      }
@@ -166,6 +180,16 @@ index 442bc49..ccc47a9 100644
 +        let got = tokio::time::timeout(std::time::Duration::from_secs(5), read_config_file(&fifo))
 +            .await
 +            .expect("read_config_file blocked on a FIFO");
++        assert_eq!(got, None);
++        // A SYMLINK to a FIFO is neither read nor waited on either.
++        let link_to_fifo = dir.path().join("link-to-fifo.toml");
++        std::os::unix::fs::symlink(&fifo, &link_to_fifo).unwrap();
++        let got = tokio::time::timeout(
++            std::time::Duration::from_secs(5),
++            read_config_file(&link_to_fifo),
++        )
++        .await
++        .expect("read_config_file blocked on a symlink to a FIFO");
 +        assert_eq!(got, None);
 +        assert_eq!(read_config_file(dir.path().join("missing")).await, None);
 +    }

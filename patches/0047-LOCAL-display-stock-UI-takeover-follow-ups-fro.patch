@@ -1,4 +1,4 @@
-From e66381042726846f91d6ac53ed5287ba3e9eed38 Mon Sep 17 00:00:00 2001
+From b078fb8c6b8c32bc8bbf379a5bce1167a6ffade0 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Tue, 8 Dec 2026 19:07:50 -0500
 Subject: [PATCH] [LOCAL] display: stock-UI takeover follow-ups from review
@@ -44,14 +44,14 @@ one; each button device's role (main or menu) is logged once when the
 watchers start (log_roles), which is what confirms the mapping on
 hardware.
 ---
- daemon/src/display/generic_framebuffer.rs     | 194 ++++++++++++++++--
- daemon/src/display/stock_ui.rs                | 113 +++++++++-
+ daemon/src/display/generic_framebuffer.rs     | 274 +++++++++++++++---
+ daemon/src/display/stock_ui.rs                | 217 ++++++++++++--
  .../web/src/lib/components/ConfigForm.svelte  |   2 +-
  dist/scripts/rayhunter_daemon                 |  13 +-
- 4 files changed, 291 insertions(+), 31 deletions(-)
+ 4 files changed, 442 insertions(+), 64 deletions(-)
 
 diff --git a/daemon/src/display/generic_framebuffer.rs b/daemon/src/display/generic_framebuffer.rs
-index 4c38aca..21f7479 100644
+index 4c38aca..2a9fdc3 100644
 --- a/daemon/src/display/generic_framebuffer.rs
 +++ b/daemon/src/display/generic_framebuffer.rs
 @@ -150,6 +150,11 @@ struct Buttons {
@@ -121,35 +121,93 @@ index 4c38aca..21f7479 100644
      /// Whether the device's own UI should have the screen at `now` under the takeover: a
      /// handover is open, and either no warning is showing or it was opened by a hold.
      fn takeover_handover(&self, now: Instant) -> bool {
-@@ -419,9 +450,25 @@ fn spawn_input_watchers(
+@@ -353,17 +384,22 @@ fn should_yield(
+ /// non-blocking and polled through `AsyncFd`, so cancellation is immediate and no blocking
+ /// thread is left inside `read(2)` at shutdown.
+ ///
+-/// Returns a duplicate descriptor of every watched device, for the stock-UI takeover's
+-/// exclusive grab. While `Buttons::takeover` is set, presses follow the takeover rules
++/// Returns every watched device with a duplicate of its descriptor (`None` when the
++/// duplicate could not be made), for the stock-UI takeover's exclusive grab. While `Buttons::takeover` is set, presses follow the takeover rules
+ /// (see `Buttons::takeover_key`) and the menu device is told apart by name; otherwise the
+ /// ordinary rules apply. `log_roles` logs which device is which.
++/// A device a button watcher reads, with a duplicate of the watcher's own descriptor for
++/// the takeover's grab (`None` when `dup(2)` failed: that device must then not be grabbed
++/// at all, see `takeover_plan`).
++type Watched = (PathBuf, Option<OwnedFd>);
++
+ fn spawn_input_watchers(
+     task_tracker: &TaskTracker,
+     shutdown_token: CancellationToken,
+     buttons: Arc<Mutex<Buttons>>,
+     wake: Arc<Notify>,
+     log_roles: bool,
+-) -> Vec<(PathBuf, OwnedFd)> {
++) -> Vec<Watched> {
+     let mut watched = Vec::new();
+     let entries = match std::fs::read_dir("/dev/input") {
+         Ok(entries) => entries,
+@@ -419,10 +455,23 @@ fn spawn_input_watchers(
                  continue;
              }
          };
 -        match file.try_clone() {
-+        // Record the device as watched even if duplicating the descriptor fails: open it
-+        // a second time instead, so the takeover still knows (and grabs) every device the
-+        // watchers read.
-+        let dup = file.try_clone().or_else(|e| {
-+            warn!(
-+                "cannot duplicate {} ({e}); opening it again",
-+                path.display()
-+            );
-+            std::fs::OpenOptions::new()
-+                .read(true)
-+                .custom_flags(libc::O_NONBLOCK)
-+                .open(&path)
-+        });
-+        match dup {
-             Ok(dup) => watched.push((path.clone(), OwnedFd::from(dup))),
+-            Ok(dup) => watched.push((path.clone(), OwnedFd::from(dup))),
 -            Err(e) => warn!("cannot duplicate {}: {e}", path.display()),
-+            Err(e) => warn!(
-+                "cannot open {} a second time for the takeover grab: {e}",
-+                path.display()
-+            ),
-         }
+-        }
++        // The takeover must grab THIS open file description: EVIOCGRAB is held per evdev
++        // client (struct file), so a grab on a second open() of the same device would route
++        // every event to that unread descriptor and blind this watcher. A duplicate (dup(2))
++        // shares the description. If it cannot be made, the device is still recorded as
++        // watched, with no descriptor, so `takeover_plan` never opens it afresh and the
++        // takeover is refused (fail closed: every input grabbed or no takeover).
++        let dup = match file.try_clone() {
++            Ok(dup) => Some(OwnedFd::from(dup)),
++            Err(e) => {
++                warn!(
++                    "cannot duplicate {} ({e}); the stock-UI takeover will not grab it",
++                    path.display()
++                );
++                None
++            }
++        };
++        watched.push((path.clone(), dup));
          let token = shutdown_token.clone();
          let buttons = buttons.clone();
-@@ -839,7 +886,11 @@ pub fn update_ui(
+         let wake = wake.clone();
+@@ -679,18 +728,22 @@ struct TakeoverPlan {
+ /// the watchers skip). `Takeover::start` refuses to pause the program unless all of them
+ /// are present, so a device that cannot be opened here means no takeover. `watched` is
+ /// borrowed and each descriptor duplicated, so a failed attempt leaves it intact for the
+-/// next one.
+-fn takeover_plan(
+-    pid: i32,
+-    stock_devices: Vec<PathBuf>,
+-    watched: &[(PathBuf, OwnedFd)],
+-) -> TakeoverPlan {
++/// next one. A WATCHED device is only ever grabbed through the watcher's own description:
++/// opening it afresh would put the grab on a different evdev client and blind the watcher,
++/// so a watched device without a duplicate is left ungrabbed, which refuses the takeover.
++fn takeover_plan(pid: i32, stock_devices: Vec<PathBuf>, watched: &[Watched]) -> TakeoverPlan {
+     let mut grabs: Vec<(PathBuf, OwnedFd)> = Vec::new();
+     for device in &stock_devices {
+         if let Some((_, fd)) = watched.iter().find(|(path, _)| path == device) {
+-            match fd.try_clone() {
+-                Ok(fd) => grabs.push((device.clone(), fd)),
+-                Err(e) => warn!("cannot duplicate {} for the grab: {e}", device.display()),
++            match fd.as_ref().map(OwnedFd::try_clone) {
++                Some(Ok(fd)) => grabs.push((device.clone(), fd)),
++                Some(Err(e)) => {
++                    warn!("cannot duplicate {} for the grab: {e}", device.display())
++                }
++                None => warn!(
++                    "{} is watched but has no shareable descriptor; not grabbing it",
++                    device.display()
++                ),
+             }
+             continue;
+         }
+@@ -839,7 +892,11 @@ pub fn update_ui(
                          now,
                      );
                      if let Ok(mut b) = buttons.lock() {
@@ -162,7 +220,7 @@ index 4c38aca..21f7479 100644
                      }
                  }
                  if takeover.is_some() {
-@@ -856,20 +907,28 @@ pub fn update_ui(
+@@ -856,25 +913,35 @@ pub fn update_ui(
                      takeover_next_try = now + STOCK_UI_RETRY;
                  }
              }
@@ -203,15 +261,24 @@ index 4c38aca..21f7479 100644
              }
              // A takeover that had to be abandoned has already handed everything back; drop
              // it so the buttons and the screen follow the ordinary rules again.
-@@ -882,12 +941,20 @@ pub fn update_ui(
++            // (Defensive: `tick` below handles its own abandonment and continues at once.)
+             if takeover.as_ref().is_some_and(|t| t.abandoned()) {
+                 takeover = None;
++                takeover_next_try = Instant::now() + STOCK_UI_RETRY;
+                 info!("stock_ui_takeover: ended; back to the ordinary button handling");
+             }
+             // Leave the screen to the device's own UI while its buttons are in use; the next
+@@ -882,12 +949,22 @@ pub fn update_ui(
              // and one timestamp: publish the takeover/warning state, then read the button
              // state against that same instant.
              let now = Instant::now();
 +            // Paused now, so a handover this pass resumes the program and re-sends the menu
 +            // press: mark that press as ours BEFORE it is sent (see `injected_menu`).
++            // Only when a press can actually be re-sent (a menu device is known): an armed
++            // mark with nothing injected would swallow the user's next real Menu press.
 +            let paused = takeover
 +                .as_ref()
-+                .is_some_and(|t| t.policy.paused && !t.abandoned());
++                .is_some_and(|t| t.policy.paused && !t.abandoned() && t.can_inject_menu());
              let (last, presses, last_key, menu_code, handover) = buttons
                  .lock()
                  .map(|mut b| {
@@ -224,15 +291,36 @@ index 4c38aca..21f7479 100644
                      (b.last_event, b.presses, b.last_key, b.menu_code, handover)
                  })
                  .unwrap_or((None, 0, None, None, false));
-@@ -905,6 +972,17 @@ pub fn update_ui(
+@@ -898,13 +975,37 @@ pub fn update_ui(
+                     // Never hand over while a warning is showing (the device's UI would
+                     // draw over it) -- unless the handover was opened by a long hold of the
+                     // main button, which must always reach power-off.
+-                    t.tick(
++                    let injected = t.tick(
+                         now,
+                         handover,
+                         last_key,
                          warning_active.then_some(warning_seq),
                          menu_code,
                      );
++                    if !injected {
++                        // Nothing was re-sent this pass: drop a mark armed for it, so the
++                        // user's next real Menu press is not swallowed as "ours".
++                        if let Ok(mut b) = buttons.lock()
++                            && paused
++                            && handover
++                            && b.injected_menu == menu_code
++                        {
++                            b.injected_menu = None;
++                        }
++                    }
 +                    if t.abandoned() {
 +                        // Abandoned during this tick: it has handed everything back. Drop it
 +                        // now and go straight to the ordinary rules, rather than sleeping a
-+                        // redraw period in the handover branch first.
++                        // redraw period in the handover branch first; a new takeover is
++                        // tried no sooner than STOCK_UI_RETRY from now.
 +                        takeover = None;
++                        takeover_next_try = now + STOCK_UI_RETRY;
 +                        if let Ok(mut b) = buttons.lock() {
 +                            b.takeover = false;
 +                        }
@@ -242,7 +330,7 @@ index 4c38aca..21f7479 100644
                      if t.stock_ui_active() && (!warning_active || handover) {
                          // Handover (or takeover abandoned): leave the screen alone.
                          tokio::select! {
-@@ -938,11 +1016,13 @@ pub fn update_ui(
+@@ -938,11 +1039,13 @@ pub fn update_ui(
                      sys = screens::poll_sys(&device, &qmdl_path).await;
                      sys_polled = Some(now);
                  }
@@ -260,7 +348,48 @@ index 4c38aca..21f7479 100644
                  let yield_now = if takeover.is_some() {
                      handover
                  } else {
-@@ -1293,6 +1373,82 @@ mod tests {
+@@ -1109,7 +1212,7 @@ mod tests {
+         let device = dir.path().join("event0");
+         std::fs::write(&device, b"").unwrap();
+         let fd = OwnedFd::from(std::fs::File::open(&device).unwrap());
+-        let watched = vec![(device.clone(), fd)];
++        let watched = vec![(device.clone(), Some(fd))];
+         for _ in 0..2 {
+             let plan = takeover_plan(1, vec![device.clone()], &watched);
+             assert_eq!(plan.grabs.len(), 1);
+@@ -1118,6 +1221,31 @@ mod tests {
+         assert_eq!(watched.len(), 1);
+     }
+ 
++    #[test]
++    fn a_watched_device_without_a_duplicate_is_never_opened_afresh_for_the_grab() {
++        // EVIOCGRAB holds per open file description: a fresh open() of a device the
++        // watcher reads would put the grab on another description and blind the watcher.
++        // So a watched device whose dup(2) failed gets no grab at all (the takeover is then
++        // refused by Takeover::start), while an unwatched device is still opened for it.
++        let dir = tempfile::tempdir().unwrap();
++        let watched_dev = dir.path().join("event0");
++        let unwatched_dev = dir.path().join("event1");
++        std::fs::write(&watched_dev, b"").unwrap();
++        std::fs::write(&unwatched_dev, b"").unwrap();
++        let watched = vec![(watched_dev.clone(), None)];
++        let plan = takeover_plan(
++            1,
++            vec![watched_dev.clone(), unwatched_dev.clone()],
++            &watched,
++        );
++        let grabbed: Vec<&PathBuf> = plan.grabs.iter().map(|(p, _)| p).collect();
++        assert_eq!(
++            grabbed,
++            vec![&unwatched_dev],
++            "the watched device was opened afresh"
++        );
++    }
++
+     #[test]
+     fn yields_only_within_the_window_after_a_key_press() {
+         let t0 = Instant::now();
+@@ -1293,6 +1421,82 @@ mod tests {
          assert!(!b.takeover_handover(end));
      }
  
@@ -344,10 +473,10 @@ index 4c38aca..21f7479 100644
      fn decodes_key_events() {
          let event = |kind: u16, code: u16, value: i32| {
 diff --git a/daemon/src/display/stock_ui.rs b/daemon/src/display/stock_ui.rs
-index 7991e3c..c8d9540 100644
+index 7991e3c..ea61ac8 100644
 --- a/daemon/src/display/stock_ui.rs
 +++ b/daemon/src/display/stock_ui.rs
-@@ -56,6 +56,36 @@ pub fn is_stock_ui(pid: i32) -> bool {
+@@ -56,11 +56,46 @@ pub fn is_stock_ui(pid: i32) -> bool {
          .is_ok_and(|comm| comm.trim() == STOCK_UI_COMM)
  }
  
@@ -383,8 +512,30 @@ index 7991e3c..c8d9540 100644
 +
  /// The `/dev/input/event*` devices process `pid` has open.
  pub fn input_devices_of(pid: i32) -> Vec<PathBuf> {
-     let Ok(fds) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
-@@ -183,6 +213,9 @@ impl Policy {
+-    let Ok(fds) = std::fs::read_dir(format!("/proc/{pid}/fd")) else {
+-        return Vec::new();
+-    };
++    read_input_devices(pid).unwrap_or_default()
++}
++
++/// [`input_devices_of`], but `None` when `/proc/<pid>/fd` cannot be read at all (EACCES,
++/// EMFILE, the process gone), so a check that must fail closed can tell "no inputs" from
++/// "unknown".
++fn read_input_devices(pid: i32) -> Option<Vec<PathBuf>> {
++    let fds = std::fs::read_dir(format!("/proc/{pid}/fd")).ok()?;
+     let mut devices: Vec<PathBuf> = fds
+         .flatten()
+         .filter_map(|fd| std::fs::read_link(fd.path()).ok())
+@@ -68,7 +103,7 @@ pub fn input_devices_of(pid: i32) -> Vec<PathBuf> {
+         .collect();
+     devices.sort();
+     devices.dedup();
+-    devices
++    Some(devices)
+ }
+ 
+ fn is_event_device_path(path: &str) -> bool {
+@@ -183,6 +218,9 @@ impl Policy {
  /// The live takeover: the grabbed devices, the paused program, the backlight.
  pub struct Takeover {
      pid: i32,
@@ -394,7 +545,7 @@ index 7991e3c..c8d9540 100644
      /// Duplicates of the stock program's input devices, for `EVIOCGRAB`.
      grabs: Vec<(PathBuf, OwnedFd)>,
      /// The menu device, for re-sending the press that opens the menu.
-@@ -210,11 +243,7 @@ impl Takeover {
+@@ -210,11 +248,7 @@ impl Takeover {
              warn!("stock_ui_takeover: {STOCK_UI_COMM} has no input device open; not taking over");
              return None;
          }
@@ -407,7 +558,7 @@ index 7991e3c..c8d9540 100644
          if !missing.is_empty() {
              warn!(
                  "stock_ui_takeover: cannot grab {} of {STOCK_UI_COMM}'s inputs; not taking over",
-@@ -222,8 +251,21 @@ impl Takeover {
+@@ -222,8 +256,21 @@ impl Takeover {
              );
              return None;
          }
@@ -429,7 +580,7 @@ index 7991e3c..c8d9540 100644
              grabs,
              menu_device,
              abandoned: false,
-@@ -240,6 +282,10 @@ impl Takeover {
+@@ -240,6 +287,10 @@ impl Takeover {
          if !takeover.signal(libc::SIGSTOP) {
              return None;
          }
@@ -440,18 +591,60 @@ index 7991e3c..c8d9540 100644
          set_backlight(true);
          info!(
              "took the screen over from {STOCK_UI_COMM} (pid {pid}); grabbed {}",
-@@ -291,6 +337,10 @@ impl Takeover {
-                 if !self.signal(libc::SIGSTOP) {
-                     return;
+@@ -265,20 +316,23 @@ impl Takeover {
+         activity: Option<Instant>,
+         warning: Option<u64>,
+         menu_code: Option<u16>,
+-    ) {
++    ) -> bool {
++        // Returns true when this tick re-sent a menu press (so the caller's pre-armed
++        // "swallow our own injected press" mark is needed; otherwise it must be cleared).
+         if self.abandoned {
+-            return;
++            return false;
+         }
++        let mut injected = false;
+         match self.policy.next(now, handover, activity, warning) {
+             Action::None => {}
+             Action::Resume => {
+                 self.set_grab(false);
+                 if !self.signal(libc::SIGCONT) {
+-                    return;
++                    return false;
                  }
+                 set_backlight(true);
+                 if let Some(code) = menu_code {
+-                    self.inject_menu_press(code);
++                    injected = self.inject_menu_press(code);
+                 }
+                 info!("menu: handed the screen to {STOCK_UI_COMM}");
+             }
+@@ -286,10 +340,14 @@ impl Takeover {
+                 if !self.grab_all() {
+                     warn!("stock_ui_takeover: grab failed; leaving the screen to {STOCK_UI_COMM}");
+                     self.abandon();
+-                    return;
++                    return false;
+                 }
+                 if !self.signal(libc::SIGSTOP) {
+-                    return;
++                    return false;
++                }
 +                if !self.inputs_still_grabbed() {
 +                    self.abandon();
-+                    return;
-+                }
++                    return false;
+                 }
                  set_backlight(true);
                  info!("menu closed: took the screen back from {STOCK_UI_COMM}");
-             }
-@@ -315,6 +365,21 @@ impl Takeover {
+@@ -297,6 +355,7 @@ impl Takeover {
+             Action::LightOn => set_backlight(true),
+             Action::LightOff => set_backlight(false),
+         }
++        injected
+     }
+ 
+     /// True while the daemon owns a dark screen: nothing needs drawing.
+@@ -315,6 +374,28 @@ impl Takeover {
          self.abandoned
      }
  
@@ -459,7 +652,14 @@ index 7991e3c..c8d9540 100644
 +    /// list the grabs were made from and before it stopped. Every one must be grabbed,
 +    /// or presses would queue for it while paused (the same rule as `start`).
 +    fn inputs_still_grabbed(&self) -> bool {
-+        let missing = devices_not_grabbed(&input_devices_of(self.pid), &self.grabs);
++        // Unreadable `/proc/<pid>/fd` is not "nothing left ungrabbed": fail closed.
++        let Some(devices) = read_input_devices(self.pid) else {
++            warn!(
++                "stock_ui_takeover: cannot list {STOCK_UI_COMM}'s inputs while pausing it; leaving the screen to it"
++            );
++            return false;
++        };
++        let missing = devices_not_grabbed(&devices, &self.grabs);
 +        if missing.is_empty() {
 +            return true;
 +        }
@@ -473,7 +673,7 @@ index 7991e3c..c8d9540 100644
      /// Grab every device; on any failure release them all and return false.
      fn grab_all(&mut self) -> bool {
          if self.set_grab(true) {
-@@ -348,7 +413,7 @@ impl Takeover {
+@@ -348,7 +429,7 @@ impl Takeover {
      /// Signal the stock program; false (and the takeover abandoned, grab released) if it is
      /// no longer the same process or the signal failed.
      fn signal(&mut self, signal: i32) -> bool {
@@ -482,7 +682,7 @@ index 7991e3c..c8d9540 100644
              warn!(
                  "{STOCK_UI_COMM} is no longer pid {}; leaving the screen to it",
                  self.pid
-@@ -356,7 +421,8 @@ impl Takeover {
+@@ -356,7 +437,8 @@ impl Takeover {
              self.abandon();
              return false;
          }
@@ -492,7 +692,7 @@ index 7991e3c..c8d9540 100644
          if unsafe { libc::kill(self.pid, signal) } != 0 {
              warn!(
                  "signal {signal} to {STOCK_UI_COMM}: {}",
-@@ -380,8 +446,9 @@ impl Takeover {
+@@ -380,30 +462,41 @@ impl Takeover {
      /// Grab first released, then the program resumed: never the other way round.
      fn release(&self) {
          self.set_grab(false);
@@ -504,7 +704,46 @@ index 7991e3c..c8d9540 100644
              unsafe { libc::kill(self.pid, libc::SIGCONT) };
          }
          set_backlight(true);
-@@ -484,6 +551,34 @@ mod tests {
+     }
+ 
+-    fn inject_menu_press(&self, code: u16) {
++    /// True when the takeover has a device to re-send the menu press to.
++    pub fn can_inject_menu(&self) -> bool {
++        self.menu_device.is_some()
++    }
++
++    /// Re-send the menu press; true only when it was actually written.
++    fn inject_menu_press(&self, code: u16) -> bool {
+         let Some(path) = &self.menu_device else {
+-            return;
++            return false;
+         };
+         let mut bytes = input_event_bytes(EV_KEY, code, 1);
+         bytes.extend(input_event_bytes(EV_SYN, SYN_REPORT, 0));
+         bytes.extend(input_event_bytes(EV_KEY, code, 0));
+         bytes.extend(input_event_bytes(EV_SYN, SYN_REPORT, 0));
+-        if let Err(e) = std::fs::OpenOptions::new()
++        match std::fs::OpenOptions::new()
+             .write(true)
+             .open(path)
+             .and_then(|mut f| std::io::Write::write_all(&mut f, &bytes))
+         {
+-            warn!(
+-                "could not re-send the menu press to {}: {e}",
+-                path.display()
+-            );
++            Ok(()) => true,
++            Err(e) => {
++                warn!(
++                    "could not re-send the menu press to {}: {e}",
++                    path.display()
++                );
++                false
++            }
+         }
+     }
+ }
+@@ -484,6 +577,78 @@ mod tests {
          assert!(Takeover::start(1, &stock, grabs, None, Instant::now()).is_none());
      }
  
@@ -534,6 +773,50 @@ index 7991e3c..c8d9540 100644
 +            assert!(Takeover::start(pid, &stock, grabs, None, Instant::now()).is_none());
 +            assert!(!is_same_stock_ui(pid, 0));
 +        }
++    }
++
++    #[test]
++    fn an_unreadable_fd_list_is_unknown_not_empty() {
++        // inputs_still_grabbed must fail closed when /proc/<pid>/fd cannot be read; that
++        // needs "unknown" (None) to differ from "no inputs" (Some(empty)).
++        assert_eq!(read_input_devices(i32::MAX), None);
++        assert!(read_input_devices(std::process::id() as i32).is_some());
++        let t = Takeover {
++            pid: i32::MAX,
++            start_time: 0,
++            grabs: Vec::new(),
++            menu_device: None,
++            abandoned: true, // Drop releases nothing
++            policy: Policy::new(Instant::now()),
++        };
++        assert!(!t.inputs_still_grabbed());
++    }
++
++    #[test]
++    fn no_menu_press_is_reported_injected_without_a_menu_device() {
++        // The caller arms "swallow our injected press" only when a press can be re-sent,
++        // and clears it unless one actually was; with no menu device nothing is written.
++        let t = Takeover {
++            pid: i32::MAX,
++            start_time: 0,
++            grabs: Vec::new(),
++            menu_device: None,
++            abandoned: true,
++            policy: Policy::new(Instant::now()),
++        };
++        assert!(!t.can_inject_menu());
++        assert!(!t.inject_menu_press(0x8b));
++        // A menu device that cannot be written reports false too.
++        let t = Takeover {
++            pid: i32::MAX,
++            start_time: 0,
++            grabs: Vec::new(),
++            menu_device: Some(PathBuf::from("/nonexistent/event9")),
++            abandoned: true,
++            policy: Policy::new(Instant::now()),
++        };
++        assert!(t.can_inject_menu());
++        assert!(!t.inject_menu_press(0x8b));
 +    }
 +
      #[test]
