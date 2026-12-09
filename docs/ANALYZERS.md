@@ -176,7 +176,8 @@ calibration remains T-OR-061. `identity_disclosure` and
 
 > **Project-specific note (the development unit, not a property of the method):** that unit's SIM
 > is not activated ([DEVICE-PROFILE.md](DEVICE-PROFILE.md)): the modem hears real cells but every
-> attach is refused (EMM cause #7, and #8 in later captures), so its captures are broadcast-only --
+> attach is refused (EMM cause #8 in every capture, verified from the raw bytes; earlier notes
+> said #7, see [the 2026-12-08 errata](../ref-docs/orbic-reject-cause-errata-2026-12-08.md)), so its captures are broadcast-only --
 > real SIBs and paging, plus one Attach Request -> Attach Reject per boot, and never an
 > authentication, Security Mode Command or identity exchange. That gives the broadcast-driven
 > detectors and `nas_reject_identity` a false-positive baseline on one carrier and one location
