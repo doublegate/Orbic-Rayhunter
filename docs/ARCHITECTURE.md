@@ -74,7 +74,15 @@ the device lean and the heavy work host-side:
   (analyzer, message), and a single harness accepts non-DIAG inputs (Wi-Fi/GPS/timing) -- so the
   advanced detectors and the weighted "catcher score" (T-OR-139) compose without per-message booleans.
 - **Measurement + scoring** (T-OR-130/135/138/139): the existing `report_measurement` trait carries
-  RSRP/neighbour/RACH-TA; detectors feed a fused score rather than independent flags.
+  RSRP/neighbour/RACH-TA; detectors feed a fused score rather than independent flags. Since
+  T-OR-130 (patches 0052-0053) the serving and neighbour measurements carry RSRQ/RSSI with
+  3GPP reporting-range checks, and the daemon keeps the latest of each in its live status and
+  serves them in `/api/system-stats` (`cell`) and the web System Information panel. The DIAG
+  parsers bound every device-supplied count before deku reserves memory for it (patches 0052,
+  0055).
+- **MAC transport-block export** (T-OR-131, patch 0054): LTE MAC DL/UL logs (`0xb063`/`0xb064`)
+  become framed MAC-LTE GSMTAP frames in pcap exports (`gsmtap::parser::parse_all`); the
+  analyzer path (`parse`) still drops MAC frames, so analysis is unchanged.
 - **Host cell-observation platform** (Phase 11): a long-term cell DB + known-cell cross-check + GPS,
   all host-side ([CELL-DATABASE.md](CELL-DATABASE.md)); fleet aggregation (T-OR-160) merges units.
 - **Offline ML + lab rig** (Phase 13): the ML / graph fusion layer and calibration run off-device on
