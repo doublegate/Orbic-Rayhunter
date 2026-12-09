@@ -453,4 +453,65 @@ if grep -q -- "^-S " "$ssd_args"; then
     fail "restart must not start after a failed stop: $(cat "$ssd_args")"
 fi
 
-echo "PASS: supervisor give-up, signal crash, clean exit, capped backoff, healthy reset, stop waits/kills, second stop waits, no stray watchdog, unreadable log, stop during backoff, stop/start/restart entry points, stuck-stop fails closed"
+# 14. start while a supervisor already runs does nothing: the running daemon's log is
+#     not rotated away and start-stop-daemon -S is never called (T-OR-196).
+sh -c 'trap "exit 0" TERM; while :; do sleep 0.1; done' rayhunter_daemon __supervise &
+running=$!
+echo "$running" >"$work/running.pid"
+rlog="$work/running.log"
+echo "current session" >"$rlog"
+rm -f "$rlog.1"
+: >"$ssd_args"
+out=$(PATH="$work/bin:$PATH" SSD_ARGS="$ssd_args" RH_LOG="$rlog" \
+    RH_PIDFILE="$work/running.pid" sh "$init" start)
+kill "$running" 2>/dev/null || true
+wait "$running" 2>/dev/null || true
+case "$out" in *"already running"*) ;; *) fail "start over a live supervisor did not say so: $out" ;; esac
+[ "$(cat "$rlog" 2>/dev/null)" = "current session" ] || fail "start over a live supervisor rotated its log"
+[ ! -e "$rlog.1" ] || fail "start over a live supervisor created $rlog.1"
+[ ! -s "$ssd_args" ] || fail "start over a live supervisor called start-stop-daemon: $(cat "$ssd_args")"
+
+# 15. resume_stock_ui, with pidof stubbed: a stopped stock program is resumed and the
+#     panel lit -- unless a daemon is still running (an orphan may hold the input
+#     grab), when it is left paused. The panel path is a scratch directory.
+mkdir -p "$work/stub" "$work/panel"
+cat >"$work/stub/pidof" <<'EOF'
+#!/bin/sh
+case "$1" in
+qt_daemon) [ -n "${QT_PID:-}" ] && echo "$QT_PID" ;;
+fake-daemon) [ -n "${ORPHAN_PID:-}" ] && echo "$ORPHAN_PID" ;;
+esac
+exit 0
+EOF
+chmod +x "$work/stub/pidof"
+proc_state() {
+    sed -n 's/^State:[[:space:]]*\([A-Z]\).*/\1/p' "/proc/$1/status" 2>/dev/null
+}
+# 15a. An orphaned daemon is running: the stock program stays stopped.
+sleep 300 &
+qt=$!
+kill -STOP "$qt"
+for _ in $(seq 1 20); do [ "$(proc_state "$qt")" = T ] && break; sleep 0.05; done
+: >"$work/panel/bl_gpio"
+errs="$work/resume.err"
+PATH="$work/stub:$work/bin:$PATH" SSD_ARGS="$ssd_args" QT_PID="$qt" ORPHAN_PID=1 \
+    RH_DAEMON="$fake" RH_PANEL="$work/panel" RH_PIDFILE="$work/none.pid" \
+    sh "$init" stop >/dev/null 2>"$errs"
+state=$(proc_state "$qt")
+[ "$state" = T ] || { kill -KILL "$qt"; fail "stock UI resumed while a daemon still runs (state $state)"; }
+[ ! -s "$work/panel/bl_gpio" ] || { kill -KILL "$qt"; fail "panel switched while a daemon still runs"; }
+grep -q "still running; not resuming the stock UI" "$errs" \
+    || { kill -KILL "$qt"; fail "no warning when leaving the stock UI paused: $(cat "$errs")"; }
+# 15b. No daemon: it is resumed and the panel lit.
+PATH="$work/stub:$work/bin:$PATH" SSD_ARGS="$ssd_args" QT_PID="$qt" \
+    RH_DAEMON="$fake" RH_PANEL="$work/panel" RH_PIDFILE="$work/none.pid" \
+    sh "$init" stop >/dev/null 2>&1
+for _ in $(seq 1 20); do [ "$(proc_state "$qt")" != T ] && break; sleep 0.05; done
+state=$(proc_state "$qt")
+kill -KILL "$qt" 2>/dev/null || true
+wait "$qt" 2>/dev/null || true
+[ "$state" != T ] || fail "stock UI not resumed after the daemon exited"
+[ "$(cat "$work/panel/bl_gpio")" = 1 ] || fail "panel not lit on resume"
+[ "$(cat "$work/panel/sleep_mode" 2>/dev/null)" = 1 ] || fail "panel not woken on resume"
+
+echo "PASS: supervisor give-up, signal crash, clean exit, capped backoff, healthy reset, stop waits/kills, second stop waits, no stray watchdog, unreadable log, stop during backoff, stop/start/restart entry points, stuck-stop fails closed, start over a live supervisor, stock-UI resume guard"

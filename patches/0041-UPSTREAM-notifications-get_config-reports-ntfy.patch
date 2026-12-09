@@ -1,0 +1,57 @@
+From 0fdaa08bb30ce25405ca844e28a4a1f589309799 Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Tue, 8 Dec 2026 18:53:57 -0500
+Subject: [PATCH] [UPSTREAM] notifications: get_config reports ntfy_url
+ normalized (T-OR-196)
+
+Follow-up to the sink hardening. GET /api/config already normalized
+gotify_url; ntfy_url was echoed as stored, so a config.toml value with stray
+whitespace, or one that is only whitespace, reached the UI as a configured
+sink. It is now trimmed, and a blank value reported as unset, exactly as a
+config write stores it.
+---
+ daemon/src/server.rs | 21 +++++++++++++++++++++
+ 1 file changed, 21 insertions(+)
+
+diff --git a/daemon/src/server.rs b/daemon/src/server.rs
+index 6eaac2a..db7256b 100644
+--- a/daemon/src/server.rs
++++ b/daemon/src/server.rs
+@@ -166,6 +166,10 @@ pub async fn get_config(
+         .gotify_url
+         .map(|u| crate::notifications::gotify_base_url(&u))
+         .filter(|u| !u.is_empty());
++    // Report ntfy_url as a config write would store it (trimmed; blank is
++    // unset), so a client never sees a stray-whitespace or blank URL as a
++    // configured sink, and a GET->POST round-trip does not look like a change.
++    config.ntfy_url = normalize_ntfy_url(config.ntfy_url);
+     Ok(Json(config))
+ }
+ 
+@@ -1059,6 +1063,23 @@ mod tests {
+         assert_eq!(returned.gotify_url, None);
+     }
+ 
++    #[tokio::test]
++    async fn get_config_normalizes_ntfy_url_like_a_write_would() {
++        for (stored, want) in [
++            ("  https://ntfy.sh/topic \n", Some("https://ntfy.sh/topic")),
++            (" \t", None),
++        ] {
++            let (_temp_dir, store_lock) = create_test_qmdl_store().await;
++            let config = Config {
++                ntfy_url: Some(stored.to_string()),
++                ..Config::default()
++            };
++            let state = create_test_server_state_with_config(store_lock, config);
++            let Json(returned) = get_config(State(state)).await.unwrap();
++            assert_eq!(returned.ntfy_url.as_deref(), want, "stored {stored:?}");
++        }
++    }
++
+     #[test]
+     fn normalize_ntfy_url_trims_and_unsets_blank() {
+         assert_eq!(
+-- 
+2.56.1
+

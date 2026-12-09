@@ -1,0 +1,240 @@
+From 93f3ee766479043a38a3a707ec53b7c7510437c2 Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Tue, 8 Dec 2026 19:02:00 -0500
+Subject: [PATCH] [UPSTREAM] display: status-screen layout fixes from review
+ (T-OR-196)
+
+Follow-up to T-OR-176..178/184:
+- the DIAG-stream page never starts a count inside its label: "2G/3G" next
+  to a five-character count ("12.3k") touched by one pixel at 128x128;
+- the ALERTS severity counts fit the screen: three five-character counts no
+  longer run past the right edge (the gaps shrink, then zero groups are
+  left out, then the text is cut at the margin); small counts keep the old
+  spacing;
+- the battery gauge's good level is blue in colorblind mode, like the clear
+  state, instead of green beside a red low level;
+- Canvas::hline with x1 < x0 draws nothing instead of one stray pixel.
+---
+ daemon/src/display/font5x7.rs |  24 ++++++-
+ daemon/src/display/screens.rs | 119 ++++++++++++++++++++++++++++++----
+ 2 files changed, 128 insertions(+), 15 deletions(-)
+
+diff --git a/daemon/src/display/font5x7.rs b/daemon/src/display/font5x7.rs
+index f8abff5..d738b6b 100644
+--- a/daemon/src/display/font5x7.rs
++++ b/daemon/src/display/font5x7.rs
+@@ -188,9 +188,14 @@ impl Canvas<'_> {
+         self.draw_str(self.width.saturating_sub(w) / 2, y, text, rgb, scale);
+     }
+ 
+-    /// A one-pixel horizontal rule from x0 to x1 (inclusive).
++    /// A one-pixel horizontal rule from x0 to x1 (inclusive). An empty span
++    /// (`x1 < x0`, e.g. a margin wider than a tiny screen) draws nothing,
++    /// rather than a stray pixel at `x0`.
+     pub fn hline(&mut self, x0: u32, x1: u32, y: u32, rgb: (u8, u8, u8)) {
+-        self.fill_rect(x0, y, x1.saturating_sub(x0) + 1, 1, rgb);
++        if x1 < x0 {
++            return;
++        }
++        self.fill_rect(x0, y, x1 - x0 + 1, 1, rgb);
+     }
+ 
+     /// A bar gauge in `rect` (x, y, w, h): outline in `frame`, filled to `fraction`
+@@ -293,4 +298,19 @@ mod tests {
+             "fraction clamps to full"
+         );
+     }
++
++    #[test]
++    fn hline_with_an_empty_span_draws_nothing() {
++        let (w, h) = (8, 2);
++        let mut buf = vec![(0, 0, 0); (w * h) as usize];
++        let mut canvas = Canvas {
++            buf: &mut buf,
++            width: w,
++            height: h,
++        };
++        canvas.hline(5, 2, 0, (9, 9, 9));
++        assert!(canvas.buf.iter().all(|p| *p == (0, 0, 0)));
++        canvas.hline(2, 2, 1, (9, 9, 9));
++        assert_eq!(canvas.buf.iter().filter(|p| **p == (9, 9, 9)).count(), 1);
++    }
+ }
+diff --git a/daemon/src/display/screens.rs b/daemon/src/display/screens.rs
+index b70c138..a002756 100644
+--- a/daemon/src/display/screens.rs
++++ b/daemon/src/display/screens.rs
+@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
+ 
+ use rayhunter::analysis::analyzer::EventType;
+ 
+-use crate::display::font5x7::{CELL_H, CELL_W, Canvas, GLYPH_H, glyph};
++use crate::display::font5x7::{CELL_H, CELL_W, Canvas, GLYPH_H, GLYPH_W, glyph};
+ use crate::live_status::{LiveStatus, MsgKind};
+ 
+ pub type Rgb = (u8, u8, u8);
+@@ -289,25 +289,65 @@ fn label(canvas: &mut Canvas, y: u32, text: &str) {
+ }
+ 
+ /// Severity counts "L0 M1 H0", each number coloured when non-zero; returns the end x.
++///
++/// Three five-character counts ("L12.3k M12.3k H12.3k") are wider than the
++/// space right of the label on a 128 px screen, so the groups are fitted to
++/// `canvas.width - MARGIN`: first the gaps between groups shrink to one
++/// pixel, then zero-count groups are left out, and anything still too wide is
++/// cut at the right edge rather than drawn past it.
+ fn severity_counts(canvas: &mut Canvas, x: u32, y: u32, live: &LiveStatus) -> u32 {
+-    let mut cx = x;
+-    for (i, (tag, color)) in [("L", YELLOW), ("M", ORANGE), ("H", RED)]
++    let right = canvas.width.saturating_sub(MARGIN);
++    let all: Vec<(&str, String, Rgb, bool)> = [("L", YELLOW), ("M", ORANGE), ("H", RED)]
+         .iter()
+         .enumerate()
+-    {
+-        let n = live.warnings[i];
+-        let rgb = if n > 0 { *color } else { DIM };
+-        cx = canvas.draw_str(cx, y, tag, rgb, 1);
+-        cx = canvas.draw_str(cx, y, &fmt_count(n), if n > 0 { *color } else { WHITE }, 1);
+-        cx += CELL_W;
++        .map(|(i, (tag, color))| {
++            let n = live.warnings[i];
++            (*tag, fmt_count(n), *color, n > 0)
++        })
++        .collect();
++    let width = |groups: &[&(&str, String, Rgb, bool)], gap: u32| -> u32 {
++        let text: u32 = groups
++            .iter()
++            .map(|(tag, count, _, _)| Canvas::text_width(&format!("{tag}{count}"), 1))
++            .sum();
++        text + gap * groups.len().saturating_sub(1) as u32
++    };
++    let every: Vec<_> = all.iter().collect();
++    let nonzero: Vec<_> = all.iter().filter(|g| g.3).collect();
++    let (groups, gap) = if x + width(&every, CELL_W + 1) <= right {
++        (every, CELL_W + 1)
++    } else if x + width(&every, 1 + 1) <= right || nonzero.is_empty() {
++        (every, 1 + 1)
++    } else {
++        (nonzero, 1 + 1)
++    };
++    let mut cx = x;
++    for (tag, count, color, hit) in groups {
++        // Every glyph is CELL_W wide including its trailing gap pixel, so a
++        // group fits when its last glyph ends by `right`.
++        for (s, rgb) in [
++            (*tag, if *hit { *color } else { DIM }),
++            (count.as_str(), if *hit { *color } else { WHITE }),
++        ] {
++            for c in s.chars() {
++                if cx + GLYPH_W > right {
++                    return cx;
++                }
++                cx = canvas.draw_str(cx, y, &c.to_string(), rgb, 1);
++            }
++        }
++        cx += gap - 1;
+     }
+     cx
+ }
+ 
+-fn battery_color(percent: u8) -> Rgb {
++/// Battery gauge colour; "good" is blue in colorblind mode, like the clear
++/// state, so it is never told apart from the red "low" by hue alone.
++fn battery_color(percent: u8, colorblind: bool) -> Rgb {
+     match percent {
+         0..=15 => RED,
+         16..=35 => YELLOW,
++        _ if colorblind => BLUE,
+         _ => GREEN,
+     }
+ }
+@@ -380,7 +420,7 @@ pub fn render_status(
+             canvas.gauge(
+                 (VALUE_X, y, 46, 7),
+                 p as f32 / 100.0,
+-                battery_color(p),
++                battery_color(p, colorblind),
+                 LABEL,
+             );
+             let text = if sys.plugged_in == Some(true) {
+@@ -497,6 +537,16 @@ pub fn render_tech(
+     page_dots(canvas, page % TECH_PAGES, TECH_PAGES, accent);
+ }
+ 
++/// Where a right-aligned value of `width` pixels starts so it ends at `right`,
++/// but never before `label_end` (the cursor just past its label, which already
++/// includes the one-pixel letter gap): a five-character label beside a
++/// five-character count ("2G/3G" + "12.3k") would otherwise touch by a pixel
++/// on a 128 px screen. The value then ends a little right of `right`, inside
++/// the column gap.
++fn value_x(label_end: u32, right: u32, width: u32) -> u32 {
++    right.saturating_sub(width).max(label_end)
++}
++
+ fn tech_stream(canvas: &mut Canvas, live: &LiveStatus, sys: &SysInfo, now: Instant, accent: Rgb) {
+     let w = canvas.width;
+     let mid = w / 2;
+@@ -520,8 +570,10 @@ fn tech_stream(canvas: &mut Canvas, live: &LiveStatus, sys: &SysInfo, now: Insta
+             } else {
+                 w.saturating_sub(MARGIN)
+             };
+-            canvas.draw_str(x0, y, kind.label(), LABEL, 1);
+-            canvas.draw_str_right(right, y, &fmt_count(live.kind_count(*kind)), WHITE);
++            let label_end = canvas.draw_str(x0, y, kind.label(), LABEL, 1);
++            let count = fmt_count(live.kind_count(*kind));
++            let x = value_x(label_end, right, Canvas::text_width(&count, 1));
++            canvas.draw_str(x, y, &count, WHITE, 1);
+         }
+         y += 10;
+     }
+@@ -876,6 +928,47 @@ mod tests {
+         }
+     }
+ 
++    /// Rightmost column holding any non-black pixel in rows y..y+7.
++    fn rightmost_lit(buf: &[Rgb], y: u32) -> Option<u32> {
++        (0..W)
++            .rev()
++            .find(|&x| (y..y + 7).any(|row| buf[(row * W + x) as usize] != BLACK))
++    }
++
++    #[test]
++    fn severity_counts_stay_on_screen_with_five_character_counts() {
++        let mut buf = vec![BLACK; (W * H) as usize];
++        let mut s = live();
++        s.warnings = [12_345, 23_456, 34_567];
++        let mut c = canvas(&mut buf);
++        let end = severity_counts(&mut c, VALUE_X + 6, 10, &s);
++        assert!(end <= W - MARGIN + 1, "ended at {end}");
++        assert!(rightmost_lit(&buf, 10).is_some_and(|x| x < W - MARGIN));
++        // Small counts keep the normal spacing (unchanged layout).
++        let mut buf = vec![BLACK; (W * H) as usize];
++        s.warnings = [0, 1, 0];
++        let mut c = canvas(&mut buf);
++        let end = severity_counts(&mut c, VALUE_X + 6, 10, &s);
++        // Each "X0" group is two cells plus one cell of gap, as before.
++        assert_eq!(end, VALUE_X + 6 + 3 * (2 * CELL_W + CELL_W));
++    }
++
++    #[test]
++    fn a_value_never_starts_inside_its_label() {
++        // Left column on 128 px: label "2G/3G" from x=3 ends (cursor) at 33; a
++        // five-character count right-aligned to 60 would start at 31.
++        assert_eq!(value_x(33, 60, Canvas::text_width("12.3k", 1)), 33);
++        // With room to spare it stays right-aligned.
++        assert_eq!(value_x(33, 60, Canvas::text_width("42", 1)), 49);
++    }
++
++    #[test]
++    fn battery_good_is_blue_in_colorblind_mode() {
++        assert_eq!(battery_color(80, false), GREEN);
++        assert_eq!(battery_color(80, true), BLUE);
++        assert_eq!(battery_color(10, true), RED);
++    }
++
+     #[test]
+     fn formats() {
+         assert_eq!(blink_clock(9, 5, 0), "09:05");
+-- 
+2.56.1
+

@@ -1,0 +1,232 @@
+From 06988b9a1ba5e50753e848507dac4c1f2f7942dd Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Tue, 8 Dec 2026 18:55:28 -0500
+Subject: [PATCH] [UPSTREAM] daemon: retention keeps the current recording by
+ index (T-OR-196)
+
+Follow-up to T-OR-065. prune_recordings chose candidates by manifest index
+but then removed them, and re-found the current entry, by NAME. Two
+recordings started in the same second share a name and therefore their
+files, so deleting the older one deleted the current recording's files, and
+the name-based retain dropped the current manifest entry too.
+
+Now an entry sharing the current recording's name is never a candidate, and
+removal, rollback and the current index are all done by manifest index
+(shift_index).
+---
+ daemon/src/qmdl_store.rs | 116 +++++++++++++++++++++++++++------------
+ 1 file changed, 81 insertions(+), 35 deletions(-)
+
+diff --git a/daemon/src/qmdl_store.rs b/daemon/src/qmdl_store.rs
+index 3b7e084..48f4575 100644
+--- a/daemon/src/qmdl_store.rs
++++ b/daemon/src/qmdl_store.rs
+@@ -141,6 +141,12 @@ fn flagged_default() -> bool {
+     true
+ }
+ 
++/// The position of manifest index `current` after the entries at `removed`
++/// (none of which is `current`) are taken out.
++fn shift_index(current: Option<usize>, removed: &[usize]) -> Option<usize> {
++    current.map(|c| c - removed.iter().filter(|&&i| i < c).count())
++}
++
+ /// Whether an analysis NDJSON file records any event above Informational (i.e.
+ /// a warning). Returns `true` on any read error -- retention must fail closed
+ /// and never delete a recording whose analysis it cannot confirm warning-free.
+@@ -623,14 +629,26 @@ impl RecordingStore {
+         // Candidates: completed (not current), not flagged in the manifest.
+         // Snapshot name/size/start/analysis-path so no borrow of `self` is held
+         // across the await below.
+-        let snapshot: Vec<(String, u64, DateTime<Local>, PathBuf)> = self
++        // The current recording is excluded by INDEX; any other entry sharing its
++        // name is excluded too, since a recording's files are named after it and
++        // deleting that entry's files would delete the current recording's.
++        let current_name: Option<String> = self
++            .current_entry
++            .and_then(|idx| self.manifest.entries.get(idx))
++            .map(|e| e.name.clone());
++        let snapshot: Vec<(usize, String, u64, DateTime<Local>, PathBuf)> = self
+             .manifest
+             .entries
+             .iter()
+             .enumerate()
+-            .filter(|(idx, e)| self.current_entry != Some(*idx) && !e.flagged)
+-            .map(|(_, e)| {
++            .filter(|(idx, e)| {
++                self.current_entry != Some(*idx)
++                    && current_name.as_deref() != Some(e.name.as_str())
++                    && !e.flagged
++            })
++            .map(|(idx, e)| {
+                 (
++                    idx,
+                     e.name.clone(),
+                     e.qmdl_size_bytes as u64,
+                     e.start_time,
+@@ -644,12 +662,12 @@ impl RecordingStore {
+         // analysis file and protect anything that recorded a warning -- or that
+         // we cannot read. This is what makes retention safe against deleting
+         // evidence regardless of the manifest's flagged state.
+-        let mut candidates: Vec<(String, u64, DateTime<Local>)> = Vec::new();
+-        for (name, size, start, analysis_path) in snapshot {
++        let mut candidates: Vec<(usize, u64, DateTime<Local>)> = Vec::new();
++        for (idx, _name, size, start, analysis_path) in snapshot {
+             if analysis_file_has_warning(&analysis_path).await {
+                 continue;
+             }
+-            candidates.push((name, size, start));
++            candidates.push((idx, size, start));
+         }
+         candidates.sort_by_key(|(_, _, start)| *start);
+ 
+@@ -665,12 +683,13 @@ impl RecordingStore {
+                 acc.saturating_add(e.qmdl_size_bytes as u64)
+             });
+ 
+-        let mut to_delete: Vec<String> = Vec::new();
+-        for (name, size, start) in candidates {
++        // Manifest indices, oldest first.
++        let mut to_delete: Vec<usize> = Vec::new();
++        for (idx, size, start) in candidates {
+             let over_size = max_total_bytes.is_some_and(|cap| total > cap);
+             let too_old = max_age.is_some_and(|age| now - start > age);
+             if over_size || too_old {
+-                to_delete.push(name);
++                to_delete.push(idx);
+                 total = total.saturating_sub(size);
+             } else {
+                 // Candidates are oldest-first: this one is within the size cap
+@@ -687,24 +706,22 @@ impl RecordingStore {
+         // via write_manifest's rename), rather than once per recording. If that
+         // write fails, restore the in-memory manifest so it still matches the
+         // one on disk, and delete nothing.
++        // Entries are removed and the current index re-derived BY INDEX, never by
++        // name, so a duplicate name can neither drop the current entry nor move
++        // `current_entry` onto another recording.
+         let saved_entries = self.manifest.entries.clone();
+         let saved_current = self.current_entry;
+-        let current_name = self
+-            .current_entry
+-            .and_then(|idx| self.manifest.entries.get(idx))
+-            .map(|e| e.name.clone());
+-        let mut removed: Vec<ManifestEntry> = Vec::with_capacity(to_delete.len());
+-        self.manifest.entries.retain(|e| {
+-            // Candidates never include the current recording.
+-            if to_delete.contains(&e.name) {
+-                removed.push(e.clone());
+-                false
++        let mut removed: Vec<(usize, ManifestEntry)> = Vec::with_capacity(to_delete.len());
++        let mut kept: Vec<ManifestEntry> = Vec::with_capacity(saved_entries.len());
++        for (idx, entry) in saved_entries.iter().enumerate() {
++            if to_delete.contains(&idx) {
++                removed.push((idx, entry.clone()));
+             } else {
+-                true
++                kept.push(entry.clone());
+             }
+-        });
+-        self.current_entry =
+-            current_name.and_then(|name| self.manifest.entries.iter().position(|e| e.name == name));
++        }
++        self.manifest.entries = kept;
++        self.current_entry = shift_index(saved_current, &to_delete);
+         if let Err(e) = self.write_manifest().await {
+             self.manifest.entries = saved_entries;
+             self.current_entry = saved_current;
+@@ -715,15 +732,17 @@ impl RecordingStore {
+         // One failed file removal must not stop the rest: keep pruning, report
+         // the first error only if nothing at all could be deleted. Removed
+         // entries are returned oldest first, as `to_delete` was ordered.
+-        removed.sort_by_key(|e| e.start_time);
++        removed.sort_by_key(|(_, e)| e.start_time);
+         let mut deleted = Vec::with_capacity(removed.len());
++        let mut deleted_idx: Vec<usize> = Vec::with_capacity(removed.len());
+         let mut failed: Vec<ManifestEntry> = Vec::new();
+         let mut first_err = None;
+-        for entry in removed {
++        for (idx, entry) in removed {
+             match self.remove_entry_files(&entry).await {
+                 Ok(()) => {
+                     info!("retention: deleted recording {}", entry.name);
+                     deleted.push(entry.name);
++                    deleted_idx.push(idx);
+                 }
+                 Err(e) => {
+                     warn!("retention: could not delete recording {}: {e}", entry.name);
+@@ -733,7 +752,7 @@ impl RecordingStore {
+             }
+         }
+         if !failed.is_empty() {
+-            self.restore_failed_prunes(&saved_entries, &deleted, &failed)
++            self.restore_failed_prunes(&saved_entries, saved_current, &deleted_idx, &failed)
+                 .await;
+         }
+         match first_err {
+@@ -753,20 +772,18 @@ impl RecordingStore {
+     async fn restore_failed_prunes(
+         &mut self,
+         saved_entries: &[ManifestEntry],
+-        deleted: &[String],
++        saved_current: Option<usize>,
++        deleted_idx: &[usize],
+         failed: &[ManifestEntry],
+     ) {
+-        let current_name = self
+-            .current_entry
+-            .and_then(|idx| self.manifest.entries.get(idx))
+-            .map(|e| e.name.clone());
++        // Indices into `saved_entries`; the current entry was never deleted.
+         self.manifest.entries = saved_entries
+             .iter()
+-            .filter(|e| !deleted.contains(&e.name))
+-            .cloned()
++            .enumerate()
++            .filter(|(idx, _)| !deleted_idx.contains(idx))
++            .map(|(_, e)| e.clone())
+             .collect();
+-        self.current_entry =
+-            current_name.and_then(|name| self.manifest.entries.iter().position(|e| e.name == name));
++        self.current_entry = shift_index(saved_current, deleted_idx);
+         if let Err(e) = self.write_manifest().await {
+             for entry in failed {
+                 let paths: Vec<String> = FileKind::ALL
+@@ -1047,6 +1064,35 @@ mod tests {
+         store
+     }
+ 
++    #[tokio::test]
++    async fn prune_keeps_the_current_entry_by_index_despite_a_duplicate_name() {
++        let dir = make_temp_dir();
++        // rec-0..2 completed + the current one at index 3, renamed to clash with
++        // rec-0 (two recordings started in the same second share a name, and
++        // so share files).
++        let mut store = store_with_recordings(&dir, 3, 1024).await;
++        store.manifest.entries[3].name = "rec-0".to_string();
++        let current_start = store.manifest.entries[3].start_time;
++        let deleted = store
++            .prune_recordings(None, Some(TimeDelta::days(1)))
++            .await
++            .unwrap();
++        // rec-0 shares the current recording's files: never deleted.
++        assert_eq!(deleted, vec!["rec-1".to_string(), "rec-2".to_string()]);
++        assert_eq!(store.manifest.entries.len(), 2);
++        // current_entry still points at the CURRENT entry, not its namesake.
++        let (idx, cur) = store.get_current_entry().unwrap();
++        assert_eq!(idx, 1);
++        assert_eq!(cur.start_time, current_start);
++    }
++
++    #[test]
++    fn shift_index_counts_only_removals_before_it() {
++        assert_eq!(shift_index(Some(3), &[0, 2]), Some(1));
++        assert_eq!(shift_index(Some(1), &[2, 3]), Some(1));
++        assert_eq!(shift_index(None, &[0]), None);
++    }
++
+     #[tokio::test]
+     async fn prune_is_a_noop_when_caps_are_disabled() {
+         let dir = make_temp_dir();
+-- 
+2.56.1
+
