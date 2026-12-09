@@ -223,6 +223,9 @@ Added to v1.10.0 during the sprint (user requests and v1.9.0 review follow-ups):
       backup, install, 72 h soak; send `orx alert test` right after install and near the end, so
       the upgraded TLS stack (rustls) actually runs on the device (with the inactive SIM no
       warning fires, so nothing else would exercise it)
+- [ ] T-OR-197 (v1.10.0, PR #73): refresh the daemon `Cargo.lock` past its RustSec advisories,
+      bound device-supplied DIAG counts, and audit the staged daemon tree in CI
+- [ ] T-OR-198 (v2.0.0): create `wpa_sta.conf` 0600 from the start
 - [ ] After the soak: confirm technical-screen paging after the press debounce (`ui_level` 7)
 
 Acceptance criteria: soak with no daemon exit, no storage exhaustion, hotspot reachable
