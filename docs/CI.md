@@ -18,12 +18,13 @@ check pending forever and blocks merges. The required checks on `main` are liste
 | Workflow | Job (required check) | Runs when these change |
 |---|---|---|
 | `ci` | `host crates (fmt, clippy, test)` | `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `crates/**`, `ci.yml` |
-| `ci` | `shellcheck` (also file modes, the reviewer self-test, and the host Python tools under `scripts/`: Python 3.12, pinned `ruff==0.17.6` check + format check, then the seven tools' offline `--selftest` runs, `calib-snapshot.py` among them -- `orbic-open-shell.py` with `--require-upstream`, so a missing submodule fails instead of skipping) | `scripts/**`, `tests/**`, `upstream` (submodule pointer), `.gitmodules`, `antigravity-review.yml`, `ci.yml` |
+| `ci` | `shellcheck` (also file modes, the reviewer self-test, the offline `tests/daemon-audit.sh`, and the host Python tools under `scripts/`: Python 3.12, pinned `ruff==0.17.6` check + format check, then the seven tools' offline `--selftest` runs, `calib-snapshot.py` among them -- `orbic-open-shell.py` with `--require-upstream`, so a missing submodule fails instead of skipping) | `scripts/**`, `tests/**`, `upstream` (submodule pointer), `.gitmodules`, `antigravity-review.yml`, `ci.yml` |
 | `ci` | `patch series + armv7 daemon build` (runs `tests/apply-patches.sh` first) | `upstream` (submodule pointer), `.gitmodules`, `patches/**`, `scripts/apply-patches.sh`, `scripts/build.sh`, `tests/apply-patches.sh`, `ci.yml` |
 | `docs` | `markdownlint` | any `*.md`, markdownlint config, `docs.yml` |
 | `docs` | `links` | any `*.md`, `lychee.toml`, `docs.yml`, and any deletion or rename anywhere (link targets are not only Markdown) |
 | `security` | `gitleaks` | always (fast; a secret can land in any file) |
 | `security` | `cargo-audit` (pinned `cargo-audit` 0.23.0 CLI, `--deny warnings`) | Cargo manifests or lockfile, `security.yml` |
+| `security` | `daemon-audit` (not required; see [Daemon dependency audit](#daemon-dependency-audit)) | `upstream` (submodule pointer), `patches/**`, `scripts/apply-patches.sh`, `scripts/daemon-audit.sh`, `.github/daemon-audit-ignore.txt`, `security.yml` (output `daemon_deps`) |
 | `security` | `codeql` | `crates/**`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.github/**` |
 
 A workflow file change re-runs that workflow's jobs. `workflow_dispatch` runs every job. The
@@ -31,7 +32,56 @@ weekly `schedule` runs of `docs` (link rot) and `security` (new advisories and C
 also run every job, regardless of changes.
 
 Examples: a README-only push runs `markdownlint`, `links` and `gitleaks`; a `patches/` change
-runs the armv7 build, `gitleaks` and nothing else.
+runs the armv7 build, `daemon-audit` and `gitleaks`.
+
+## Daemon dependency audit
+
+`cargo-audit` covers this repository's own workspace (`orx-cli` and friends). The daemon that
+ships to the device is built from a different workspace, the pinned upstream plus `patches/`
+staged in `build/rayhunter`, with its own `Cargo.lock` (refreshed by patch 0049). The
+`daemon-audit` job (T-OR-197) audits that lockfile. Its steps all call
+`scripts/daemon-audit.sh`, so a local run is the same code:
+
+1. `list` validates `.github/daemon-audit-ignore.txt`. Blank lines and lines starting with `#`
+   are comments. Every other line must be `RUSTSEC-YYYY-NNNN <crate> <version>: <reason>`. A
+   malformed line fails the job instead of being skipped, and the last line counts with or
+   without a trailing newline.
+2. `scripts/apply-patches.sh` stages the workspace, and its pinned toolchain is installed.
+3. `guard` fails if any listed `<crate> <version>` appears in the firmware daemon's
+   dependency tree (normal and build edges):
+   `cargo tree -p rayhunter-daemon --no-default-features --features pq-tls --target armv7-unknown-linux-musleabihf`.
+   It matches the exact version, because the firmware legitimately carries a newer release of
+   an excepted crate (rustls-webpki 0.103 while 0.102.8 is excepted). An empty tree, or one
+   without the daemon, is a failure rather than a pass.
+4. `audit` runs `cargo audit --file build/rayhunter/Cargo.lock --deny yanked` with each listed
+   ID passed to `--ignore`.
+
+The job fails on:
+
+- an unlisted vulnerability;
+- a yanked crate;
+- a malformed list entry;
+- an excepted crate in the firmware tree.
+
+Unmaintained and unsound advisories are printed but do not fail it. `--deny unsound` is not
+set because one unsound advisory remains in the workspace: glib 0.18 (RUSTSEC-2024-0429), which
+comes only from the experimental `installer-gui` desktop installer, never built for the device.
+Revisit that once installer-gui moves to glib 0.20 or later.
+
+Exception policy: an advisory may be listed only when the affected crate version is outside the
+shipped firmware daemon (the guard enforces this) or the vulnerable code path is shown to be
+unreachable. The entry carries the reason, and the comment block above it says where the crate
+comes from. Remove the entry as soon as the crate can be upgraded. The list was last re-checked
+2026-12-09.
+
+The job runs when its inputs change (`daemon_deps` output; see the table above), on
+`workflow_dispatch`, and on the weekly schedule, so advisories published against an unchanged
+lockfile are still caught. It is not yet a required check in the `main` ruleset. A failure is
+visible on the PR but does not block the merge until it is added to that list.
+
+`tests/daemon-audit.sh`, run offline by the `shellcheck` job, covers the parser and the guard.
+It feeds the guard a fixed tree listing, so each failure mode is exercised without cargo or a
+network.
 
 ## Caching
 

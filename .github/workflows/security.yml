@@ -65,6 +65,7 @@ jobs:
               - 'upstream'
               - 'patches/**'
               - 'scripts/apply-patches.sh'
+              - 'scripts/daemon-audit.sh'
               - '.github/daemon-audit-ignore.txt'
               - '.github/workflows/security.yml'
             code:
@@ -126,8 +127,12 @@ jobs:
     # The device daemon's own dependencies (the staged upstream + patches/
     # workspace), which the orx-cli audit above never sees (T-OR-197). Fails on
     # any vulnerability not listed, with a reason, in
-    # .github/daemon-audit-ignore.txt; unmaintained/unsound/yanked warnings
-    # are reported but not blocking. Weekly via the schedule, like cargo-audit.
+    # .github/daemon-audit-ignore.txt, on any yanked crate, on a malformed
+    # ignore-list line, and if an ignored crate version is in the shipped
+    # firmware daemon's tree (every exception rests on it not being there).
+    # Unmaintained and unsound advisories are reported but not blocking (one
+    # unsound advisory remains: glib 0.18, installer-gui only). All logic is in
+    # scripts/daemon-audit.sh. Weekly via the schedule, like cargo-audit.
     needs: changes
     if: needs.changes.outputs.daemon_deps == 'true' || (github.event_name != 'push' && github.event_name != 'pull_request')
     runs-on: ubuntu-24.04
@@ -142,15 +147,19 @@ jobs:
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-audit@0.23.0
+      - name: Validate the ignore list
+        run: scripts/daemon-audit.sh list
       - name: Stage the patched daemon workspace
         run: scripts/apply-patches.sh
+      # cargo tree needs the staged workspace's pinned toolchain (rustup no
+      # longer installs one on first use); no target std is needed to resolve.
+      - name: Install the daemon workspace toolchain
+        working-directory: build/rayhunter
+        run: rustup toolchain install --profile minimal
+      - name: Ignored crates are not in the firmware daemon
+        run: scripts/daemon-audit.sh guard
       - name: cargo audit (daemon workspace)
-        run: |
-          ignores=()
-          while read -r id _; do
-            case "$id" in RUSTSEC-*) ignores+=(--ignore "$id") ;; esac
-          done < .github/daemon-audit-ignore.txt
-          cargo audit --file build/rayhunter/Cargo.lock "${ignores[@]}"
+        run: scripts/daemon-audit.sh audit
 
   codeql:
     needs: changes

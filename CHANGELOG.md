@@ -277,14 +277,21 @@
   `.github/daemon-audit-ignore.txt`.
 - **The daemon's dependencies are now audited in CI** (`daemon-audit` job in `security.yml`):
   `cargo audit` over the staged upstream + patches workspace, blocking on any vulnerability not
-  in that list, on every change to `patches/` or `upstream/` and weekly. Before this, only
+  in that list and on yanked crates, on every change to `patches/` or `upstream/` and weekly.
+  The job also fails if an excepted crate version appears in the firmware daemon's
+  dependency tree, the invariant the exceptions rest on, and it fails on any ignore-list line
+  that is not `RUSTSEC-YYYY-NNNN <crate> <version>: <reason>` (`scripts/daemon-audit.sh`,
+  offline tests in `tests/daemon-audit.sh`, documented in `docs/CI.md`). Before this, only
   orx-cli's own (dependency-free) lockfile was audited.
 - **DIAG parser no longer sizes allocations from unchecked device counts** (patch 0048): four
   counts read from DIAG bytes could make the parser reserve memory before reading anything:
   container entries, container entry length, UMTS-NAS length, and ML1 neighbour cells. The
   worst case was 128 GiB, a process abort on any platform; the others ran to 2-4 GB, a panic
-  on the 32-bit device. Each is now bounded and a violating record is a parse error. Found in
-  the v2.2.0 measurement work and pulled forward into v1.10.0.
+  on the 32-bit device. Each is now bounded and a violating record is a parse error. A
+  container's entry count and entry lengths must also fit the bytes actually received, and
+  the entry count is capped so its reservation stays within the 10 MiB read buffer. A 12-byte
+  header can therefore no longer make the parser reserve megabytes. Found in the v2.2.0
+  measurement work and pulled forward into v1.10.0.
 
 ### Changed
 

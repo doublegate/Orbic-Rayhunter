@@ -1,14 +1,17 @@
 # RustSec advisories accepted in the staged daemon workspace's Cargo.lock
 # (build/rayhunter, upstream + patches/). Read by the `daemon-audit` job in
-# .github/workflows/security.yml: the first field of each non-comment line is
-# passed to `cargo audit --ignore`. Every entry needs a reason; remove it as
-# soon as the crate can be upgraded. Re-checked 2026-12-08 (T-OR-197).
+# .github/workflows/security.yml through scripts/daemon-audit.sh. Every
+# non-comment line must be `RUSTSEC-YYYY-NNNN <crate> <version>: <reason>`
+# (anything else fails the job); the ID is passed to `cargo audit --ignore`.
+# Remove an entry as soon as the crate can be upgraded. Re-checked 2026-12-09
+# (T-OR-197).
 #
-# None of these crates is in the shipped firmware daemon. That build is
-# `cargo build-daemon-firmware` = `--no-default-features --features pq-tls`
-# (rustls on aws-lc-rs) for armv7-unknown-linux-musleabihf, and
-# `cargo tree -p rayhunter-daemon --no-default-features --features pq-tls
-#  --target armv7-unknown-linux-musleabihf -i <crate>` finds none of them.
+# None of these crate versions is in the shipped firmware daemon, and the job
+# enforces it: `scripts/daemon-audit.sh guard` fails if any listed
+# `<crate> <version>` appears in `cargo tree -p rayhunter-daemon
+# --no-default-features --features pq-tls --target armv7-unknown-linux-musleabihf`
+# (`cargo build-daemon-firmware`, rustls on aws-lc-rs). The firmware does
+# carry rustls-webpki 0.103, the patched release: only 0.102.8 is excepted.
 #
 # rustls-rustcrypto 0.0.2-alpha (the daemon's default `rustcrypto-tls`
 # feature, used only by `scripts/build.sh devel` / the firmware-devel CI
