@@ -246,8 +246,14 @@ cargo run -p orx-cli -- verify
 ## Sprint 7.5: v2.0.0
 
 - [x] T-OR-196: the daemon / web-UI items split from T-OR-195 (patches 0005, 0025, 0027, 0028,
-      0029, 0035-0037, 0039), done as follow-up patches 0040-0047; host-tested, installed only
-      after the v1.10.0 soak verdict
+      0029, 0035-0037, 0039), done as follow-up patches 0040-0047; moved into v1.10.0 on
+      2026-12-08 (re-soaked together with T-OR-197)
+- [x] T-OR-197 (v1.10.0): daemon `Cargo.lock` refreshed past its RustSec vulnerabilities
+      (patch 0049), remaining non-firmware advisories listed with reasons in
+      `.github/daemon-audit-ignore.txt`, `daemon-audit` CI job; with it the DIAG-parser
+      allocation bounds (patch 0048)
+- [ ] v1.10.0 re-soak: install the 49-patch build from a verified backup, run a new 72 h soak,
+      then the verdict, the paging check and the tag
 - [ ] T-OR-196 remainder: the two reviewer-template items (`agy-review.sh` bracket-expression
       check, `agy_jail_rt` guard), fixed in `antigravity-pr-review` and then re-synced
 - [ ] T-OR-104: final security audit (SECURITY-MODEL.md walked end to end) and docs sweep
