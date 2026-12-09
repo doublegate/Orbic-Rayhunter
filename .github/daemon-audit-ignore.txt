@@ -1,0 +1,36 @@
+# RustSec advisories accepted in the staged daemon workspace's Cargo.lock
+# (build/rayhunter, upstream + patches/). Read by the `daemon-audit` job in
+# .github/workflows/security.yml: the first field of each non-comment line is
+# passed to `cargo audit --ignore`. Every entry needs a reason; remove it as
+# soon as the crate can be upgraded. Re-checked 2026-12-08 (T-OR-197).
+#
+# None of these crates is in the shipped firmware daemon. That build is
+# `cargo build-daemon-firmware` = `--no-default-features --features pq-tls`
+# (rustls on aws-lc-rs) for armv7-unknown-linux-musleabihf, and
+# `cargo tree -p rayhunter-daemon --no-default-features --features pq-tls
+#  --target armv7-unknown-linux-musleabihf -i <crate>` finds none of them.
+#
+# rustls-rustcrypto 0.0.2-alpha (the daemon's default `rustcrypto-tls`
+# feature, used only by `scripts/build.sh devel` / the firmware-devel CI
+# build) pins rustls-webpki 0.102, p256/p384 (crypto-bigint 0.5) and
+# ed25519/x25519-dalek (curve25519-dalek 4). Its only newer release is
+# 0.1.0-pre.0, a pre-release crypto provider: not a safe drop-in upgrade.
+RUSTSEC-2026-0049 rustls-webpki 0.102.8: CRL distribution-point matching (no CRLs are configured); devel TLS backend only
+RUSTSEC-2026-0098 rustls-webpki 0.102.8: URI name constraints; devel TLS backend only
+RUSTSEC-2026-0099 rustls-webpki 0.102.8: wildcard name constraints; devel TLS backend only
+RUSTSEC-2026-0104 rustls-webpki 0.102.8: CRL parsing panic (no CRLs are configured); devel TLS backend only
+RUSTSEC-2026-0382 rustls-webpki 0.102.8: distrusted intermediates; devel TLS backend only
+RUSTSEC-2026-0387 crypto-bigint 0.5.5: timing variability; devel TLS backend only
+RUSTSEC-2026-0620 curve25519-dalek 4.1.3: AVX-512 backend bug (no AVX-512 on the armv7 target); devel TLS backend only
+# rsa 0.9.10 (Marvin, a timing side channel on PRIVATE-key operations; the
+# fix is rsa 0.10, a breaking release) comes from rustls-rustcrypto (devel TLS
+# backend, which as a TLS client only verifies signatures: public-key
+# operations, not affected) and from adb_client, pinned by git rev in the
+# host-side installer, which signs ADB auth tokens locally on the user's
+# machine, not reachable by a network timing attacker.
+RUSTSEC-2023-0071 rsa 0.9.10: Marvin private-key timing; devel TLS (public-key only) and host installer only
+# quick-xml 0.38 comes only from installer-gui (Tauri), an experimental
+# desktop installer outside the workspace's default members, never built for
+# or shipped to the device.
+RUSTSEC-2026-0194 quick-xml 0.38.3: quadratic duplicate-attribute check; installer-gui only
+RUSTSEC-2026-0195 quick-xml 0.38.3: NsReader namespace allocation; installer-gui only
