@@ -1,0 +1,746 @@
+From bd5166650fe28b705fc72577bc2445d61939aea6 Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Tue, 8 Dec 2026 19:30:38 -0500
+Subject: [PATCH] [UPSTREAM] analysis: allow more than one event per analyzer
+ per message
+
+T-OR-126 (cf. EFForg/rayhunter#1139). An analyzer can now raise several
+events for one packet, which the planned reject-cause classification and
+a fused per-connection score need; until now `analyze_information_element`
+returned a single `Option<Event>`.
+
+- `Analyzer::analyze_events(&HeuristicInput, packet_num, timestamp) ->
+  Vec<Event>` is the one method the harness calls. Its default routes to
+  the existing single-event methods, so no analyzer changes.
+- `HeuristicInput` names what an analyzer is handed per packet: a parsed
+  information element, an ML1 measurement, or a skipped packet.
+- `Harness::dispatch` replaces the three per-kind dispatchers: one slot
+  per analyzer in `AnalysisRow::events` holds its most severe event (the
+  first on a tie); further events go to the new
+  `AnalysisRow::additional_events`, tagged with the analyzer index.
+- Report compatibility: `additional_events` is omitted when empty, so a
+  report from single-event analyzers is byte-identical and the report
+  version is unchanged; rows written before the field read with none, and
+  readers that ignore it still see each analyzer's most severe event.
+- `get_max_event_type`, `contains_warnings` and the new `indexed_events`
+  include additional events; `rayhunter-check`, the daemon's live status
+  and the web UI's report table and statistics count and show them.
+
+Tests: three events from one analyzer for one packet (slot = Medium, the
+two Lows in order, packet suffix on each, JSON round trip); single-event
+rows serialize exactly as before; an old row reads with no additional
+events; an additional High makes an Informational row a warning;
+rayhunter-check attributes additional events to their analyzer; web spec
+for the new field and for reports without it.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: DoubleGate <parobek@gmail.com>
+---
+ check/src/main.rs                             |  41 ++-
+ daemon/src/analysis.rs                        |   8 +-
+ daemon/web/src/lib/analysis.svelte.spec.ts    |  31 ++
+ daemon/web/src/lib/analysis.svelte.ts         |  23 +-
+ .../src/lib/components/AnalysisTable.svelte   |   4 +-
+ lib/src/analysis/analyzer.rs                  | 344 ++++++++++++++----
+ 6 files changed, 362 insertions(+), 89 deletions(-)
+
+diff --git a/check/src/main.rs b/check/src/main.rs
+index 96a533d..ab8d485 100644
+--- a/check/src/main.rs
++++ b/check/src/main.rs
+@@ -114,16 +114,18 @@ impl Report {
+ 
+     fn process_row(&mut self, row: AnalysisRow, analyzer_names: &[String]) {
+         self.total_messages += 1;
+-        if let Some(reason) = row.skipped_message_reason {
+-            *self.skipped_reasons.entry(reason).or_insert(0) += 1;
++        if let Some(reason) = &row.skipped_message_reason {
++            *self.skipped_reasons.entry(reason.clone()).or_insert(0) += 1;
+             self.skipped += 1;
+         }
+-        for (i, maybe_event) in row.events.into_iter().enumerate() {
+-            let Some(event) = maybe_event else { continue };
++        // Every event with its analyzer's index: each analyzer's slot, then any
++        // additional events (T-OR-126).
++        for (i, event) in row.indexed_events() {
++            let event = event.clone();
+             let Some(timestamp) = row.packet_timestamp else {
+                 continue;
+             };
+-            // row.events is indexed by analyzer, so index i names the source.
++            // The index names the analyzer that raised the event.
+             let analyzer = analyzer_names
+                 .get(i)
+                 .cloned()
+@@ -686,6 +688,7 @@ mod tests {
+                     event_type: EventType::Low,
+                     message: "warning".to_string(),
+                 })],
++                additional_events: vec![],
+             },
+             &["TestAnalyzer".to_string()],
+         );
+@@ -699,6 +702,33 @@ mod tests {
+         assert!(report.identity_exposure.is_empty());
+     }
+ 
++    #[test]
++    fn process_row_counts_additional_events_under_their_analyzer() {
++        use rayhunter::analysis::analyzer::AdditionalEvent;
++        let mut report = Report::new("test");
++        let ev = |t, m: &str| Event {
++            event_type: t,
++            message: m.to_string(),
++        };
++        report.process_row(
++            AnalysisRow {
++                packet_timestamp: Some(
++                    DateTime::parse_from_rfc3339("2025-01-01T00:00:00+00:00").unwrap(),
++                ),
++                skipped_message_reason: None,
++                events: vec![None, Some(ev(EventType::Medium, "first"))],
++                additional_events: vec![AdditionalEvent {
++                    analyzer: 1,
++                    event: ev(EventType::Low, "second"),
++                }],
++            },
++            &["A".to_string(), "B".to_string()],
++        );
++        assert_eq!(report.warnings, 2);
++        assert_eq!(report.events.len(), 2);
++        assert!(report.events.iter().all(|e| e.analyzer == "B"));
++    }
++
+     fn id_row(ts: &str, msg: &str) -> AnalysisRow {
+         AnalysisRow {
+             packet_timestamp: Some(DateTime::parse_from_rfc3339(ts).unwrap()),
+@@ -707,6 +737,7 @@ mod tests {
+                 event_type: EventType::Medium,
+                 message: msg.to_string(),
+             })],
++            additional_events: vec![],
+         }
+     }
+ 
+diff --git a/daemon/src/analysis.rs b/daemon/src/analysis.rs
+index 05e50f1..08a741b 100644
+--- a/daemon/src/analysis.rs
++++ b/daemon/src/analysis.rs
+@@ -80,10 +80,10 @@ impl AnalysisWriter {
+                 if row.skipped_message_reason.is_some() {
+                     crate::live_status::add_skipped(1);
+                 }
+-                for (index, event) in row.events.iter().enumerate() {
+-                    if let Some(event) = event {
+-                        crate::live_status::record_event(index, event.event_type, &event.message);
+-                    }
++                // Every event, additional ones (T-OR-126) included, under the
++                // index of the analyzer that raised it.
++                for (index, event) in row.indexed_events() {
++                    crate::live_status::record_event(index, event.event_type, &event.message);
+                 }
+             }
+             if !row.is_empty() {
+diff --git a/daemon/web/src/lib/analysis.svelte.spec.ts b/daemon/web/src/lib/analysis.svelte.spec.ts
+index 531649e..fb9561e 100644
+--- a/daemon/web/src/lib/analysis.svelte.spec.ts
++++ b/daemon/web/src/lib/analysis.svelte.spec.ts
+@@ -79,4 +79,35 @@ describe('analysis report parsing', () => {
+         expect(report.statistics.num_warnings).toEqual(2);
+         expect(report.statistics.num_skipped_packets).toEqual(1);
+     });
++
++    it('reads additional events (several per analyzer per packet)', () => {
++        const report = parse_finished_report([
++            SAMPLE_V2_REPORT_NDJSON[0],
++            {
++                packet_timestamp: '2024-08-19T03:33:54.318Z',
++                events: [null, { event_type: 'Medium', message: 'most severe' }],
++                additional_events: [
++                    { analyzer: 1, event: { event_type: 'Low', message: 'second' } },
++                ],
++            },
++        ]);
++        expect(report.rows).toHaveLength(1);
++        const row = report.rows[0];
++        if (row.type !== AnalysisRowType.Analysis) {
++            throw 'wrong row type';
++        }
++        expect(row.additional_events).toHaveLength(1);
++        expect(row.additional_events[0].analyzer).toEqual(1);
++        expect(row.additional_events[0].event.message).toEqual('second');
++        expect(report.statistics.num_warnings).toEqual(2);
++    });
++
++    it('treats a report without additional events as before', () => {
++        const report = parse_finished_report(SAMPLE_V2_REPORT_NDJSON);
++        for (const row of report.rows) {
++            if (row.type === AnalysisRowType.Analysis) {
++                expect(row.additional_events).toEqual([]);
++            }
++        }
++    });
+ });
+diff --git a/daemon/web/src/lib/analysis.svelte.ts b/daemon/web/src/lib/analysis.svelte.ts
+index e45bb1c..3c219eb 100644
+--- a/daemon/web/src/lib/analysis.svelte.ts
++++ b/daemon/web/src/lib/analysis.svelte.ts
+@@ -51,7 +51,16 @@ export type SkippedPacket = {
+ export type PacketAnalysis = {
+     type: AnalysisRowType.Analysis;
+     packet_timestamp: Date;
++    // One slot per analyzer (index = analyzer): its most severe event.
+     events: Event[];
++    // Further events an analyzer raised for the same packet; empty in reports
++    // written before the field existed.
++    additional_events: AdditionalEvent[];
++};
++
++export type AdditionalEvent = {
++    analyzer: number;
++    event: NonNullable<Event>;
+ };
+ 
+ export type EventType = 'Informational' | 'Low' | 'Medium' | 'High';
+@@ -85,11 +94,20 @@ function get_rows(row_jsons: any[]): AnalysisRow[] {
+                 return get_event(event_json);
+             }
+         });
+-        if (events.some((event) => event !== null)) {
++        const additional_events: AdditionalEvent[] = (row_json.additional_events ?? []).map(
++            (extra: any): AdditionalEvent => {
++                if (!Number.isInteger(extra?.analyzer) || extra.analyzer < 0) {
++                    throw `Invalid additional event analyzer index: ${extra?.analyzer}`;
++                }
++                return { analyzer: extra.analyzer, event: get_event(extra.event)! };
++            }
++        );
++        if (events.some((event) => event !== null) || additional_events.length > 0) {
+             rows.push({
+                 type: AnalysisRowType.Analysis,
+                 packet_timestamp: new Date(row_json.packet_timestamp),
+                 events,
++                additional_events,
+             });
+         }
+     }
+@@ -104,7 +122,8 @@ function get_report_stats(rows: AnalysisRow[]): ReportStatistics {
+         if (row.type === AnalysisRowType.Skipped) {
+             num_skipped_packets++;
+         } else {
+-            for (const event of row.events) {
++            const all = [...row.events, ...row.additional_events.map((extra) => extra.event)];
++            for (const event of all) {
+                 if (event !== null) {
+                     if (event.event_type === 'Informational') {
+                         num_informational_logs++;
+diff --git a/daemon/web/src/lib/components/AnalysisTable.svelte b/daemon/web/src/lib/components/AnalysisTable.svelte
+index 518bdda..ffa3df9 100644
+--- a/daemon/web/src/lib/components/AnalysisTable.svelte
++++ b/daemon/web/src/lib/components/AnalysisTable.svelte
+@@ -47,8 +47,8 @@
+                     {#each report.rows as row}
+                         {#if row.type === AnalysisRowType.Analysis}
+                             {@const parsed_date = new Date(row.packet_timestamp)}
+-                            {#each row.events as event, analyzerIndex}
+-                                {#if event !== null}
++                            {#each [...row.events.map( (event, analyzerIndex) => ({ event, analyzerIndex }) ), ...row.additional_events.map( (extra) => ({ event: extra.event, analyzerIndex: extra.analyzer }) )] as { event, analyzerIndex }}
++                                {#if event !== null && analyzers[analyzerIndex]}
+                                     {@const analyzer = analyzers[analyzerIndex]}
+                                     {@const event_type_class = {
+                                         Informational: '',
+diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
+index c11a223..b7d4cfa 100644
+--- a/lib/src/analysis/analyzer.rs
++++ b/lib/src/analysis/analyzer.rs
+@@ -178,6 +178,35 @@ pub struct Event {
+     pub message: String,
+ }
+ 
++/// What a heuristic is handed for one packet. Every DIAG packet reaches every
++/// analyzer as exactly one of these, through [`Analyzer::analyze_events`].
++pub enum HeuristicInput<'a> {
++    /// A parsed RRC/NAS message (see [`Analyzer::analyze_information_element`]).
++    InformationElement(&'a InformationElement),
++    /// A physical-layer ML1 cell measurement (see [`Analyzer::report_measurement`]).
++    Measurement(&'a Ml1Measurement),
++    /// A packet no analyzer parses, reported for its timestamp only (see
++    /// [`Analyzer::report_skipped_packet`]).
++    SkippedPacket,
++}
++
++/// An event beyond the first that one analyzer raised for one packet.
++///
++/// A row keeps one slot per analyzer in [`AnalysisRow::events`] (the slot's
++/// index names the analyzer, which every report reader relies on); that slot
++/// holds the analyzer's highest-severity event, and any further events go
++/// here, tagged with the same index. The field is omitted when empty, so a
++/// report from single-event analyzers is byte-identical to before, and older
++/// readers that do not know the field still see each analyzer's most severe
++/// event.
++#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
++#[cfg_attr(feature = "apidocs", derive(utoipa::ToSchema))]
++pub struct AdditionalEvent {
++    /// Index of the analyzer in the report metadata's `analyzers` list.
++    pub analyzer: usize,
++    pub event: Event,
++}
++
+ /// An [Analyzer] represents one type of heuristic for detecting an IMSI Catcher
+ /// (IC). While maintaining some amount of state is useful, be mindful of how
+ /// much memory your [Analyzer] uses at runtime, since rayhunter may run for
+@@ -236,6 +265,33 @@ pub trait Analyzer {
+         self.report_skipped_packet(timestamp)
+     }
+ 
++    /// Analyze one packet and return EVERY event it raises, in order. This is
++    /// the method the [`Harness`] calls. The default implementation routes the
++    /// input to the single-event methods above, so an analyzer that raises at
++    /// most one event per packet implements those and never this; an analyzer
++    /// that can raise several for one message (a reject that is both
++    /// identity-forcing and a downgrade, say) overrides this instead.
++    fn analyze_events(
++        &mut self,
++        input: &HeuristicInput,
++        packet_num: usize,
++        timestamp: DateTime<FixedOffset>,
++    ) -> Vec<Event> {
++        match input {
++            HeuristicInput::InformationElement(ie) => self
++                .analyze_information_element(ie, packet_num, timestamp)
++                .into_iter()
++                .collect(),
++            HeuristicInput::Measurement(m) => self
++                .report_measurement(m, packet_num, timestamp)
++                .into_iter()
++                .collect(),
++            HeuristicInput::SkippedPacket => {
++                self.report_skipped_packet(timestamp).into_iter().collect()
++            }
++        }
++    }
++
+     /// Returns a version number for this Analyzer. This should only ever
+     /// increase in value, and do so whenever substantial changes are made to
+     /// the Analyzer's heuristic.
+@@ -326,7 +382,13 @@ impl AnalysisLineNormalizer {
+ pub struct AnalysisRow {
+     pub packet_timestamp: Option<DateTime<FixedOffset>>,
+     pub skipped_message_reason: Option<String>,
++    /// One slot per analyzer, in the report's analyzer order: its
++    /// highest-severity event for this packet, or `None`.
+     pub events: Vec<Option<Event>>,
++    /// Any further events an analyzer raised for this packet (see
++    /// [`AdditionalEvent`]). Omitted from the report when empty.
++    #[serde(skip_serializing_if = "Vec::is_empty")]
++    pub additional_events: Vec<AdditionalEvent>,
+ }
+ 
+ impl AnalysisRow {
+@@ -343,13 +405,25 @@ impl AnalysisRow {
+     }
+ 
+     pub fn get_max_event_type(&self) -> EventType {
+-        self.events
+-            .iter()
+-            .flatten()
+-            .map(|event| event.event_type)
++        self.indexed_events()
++            .map(|(_, event)| event.event_type)
+             .max()
+             .unwrap_or(EventType::Informational)
+     }
++
++    /// Every event in the row with the index of the analyzer that raised it:
++    /// each analyzer's slot first, in analyzer order, then the additional ones.
++    pub fn indexed_events(&self) -> impl Iterator<Item = (usize, &Event)> {
++        self.events
++            .iter()
++            .enumerate()
++            .filter_map(|(i, e)| e.as_ref().map(|e| (i, e)))
++            .chain(
++                self.additional_events
++                    .iter()
++                    .map(|a| (a.analyzer, &a.event)),
++            )
++    }
+ }
+ 
+ impl<'de> Deserialize<'de> for AnalysisRow {
+@@ -377,6 +451,9 @@ impl<'de> Deserialize<'de> for AnalysisRow {
+             packet_timestamp: Option<DateTime<FixedOffset>>,
+             skipped_message_reason: Option<String>,
+             events: Vec<Option<Event>>,
++            // Absent from every report written before T-OR-126.
++            #[serde(default)]
++            additional_events: Vec<AdditionalEvent>,
+         }
+ 
+         #[derive(Deserialize)]
+@@ -395,12 +472,14 @@ impl<'de> Deserialize<'de> for AnalysisRow {
+                         packet_timestamp: Some(first_analysis.timestamp),
+                         skipped_message_reason: None,
+                         events: first_analysis.events.clone(),
++                        additional_events: Vec::new(),
+                     })
+                 } else if let Some(first_reason) = v1.skipped_message_reasons.first() {
+                     Ok(AnalysisRow {
+                         packet_timestamp: Some(v1.timestamp),
+                         skipped_message_reason: Some(first_reason.clone()),
+                         events: Vec::new(),
++                        additional_events: Vec::new(),
+                     })
+                 } else {
+                     Err(D::Error::custom(
+@@ -412,6 +491,7 @@ impl<'de> Deserialize<'de> for AnalysisRow {
+                 packet_timestamp: v2.packet_timestamp,
+                 skipped_message_reason: v2.skipped_message_reason,
+                 events: v2.events,
++                additional_events: v2.additional_events,
+             }),
+         }
+     }
+@@ -523,8 +603,7 @@ impl Harness {
+         let packet_timestamp = epoch + packet.timestamp;
+         let mut row = AnalysisRow {
+             packet_timestamp: Some(packet_timestamp),
+-            skipped_message_reason: None,
+-            events: Vec::new(),
++            ..AnalysisRow::default()
+         };
+         let gsmtap_offset = 20 + 8;
+         let gsmtap_data = &packet.data[gsmtap_offset..];
+@@ -533,8 +612,7 @@ impl Harness {
+             Ok(gsmtap_type) => GsmtapHeader::new(gsmtap_type),
+             Err(err) => {
+                 row.skipped_message_reason = Some(format!("failed to read GsmtapHeader: {err:?}"));
+-                row.events = self.report_skipped_packet(packet_timestamp);
+-                self.assert_events_match_analyzers(&row.events);
++                self.dispatch(&mut row, &HeuristicInput::SkippedPacket, packet_timestamp);
+                 return row;
+             }
+         };
+@@ -552,8 +630,7 @@ impl Harness {
+             // like any non-analyzer message (report_skipped_packet) WITHOUT a
+             // skip reason, so they do not inflate the unsupported-skip metric.
+             Err(err) if is_intentionally_unanalyzed(&err) => {
+-                row.events = self.report_skipped_packet(packet_timestamp);
+-                self.assert_events_match_analyzers(&row.events);
++                self.dispatch(&mut row, &HeuristicInput::SkippedPacket, packet_timestamp);
+                 return row;
+             }
+             Err(err) => {
+@@ -563,13 +640,15 @@ impl Harness {
+                 );
+                 debug!("{msg}");
+                 row.skipped_message_reason = Some(msg);
+-                row.events = self.report_skipped_packet(packet_timestamp);
+-                self.assert_events_match_analyzers(&row.events);
++                self.dispatch(&mut row, &HeuristicInput::SkippedPacket, packet_timestamp);
+                 return row;
+             }
+         };
+-        row.events = self.analyze_information_element(&element, packet_timestamp);
+-        self.assert_events_match_analyzers(&row.events);
++        self.dispatch(
++            &mut row,
++            &HeuristicInput::InformationElement(&element),
++            packet_timestamp,
++        );
+         row
+     }
+ 
+@@ -602,8 +681,11 @@ impl Harness {
+         if let (Message::Log { body, .. }, Some(timestamp)) = (&qmdl_message, packet_timestamp)
+             && let Some(measurement) = Ml1Measurement::from_log_body(body)
+         {
+-            row.events = self.report_measurement(&measurement, timestamp);
+-            self.assert_events_match_analyzers(&row.events);
++            self.dispatch(
++                &mut row,
++                &HeuristicInput::Measurement(&measurement),
++                timestamp,
++            );
+             return row;
+         }
+ 
+@@ -611,16 +693,14 @@ impl Harness {
+             Ok(Some((timestamp, msg))) => (timestamp.to_datetime(), msg),
+             Ok(None) => {
+                 if let Some(timestamp) = packet_timestamp {
+-                    row.events = self.report_skipped_packet(timestamp);
+-                    self.assert_events_match_analyzers(&row.events);
++                    self.dispatch(&mut row, &HeuristicInput::SkippedPacket, timestamp);
+                 }
+                 return row;
+             }
+             Err(err) => {
+                 row.skipped_message_reason = Some(format!("{err:?}"));
+                 if let Some(timestamp) = packet_timestamp {
+-                    row.events = self.report_skipped_packet(timestamp);
+-                    self.assert_events_match_analyzers(&row.events);
++                    self.dispatch(&mut row, &HeuristicInput::SkippedPacket, timestamp);
+                 }
+                 return row;
+             }
+@@ -632,20 +712,21 @@ impl Harness {
+             // are dropped without a skip reason, so they do not count as
+             // unsupported skips in `rayhunter-check`.
+             Err(err) if is_intentionally_unanalyzed(&err) => {
+-                row.events = self.report_skipped_packet(timestamp);
+-                self.assert_events_match_analyzers(&row.events);
++                self.dispatch(&mut row, &HeuristicInput::SkippedPacket, timestamp);
+                 return row;
+             }
+             Err(err) => {
+                 row.skipped_message_reason = Some(format!("{err:?}"));
+-                row.events = self.report_skipped_packet(timestamp);
+-                self.assert_events_match_analyzers(&row.events);
++                self.dispatch(&mut row, &HeuristicInput::SkippedPacket, timestamp);
+                 return row;
+             }
+         };
+ 
+-        row.events = self.analyze_information_element(&element, timestamp);
+-        self.assert_events_match_analyzers(&row.events);
++        self.dispatch(
++            &mut row,
++            &HeuristicInput::InformationElement(&element),
++            timestamp,
++        );
+         row
+     }
+ 
+@@ -657,61 +738,53 @@ impl Harness {
+             .collect()
+     }
+ 
+-    fn analyze_information_element(
+-        &mut self,
+-        ie: &InformationElement,
+-        timestamp: DateTime<FixedOffset>,
+-    ) -> Vec<Option<Event>> {
+-        // This method is private because incrementing packet_num is currently handled entirely by the other
+-        // methods that call this one. This could be changed with some careful refactoring, but
+-        // while this method is only used by other Harness methods, let's keep it private to help
+-        // ensure we always bump packet_num exactly once for each processed packet.
+-        let packet_str = self.packet_suffix();
+-        self.analyzers
+-            .iter_mut()
+-            .map(|analyzer| {
+-                let mut maybe_event =
+-                    analyzer.analyze_information_element(ie, self.packet_num, timestamp);
+-                if let Some(ref mut event) = maybe_event {
+-                    event.message.push_str(&packet_str);
+-                }
+-                maybe_event
+-            })
+-            .collect()
+-    }
+-
+-    fn report_skipped_packet(&mut self, timestamp: DateTime<FixedOffset>) -> Vec<Option<Event>> {
+-        let packet_str = self.packet_suffix();
+-        self.analyzers
+-            .iter_mut()
+-            .map(|analyzer| {
+-                let mut maybe_event = analyzer.report_skipped_packet(timestamp);
+-                if let Some(ref mut event) = maybe_event {
+-                    event.message.push_str(&packet_str);
+-                }
+-                maybe_event
+-            })
+-            .collect()
+-    }
+-
+-    fn report_measurement(
++    /// The single dispatch point: hand `input` to every analyzer and fill the
++    /// row's `events` (one slot per analyzer, holding its highest-severity
++    /// event; the first one on a tie) and `additional_events` (the rest, in
++    /// the order the analyzer raised them). Each message gets the packet
++    /// suffix.
++    ///
++    /// Private because the public methods bump `packet_num` exactly once per
++    /// processed packet before calling it.
++    fn dispatch(
+         &mut self,
+-        measurement: &Ml1Measurement,
++        row: &mut AnalysisRow,
++        input: &HeuristicInput,
+         timestamp: DateTime<FixedOffset>,
+-    ) -> Vec<Option<Event>> {
++    ) {
+         let packet_str = self.packet_suffix();
+         let packet_num = self.packet_num;
+-        self.analyzers
+-            .iter_mut()
+-            .map(|analyzer| {
+-                let mut maybe_event =
+-                    analyzer.report_measurement(measurement, packet_num, timestamp);
+-                if let Some(ref mut event) = maybe_event {
+-                    event.message.push_str(&packet_str);
++        let mut events = Vec::with_capacity(self.analyzers.len());
++        let mut additional = Vec::new();
++        for (index, analyzer) in self.analyzers.iter_mut().enumerate() {
++            let mut raised = analyzer.analyze_events(input, packet_num, timestamp);
++            for event in &mut raised {
++                event.message.push_str(&packet_str);
++            }
++            // The most severe event takes the analyzer's slot (`max_by_key`
++            // keeps the LAST maximum, so search from the back to keep the first).
++            let primary = raised
++                .iter()
++                .enumerate()
++                .rev()
++                .max_by_key(|(_, e)| e.event_type)
++                .map(|(i, _)| i);
++            let mut slot = None;
++            for (i, event) in raised.into_iter().enumerate() {
++                if Some(i) == primary {
++                    slot = Some(event);
++                } else {
++                    additional.push(AdditionalEvent {
++                        analyzer: index,
++                        event,
++                    });
+                 }
+-                maybe_event
+-            })
+-            .collect()
++            }
++            events.push(slot);
++        }
++        row.events = events;
++        row.additional_events = additional;
++        self.assert_events_match_analyzers(&row.events);
+     }
+ 
+     fn packet_suffix(&self) -> String {
+@@ -1134,6 +1207,125 @@ mod tests {
+         assert!(event.message.ends_with(" (packet 3)"));
+     }
+ 
++    // A test analyzer that raises THREE events for every packet (T-OR-126):
++    // Low "a", Medium "b", Low "c".
++    struct ThreeEvents;
++    impl Analyzer for ThreeEvents {
++        fn get_name(&self) -> Cow<'_, str> {
++            Cow::from("three events")
++        }
++        fn get_description(&self) -> Cow<'_, str> {
++            Cow::from("test analyzer raising several events per packet")
++        }
++        fn get_version(&self) -> u32 {
++            0
++        }
++        fn analyze_information_element(
++            &mut self,
++            _ie: &InformationElement,
++            _packet_num: usize,
++            _timestamp: DateTime<FixedOffset>,
++        ) -> Option<Event> {
++            None
++        }
++        fn analyze_events(
++            &mut self,
++            _input: &HeuristicInput,
++            _packet_num: usize,
++            _timestamp: DateTime<FixedOffset>,
++        ) -> Vec<Event> {
++            [
++                (EventType::Low, "a"),
++                (EventType::Medium, "b"),
++                (EventType::Low, "c"),
++            ]
++            .into_iter()
++            .map(|(event_type, m)| Event {
++                event_type,
++                message: m.to_string(),
++            })
++            .collect()
++        }
++    }
++
++    #[test]
++    fn one_packet_can_raise_several_events_from_one_analyzer() {
++        let mut harness = Harness::new();
++        harness.add_analyzer(Box::new(NoNasMessagesAnalyzer::new()));
++        harness.add_analyzer(Box::new(ThreeEvents));
++        let row =
++            harness.analyze_qmdl_message(Ok(log_message(0, LogBody::IpTraffic { msg: vec![] })));
++        // One slot per analyzer; the most severe event takes it.
++        assert_eq!(row.events.len(), 2);
++        assert!(row.events[0].is_none());
++        let slot = row.events[1].as_ref().unwrap();
++        assert_eq!(slot.event_type, EventType::Medium);
++        assert_eq!(slot.message, "b (packet 1)");
++        // The rest, in order, under the same analyzer index.
++        let extra: Vec<_> = row
++            .additional_events
++            .iter()
++            .map(|a| (a.analyzer, a.event.message.as_str()))
++            .collect();
++        assert_eq!(extra, [(1, "a (packet 1)"), (1, "c (packet 1)")]);
++        assert_eq!(row.get_max_event_type(), EventType::Medium);
++        assert_eq!(row.indexed_events().count(), 3);
++
++        // The report line carries them and reads back identically.
++        let line = serde_json::to_string(&row).unwrap();
++        assert!(line.contains("\"additional_events\""));
++        let back: AnalysisRow = serde_json::from_str(&line).unwrap();
++        assert_eq!(back.additional_events, row.additional_events);
++        assert_eq!(back.events, row.events);
++    }
++
++    #[test]
++    fn single_event_rows_serialize_exactly_as_before() {
++        // No additional events: the field is omitted, so existing analyzers'
++        // reports are byte-identical and older readers are unaffected.
++        let row = AnalysisRow {
++            packet_timestamp: None,
++            skipped_message_reason: None,
++            events: vec![Some(Event {
++                event_type: EventType::Low,
++                message: "m".into(),
++            })],
++            additional_events: Vec::new(),
++        };
++        assert_eq!(
++            serde_json::to_string(&row).unwrap(),
++            r#"{"packet_timestamp":null,"skipped_message_reason":null,"events":[{"event_type":"Low","message":"m"}]}"#
++        );
++        // And a row written before the field existed reads with none.
++        let old: AnalysisRow = serde_json::from_str(
++            r#"{"packet_timestamp":null,"skipped_message_reason":null,"events":[null]}"#,
++        )
++        .unwrap();
++        assert!(old.additional_events.is_empty());
++    }
++
++    #[test]
++    fn an_additional_warning_counts_even_when_the_slot_is_informational() {
++        // get_max_event_type / contains_warnings see additional events too.
++        let row = AnalysisRow {
++            events: vec![Some(Event {
++                event_type: EventType::Informational,
++                message: "i".into(),
++            })],
++            additional_events: vec![AdditionalEvent {
++                analyzer: 0,
++                event: Event {
++                    event_type: EventType::High,
++                    message: "h".into(),
++                },
++            }],
++            ..AnalysisRow::default()
++        };
++        assert_eq!(row.get_max_event_type(), EventType::High);
++        assert!(row.contains_warnings());
++        assert!(!row.is_empty());
++    }
++
+     // A test analyzer that echoes an ML1 measurement back as an event, so a test
+     // can observe that report_measurement was dispatched with the decoded cell.
+     struct MeasurementEcho;
+-- 
+2.56.1
+

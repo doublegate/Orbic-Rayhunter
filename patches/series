@@ -50,3 +50,5 @@
 0047-LOCAL-display-stock-UI-takeover-follow-ups-fro.patch
 0048-UPSTREAM-diag-bound-device-supplied-counts-before-de.patch
 0049-UPSTREAM-deps-refresh-Cargo.lock-past-the-RustSec-ad.patch
+0050-UPSTREAM-analysis-allow-more-than-one-event-per-anal.patch
+0051-UPSTREAM-analysis-the-harness-accepts-non-DIAG-obser.patch

@@ -87,7 +87,8 @@ pub type ReportSummary = (Option<u64>, Vec<(String, u64)>, AlertSummary);
 /// Summarize an NDJSON analysis report: `(report_version, analyzers, alerts)`.
 ///
 /// The first non-empty line is the report metadata (`analyzers`, `report_version`);
-/// each following line is an analysis row whose `events` are tallied by severity.
+/// each following line is an analysis row whose `events` (and `additional_events`,
+/// patch 0048) are tallied by severity.
 /// A line that does not parse is skipped (fail-soft: a truncated report still
 /// yields the counts from its intact rows rather than erroring the whole index).
 pub fn summarize_report(ndjson: &str) -> ReportSummary {
@@ -179,21 +180,28 @@ where
             analyzers.sort();
             continue;
         }
-        // An analysis row: tally its events by severity.
-        if let Some(events) = v.get("events").and_then(|e| e.as_array()) {
-            for ev in events {
-                if ev.is_null() {
-                    continue;
-                }
-                let Some(ety) = ev.get("event_type") else {
-                    continue;
-                };
-                match severity_rank(ety) {
-                    3 => alerts.high = alerts.high.saturating_add(1),
-                    2 => alerts.medium = alerts.medium.saturating_add(1),
-                    1 => alerts.low = alerts.low.saturating_add(1),
-                    _ => {}
-                }
+        // An analysis row: tally its events by severity -- each analyzer's slot
+        // in `events`, plus any `additional_events` (`{"analyzer", "event"}`,
+        // patch 0048 / T-OR-126: further events one analyzer raised for the
+        // same packet; absent from older reports).
+        let slots = v.get("events").and_then(|e| e.as_array());
+        let extra = v.get("additional_events").and_then(|e| e.as_array());
+        let all = slots
+            .into_iter()
+            .flatten()
+            .chain(extra.into_iter().flatten().filter_map(|a| a.get("event")));
+        for ev in all {
+            if ev.is_null() {
+                continue;
+            }
+            let Some(ety) = ev.get("event_type") else {
+                continue;
+            };
+            match severity_rank(ety) {
+                3 => alerts.high = alerts.high.saturating_add(1),
+                2 => alerts.medium = alerts.medium.saturating_add(1),
+                1 => alerts.low = alerts.low.saturating_add(1),
+                _ => {}
             }
         }
     }
@@ -383,6 +391,25 @@ mod tests {
             }
         );
         assert_eq!(alerts.total(), 3);
+    }
+
+    #[test]
+    fn summarize_counts_additional_events() {
+        // patch 0048 (T-OR-126): one analyzer's slot holds its most severe
+        // event; further events for the same packet are in additional_events.
+        let ndjson = format!(
+            "{META_NEW}\n{}\n",
+            r#"{"packet_timestamp":null,"events":[null,{"event_type":"Medium","message":"m"}],"additional_events":[{"analyzer":1,"event":{"event_type":"Low","message":"a"}},{"analyzer":1,"event":{"event_type":"Informational","message":"i"}}]}"#,
+        );
+        let (_, _, alerts) = summarize_report(&ndjson);
+        assert_eq!(
+            alerts,
+            AlertSummary {
+                high: 0,
+                medium: 1,
+                low: 1
+            }
+        );
     }
 
     #[test]
