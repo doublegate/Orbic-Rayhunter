@@ -233,6 +233,25 @@
   ticket now appears in a phase to-do (back-filled sections in Phases 4-7); `to-dos/README.md`
   gains a per-phase status column and complete ticket ranges; README and PROJECT-STATUS
   describe the v1.10.0 re-soak plan.
+- **Daemon-side review leftovers** (T-OR-196, patches 0040-0047; NOT part of the daemon build
+  the v1.10.0 soak measured, so they ship in the release after it):
+  - `config.toml` is read through the same descriptor whose permissions are tightened (0040).
+  - `GET /api/config` reports `ntfy_url` trimmed, a blank value as unset (0041).
+  - Retention never deletes a recording that shares the current recording's name and files,
+    and removes entries by index, not by name (0042).
+  - The repeating HTTP bind-retry warning is rate-limited: attempts 1-4, then 8, 16, 32, ...
+    (0043).
+  - The web UI's Auto theme follows the system setting on old WebKit (`addListener`
+    fallback) (0044).
+  - Status screens: a count never overlaps its label, the alert counts fit a 128 px screen, the
+    battery's good level is blue in colourblind mode, and an empty rule draws nothing (0045).
+  - Supervisor: `start` over a running supervisor does nothing (no log rotation, no prestart);
+    `stop` waits `RH_STOP_TIMEOUT` + 2 s; no stray `sleep` survives a stop (0046).
+  - Stock-UI takeover: the screen program is identified by PID and start time and a PID <= 0 is
+    never signalled; its inputs are re-checked after pausing it; a mid-boot takeover starts with
+    no pending press state; the re-sent menu press is ignored explicitly rather than through the
+    debounce; every queued display state is applied each pass; an abandoned takeover ends at
+    once; the init script leaves the stock UI paused while an orphaned daemon still runs (0047).
 
 ### Changed
 
