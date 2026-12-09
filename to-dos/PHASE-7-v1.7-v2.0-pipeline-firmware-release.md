@@ -245,9 +245,11 @@ cargo run -p orx-cli -- verify
 
 ## Sprint 7.5: v2.0.0
 
-- [ ] T-OR-196: the daemon / web-UI items split from T-OR-195 (patches 0005, 0025, 0027, 0028,
-      0029, 0035-0037, 0039) and the two reviewer-template items; built and host-tested on their
-      own branch, installed only after the v1.10.0 soak verdict
+- [x] T-OR-196: the daemon / web-UI items split from T-OR-195 (patches 0005, 0025, 0027, 0028,
+      0029, 0035-0037, 0039), done as follow-up patches 0040-0047; host-tested, installed only
+      after the v1.10.0 soak verdict
+- [ ] T-OR-196 remainder: the two reviewer-template items (`agy-review.sh` bracket-expression
+      check, `agy_jail_rt` guard), fixed in `antigravity-pr-review` and then re-synced
 - [ ] T-OR-104: final security audit (SECURITY-MODEL.md walked end to end) and docs sweep
 - [ ] T-OR-105: release v2.0.0 per [docs/RELEASE-PROCESS.md](../docs/RELEASE-PROCESS.md)
 

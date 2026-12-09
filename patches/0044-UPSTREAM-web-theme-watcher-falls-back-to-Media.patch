@@ -1,0 +1,108 @@
+From 7a9c0add218a273ada79d8cbe5805178b34862ff Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Tue, 8 Dec 2026 18:58:03 -0500
+Subject: [PATCH] [UPSTREAM] web: theme watcher falls back to
+ MediaQueryList.addListener (T-OR-196)
+
+Follow-up to the Auto/Light/Dark theme toggle. Old WebKit (Safari before 14)
+has no MediaQueryList.addEventListener, so watch_system_theme threw there and
+Auto mode never followed the system theme. subscribe_query now uses
+addEventListener when present, else the deprecated addListener, else watches
+nothing; covered by a unit test with stub query objects.
+---
+ daemon/web/src/lib/colorTheme.spec.ts | 32 ++++++++++++++++++++++++++-
+ daemon/web/src/lib/colorTheme.ts      | 29 +++++++++++++++++++++---
+ 2 files changed, 57 insertions(+), 4 deletions(-)
+
+diff --git a/daemon/web/src/lib/colorTheme.spec.ts b/daemon/web/src/lib/colorTheme.spec.ts
+index d8cb6ea..ac13db8 100644
+--- a/daemon/web/src/lib/colorTheme.spec.ts
++++ b/daemon/web/src/lib/colorTheme.spec.ts
+@@ -1,5 +1,12 @@
++/* eslint-disable @typescript-eslint/naming-convention -- stubs use the DOM's MediaQueryList method names */
+ import { describe, expect, it } from 'vitest';
+-import { next_preference, parse_preference, preference_label, resolve_theme } from './colorTheme';
++import {
++    next_preference,
++    parse_preference,
++    preference_label,
++    resolve_theme,
++    subscribe_query,
++} from './colorTheme';
+ 
+ describe('colorTheme', () => {
+     it('defaults anything unrecognised to auto', () => {
+@@ -24,4 +31,27 @@ describe('colorTheme', () => {
+         expect(next_preference('dark')).toBe('auto');
+         expect(preference_label('auto')).toBe('Auto');
+     });
++
++    it('subscribes with addEventListener, or addListener on old WebKit', () => {
++        const calls: string[] = [];
++        const onChange = () => {};
++        const modern = {
++            addEventListener: () => calls.push('add'),
++            removeEventListener: () => calls.push('remove'),
++            addListener: () => calls.push('legacy-add'),
++        };
++        subscribe_query(modern, onChange)();
++        expect(calls).toEqual(['add', 'remove']);
++
++        calls.length = 0;
++        const legacy = {
++            addListener: () => calls.push('legacy-add'),
++            removeListener: () => calls.push('legacy-remove'),
++        };
++        subscribe_query(legacy, onChange)();
++        expect(calls).toEqual(['legacy-add', 'legacy-remove']);
++
++        // Neither API: nothing is watched and nothing throws.
++        expect(() => subscribe_query({}, onChange)()).not.toThrow();
++    });
+ });
+diff --git a/daemon/web/src/lib/colorTheme.ts b/daemon/web/src/lib/colorTheme.ts
+index f3ea6ce..66e2869 100644
+--- a/daemon/web/src/lib/colorTheme.ts
++++ b/daemon/web/src/lib/colorTheme.ts
+@@ -70,12 +70,35 @@ export function apply_preference(preference: ThemePreference): void {
+     document.documentElement.dataset.theme = resolve_theme(preference, system_prefers_dark());
+ }
+ 
++/** The listener API of a `MediaQueryList`, old (Safari < 14) and new. */
++type ThemeQuery = Partial<
++    Pick<
++        MediaQueryList,
++        'addEventListener' | 'removeEventListener' | 'addListener' | 'removeListener'
++    >
++>;
++
++/**
++ * Subscribe to a media query's changes; returns an unsubscribe function.
++ * Old WebKit (Safari before 14) has no `MediaQueryList.addEventListener`,
++ * only the deprecated `addListener`; without either, nothing is watched.
++ */
++export function subscribe_query(query: ThemeQuery, onChange: () => void): () => void {
++    if (typeof query.addEventListener === 'function') {
++        query.addEventListener('change', onChange);
++        return () => query.removeEventListener?.('change', onChange);
++    }
++    if (typeof query.addListener === 'function') {
++        query.addListener(onChange);
++        return () => query.removeListener?.(onChange);
++    }
++    return () => {};
++}
++
+ /** Re-apply when the system theme changes; returns an unsubscribe function. */
+ export function watch_system_theme(onChange: () => void): () => void {
+     if (typeof window === 'undefined' || !window.matchMedia) {
+         return () => {};
+     }
+-    const query = window.matchMedia(DARK_QUERY);
+-    query.addEventListener('change', onChange);
+-    return () => query.removeEventListener('change', onChange);
++    return subscribe_query(window.matchMedia(DARK_QUERY), onChange);
+ }
+-- 
+2.56.1
+

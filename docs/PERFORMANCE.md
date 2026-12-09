@@ -55,12 +55,14 @@ it after a crash. Knobs (environment variables read by the init script, defaults
 | `RH_LOG_MAX_BYTES` | `10485760` (10 MiB) | before each (re)start, a larger `rayhunter.log` is rotated to `.1`, bounding the log across a crash loop |
 | `RH_PIDFILE` | `/tmp/rayhunter.pid` | records the **supervisor's** PID, not the daemon's |
 
-A clean exit (0) or a stop ends supervision. `stop` waits (up to 10 s, with or without the stock-UI
-takeover) for the supervisor, which exits only after the daemon has (KILL after `RH_STOP_TIMEOUT`),
-even if a second stop signal arrives meanwhile, so a restart never overlaps two daemons; the
-supervisor removes its pidfile on the way out. If the supervisor is still running after those 10 s,
-`stop` warns, exits 1 and leaves the stock UI stopped (the daemon may still hold the input grab), and
-`restart` does not run `start`. A pidfile whose PID is not a live `__supervise` process is removed,
+A clean exit (0) or a stop ends supervision. `stop` waits (up to `RH_STOP_TIMEOUT` + 2 s, 10 s with
+the default 8, with or without the stock-UI takeover; patch 0046) for the supervisor, which exits
+only after the daemon has (KILL after `RH_STOP_TIMEOUT`), even if a second stop signal arrives
+meanwhile, so a restart never overlaps two daemons; the supervisor removes its pidfile on the way
+out, and a backoff `sleep` it was in is reaped with it. If the supervisor is still running after that
+wait, `stop` warns, exits 1 and leaves the stock UI stopped (the daemon may still hold the input
+grab), and `restart` does not run `start`. `start` over a running supervisor does nothing: no log
+rotation and no prestart. A pidfile whose PID is not a live `__supervise` process is removed,
 never signalled. The log cap is checked only when the daemon (re)starts,
 so it does not bound a single long-running session (see the log-rotation note above).
 `tests/supervise-respawn.sh` exercises the shipped script; under CI (or with `--require`) a missing

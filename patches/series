@@ -40,3 +40,11 @@
 0037-UPSTREAM-web-Auto-Light-Dark-theme-toggle.patch
 0038-UPSTREAM-web-don-t-poll-api-gps-while-GPS-is-disable.patch
 0039-LOCAL-display-take-the-Orbic-screen-and-buttons-over.patch
+0040-UPSTREAM-daemon-read-config.toml-through-the-d.patch
+0041-UPSTREAM-notifications-get_config-reports-ntfy.patch
+0042-UPSTREAM-daemon-retention-keeps-the-current-re.patch
+0043-UPSTREAM-daemon-rate-limit-the-repeating-HTTP-.patch
+0044-UPSTREAM-web-theme-watcher-falls-back-to-Media.patch
+0045-UPSTREAM-display-status-screen-layout-fixes-fr.patch
+0046-LOCAL-dist-supervisor-start-stop-follow-ups-fr.patch
+0047-LOCAL-display-stock-UI-takeover-follow-ups-fro.patch

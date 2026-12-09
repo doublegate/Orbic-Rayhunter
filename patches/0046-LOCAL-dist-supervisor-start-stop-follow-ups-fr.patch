@@ -1,0 +1,119 @@
+From a03fc51bcf4ca5cc9ecdeb4c7c288b178039b140 Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Tue, 8 Dec 2026 19:03:15 -0500
+Subject: [PATCH] [LOCAL] dist: supervisor start/stop follow-ups from review
+ (T-OR-196)
+
+Follow-up to T-OR-074:
+- start while a supervisor already runs does nothing: no log rotation (which
+  would move the running daemon's log away) and no #RAYHUNTER-PRESTART
+  commands (which must not run twice); a stale pidfile is still cleared;
+- stop waits RH_STOP_TIMEOUT + 2 s for the supervisor (it escalates to KILL
+  after RH_STOP_TIMEOUT), instead of a fixed 10 s;
+- the KILL watchdog no longer exits on a TERM that lands before its sleep's
+  PID is known (which left that sleep running): the trap records the stop
+  and it is acted on once the PID is set;
+- a stop during the respawn backoff reaps the killed sleep before exiting.
+---
+ dist/scripts/rayhunter_daemon | 40 ++++++++++++++++++++++++++++-------
+ 1 file changed, 32 insertions(+), 8 deletions(-)
+
+diff --git a/dist/scripts/rayhunter_daemon b/dist/scripts/rayhunter_daemon
+index 8a3d088..866669e 100644
+--- a/dist/scripts/rayhunter_daemon
++++ b/dist/scripts/rayhunter_daemon
+@@ -78,6 +78,15 @@ check_pidfile() {
+ case "$1" in
+ start)
+     echo -n "Starting rayhunter: "
++    # A start while a supervisor already runs does nothing at all: rotating the
++    # log would move the running daemon's log away from under it, and the
++    # prestart commands (e.g. mounting the SD card) must not run twice. A stale
++    # pidfile (see check_pidfile) is removed here and must not make the start refuse.
++    check_pidfile
++    if [ -n "$supervisor" ]; then
++        echo "already running (supervisor $supervisor)"
++        exit 0
++    fi
+     # Rotate the previous session's log to rayhunter.log.1 so one prior log
+     # survives a restart for post-mortem debugging, and log storage is bounded
+     # to the last two sessions rather than a single file truncated on every boot.
+@@ -89,8 +98,6 @@ start)
+     # Run the daemon under a supervisor (this script's __supervise mode) so a
+     # crash is auto-restarted with capped backoff instead of silently stopping
+     # recording until the next reboot -- upstream ships no supervision (T-OR-074).
+-    # A stale pidfile (see check_pidfile) must not make the start refuse.
+-    check_pidfile
+     start-stop-daemon -S -b --make-pidfile --pidfile "$RH_PIDFILE" \
+         --startas /bin/sh -- "$self" __supervise
+     echo "done"
+@@ -105,10 +112,12 @@ start)
+         # failed -K must not end the stop before the steps below.
+         start-stop-daemon -K -p "$RH_PIDFILE" || true
+     fi
+-    # -K only sends the signal. Wait (up to 10 s) for the supervisor to exit: it exits
+-    # only once the daemon has, so a restart never overlaps two daemons.
++    # -K only sends the signal. Wait for the supervisor to exit: it exits only once
++    # the daemon has, so a restart never overlaps two daemons. The supervisor
++    # escalates to KILL after RH_STOP_TIMEOUT, so wait that long plus a margin.
++    limit=$((RH_STOP_TIMEOUT + 2))
+     waited=0
+-    while [ -n "$supervisor" ] && kill -0 "$supervisor" 2>/dev/null && [ "$waited" -lt 10 ]; do
++    while [ -n "$supervisor" ] && kill -0 "$supervisor" 2>/dev/null && [ "$waited" -lt "$limit" ]; do
+         sleep 1
+         waited=$((waited + 1))
+     done
+@@ -171,14 +180,24 @@ start)
+         # The watchdog runs its sleep in the background and kills it when it is
+         # itself stopped, so a clean stop does not leave a stray sleep behind
+         # for RH_STOP_TIMEOUT seconds.
++        # A TERM landing between `sleep &` and `sleeper=$!` must not exit with the
++        # sleep still unknown (and left running): the trap only records the stop,
++        # which is acted on once the sleep's PID is known.
+         (
+             sleeper=
+-            trap 'if [ -n "$sleeper" ]; then kill "$sleeper" 2>/dev/null; fi; exit 0' TERM
++            cancelled=0
++            trap 'cancelled=1; if [ -n "$sleeper" ]; then kill "$sleeper" 2>/dev/null; fi' TERM
+             sleep "$RH_STOP_TIMEOUT" &
+             sleeper=$!
+-            if wait "$sleeper"; then
++            if [ "$cancelled" -eq 1 ]; then
++                kill "$sleeper" 2>/dev/null
++                wait "$sleeper" 2>/dev/null
++                exit 0
++            fi
++            if wait "$sleeper" && [ "$cancelled" -eq 0 ]; then
+                 kill -KILL "$child" 2>/dev/null
+             fi
++            wait "$sleeper" 2>/dev/null
+         ) >/dev/null 2>&1 &
+         watchdog=$!
+         # A further TERM/INT (a second stop) runs the trap, which makes `wait`
+@@ -267,17 +286,22 @@ start)
+         echo "rayhunter: daemon exited $code after ${ran}s; restart #$fails in ${delay}s" >>"$RH_LOG"
+         # Interruptible backoff: run sleep in the background and wait on it, so a
+         # stop during the wait is handled at once rather than after the full delay.
++        # A stop during the backoff kills the sleep and reaps it before exiting,
++        # so no stray `sleep` outlives the supervisor.
+         sleep "$delay" &
+         child=$!
+         if [ "$stopping" -eq 1 ]; then
+             kill "$child" 2>/dev/null
++            wait "$child" 2>/dev/null
+             exit 0
+         fi
+         wait "$child"
+-        child=
+         if [ "$stopping" -eq 1 ]; then
++            # The trap killed the sleep; the interrupted wait did not reap it.
++            wait "$child" 2>/dev/null
+             exit 0
+         fi
++        child=
+     done
+     ;;
+   *)
+-- 
+2.56.1
+

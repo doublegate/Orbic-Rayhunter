@@ -1,0 +1,63 @@
+From fe025ca00512266a24bdbb31baf558033bf9f3f7 Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Tue, 8 Dec 2026 18:56:23 -0500
+Subject: [PATCH] [UPSTREAM] daemon: rate-limit the repeating HTTP bind-retry
+ warning (T-OR-196)
+
+Follow-up to T-OR-082. A configured address that never comes up logged a
+warning every 30 s for as long as the daemon ran. Failures are now logged
+for the first four attempts (while the backoff grows) and then only at
+attempts 8, 16, 32, ...; the success line still reports the total attempt
+count.
+---
+ daemon/src/main.rs | 18 ++++++++++++++++--
+ 1 file changed, 16 insertions(+), 2 deletions(-)
+
+diff --git a/daemon/src/main.rs b/daemon/src/main.rs
+index a9e00d7..af0bde3 100644
+--- a/daemon/src/main.rs
++++ b/daemon/src/main.rs
+@@ -176,6 +176,13 @@ fn next_bind_delay(delay: std::time::Duration, max: std::time::Duration) -> std:
+     delay.saturating_mul(2).min(max)
+ }
+ 
++/// Whether bind failure number `attempt` is logged: the first few (while the
++/// backoff grows), then only at powers of two, so an address that never comes
++/// up logs a handful of lines an hour instead of one every 30 s forever.
++fn log_bind_failure(attempt: u64) -> bool {
++    attempt <= 4 || attempt.is_power_of_two()
++}
++
+ /// Bind the HTTP listener to the CONFIGURED address, retrying with capped
+ /// backoff until it succeeds or shutdown is requested (then `None`).
+ ///
+@@ -212,10 +219,11 @@ where
+                 "cannot bind HTTP server to {addr}: {err}; the web UI/API is unavailable \
+                  until it binds (retrying in {delay:?})"
+             ),
+-            Err(err) => warn!(
++            Err(err) if log_bind_failure(attempt) => warn!(
+                 "cannot bind HTTP server to {addr} (attempt {attempt}): {err}; \
+-                 retrying in {delay:?}"
++                 retrying in {delay:?} (repeats are logged at attempts 8, 16, 32, ...)"
+             ),
++            Err(_) => {}
+         }
+         select! {
+             _ = shutdown.cancelled() => return None,
+@@ -536,6 +544,12 @@ mod test {
+         assert_eq!(seen, [2, 4, 8, 16, 30, 30, 30]);
+     }
+ 
++    #[test]
++    fn bind_failures_are_rate_limited_after_the_backoff_grows() {
++        let logged: Vec<u64> = (1..=100).filter(|&a| log_bind_failure(a)).collect();
++        assert_eq!(logged, [1, 2, 3, 4, 8, 16, 32, 64]);
++    }
++
+     #[tokio::test]
+     async fn bind_retries_the_same_address_until_it_binds() {
+         // Like a configured address whose interface is not up yet on a cold
+-- 
+2.56.1
+
