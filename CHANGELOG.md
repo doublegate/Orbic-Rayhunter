@@ -304,6 +304,24 @@
   the entry count is capped so its reservation stays within the 10 MiB read buffer. A 12-byte
   header can therefore no longer make the parser reserve megabytes. Found in the v2.2.0
   measurement work and pulled forward into v1.10.0.
+- **Detection depth I** (v2.1.0 work, Phase 8, patches 0050-0053; NOT in the v1.10.0 build):
+  - **Several events per analyzer per message** (T-OR-126, 0050): each report row keeps the
+    most severe event per analyzer in `events` and the rest in `additional_events`, written
+    only when non-empty; single-event reports are unchanged and older reports still read
+    (`rayhunter-check`, live status, web UI and `orx archive` updated).
+  - **Non-DIAG harness input** (T-OR-127, 0051): position fixes and Wi-Fi APs (OUI only) can
+    be fed through the same analyzer dispatch; nothing feeds it yet.
+  - **`nas_reject_identity` v1 records every LTE reject cause** (T-OR-128, 0052): #9 (Medium)
+    and #10 (Low) unchanged; the downgrade/denial causes #3, #6, #7, #12, #14 and #35 warn at
+    Low; every other cause (this unit's per-boot #8 among them) is an Informational record
+    without a warning; the security phase is reported as unknown. Per-cause severities can be
+    set in `[analyzers] nas_reject_cause_severity`. Still off in the daemon's code defaults.
+    Over the 52 recordings on the unit (567,729 messages): 0 new warnings.
+  - **Upstream's Orbic page no longer claims 5G** (T-OR-129, 0053, upstream #1129): the RC400L
+    is LTE Cat 4 (bands 2/4/5/13/66 per its FCC grant) with Wi-Fi a/n/ac. A per-detector table
+    is in `docs/DETECTION-HEURISTICS.md`.
+  - **Docs:** the inactive-SIM Attach Reject is EMM cause **#8**, not #7 as the 2026-11-28
+    capture analysis said (raw bytes checked; `ref-docs/orbic-reject-cause-errata-2026-12-08.md`).
 
 ### Changed
 
