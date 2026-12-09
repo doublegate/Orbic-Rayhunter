@@ -44,8 +44,8 @@ v0.13.0 (`upstream/`, commit cd462a1).
 | v1.7.0 | API authentication (carried-forward security) | 7 | T-OR-081, T-OR-125 |
 | v1.8.0 | Host data pipeline (read/catalog/verify) | 7 | T-OR-089, T-OR-090, T-OR-093 (T-OR-091/092 deferred to T-OR-145) |
 | v1.9.0 | Firmware-level work (aggressive tier) | 7 | T-OR-094 .. T-OR-099, T-OR-170 |
-| v1.10.0 | Upstream sync and 72 h soak; display modes and stock-UI takeover; review backlog | 7 | T-OR-100 .. T-OR-103, T-OR-176 .. T-OR-186, T-OR-193, T-OR-195 |
-| v2.0.0 | Stable release | 7 | T-OR-104 .. T-OR-105, T-OR-196 |
+| v1.10.0 | Upstream sync and 72 h soak; display modes and stock-UI takeover; review backlog; daemon dependency refresh | 7 | T-OR-100 .. T-OR-103, T-OR-176 .. T-OR-186, T-OR-193, T-OR-195 .. T-OR-197 |
+| v2.0.0 | Stable release | 7 | T-OR-104 .. T-OR-105, T-OR-198 |
 | v2.1.0 | Detection depth I: reject-cause / bidding-down + structural enablers | 8 | T-OR-126 .. T-OR-129 |
 | v2.2.0 | Detection depth II: signal / cell-identity / measurement | 9 | T-OR-130 .. T-OR-137, T-OR-171 |
 | v2.3.0 | Marlin Identity-Exposure engine + scoring + 2G/3G | 10 | T-OR-138 .. T-OR-140 |
@@ -84,15 +84,15 @@ partition before anything is written. Block OTA updates and settle the 0x11EB pr
 
 | ID | Ticket | Tag | Status |
 |---|---|---|---|
-| T-OR-012 | Host-side read-only recon: `lsusb -v` per PID, `orx doctor` transcript, stock UI firmware string | device | open |
-| T-OR-013 | Root shell access via upstream `installer util orbic-shell`; determine whether `SetRemoteAccessCfg` persists any state | device | open |
-| T-OR-014 | On-device read-only inventory per [docs/DEVICE-PROFILE.md](docs/DEVICE-PROFILE.md) checklist | device | open |
-| T-OR-015 | Raw backup of every MTD partition, streamed off-device, SHA-256 on both ends | device | open |
-| T-OR-016 | File-level archives of `/`, `/data`, `/usrdata`; byte copies of stock `/etc/init.d/*` incl. `misc-daemon` | device | open |
-| T-OR-017 | Backup verification: second-pass hash comparison, encrypted off-repo copy, restore-tool inventory | device | open |
-| T-OR-018 | Identify the FOTA/OTA client and block it before an active SIM is inserted | device | open |
-| T-OR-019 | 0x11EB check: does user IP traffic land in QMDL on this unit | device | open |
-| T-OR-020 | Firmware RE triage: `goahead` endpoints, FOTA client, stock vs upstream `misc-daemon` diff | doc | open |
+| T-OR-012 | Host-side read-only recon: `lsusb -v` per PID, `orx doctor` transcript, stock UI firmware string. Recon done (v0.2.0); the stock-UI firmware string stays open (read only after the admin login, whose page load calls the FOTA client) | device | done (one sub-item open) |
+| T-OR-013 | Root shell access via upstream `installer util orbic-shell`; determine whether `SetRemoteAccessCfg` persists any state | device | done (v0.2.0) |
+| T-OR-014 | On-device read-only inventory per [docs/DEVICE-PROFILE.md](docs/DEVICE-PROFILE.md) checklist | device | done (v0.2.0) |
+| T-OR-015 | Raw backup of every MTD partition, streamed off-device, SHA-256 on both ends. **Done (v0.2.0) as file-level `tar` archives** (`scripts/orbic-backup.py`): raw MTD reads wedge this NAND, so the filesystems are archived through the VFS instead; a full raw NAND image came later over EDL (T-OR-098) | device | done |
+| T-OR-016 | File-level archives of `/`, `/data`, `/usrdata`; byte copies of stock `/etc/init.d/*` incl. `misc-daemon` | device | done (v0.2.0) |
+| T-OR-017 | Backup verification: second-pass hash comparison, encrypted off-repo copy, restore-tool inventory | device | done (v0.2.0) |
+| T-OR-018 | Identify the FOTA/OTA client and block it before an active SIM is inserted. Identified and blocked (v0.2.0); reboot persistence verified in v1.9.0 (T-OR-096); the active-SIM check is T-OR-150 | device | done (active-SIM part: T-OR-150) |
+| T-OR-019 | 0x11EB check: does user IP traffic land in QMDL on this unit. Answered from code (upstream subscribes to 0x11EB, so on an active plan it does); on-device confirmation needs an active data plan or the lab | device | partial (needs active SIM) |
+| T-OR-020 | Firmware RE triage: `goahead` endpoints, FOTA client, stock vs upstream `misc-daemon` diff | doc | done (v0.2.0) |
 | T-OR-106 | `orx doctor` reads the USB serial from the product string (`_SN:`) when sysfs has no `serial` attribute, as on the RC400L in normal mode (found in T-OR-012) | host | done |
 
 Exit criteria: backup manifest with SHA-256 per image matching on host and device, two
@@ -107,8 +107,8 @@ fully removed and reinstalled to prove the restore path.
 
 | ID | Ticket | Tag | Status |
 |---|---|---|---|
-| T-OR-021 | Install preflight gate: doctor, verified backup, `misc-daemon` diff reviewed, `/data` free space, firmware string | device | open |
-| T-OR-022 | Install upstream v0.13.0 release with `installer orbic` (release zip SHA-256 verified) | device | open |
+| T-OR-021 | Install preflight gate: doctor, verified backup, `misc-daemon` diff reviewed, `/data` free space, firmware string. Done (v0.3.0); later automated as `orx install`'s preflight; the stock-UI firmware string is the open T-OR-012 item | device | done |
+| T-OR-022 | Install upstream v0.13.0 release with `installer orbic` (release zip SHA-256 verified) | device | done (v0.3.0) |
 | T-OR-023 | Post-install verification against the [docs/TESTING.md](docs/TESTING.md) smoke list | device | open |
 | T-OR-024 | Uninstall/restore rehearsal incl. byte-identical stock `misc-daemon` restore, then reinstall | device | open |
 | T-OR-025 | Field report upstream: network installer result on V1.2.0 (no public report exists) | [UPSTREAM] doc | open |
@@ -123,12 +123,12 @@ Goal: our own build from `patches/` runs on the device and is distinguishable fr
 
 | ID | Ticket | Tag | Status |
 |---|---|---|---|
-| T-OR-026 | Compare unpatched `firmware` build with the upstream v0.13.0 release binary (size, sections, bytes) | host | open |
+| T-OR-026 | Compare unpatched `firmware` build with the upstream v0.13.0 release binary (size, sections, bytes). Done (v0.4.0, `re/notes/reproducible-build.md`) | host | done |
 | T-OR-027 | First `[UPSTREAM]` patch: `doc/heuristics.md` fixes (SIB6 is UTRA, IMSI Requested heading version) | [UPSTREAM] | open |
 | T-OR-028 | Build identification: version suffix visible in `/api/system-stats` | [LOCAL] | open |
 | T-OR-029 | Conditional on T-OR-019: drop 0x11EB from the DIAG subscription in our build | [LOCAL] | open |
-| T-OR-030 | Deploy `dist/` build to the device manually, verify, roll back to the release binary | device | open |
-| T-OR-031 | Release pipeline dry run; tag v0.4.0 | host | open |
+| T-OR-030 | Deploy `dist/` build to the device manually, verify, roll back to the release binary. Superseded and done: our build is deployed, verified and rolled back with `orx install` / `orx uninstall` (v0.9.0-v1.0.0, T-OR-036/039), which replaced the manual `.prev` procedure | device | done |
+| T-OR-031 | Release pipeline dry run; tag v0.4.0. Done: v0.4.0 was tagged and published by `release.yml`, which has published every tag since | host | done |
 
 Exit criteria: CI builds the patched series; the device reports our build identifier; rollback
 to the release binary verified; reproducibility result recorded in
@@ -310,11 +310,11 @@ Bearer-token follow-up remain.
 
 | ID | Ticket | Tag | Status |
 |---|---|---|---|
-| T-OR-089 | Incremental `orx pull-logs` sync with a local archive index | host | open |
-| T-OR-090 | Host batch re-analysis with `rayhunter-check` over the archive | host | open |
+| T-OR-089 | Incremental `orx pull-logs` sync with a local archive index | host | done (v1.8.0) |
+| T-OR-090 | Host batch re-analysis with `rayhunter-check` over the archive (`orx reanalyze`) | host | done (v1.8.0) |
 | T-OR-091 | `orx scrub`: remove IMSI/IMEI/GUTI/S-TMSI, coarsen cell IDs and GPS. **Deferred out of v1.8.0** -- byte-matching cannot guarantee sanitizing NAS/RRC (bit-packed identifiers); requires the NAS/RRC decoder, so aligned with **T-OR-145 (v2.4.0)** | host | open (deferred to T-OR-145) |
 | T-OR-092 | Reports and sanitized share bundles (for EFF submissions). **Deferred with T-OR-091** to the T-OR-145-aligned follow-up | host | open (deferred to T-OR-145) |
-| T-OR-093 | Cross-decoding check against SCAT/MobileInsight for parser regressions | host | open |
+| T-OR-093 | Cross-decoding check against SCAT/MobileInsight for parser regressions (`scripts/scat-crosscheck.sh`) | host | done (v1.8.0) |
 
 ## v1.9.0 Firmware-level work (aggressive tier)
 
@@ -376,6 +376,8 @@ throughout.
 |---|---|---|---|
 | T-OR-104 | Final security audit and documentation sweep | doc | open |
 | T-OR-196 | Daemon and web-UI items split from T-OR-195 (held out of v1.10.0 so the released daemon is the soaked build). Patch 0029: read `config.toml` through the same `O_NOFOLLOW\|O_NONBLOCK` descriptor `tighten_secret_file` chmods. 0027: `start)` does nothing (no rotation, no prestart) when a supervisor already runs; the watchdog-sleeper TERM window; `stop)`'s 10 s wait derived from `RH_STOP_TIMEOUT`; reap the backoff `sleep` on a TERM. 0039: a mid-boot takeover clears all pending button state (`last_event` included); `hold_handover` and `menu_code` cleared on a later Menu press or an expired handover; drain every queued `DisplayState` per display-loop pass and drop an abandoned takeover without the 1 s sleep; re-check the stock program's input devices after `SIGSTOP` and bind its identity to `(pid, starttime)`; a button device whose `try_clone` fails is still recorded as watched; `pid > 0` before `kill`; the init script does not resume the stock UI while an orphaned daemon still holds the grab; a `resume_stock_ui` test with a stubbed `pidof`; synthetic menu presses that do not rely on the debounce; the takeover checkbox help text; the commit message on per-press logging. 0035/0036: `"2G/3G"` vs a 5-char count overlaps 1 px on 128x128; re-read `(last, presses)` together after `poll_sys`; a colorblind-safe battery colour; `severity_counts` width; `Canvas::hline` with `x1 < x0`. 0005: `get_config` normalises `ntfy_url` like `gotify_url`. 0028: rate-limit the repeating bind-retry warning. 0025: retention excludes the current recording by index, not name. 0037: a `MediaQueryList.addListener` fallback for old WebKit. Reviewer template (fix in `antigravity-pr-review`, then re-sync): the bracket-expression check in `agy-review.sh`; the `agy_jail_rt` guard. Minted 2026-12-08 | [UPSTREAM] / [LOCAL] / template | open |
+| T-OR-197 | **Daemon dependency advisories** (from the T-OR-104 audit): the daemon's own `Cargo.lock`, inherited from upstream v0.13.0, carries ~20 RustSec advisories (`rustls`, `rustls-webpki`, `serde_json`, `tokio`, ...), and CI's `cargo audit` covered only orx-cli's dependency-free lockfile. Refresh the lockfile in a patch and audit the staged daemon tree in CI. **Moved into v1.10.0** by the owner's 2026-12-08 decision (fix first, then re-soak), with the DIAG-parser allocation bounds; PR #73. Minted 2026-12-08 | [UPSTREAM] / ci | open (PR #73) |
+| T-OR-198 | `wpa_sta.conf` created 0600 from the start (from T-OR-104): the `wifi-station` crate (0.10.1) writes it with the default mode and chmods afterwards, so the Wi-Fi client key is briefly readable by local processes. Fix upstream in `wifi-station` or wrap the write in the daemon. Minted 2026-12-08 | [UPSTREAM] | open |
 | T-OR-105 | Release v2.0.0 | host | open |
 
 Exit criteria: [docs/RELEASE-PROCESS.md](docs/RELEASE-PROCESS.md) checklist passes; all

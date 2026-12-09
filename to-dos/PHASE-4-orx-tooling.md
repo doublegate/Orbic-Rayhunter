@@ -234,3 +234,10 @@ command is backup-gated, dry-run-first, atomic, and validates payloads; these ma
       -- needs on-device verification of the available busybox nc flags; the one-shot listener +
       device-side hash check already bound the risk, and the pre-connect peek fails closed on a
       stale listener.
+
+## Back-filled tickets (minted outside a sprint plan)
+
+- [x] T-OR-106: `orx doctor` reads the USB serial from the product string (`_SN:`) when sysfs has
+      no `serial` attribute, as on the RC400L in normal mode (found in T-OR-012)
+- [x] T-OR-114: `scripts/orbic-open-shell.py`, the documented way to re-open the non-persistent
+      `:24` root shell after a reboot (the admin password is read from a file, never argv)

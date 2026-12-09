@@ -132,7 +132,9 @@ age -d /media/<offline-disk>/orbic-<date>.tar.age | sha256sum
       `/usr/bin/oma_dm`+`dmclient`+`mdm-daemon` to `.orx-disabled` (2026-11-23, backup-gated,
       undo manifest under `backups/`, SHA-256s match the RE); `fota_cfg.xml` autocheck/autodown/
       autoinstall still 0
-- [ ] T-OR-018: verify across a reboot without the SIM, then with the active SIM inserted
+- [x] T-OR-018: verify across a reboot without the SIM (done in v1.9.0, T-OR-096: the renames
+      persist and no updater runs after reboot)
+- [ ] T-OR-018 remainder: repeat with the active SIM inserted (now T-OR-150)
       (the `.orx-disabled` renames persist on rootfs; re-open the shell after reboot and confirm
       no updater runs)
 - [ ] T-OR-012 (moved here from Sprint 1.1): read the firmware string as the stock UI reports it.

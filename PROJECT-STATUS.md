@@ -3,21 +3,21 @@
 Single source of truth for the current state of Orbic-Rayhunter. Other files point here instead
 of restating status. Updated at every sprint and phase boundary.
 
-- Last updated: 2026-12-08 (v1.10.0 on `main`, **release PR in preparation**, not yet
-  released). The merged firmware build (daemon sha256 `06c7833b...`, from d104378) is
-  **installed on the unit** with the device's own `config.toml`, from the verified backup
-  `backups/2026-12-07-pre-v1.10.0-install` (see Device backup below). **The 72 h soak
-  (T-OR-102) on that build is running**, 2026-12-07 08:29 EST to 2026-12-10 08:29 EST: a host
-  reboot stopped the sampler after 10.3 clean hours, the device kept recording into the same
-  file without a daemon restart, and sampling resumed 2026-12-08 13:27 to the same end under a
-  reboot-surviving user unit. The verdict will state the **~18.7 h without hourly samples**
-  (2026-12-07 18:48 to 2026-12-08 13:27): across it the evidence is the device's own (one
-  unbroken recording, same daemon process), not host-side CPU/RSS figures. The host-side review leftovers (T-OR-195) are fixed in the
-  release PR; the daemon-side ones are T-OR-196 (v2.0.0), so v1.10.0 ships exactly the soaked
-  daemon. Remaining for v1.10.0: the soak verdict; then confirm technical-screen paging after
-  the press debounce (`ui_level` 7, a daemon restart, so after the soak); then the release.
-  Earlier states are in [Status history](#status-history) below; full release notes in
-  [CHANGELOG.md](CHANGELOG.md).
+- Last updated: 2026-12-08 (v1.10.0 on `main` with PR #70 merged as 6cd512b; **not yet
+  released, re-soak pending**). The installed build is still the earlier merged build (daemon
+  sha256 `06c7833b...`, from d104378), from the verified backup
+  `backups/2026-12-07-pre-v1.10.0-install`. **Plan change (owner decision, 2026-12-08):** the
+  v2.0.0 security audit (T-OR-104) found ~20 RustSec advisories in the daemon's dependency
+  lockfile inherited from upstream v0.13.0 (rustls, rustls-webpki, serde_json, tokio, ...;
+  T-OR-197), which CI never audited. So the v1.10.0 release build becomes `main` + PR #71
+  (T-OR-196, patches 0040-0047) + the dependency refresh and DIAG-parser bounds (T-OR-197,
+  patches 0048-0049), and it gets a **new 72 h soak**. The running soak of `06c7833b...`
+  (since 2026-12-07 08:29 EST, ~18.7 h of it unsampled after a host reboot) is superseded and
+  kept as a baseline. Remaining for v1.10.0: merge #71 and the T-OR-197 PR, stop the old soak
+  unit, fresh verified backup, install, re-soak with `orx alert test` at its start and end (so
+  the upgraded TLS stack runs on the device), the technical-screen paging check, then tag as a
+  draft release and check the daemon fingerprint before publishing. Earlier states are in
+  [Status history](#status-history) below; full release notes in [CHANGELOG.md](CHANGELOG.md).
 - Version: 1.10.0 on `main` (`Cargo.toml` `workspace.package.version = "1.10.0"`, merged in PR #66, not yet released); latest release v1.9.0 -- v1.9.0 released 2026-12-06 (tag v1.9.0, firmware tier first pass + display menu fix); v1.8.0 released 2026-12-06 (tag v1.8.0, host data pipeline T-OR-089/090/093; scrub/bundle T-OR-091/092 deferred to T-OR-145)
 - Upstream pin: EFForg/rayhunter v0.13.0 (cd462a1)
 - Target: Orbic RC400L, `ORB400L_V1.2.0_BVZRT`
@@ -26,6 +26,10 @@ of restating status. Updated at every sprint and phase boundary.
 
 Dated snapshots of the "Last updated" line, newest first. They record what was true on that date
 and are not updated afterwards.
+
+- **2026-12-08, v1.10.0 release PR merged** (#70, 6cd512b: host-side review leftovers T-OR-195,
+  draft releases with a daemon fingerprint check); the build `06c7833b...` installed and in its
+  72 h soak, resumed after a host reboot.
 
 - **2026-12-07, v1.10.0 merged to `main`** as d104378 (PR #66, carrying the review-backlog PR #67,
   T-OR-193); the merged build (daemon `06c7833b...`) installed with the device's own config from
@@ -142,8 +146,10 @@ write-restore proof (T-OR-147). Phases 8-14 (v2.1.0-v3.0.0) are planned in
 | 4 | v0.5.0..v1.0.0 | orx tooling + v1.0.0 baseline | **v1.0.0 released 2026-11-23** (install milestone: our build installed + validated on the unit); core orx ops done (doctor, transport, backup, verify, install, uninstall); the follow-ups `check`/`pull-logs`/`purge`/`rescue` (T-OR-037..T-OR-041) landed in v1.0.x; purge selection policies (T-OR-188, formerly cited as T-OR-040b) and rescue delete (T-OR-189, formerly T-OR-041b) stay open | [to-dos/PHASE-4-orx-tooling.md](to-dos/PHASE-4-orx-tooling.md) |
 | 5 | v1.1.0..v1.3.0 | Alerting, analyzers, storage | v1.1.x alerting + v1.2.x detectors/calibration + v1.3.0 storage & retention all RELEASED (patches 0001-0026); remaining Phase-5 items are calibration-gated follow-ups (T-OR-061 active-SIM, detector follow-ups) | [to-dos/PHASE-5-v1.1-v1.3-features.md](to-dos/PHASE-5-v1.1-v1.3-features.md) |
 | 6 | v1.4.0..v1.6.0 | Performance, UI/UX, security | v1.4.0 (perf profiling + supervision), v1.5.0 (UI/UX: `orx status`, framebuffer probe, charge-boot display; + early security: bind_address, config 0600), and **v1.6.0 (security hardening: `orx harden`, STOCK-HARDENING.md, threat-model review, LTE-MAC skip fix) released 2026-11-28**; T-OR-081/085 carried forward | [to-dos/PHASE-6-v1.4-v1.6-performance-hardening.md](to-dos/PHASE-6-v1.4-v1.6-performance-hardening.md) |
-| 7 | v1.7.0..v2.0.0 | API auth, host pipeline, firmware RE, soak, release | **v1.7.0 released + installed** (API auth, T-OR-081); **v1.8.0 released** (host data pipeline, T-OR-089/090/093; scrub/bundle T-OR-091/092 deferred to T-OR-145); **v1.9.0 released + installed** (firmware RE tier first pass, T-OR-094/095/096/097/099/170, plus the display menu fix T-OR-172); **v1.10.0 merged to `main`** (PR #66 with #67: display modes, web theme, detector defaults, stock-UI takeover, review backlog; build installed, 72 h soak running since 2026-12-07); v2.0.0 (stable release, T-OR-104/105) planned | [to-dos/PHASE-7-v1.7-v2.0-pipeline-firmware-release.md](to-dos/PHASE-7-v1.7-v2.0-pipeline-firmware-release.md) |
-| 8-14 | v2.1.0..v3.0.0 | Advanced detection, host platform, firmware tier, lab+ML, fleet/UX | **planned** (research-backed arc; T-OR-126..169 plus T-OR-171 in Phase 9; T-OR-170, minted with them, belongs to Phase 7): reject-cause/Marlin detection, signal/cell-identity, host data platform, firmware tier (the v2.5.0 high-risk tier is gated on the T-OR-147 write-restore proof on a spare unit and carries only the net-new scope beyond the v1.9.0 low/medium firmware rather than re-doing it), shielded lab + true-positive calibration + ML, fleet + power-user UX, v3.0.0 | [to-dos/](to-dos/) PHASE-8..14 |
+| 7 | v1.7.0..v2.0.0 | API auth, host pipeline, firmware RE, soak, release | **v1.7.0 released + installed** (API auth, T-OR-081); **v1.8.0 released** (host data pipeline, T-OR-089/090/093; scrub/bundle T-OR-091/092 deferred to T-OR-145); **v1.9.0 released + installed** (firmware RE tier first pass, T-OR-094/095/096/097/099/170, plus the display menu fix T-OR-172); **v1.10.0 merged to `main`** (PR #66 with #67: display modes, web theme, detector defaults, stock-UI takeover, review backlog; merged to `main`; its release build adds T-OR-196/197 and gets a new 72 h soak, see the header); v2.0.0 (stable release, T-OR-104 audit done on a branch, T-OR-198, T-OR-105) next | [to-dos/PHASE-7-v1.7-v2.0-pipeline-firmware-release.md](to-dos/PHASE-7-v1.7-v2.0-pipeline-firmware-release.md) |
+| 8 | v2.1.0 | Detection depth I: multi-event reports, non-DIAG harness input, reject-cause classification | **done on a branch** (`feat/v2.1.0-detection-depth-1`, T-OR-126..129, patches 0048-0051 before renumbering); merges after v2.0.0 | [to-dos/PHASE-8-v2.1-detection-reject-cause.md](to-dos/PHASE-8-v2.1-detection-reject-cause.md) |
+| 9 | v2.2.0 | Detection depth II: signal, cell identity, measurement | **Sprint 9.1 done on a branch** (`feat/v2.2.0-sprint-9.1-ml1-mac`, T-OR-130/131: ML1 serving/neighbour measurements, LTE MAC pcap export); T-OR-137 gated on T-OR-148; Sprints 9.2/9.3 open | [to-dos/PHASE-9-v2.2-detection-signal-cell-identity.md](to-dos/PHASE-9-v2.2-detection-signal-cell-identity.md) |
+| 10-14 | v2.3.0..v3.0.0 | Advanced detection, host platform, firmware tier, lab+ML, fleet/UX | **planned** (research-backed arc; T-OR-126..169 plus T-OR-171 in Phase 9; T-OR-170, minted with them, belongs to Phase 7): reject-cause/Marlin detection, signal/cell-identity, host data platform, firmware tier (the v2.5.0 high-risk tier is gated on the T-OR-147 write-restore proof on a spare unit and carries only the net-new scope beyond the v1.9.0 low/medium firmware rather than re-doing it), shielded lab + true-positive calibration + ML, fleet + power-user UX, v3.0.0 | [to-dos/](to-dos/) PHASE-8..14 |
 
 ## Capability matrix
 
@@ -205,10 +211,13 @@ write-restore proof (T-OR-147). Phases 8-14 (v2.1.0-v3.0.0) are planned in
 
 ## Prioritized remaining work
 
-1. Finish v1.10.0: the 72 h soak verdict (T-OR-102, due 2026-12-10), the technical-screen
-   paging check, the release PR, tag and publish.
-2. T-OR-196 (daemon-side review leftovers) on its own branch, installed after the soak; then
-   v2.0.0 (T-OR-104/105).
+1. Finish v1.10.0: merge PR #71 (T-OR-196) and the T-OR-197 dependency-refresh PR, install,
+   re-soak 72 h (T-OR-102) with `orx alert test` at start and end, the technical-screen paging
+   check, then tag as a draft release, check the daemon fingerprint, publish.
+2. v2.0.0: the T-OR-104 audit (done on `chore/v2.0.0-security-audit`), T-OR-198
+   (`wpa_sta.conf` 0600 from creation), release (T-OR-105). Then v2.1.0 (Phase 8, done on
+   `feat/v2.1.0-detection-depth-1`) and v2.2.0 (Sprint 9.1 done on
+   `feat/v2.2.0-sprint-9.1-ml1-mac`); both need their patch numbers shifted after T-OR-197.
 3. The remaining Phase 7 work up to v2.0.0 (see [ROADMAP.md](ROADMAP.md)), including
    install config preservation (T-OR-173), and v2.1.0 detection work (Phase 8), which needs no
    device.

@@ -228,6 +228,11 @@
     a colliding name instead of clearing it, refuses a NUL in a label, and its unbound-chain
     scanner recurses into subdirectories, follows a chain onto the next line, respects
     identifier boundaries and ignores `//` inside strings.
+- **Docs, ticket bookkeeping:** ROADMAP statuses reconciled with the work actually done (the
+  Phase 1-3 and v1.8.0 tickets still marked `open`, with any remaining sub-item named); every
+  ticket now appears in a phase to-do (back-filled sections in Phases 4-7); `to-dos/README.md`
+  gains a per-phase status column and complete ticket ranges; README and PROJECT-STATUS
+  describe the v1.10.0 re-soak plan.
 
 ### Changed
 

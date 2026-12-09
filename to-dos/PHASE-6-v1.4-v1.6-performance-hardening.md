@@ -155,3 +155,9 @@ gh release view v1.6.0
   current documentation and key-management implications.
 - Stock web admin password-change handler in `goahead` (whether admin and Wi-Fi credentials are
   separable on V1.2.0).
+
+## Back-filled tickets (minted outside a sprint plan)
+
+- [x] T-OR-124: parser gap `UnsupportedGsmtapType(LteMacFramed)` closed by confirm-and-ignore
+      (patch 0032, v1.6.0); 0 skips over every capture since
+- [ ] T-OR-125: API auth phase 2 -- HTTP Bearer token as an alternative to Basic (from T-OR-081)
