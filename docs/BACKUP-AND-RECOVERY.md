@@ -122,8 +122,10 @@ imaged (see the note on raw images below).
 Nothing should be writing the filesystems: Rayhunter is not installed, no host is on the Wi-Fi
 AP, and no web admin session is open other than the shell. Run the backup tool, which archives
 each mounted filesystem with `tar` on the device, streams it to the host over the **same port-24
-shell channel** (the device firewall blocks a connect-back `nc` to a LAN host -- "No route to
-host"), and verifies it:
+shell channel** (a connection from the device back to the host fails with "No route to host";
+on this host that is firewalld's default reject for the USB interface's zone, not a device
+rule -- confirmed 2026-12-09, when opening one port in that zone let the device connect), and
+verifies it:
 
 ```sh
 scripts/orbic-backup.py \
