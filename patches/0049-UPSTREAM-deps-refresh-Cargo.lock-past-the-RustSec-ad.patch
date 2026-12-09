@@ -1,4 +1,4 @@
-From ae08b29fb62a1d9f9f8766b9733d94c4b285e59a Mon Sep 17 00:00:00 2001
+From b11cf5ff914d391be414e2da165873815d75b916 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Tue, 8 Dec 2026 21:33:39 -0500
 Subject: [PATCH] [UPSTREAM] deps: refresh Cargo.lock past the RustSec
@@ -890,10 +890,10 @@ index 7b33b0e..bcaa59a 100644
  
  [[package]]
 diff --git a/daemon/src/display/generic_framebuffer.rs b/daemon/src/display/generic_framebuffer.rs
-index 21f7479..d8cbbbf 100644
+index 2a9fdc3..6cf8758 100644
 --- a/daemon/src/display/generic_framebuffer.rs
 +++ b/daemon/src/display/generic_framebuffer.rs
-@@ -475,7 +475,15 @@ fn spawn_input_watchers(
+@@ -477,7 +477,15 @@ fn spawn_input_watchers(
          let wake = wake.clone();
          task_tracker.spawn(async move {
              // Read interest only: an input device is never written.
