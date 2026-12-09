@@ -205,7 +205,8 @@ Added to v1.10.0 during the sprint (user requests and v1.9.0 review follow-ups):
       refuses a duplicate key, `alert set --clear` clears a blank URL, `reanalyze` reuses its
       staging file; `soak.py`, `orbic-shell.py`, `orbic-backup.py`, `scat-crosscheck.sh`,
       `calib-run.sh` and `supervise-respawn.sh` fixes; the `TestDir` round-3 items. The daemon
-      and template items are T-OR-196 (Sprint 7.5), so v1.10.0 ships the soaked daemon
+      and template items are T-OR-196 (first held out of v1.10.0, then moved into its re-soaked
+      build on 2026-12-08)
 - [x] Merge #67 into #66 and #66 to `main` (d104378, 2026-12-07); install the merged build with the
       device's own config from a verified backup; `orx check` healthy
 - [~] Re-run the 72 h soak (T-OR-102) on the merged build: the takeover hardening of review
@@ -219,12 +220,18 @@ Added to v1.10.0 during the sprint (user requests and v1.9.0 review follow-ups):
       T-OR-104 audit found the daemon's inherited dependency advisories (T-OR-197), so v1.10.0
       gets a new build -- `main` + T-OR-196 + T-OR-197 + the DIAG-parser bounds -- and a new
       soak; this run's data stays as a baseline
-- [ ] Re-soak (T-OR-102) the v1.10.0 release build: stop the old sampler unit, fresh verified
-      backup, install, 72 h soak; send `orx alert test` right after install and near the end, so
-      the upgraded TLS stack (rustls) actually runs on the device (with the inactive SIM no
-      warning fires, so nothing else would exercise it)
-- [ ] T-OR-197 (v1.10.0, PR #73): refresh the daemon `Cargo.lock` past its RustSec advisories,
-      bound device-supplied DIAG counts, and audit the staged daemon tree in CI
+- [x] T-OR-196: the daemon / web-UI items split from T-OR-195 (patches 0005, 0025, 0027, 0028,
+      0029, 0035-0037, 0039), done as follow-up patches 0040-0047; moved into v1.10.0 on
+      2026-12-08 (re-soaked together with T-OR-197)
+- [x] T-OR-197 (v1.10.0): daemon `Cargo.lock` refreshed past its RustSec vulnerabilities
+      (patch 0049), remaining non-firmware advisories listed with reasons in
+      `.github/daemon-audit-ignore.txt`, `daemon-audit` CI job; with it the DIAG-parser
+      allocation bounds (patch 0048)
+- [ ] Re-soak (T-OR-102) the v1.10.0 release build (the 49-patch build): stop the old sampler
+      unit, fresh verified backup, install, 72 h soak; send `orx alert test` right after install
+      and near the end, so the upgraded TLS stack (rustls) actually runs on the device (with the
+      inactive SIM no warning fires, so nothing else would exercise it); then the verdict, the
+      paging check and the tag
 - [ ] T-OR-198 (v2.0.0): create `wpa_sta.conf` 0600 from the start
 - [ ] After the soak: confirm technical-screen paging after the press debounce (`ui_level` 7)
 
@@ -245,15 +252,6 @@ cargo run -p orx-cli -- verify
 
 ## Sprint 7.5: v2.0.0
 
-- [x] T-OR-196: the daemon / web-UI items split from T-OR-195 (patches 0005, 0025, 0027, 0028,
-      0029, 0035-0037, 0039), done as follow-up patches 0040-0047; moved into v1.10.0 on
-      2026-12-08 (re-soaked together with T-OR-197)
-- [x] T-OR-197 (v1.10.0): daemon `Cargo.lock` refreshed past its RustSec vulnerabilities
-      (patch 0049), remaining non-firmware advisories listed with reasons in
-      `.github/daemon-audit-ignore.txt`, `daemon-audit` CI job; with it the DIAG-parser
-      allocation bounds (patch 0048)
-- [ ] v1.10.0 re-soak: install the 49-patch build from a verified backup, run a new 72 h soak,
-      then the verdict, the paging check and the tag
 - [ ] T-OR-196 remainder: the two reviewer-template items (`agy-review.sh` bracket-expression
       check, `agy_jail_rt` guard), fixed in `antigravity-pr-review` and then re-synced
 - [ ] T-OR-104: final security audit (SECURITY-MODEL.md walked end to end) and docs sweep
