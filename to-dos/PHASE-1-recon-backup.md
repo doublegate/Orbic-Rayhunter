@@ -85,7 +85,7 @@ the VFS -- safe, and the correct rollback for a Rayhunter install, which only ch
 volumes. `scripts/orbic-backup.py` implements it; BACKUP-AND-RECOVERY.md is the procedure.
 
 - [x] T-OR-015: `scripts/orbic-backup.py` archives each writable filesystem with `tar` on the
-      device, streamed over the port-24 shell channel (the firewall blocks connect-back), rolling
+      device, streamed over the port-24 shell channel (needs no inbound host port), rolling
       SHA-256 on the host
 - [x] T-OR-016: `root.tar`, `data.tar`, `usrdata.tar`, `firmware.tar`, `cache.tar` captured to
       `backups/2026-11-23-V1.2.0/fs/`; `root.tar` contains `./etc/init.d/misc-daemon` (baseline
