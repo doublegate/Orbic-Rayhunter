@@ -105,15 +105,44 @@ fn toml_top_level_string(doc: &str, key: &str) -> Result<Option<String>, String>
     Ok(found)
 }
 
+/// The byte offset just past the closing delimiter of an open multi-line string
+/// in `s`, or `None` when it stays open past this line. In a basic string
+/// (`"""`) a backslash escapes the next character, so `\"""` does not close it;
+/// a literal string (`'''`) has no escapes. TOML lets up to two quotes sit
+/// right before the closing three (`"""a""""` ends in `a"`), so a run of four or
+/// five quotes is consumed whole.
+fn multiline_close(s: &str, delim: &str) -> Option<usize> {
+    let q = if delim == "\"\"\"" { b'"' } else { b'\'' };
+    let basic = q == b'"';
+    let b = s.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if basic && b[i] == b'\\' {
+            i += 2;
+            continue;
+        }
+        if b[i] == q {
+            let run = b[i..].iter().take_while(|&&c| c == q).count();
+            if run >= 3 {
+                return Some(i + run.min(5));
+            }
+            i += run;
+            continue;
+        }
+        i += 1;
+    }
+    None
+}
+
 /// Track array depth and multi-line-string state across one line (or the value
 /// part of a `key = value` line), skipping single-line strings and comments.
 fn scan_toml_value(s: &str, depth: &mut usize, ml: &mut Option<&'static str>) {
     let mut rest = s;
     loop {
         if let Some(delim) = *ml {
-            match rest.find(delim) {
-                Some(i) => {
-                    rest = &rest[i + delim.len()..];
+            match multiline_close(rest, delim) {
+                Some(end) => {
+                    rest = &rest[end..];
                     *ml = None;
                 }
                 None => return,
@@ -426,6 +455,21 @@ mod tests {
         assert_eq!(
             get("a = \"[\" # [\nqmdl_store_path = \"/data/v\"\n").unwrap(),
             Some("/data/v".into())
+        );
+        // An escaped `\"""` does not close a multi-line basic string.
+        assert_eq!(
+            get("s = \"\"\"\n\\\"\"\"[\n\"\"\"\nqmdl_store_path = \"/data/custom\"\n").unwrap(),
+            Some("/data/custom".into())
+        );
+        // A four- or five-quote closing run is consumed whole, so a quote in a
+        // later comment does not open a string that swallows the line.
+        assert_eq!(
+            get("s = \"\"\"x\"\"\"\" # a\" [\nqmdl_store_path = \"/data/custom\"\n").unwrap(),
+            Some("/data/custom".into())
+        );
+        assert_eq!(
+            get("s = '''x''''' # a' [\nqmdl_store_path = \"/data/lit\"\n").unwrap(),
+            Some("/data/lit".into())
         );
     }
 

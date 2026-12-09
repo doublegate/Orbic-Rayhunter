@@ -367,9 +367,13 @@ def _simple_ok(tokens: list[str], depth: int = 0) -> bool:
                 # `proc` or `sys` -- after this lexical check, so refuse any.
                 if _GLOB.search(a):
                     return False
-                p = a if a.startswith("/") else "/" + a
-                top = posixpath.normpath(p).split("/")[1:2]
-                if posixpath.normpath(p) == "/" or top in (
+                # Canonical absolute form. POSIX normpath keeps exactly two leading
+                # slashes (`//proc`), which Linux resolves as `/proc`, so strip
+                # every leading slash first; a relative operand is cwd-relative
+                # (cwd is `/`).
+                p = posixpath.normpath("/" + a.lstrip("/"))
+                top = p.split("/")[1:2]
+                if p == "/" or top in (
                     ["dev"],
                     ["proc"],
                     ["sys"],
@@ -694,6 +698,11 @@ def selftest() -> int:
         # after `--`, dash-led words are operands and are checked as such
         "diff -- /proc /etc",
         "diff -- dev x",
+        # `//proc` is `/proc` on Linux (normpath keeps two leading slashes)
+        "diff //proc /etc",
+        "diff -- //sys /etc",
+        "diff ///dev/ /etc",
+        "diff // /etc",
     ]
     # `diff --` itself (end of options) with ordinary operands is a read.
     reads.append("diff -- /etc/hosts /etc/passwd")
@@ -827,8 +836,8 @@ def main(argv: list[str]) -> int:
             )
             try:
                 os.fchmod(fd, 0o600)
-            except OSError:
-                os.close(fd)  # never leak the descriptor
+            except BaseException:  # an interrupt too: never leak the descriptor
+                os.close(fd)
                 raise
             with os.fdopen(fd, "w", encoding="utf-8") as fh:
                 fh.write(header + f"\n# exit={status}\n")

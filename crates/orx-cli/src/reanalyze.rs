@@ -214,6 +214,14 @@ where
 /// `create_temp_beside`) is reused in place -- never unlinked and recreated,
 /// which would let another process claim the name in between. A symlink, or a
 /// file swapped between the `lstat` and the open, is refused.
+/// `O_NONBLOCK` for `open(2)` (orx-cli carries no `libc`): 0o4000 on Linux
+/// (every architecture orx-cli is built for; MIPS differs and is not one),
+/// 0x0004 on macOS and the BSDs.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const O_NONBLOCK: i32 = 0o4000;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const O_NONBLOCK: i32 = 0x0004;
+
 fn prepare_private_output(out: &Path) -> Result<(), String> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
     let err = |e: std::io::Error| format!("prepare {}: {e}", out.display());
@@ -236,8 +244,12 @@ fn prepare_private_output(out: &Path) -> Result<(), String> {
             // Open WITHOUT truncating, confirm it is still the file we lstat-ed,
             // and only then truncate and chmod: truncating at open would empty a
             // symlink target swapped in after the lstat.
+            // O_NONBLOCK: a FIFO swapped in after the lstat would otherwise block
+            // this open until a reader appears; non-blocking, it fails (ENXIO) or
+            // opens and is then refused by the identity check below.
             let f = std::fs::OpenOptions::new()
                 .write(true)
+                .custom_flags(O_NONBLOCK)
                 .open(out)
                 .map_err(err)?;
             let now = f.metadata().map_err(err)?;
@@ -628,6 +640,15 @@ mod tests {
         std::os::unix::fs::symlink(&target, &link).unwrap();
         assert!(prepare_private_output(&link).is_err());
         assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+        // A FIFO is refused at once, never waited on for a reader.
+        let fifo = dir.join("fifo.tmp");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .is_ok_and(|s| s.success());
+        if made {
+            assert!(prepare_private_output(&fifo).is_err());
+        }
     }
 
     #[test]

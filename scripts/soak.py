@@ -295,7 +295,9 @@ def close_shell(ip: str, settle: float = 0.0) -> bool:
         closed = _close_shell(ip)
         if settle > 0:
             time.sleep(settle)
-            closed = _close_shell(ip) and closed
+            # The later check is the verified state: it kills any listener that
+            # bound late and confirms :24 is closed now, so it decides.
+            closed = _close_shell(ip)
         return closed
     finally:
         for sig, handler in previous.items():
@@ -560,10 +562,15 @@ def run(args: argparse.Namespace) -> int:
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     csv_path = out / "soak.csv"
-    if csv_path.exists():
-        # One run per directory: appending would restart the Hour column mid-file.
-        print(f"error: {csv_path} exists; use a new --out directory", file=sys.stderr)
-        return 2
+    for existing in (csv_path, out / "soak.md"):
+        # One run per directory: appending would restart the Hour column
+        # mid-file, and a stale soak.md would only be found after a 72 h run.
+        if os.path.lexists(existing):
+            print(
+                f"error: {existing} exists; use a new --out directory",
+                file=sys.stderr,
+            )
+            return 2
     samples: list[Sample] = []
     last_daemon: Sample | None = None
     start = time.monotonic()
@@ -916,7 +923,10 @@ def selftest() -> int:
     import io
 
     with tempfile.TemporaryDirectory() as td:
-        env_before = os.environ.get("ORX_API_PASSWORD_FILE")
+        keys = ("ORX_API_PASSWORD_FILE", "ORX_API_PASSWORD", "ORX_API_USER")
+        env_before = {k: os.environ.get(k) for k in keys}
+        for k in keys:
+            os.environ.pop(k, None)
         os.environ["ORX_API_PASSWORD_FILE"] = str(Path(td) / "missing")
         try:
             ns = argparse.Namespace(out=str(Path(td) / "o"))
@@ -925,10 +935,26 @@ def selftest() -> int:
                 assert run(ns) == 2
             assert "API credential" in err.getvalue()
         finally:
-            if env_before is None:
-                del os.environ["ORX_API_PASSWORD_FILE"]
-            else:
-                os.environ["ORX_API_PASSWORD_FILE"] = env_before
+            for k, v in env_before.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+        # A leftover soak.md is refused before the run starts, not after it.
+        for k in keys:
+            os.environ.pop(k, None)
+        try:
+            o = Path(td) / "stale"
+            o.mkdir()
+            (o / "soak.md").write_text("old")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                assert run(argparse.Namespace(out=str(o))) == 2
+            assert "soak.md exists" in err.getvalue()
+        finally:
+            for k, v in env_before.items():
+                if v is not None:
+                    os.environ[k] = v
     # An interrupted (partial) sample counts only for a shell left open.
     cut = Sample(hour=1, partial=True, notes=[NOTE_OPEN_SHELL, "interrupted"])
     assert verdict([ok, cut], 32, True) == [PROBLEM_OPEN_SHELL]

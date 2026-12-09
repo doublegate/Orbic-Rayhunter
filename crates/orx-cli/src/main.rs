@@ -1366,8 +1366,9 @@ fn value_flags(cmd: &str) -> &'static [&'static str] {
         "reanalyze" => &["--dir", "--check-bin", "--config"],
         "install" => &["--ip", "--dir", "--dist", "--daemon", "--config"],
         "uninstall" => &["--ip", "--dir"],
-        // doctor, rescue, check, status
-        _ => &["--ip"],
+        "doctor" | "rescue" | "check" | "status" => &["--ip"],
+        // Not a subcommand: `wants_help` never gets here (it checks COMMANDS).
+        _ => &[],
     }
 }
 
@@ -1731,22 +1732,47 @@ mod tests {
 
     #[test]
     fn value_flags_cover_every_value_option_main_parses() {
-        // Every flag main parses with the `value!` macro must appear in some
-        // subcommand's `value_flags`, or `--x -h` would be read as help.
+        // For EACH subcommand, the flags its own `main` arm parses with the
+        // `value!` macro must be exactly its `value_flags`: a missing one makes
+        // `orx <cmd> --x -h` print help; an extra one swallows the next word.
         let src = include_str!("main.rs");
-        let mut known: Vec<&str> = COMMANDS
-            .iter()
-            .flat_map(|c| value_flags(c))
-            .copied()
-            .collect();
-        known.sort_unstable();
-        for part in src.split("value!(rest, \"").skip(1) {
-            let flag = &part[..part.find('"').unwrap()];
-            assert!(
-                known.binary_search(&flag).is_ok(),
-                "{flag} is parsed with value! but missing from value_flags"
-            );
+        let main_src = &src[src.find("fn main()").unwrap()..];
+        let mut seen = std::collections::BTreeSet::new();
+        for arm in main_src.split("\n        Some(").skip(1) {
+            let head = &arm[..arm.find("=>").unwrap()];
+            let cmds: Vec<&str> = COMMANDS
+                .iter()
+                .copied()
+                .filter(|c| head.contains(&format!("\"{c}\"")))
+                .collect();
+            for cmd in &cmds {
+                let mut parsed: Vec<&str> = Vec::new();
+                for line in arm.lines() {
+                    let Some(at) = line.find("value!(rest, \"") else {
+                        continue;
+                    };
+                    // `"--dist" if cmd == "install" => value!(..)` is install-only.
+                    if line.contains("if cmd == \"install\"") && *cmd != "install" {
+                        continue;
+                    }
+                    let rest = &line[at + "value!(rest, \"".len()..];
+                    parsed.push(&rest[..rest.find('"').unwrap()]);
+                }
+                parsed.sort_unstable();
+                let mut declared = value_flags(cmd).to_vec();
+                declared.sort_unstable();
+                assert_eq!(
+                    parsed, declared,
+                    "value_flags({cmd:?}) out of step with main"
+                );
+                seen.insert(*cmd);
+            }
         }
+        assert_eq!(
+            seen.len(),
+            COMMANDS.len(),
+            "every subcommand arm checked: {seen:?}"
+        );
     }
 
     #[test]

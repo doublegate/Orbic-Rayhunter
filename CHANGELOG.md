@@ -176,10 +176,14 @@
   v2.0.0, so this release ships exactly the daemon build the 72 h soak measured):
   - **orx HTTP:** only `HTTP/1.0` and `HTTP/1.1` status lines are accepted; an empty or repeated
     `Transfer-Encoding` is refused as ambiguous framing; device-supplied header values and
-    recording names are clipped in error messages; a `204` reply to a POST is not drained.
+    recording names are clipped in error messages; a `204` or `205` reply to a POST (which
+    never has a body) is not drained. Local files are opened through an lstat / open / fstat /
+    lstat check, so a file renamed away and replaced by a symlink to itself is refused.
   - **`orx purge --apply --pulled`** verifies every local copy before deleting anything: a read
     error now stops the run with "nothing was deleted" instead of after some deletions. Copies
-    are hashed through a no-follow open, so a file swapped for a symlink is refused.
+    are hashed through a no-follow open, so a file swapped for a symlink is refused. Each copy
+    is verified again right before its own delete, so a copy removed while an earlier delete
+    was in flight is skipped, not deleted.
   - **`orx` archive index** never follows a symlinked `.qmdl` or report (a linked report is an
     error); hashes and sizes come from the same no-follow descriptor.
   - **`orx check`** names an immediate `ENETUNREACH`/`EHOSTUNREACH` ("network unreachable",
@@ -201,10 +205,13 @@
     re-checks `:24` for a late-binding listener; an unusable credential file is an error (exit 2),
     not a traceback; `soak.md` is created exclusively.
   - **`scripts/orbic-shell.py`:** `diff` refuses glob operands (`diff d* x` would expand to
-    `dev` on the device) and accepts `--`, checking what follows as operands.
+    `dev` on the device) and accepts `--`, checking what follows as operands. Fixed a gap in
+    the existing directory check: `diff //proc /etc` passed, because `normpath` keeps two
+    leading slashes, which Linux resolves as one.
   - **`scripts/orbic-backup.py`:** archive-name collisions are checked against the archives
-    already in the output directory, not only the `--only` selection; the descriptor is closed
-    if `fchmod` fails (also in `orbic-shell.py`).
+    already in the output directory (whose `MANIFEST.txt` is read without following a
+    symlink), not only the `--only` selection; the descriptor is closed if `fchmod` fails or is
+    interrupted (also in `orbic-shell.py`).
   - **`scripts/scat-crosscheck.sh`:** a whitespace-only `--scat` is refused (it would have run
     the first SCAT option as a command); `total_messages` must be a non-negative JSON integer
     (`true`, `"5"` and `5.7` are refused); the tshark count relies on `pipefail`.

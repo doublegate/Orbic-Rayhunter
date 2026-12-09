@@ -92,7 +92,7 @@ fn parse_status_line(head: &str) -> Result<u16, String> {
 
 /// A device-supplied token clipped for an error message (headers may be up to
 /// 64 KiB; an error should name the value, not reproduce it).
-fn clip(s: &str) -> String {
+pub(crate) fn clip(s: &str) -> String {
     s.chars().take(64).collect()
 }
 
@@ -708,25 +708,43 @@ pub fn file_sha256(path: &Path) -> Result<String, String> {
 }
 
 /// Open `path` for reading only if it is a regular file, never through a
-/// symlink: `lstat` first, then open, then confirm the descriptor is the same
-/// `(dev, ino)` (portable, no arch-specific `O_NOFOLLOW`). `Ok(None)` when the
-/// path does not exist; an error for a symlink, a non-regular file, or a file
-/// swapped between the `lstat` and the open.
+/// symlink. Portable (no arch-specific `O_NOFOLLOW`): `lstat`, open, `fstat`,
+/// then `lstat` again. The descriptor must be the `(dev, ino)` the path names
+/// as a regular file BOTH before and after the open, so a file renamed away
+/// and replaced by a symlink to it (same inode behind the link) is refused.
+/// `Ok(None)` when the path does not exist, including when it disappears
+/// during the check; an error for a symlink, a non-regular file, or a swap.
 pub(crate) fn open_regular_nofollow(path: &Path) -> Result<Option<std::fs::File>, String> {
     use std::os::unix::fs::MetadataExt;
-    let pre = match std::fs::symlink_metadata(path) {
-        Ok(m) if !m.file_type().is_file() => {
-            return Err(format!("{} is not a regular file", path.display()));
+    let lstat_regular = |what: &str| -> Result<Option<std::fs::Metadata>, String> {
+        match std::fs::symlink_metadata(path) {
+            Ok(m) if !m.file_type().is_file() => {
+                Err(format!("{} is not a regular file{what}", path.display()))
+            }
+            Ok(m) => Ok(Some(m)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("stat {}: {e}", path.display())),
         }
-        Ok(m) => m,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("stat {}: {e}", path.display())),
     };
-    let f = std::fs::File::open(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    match f.metadata() {
-        Ok(m) if m.is_file() && m.dev() == pre.dev() && m.ino() == pre.ino() => Ok(Some(f)),
-        Ok(_) => Err(format!("{} is not a regular file", path.display())),
-        Err(e) => Err(format!("stat {}: {e}", path.display())),
+    let Some(pre) = lstat_regular("")? else {
+        return Ok(None);
+    };
+    let f = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("read {}: {e}", path.display())),
+    };
+    let fd = f
+        .metadata()
+        .map_err(|e| format!("stat {}: {e}", path.display()))?;
+    let Some(post) = lstat_regular(" (changed while being opened)")? else {
+        return Ok(None);
+    };
+    let same = |m: &std::fs::Metadata| m.dev() == fd.dev() && m.ino() == fd.ino();
+    if fd.is_file() && same(&pre) && same(&post) {
+        Ok(Some(f))
+    } else {
+        Err(format!("{} changed while being opened", path.display()))
     }
 }
 
@@ -1457,6 +1475,27 @@ mod tests {
         );
         assert!(t0.elapsed() < Duration::from_secs(5), "drained a 204");
         let _ = tx.send(());
+    }
+
+    #[test]
+    fn open_regular_nofollow_refuses_links_and_reports_absence() {
+        let d = crate::testutil::TestDir::new("nofollow");
+        let f = d.join("f");
+        std::fs::write(&f, b"x").unwrap();
+        assert!(open_regular_nofollow(&f).unwrap().is_some());
+        assert!(open_regular_nofollow(&d.join("missing")).unwrap().is_none());
+        // A symlink -- even to the very file just accepted -- is refused.
+        let l = d.join("l");
+        std::os::unix::fs::symlink(&f, &l).unwrap();
+        assert!(open_regular_nofollow(&l).is_err());
+        assert!(
+            open_regular_nofollow(&d).is_err(),
+            "a directory is not regular"
+        );
+        assert_eq!(
+            regular_file_sha256(&f).unwrap(),
+            Some(crate::sha256::hex(b"x"))
+        );
     }
 
     #[test]

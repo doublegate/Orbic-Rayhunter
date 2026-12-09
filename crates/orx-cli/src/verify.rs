@@ -329,8 +329,10 @@ fn check_root_verdict(root: &ManifestEntry, verdict: &Verdict) -> Result<(), Str
 fn check_root_state(root: &ManifestEntry) -> Result<(), String> {
     if root.state != "ok" && root.state != "ok-live" {
         // The state comes from the backup's manifest: clip it in the error.
-        let state: String = root.state.chars().take(64).collect();
-        return Err(format!("rootfs '/' state is {state:?}, not ok/ok-live"));
+        return Err(format!(
+            "rootfs '/' state is {:?}, not ok/ok-live",
+            crate::pull::clip(&root.state)
+        ));
     }
     Ok(())
 }

@@ -33,7 +33,8 @@ cleanup() {
     for p in $(jobs -p); do kill -KILL "$p" 2>/dev/null || true; done
     for f in "$work"/dpid "$work"/*.pid; do
         [ -s "$f" ] || continue
-        p="$(cat "$f" 2>/dev/null)"
+        # A supervisor may remove its pidfile between the test and the read.
+        p="$(cat "$f" 2>/dev/null)" || continue
         case "$p" in ''|*[!0-9]*) continue ;; esac
         # Only this test's processes: a stale pidfile may name an unrelated pid.
         if grep -qxz "TEST_TAG=$test_tag" "/proc/$p/environ" 2>/dev/null; then
@@ -45,6 +46,10 @@ cleanup() {
 test_tag="supervise-respawn-$$"
 export TEST_TAG="$test_tag"
 trap cleanup EXIT
+# bash runs the EXIT trap on a plain `exit`, but not when a signal kills it:
+# turn a CI cancel (TERM) or Ctrl-C (INT) into an exit so cleanup still runs.
+trap 'exit 130' INT
+trap 'exit 143' TERM
 log="$work/rayhunter.log"
 count="$work/count"
 pidfile="$work/rayhunter.pid"

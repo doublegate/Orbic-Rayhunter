@@ -282,7 +282,11 @@ pub fn build_index(dir: &Path) -> Result<Vec<ArchiveEntry>, String> {
                 return Err(format!("{} is a symlink", nd.display()));
             }
             Ok(m) if m.file_type().is_file() => crate::pull::open_regular_nofollow(&nd)?,
-            _ => None,
+            // A directory or other non-regular entry is not a report.
+            Ok(_) => None,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            // Permission or I/O errors fail the index: never "no report".
+            Err(e) => return Err(format!("stat {}: {e}", nd.display())),
         };
         let (report_present, report_version, analyzers, alerts) = if let Some(f) = report {
             // Stream it line by line (reports can be large; never hold the whole

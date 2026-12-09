@@ -205,13 +205,18 @@ mod tests {
                 ))
             })
             .collect();
-        for s in &stale {
-            let _ = std::fs::create_dir(s);
+        // Only directories THIS test created are written to and removed: a
+        // candidate that already exists is someone else's and is left alone.
+        let mine: Vec<&PathBuf> = stale
+            .iter()
+            .filter(|s| std::fs::create_dir(s).is_ok())
+            .collect();
+        for s in &mine {
             std::fs::write(s.join("theirs"), b"t").unwrap();
         }
         let d = TestDir::new("testutil-collide");
         assert!(!stale.contains(&d.to_path_buf()), "reused a stale path");
-        for s in &stale {
+        for s in &mine {
             assert!(s.join("theirs").exists(), "a stale entry was cleared");
             std::fs::remove_dir_all(s).unwrap();
         }
@@ -284,21 +289,30 @@ mod tests {
                     }
                 }
                 b'/' if b.get(i + 1) == Some(&b'*') => {
+                    // Rust block comments nest: `/* a /* b */ c */` is one.
                     i += 2;
-                    while i < b.len() && !(b[i] == b'*' && b.get(i + 1) == Some(&b'/')) {
-                        if b[i] == b'\n' {
-                            out.push('\n');
+                    let mut depth = 1usize;
+                    while i < b.len() && depth > 0 {
+                        if b[i] == b'/' && b.get(i + 1) == Some(&b'*') {
+                            depth += 1;
+                            i += 2;
+                        } else if b[i] == b'*' && b.get(i + 1) == Some(&b'/') {
+                            depth -= 1;
+                            i += 2;
+                        } else {
+                            if b[i] == b'\n' {
+                                out.push('\n');
+                            }
+                            i += 1;
                         }
-                        i += 1;
                     }
-                    i = (i + 2).min(b.len());
                 }
-                b'r' if matches!(b.get(i + 1), Some(b'"' | b'#'))
-                    && (i == 0 || !is_ident(b[i - 1])) =>
+                b'r' | b'b' | b'c'
+                    if (i == 0 || !is_ident(b[i - 1])) && raw_string_prefix(&b[i..]).is_some() =>
                 {
-                    // Raw string: r"..." or r#"..."#.
+                    // Raw string: r"..", r#".."#, and the byte/C forms br/cr.
                     let start = i;
-                    let mut j = i + 1;
+                    let mut j = i + raw_string_prefix(&b[i..]).unwrap_or(1);
                     let mut hashes = 0;
                     while b.get(j) == Some(&b'#') {
                         hashes += 1;
@@ -351,6 +365,17 @@ mod tests {
         c.is_ascii_alphanumeric() || c == b'_'
     }
 
+    /// Length of a raw-string prefix (`r`, `br`, `cr`) at the start of `b`
+    /// when it is followed by `"` or `#`, else `None`.
+    fn raw_string_prefix(b: &[u8]) -> Option<usize> {
+        let n = match b {
+            [b'r', ..] => 1,
+            [b'b' | b'c', b'r', ..] => 2,
+            _ => return None,
+        };
+        matches!(b.get(n), Some(b'"' | b'#')).then_some(n)
+    }
+
     /// The 1-based line numbers (with the line text) where `code` calls a
     /// guard-returning helper and chains a method on the result -- `tmp().`,
     /// `tmpdir(..).`, `pulled_dir(..).`, `TestDir::new(..).` -- including a
@@ -365,7 +390,14 @@ mod tests {
                 let start = from + at;
                 let open = start + name.len() - 1;
                 from = open + 1;
-                if start > 0 && (is_ident(b[start - 1]) || b[start - 1] == b':') {
+                // A suffix of a longer identifier (`my_tmp(`) is another
+                // function; so is a path-qualified helper (`x::tmp(`). The
+                // constructor stays a match when qualified
+                // (`crate::testutil::TestDir::new(..)`), since it is the same
+                // guard.
+                let qualified_ok = name == "TestDir::new(";
+                if start > 0 && (is_ident(b[start - 1]) || (b[start - 1] == b':' && !qualified_ok))
+                {
                     continue;
                 }
                 if code[..start].trim_end().ends_with("fn") {
@@ -424,5 +456,19 @@ mod tests {
         assert!(!unbound_chain("/* tmpdir().join(\"x\") */ let a = 1;"));
         // A range after the call is not a method chain.
         assert!(!unbound_chain("for _ in tmp()..10 {}"));
+        // The constructor qualified by a path is still the guard.
+        assert!(unbound_chain(
+            r#"let f = crate::testutil::TestDir::new("x").join("f");"#
+        ));
+        // Byte/C raw strings and nested block comments hide nothing.
+        assert!(unbound_chain(
+            "let s = br#\"// x\"#; let f = tmpdir().join(\"y\");"
+        ));
+        assert!(!unbound_chain(
+            "/* a /* tmpdir().join(\"x\") */ b */ let a = 1;"
+        ));
+        assert!(unbound_chain(
+            "/* a /* b */ c */ let f = tmpdir().join(\"x\");"
+        ));
     }
 }

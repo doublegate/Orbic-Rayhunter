@@ -20,6 +20,14 @@ every release note.
    `git tag -a vX.Y.Z -F notes.txt`, then push the tag; `release.yml` builds and attaches
    `orx`, `rayhunter-daemon`, `rootshell` and `SHA256SUMS`.
 8. Verify the release page assets and checksums.
+9. **The released daemon is the tested daemon.** `release.yml` rebuilds `rayhunter-daemon` from
+   the tag, and a rebuild is not guaranteed to be byte-identical. Before the release is final,
+   compare the asset's SHA-256 with the daemon that passed on-device verification (and the soak,
+   when the release has one; for v1.10.0 that is `06c7833b...`, the installed build, recorded
+   in `PROJECT-STATUS.md`). If they differ, replace the asset with the tested build
+   (`gh release upload vX.Y.Z <file> --clobber`, then regenerate `SHA256SUMS`), and record in the
+   notes which build shipped and why; never ship an untested daemon under a tested version.
+   Do this as soon as `release.yml` finishes, before the release is announced or installed.
 
 A published version is immutable: fix forward with a new patch version.
 
