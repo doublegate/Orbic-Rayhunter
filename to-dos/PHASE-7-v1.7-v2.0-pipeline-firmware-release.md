@@ -215,7 +215,14 @@ Added to v1.10.0 during the sprint (user requests and v1.9.0 review follow-ups):
       recording without a restart, and sampling resumed 2026-12-08 13:27 to the same end time
       under a reboot-surviving user unit, one segment per start
       (`backups/2026-12-08-soak-v1.10.0-resume/segment-*`). The superseded 2026-12-06 run
-      stopped at 11 h with steady figures
+      stopped at 11 h with steady figures. **Superseded 2026-12-08** (owner decision): the
+      T-OR-104 audit found the daemon's inherited dependency advisories (T-OR-197), so v1.10.0
+      gets a new build -- `main` + T-OR-196 + T-OR-197 + the DIAG-parser bounds -- and a new
+      soak; this run's data stays as a baseline
+- [ ] Re-soak (T-OR-102) the v1.10.0 release build: stop the old sampler unit, fresh verified
+      backup, install, 72 h soak; send `orx alert test` right after install and near the end, so
+      the upgraded TLS stack (rustls) actually runs on the device (with the inactive SIM no
+      warning fires, so nothing else would exercise it)
 - [ ] After the soak: confirm technical-screen paging after the press debounce (`ui_level` 7)
 
 Acceptance criteria: soak with no daemon exit, no storage exhaustion, hotspot reachable
@@ -256,3 +263,15 @@ git tag -l v2.0.0 && gh release view v2.0.0
 
 - None new; confirm no firmware, capture or identifier entered the repository history
   (`gitleaks detect` over the full history).
+
+## Unscheduled backlog (open tickets without a sprint yet)
+
+- [ ] T-OR-173: `orx install` preserves an existing device `config.toml` instead of writing the
+      template over it (today `--config` is the workaround)
+- [ ] T-OR-174: `orx uninstall` removes only what install deployed (not upstream's Wi-Fi client
+      helpers in `/data/rayhunter/bin`)
+- [ ] T-OR-181: technical screen radio fields (serving PLMN, ECGI/TAC, PCI, EARFCN, RSRP/RSRQ);
+      the data source exists once the v2.2.0 Sprint 9.1 ML1 work (T-OR-130) lands
+- [ ] T-OR-183: daemon shutdown logs `NoCurrentEntry` when closing the QMDL entry (upstream
+      v0.13.0 behaviour: the entry is closed before its final size update)
+- [ ] T-OR-192: collect `rayhunter.log` and `rayhunter.log.1` in `orx pull-logs`

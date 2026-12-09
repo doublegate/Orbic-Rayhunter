@@ -3,21 +3,21 @@
 Single source of truth for the current state of Orbic-Rayhunter. Other files point here instead
 of restating status. Updated at every sprint and phase boundary.
 
-- Last updated: 2026-12-08 (v1.10.0 on `main`, **release PR in preparation**, not yet
-  released). The merged firmware build (daemon sha256 `06c7833b...`, from d104378) is
-  **installed on the unit** with the device's own `config.toml`, from the verified backup
-  `backups/2026-12-07-pre-v1.10.0-install` (see Device backup below). **The 72 h soak
-  (T-OR-102) on that build is running**, 2026-12-07 08:29 EST to 2026-12-10 08:29 EST: a host
-  reboot stopped the sampler after 10.3 clean hours, the device kept recording into the same
-  file without a daemon restart, and sampling resumed 2026-12-08 13:27 to the same end under a
-  reboot-surviving user unit. The verdict will state the **~18.7 h without hourly samples**
-  (2026-12-07 18:48 to 2026-12-08 13:27): across it the evidence is the device's own (one
-  unbroken recording, same daemon process), not host-side CPU/RSS figures. The host-side review leftovers (T-OR-195) are fixed in the
-  release PR; the daemon-side ones are T-OR-196 (v2.0.0), so v1.10.0 ships exactly the soaked
-  daemon. Remaining for v1.10.0: the soak verdict; then confirm technical-screen paging after
-  the press debounce (`ui_level` 7, a daemon restart, so after the soak); then the release.
-  Earlier states are in [Status history](#status-history) below; full release notes in
-  [CHANGELOG.md](CHANGELOG.md).
+- Last updated: 2026-12-08 (v1.10.0 on `main` with PR #70 merged as 6cd512b; **not yet
+  released, re-soak pending**). The installed build is still the earlier merged build (daemon
+  sha256 `06c7833b...`, from d104378), from the verified backup
+  `backups/2026-12-07-pre-v1.10.0-install`. **Plan change (owner decision, 2026-12-08):** the
+  v2.0.0 security audit (T-OR-104) found ~20 RustSec advisories in the daemon's dependency
+  lockfile inherited from upstream v0.13.0 (rustls, rustls-webpki, serde_json, tokio, ...;
+  T-OR-197), which CI never audited. So the v1.10.0 release build becomes `main` + PR #71
+  (T-OR-196, patches 0040-0047) + the dependency refresh and DIAG-parser bounds (T-OR-197,
+  patches 0048-0049), and it gets a **new 72 h soak**. The running soak of `06c7833b...`
+  (since 2026-12-07 08:29 EST, ~18.7 h of it unsampled after a host reboot) is superseded and
+  kept as a baseline. Remaining for v1.10.0: merge #71 and the T-OR-197 PR, stop the old soak
+  unit, fresh verified backup, install, re-soak with `orx alert test` at its start and end (so
+  the upgraded TLS stack runs on the device), the technical-screen paging check, then tag as a
+  draft release and check the daemon fingerprint before publishing. Earlier states are in
+  [Status history](#status-history) below; full release notes in [CHANGELOG.md](CHANGELOG.md).
 - Version: 1.10.0 on `main` (`Cargo.toml` `workspace.package.version = "1.10.0"`, merged in PR #66, not yet released); latest release v1.9.0 -- v1.9.0 released 2026-12-06 (tag v1.9.0, firmware tier first pass + display menu fix); v1.8.0 released 2026-12-06 (tag v1.8.0, host data pipeline T-OR-089/090/093; scrub/bundle T-OR-091/092 deferred to T-OR-145)
 - Upstream pin: EFForg/rayhunter v0.13.0 (cd462a1)
 - Target: Orbic RC400L, `ORB400L_V1.2.0_BVZRT`
@@ -26,6 +26,10 @@ of restating status. Updated at every sprint and phase boundary.
 
 Dated snapshots of the "Last updated" line, newest first. They record what was true on that date
 and are not updated afterwards.
+
+- **2026-12-08, v1.10.0 release PR merged** (#70, 6cd512b: host-side review leftovers T-OR-195,
+  draft releases with a daemon fingerprint check); the build `06c7833b...` installed and in its
+  72 h soak, resumed after a host reboot.
 
 - **2026-12-07, v1.10.0 merged to `main`** as d104378 (PR #66, carrying the review-backlog PR #67,
   T-OR-193); the merged build (daemon `06c7833b...`) installed with the device's own config from
@@ -205,10 +209,13 @@ write-restore proof (T-OR-147). Phases 8-14 (v2.1.0-v3.0.0) are planned in
 
 ## Prioritized remaining work
 
-1. Finish v1.10.0: the 72 h soak verdict (T-OR-102, due 2026-12-10), the technical-screen
-   paging check, the release PR, tag and publish.
-2. T-OR-196 (daemon-side review leftovers) on its own branch, installed after the soak; then
-   v2.0.0 (T-OR-104/105).
+1. Finish v1.10.0: merge PR #71 (T-OR-196) and the T-OR-197 dependency-refresh PR, install,
+   re-soak 72 h (T-OR-102) with `orx alert test` at start and end, the technical-screen paging
+   check, then tag as a draft release, check the daemon fingerprint, publish.
+2. v2.0.0: the T-OR-104 audit (done on `chore/v2.0.0-security-audit`), T-OR-198
+   (`wpa_sta.conf` 0600 from creation), release (T-OR-105). Then v2.1.0 (Phase 8, done on
+   `feat/v2.1.0-detection-depth-1`) and v2.2.0 (Sprint 9.1 done on
+   `feat/v2.2.0-sprint-9.1-ml1-mac`); both need their patch numbers shifted after T-OR-197.
 3. The remaining Phase 7 work up to v2.0.0 (see [ROADMAP.md](ROADMAP.md)), including
    install config preservation (T-OR-173), and v2.1.0 detection work (Phase 8), which needs no
    device.

@@ -9,8 +9,9 @@ Precondition: Phase 1 complete (verified backup, OTA block).
 
 ## Sprint 2.1: Preflight and install
 
-- [ ] T-OR-021: preflight gate per INSTALL.md step 1 (doctor, backup manifest check, `misc-daemon`
-      diff reviewed and recorded, `df -h /data`, firmware string)
+- [x] T-OR-021: preflight gate per INSTALL.md step 1 (doctor, backup manifest check, `misc-daemon`
+      diff reviewed and recorded, `df -h /data`, firmware string) -- done for the v0.3.0 install
+      and automated in `orx install`; the stock-UI firmware string is the open T-OR-012 item
 - [x] T-OR-021: `misc-daemon` diff reviewed (re/notes/install-footprint.md) -- the install only
       adds the `rayhunter_daemon` start/stop hook; no stock boot step is lost
 - [x] T-OR-022: `./installer orbic` (network, over the RNDIS link, 2026-11-23) -- installed

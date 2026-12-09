@@ -211,3 +211,17 @@ curl -s http://192.168.1.1:8080/api/system-stats
 
 - Upstream `daemon/src/qmdl_store.rs` (manifest, `recover`), `daemon/src/diag.rs` (disk checks).
 - Issues #607, #819, #152, #510 (storage management history).
+
+## Back-filled tickets (minted outside a sprint plan)
+
+- [x] T-OR-120: parser fix, ServingCellTiming (`0xB114`) accepts `num_records == 0` (patch 0021);
+      the MDM9207 emits it with zero records, which the stock parser rejected
+- [x] T-OR-121: first real-capture vector, NAS Attach Reject cause #8 true negative (`07 44 08`,
+      patch 0022)
+- [ ] T-OR-109: T-OR-053 stateful follow-up -- suppress a benign Authentication Failure #21 (SQN
+      resync) followed at once by a successful re-authentication; dedupe repeats (needs an
+      active SIM or the lab)
+- [ ] T-OR-119: T-OR-060 follow-up -- identity-exposure rate per LTE connection (the Marlin
+      denominator; realized with T-OR-138 in v2.3.0)
+- [ ] T-OR-123: end-to-end real-capture NAS vector -- a full redacted `0xB0EC` DIAG frame through
+      the whole parse path, beyond T-OR-121's analyzer-boundary octets

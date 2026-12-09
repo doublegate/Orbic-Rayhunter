@@ -22,7 +22,7 @@ submodule, and this project adds a patch series, host tooling, device configurat
 engineering notes and documentation on top. Generic improvements are written to be submitted
 back to EFForg/rayhunter.
 
-> Status: **latest release v1.9.0; v1.10.0 in progress.** The reproducible build runs on the real
+> Status: **latest release v1.9.0; v1.10.0 merged, awaiting its re-soak.** The reproducible build runs on the real
 > `ORB400L_V1.2.0_BVZRT`; which build is installed right now, and its verification, is recorded only
 > in [PROJECT-STATUS.md](PROJECT-STATUS.md). Release by release:
 > **v1.6.0** security hardening (`orx harden`, [docs/STOCK-HARDENING.md](docs/STOCK-HARDENING.md),
@@ -44,7 +44,14 @@ back to EFForg/rayhunter.
 > three-page technical status the device button pages through), an Auto / Light / Dark theme for
 > the web UI, seven more detectors on by default, and an optional stock-UI takeover. It also
 > clears the review backlog of every earlier PR (T-OR-193): fail-closed fixes across the `orx`
-> tool, the device scripts and the daemon patches, and dated errata for the research notes.
+> tool, the device scripts and the daemon patches, and dated errata for the research notes. Its
+> release build also takes the daemon-side review fixes (T-OR-196), a refresh of the daemon's
+> dependencies that clears the RustSec advisories inherited from upstream v0.13.0 (T-OR-197), and
+> bounds on device-supplied counts in the DIAG parsers; that build gets a new 72 h soak before
+> v1.10.0 is tagged. **Next:** v2.0.0 (final security audit T-OR-104, done on a branch), then
+> v2.1.0 detection depth I (multi-event reports, reject-cause classification; done on a branch)
+> and v2.2.0 (serving/neighbour cell measurements and LTE MAC capture export; first sprint done
+> on a branch).
 > The `orx` tooling covers doctor, backup, verify, install, uninstall, pull-logs, check, purge,
 > rescue, alert, status, harden and reanalyze. The commands that **write to the device** are gated:
 > `install`, `uninstall` and `harden --apply` on a verified backup, `purge --apply` on a verified

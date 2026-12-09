@@ -67,11 +67,14 @@ scripts/build.sh devel
 
 ## Sprint 3.3: Deploy, roll back, release
 
-- [ ] T-OR-030: manual deploy of `dist/rayhunter-daemon` per INSTALL.md step 4 manual equivalent;
-      previous binary kept as `rayhunter-daemon.prev`
-- [ ] T-OR-030: smoke list passes with our binary; build identifier shown
-- [ ] T-OR-030: roll back to the release binary and verify; then redeploy ours
-- [ ] T-OR-031: release dry run (`release.yml` on a test tag in a fork or with `workflow_dispatch`),
+- [x] T-OR-030: manual deploy of `dist/rayhunter-daemon` per INSTALL.md step 4 manual equivalent;
+      previous binary kept as `rayhunter-daemon.prev` (superseded by `orx install`, which keeps
+      the stock files and verifies the deployed hash)
+- [x] T-OR-030: smoke list passes with our binary; build identifier shown (done through
+      `orx install` from v0.9.0 on, which replaced this manual procedure)
+- [x] T-OR-030: roll back to the release binary and verify; then redeploy ours (done as
+      `orx uninstall` / reinstall, T-OR-039, v1.0.0)
+- [x] T-OR-031 (v0.4.0 tagged and published by `release.yml`): release dry run (`release.yml` on a test tag in a fork or with `workflow_dispatch`),
       then tag v0.4.0 per RELEASE-PROCESS.md
 
 Acceptance criteria: device runs our build after reboot; rollback verified by hash; v0.4.0 assets
