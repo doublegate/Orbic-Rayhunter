@@ -24,7 +24,7 @@ check pending forever and blocks merges. The required checks on `main` are liste
 | `docs` | `links` | any `*.md`, `lychee.toml`, `docs.yml`, and any deletion or rename anywhere (link targets are not only Markdown) |
 | `security` | `gitleaks` | always (fast; a secret can land in any file) |
 | `security` | `cargo-audit` (pinned `cargo-audit` 0.23.0 CLI, `--deny warnings`) | Cargo manifests or lockfile, `security.yml` |
-| `security` | `daemon-audit` (not required; see [Daemon dependency audit](#daemon-dependency-audit)) | `upstream` (submodule pointer), `.gitmodules`, `patches/**`, `scripts/apply-patches.sh`, `scripts/build.sh`, `scripts/daemon-audit.sh`, `.github/daemon-audit-ignore.txt`, `security.yml` (output `daemon_deps`) |
+| `security` | `daemon-audit` (see [Daemon dependency audit](#daemon-dependency-audit)) | `upstream` (submodule pointer), `.gitmodules`, `patches/**`, `scripts/apply-patches.sh`, `scripts/build.sh`, `scripts/daemon-audit.sh`, `.github/daemon-audit-ignore.txt`, `security.yml` (output `daemon_deps`) |
 | `security` | `codeql` | `crates/**`, `Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `.github/**` |
 
 A workflow file change re-runs that workflow's jobs. `workflow_dispatch` runs every job. The
@@ -84,8 +84,9 @@ comes from. Remove the entry as soon as the crate can be upgraded. The list was 
 
 The job runs when its inputs change (`daemon_deps` output; see the table above), on
 `workflow_dispatch`, and on the weekly schedule, so advisories published against an unchanged
-lockfile are still caught. It is not yet a required check in the `main` ruleset. A failure is
-visible on the PR but does not block the merge until it is added to that list.
+lockfile are still caught. It is a required check in the `main` ruleset (since 2026-12-09), so
+a failure blocks the merge; on a PR that changes none of its inputs it is skipped, which GitHub
+counts as passing.
 
 `tests/daemon-audit.sh`, run offline by the `shellcheck` job, covers the parser and the guard.
 It feeds the guard a fixed tree listing, so each failure mode is exercised without cargo or a
@@ -115,8 +116,8 @@ Cargo reuse a stale patched artifact.
 
 ## The `main` ruleset
 
-`main` is governed by a repository ruleset named `main` (Settings > Rules > Rulesets), which
-replaced the classic branch protection rule on 2026-11-22. Rules:
+`main` is governed by a repository ruleset, "Protect (Default) branch" (id 27847758, Settings >
+Rules > Rulesets), which replaced the classic branch protection rule on 2026-11-22. Rules:
 
 - Restrict deletions; block force pushes; require linear history.
 - Require a pull request (0 approvals, review threads resolved, squash merge only).
@@ -124,7 +125,8 @@ replaced the classic branch protection rule on 2026-11-22. Rules:
   other app can satisfy a check by posting a status with the same name:
   `detect changes (ci)`, `detect changes (docs)`, `detect changes (security)`,
   `host crates (fmt, clippy, test)`, `shellcheck`, `patch series + armv7 daemon build`,
-  `markdownlint`, `links`, `gitleaks`, `cargo-audit`, `codeql`.
+  `markdownlint`, `links`, `gitleaks`, `cargo-audit`, `codeql`, `daemon-audit` (added
+  2026-12-09; like `cargo-audit` it is path-gated, and a skipped run counts as passing).
   The three detection jobs are required so the gating fails closed: if detection errors or times
   out, its dependents are skipped (which GitHub counts as passing), but the detection check itself
   fails and blocks the merge.

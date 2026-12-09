@@ -195,6 +195,10 @@
   - **Releases are created as drafts** (`release.yml`): the releaser checks that the rebuilt
     daemon is the tested one, swapping in the tested build if not, then publishes
     (`docs/RELEASE-PROCESS.md` step 9).
+  - **`daemon-audit` is a required check on `main`** (2026-12-09): a daemon dependency
+    advisory now blocks the merge of any PR that changes the daemon's dependency inputs
+    instead of only showing a red check; other PRs skip the job (counted as passing) and the
+    weekly scheduled run covers them.
   - **`orx alert set --clear --apply`** clears a whitespace-only `ntfy_url` (it reported
     "unchanged" before).
   - **`orx <command> --help`** uses each subcommand's own value options, so `orx status --out -h`
