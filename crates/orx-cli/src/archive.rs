@@ -88,7 +88,7 @@ pub type ReportSummary = (Option<u64>, Vec<(String, u64)>, AlertSummary);
 ///
 /// The first non-empty line is the report metadata (`analyzers`, `report_version`);
 /// each following line is an analysis row whose `events` (and `additional_events`,
-/// patch 0048) are tallied by severity.
+/// patch 0050) are tallied by severity.
 /// A line that does not parse is skipped (fail-soft: a truncated report still
 /// yields the counts from its intact rows rather than erroring the whole index).
 pub fn summarize_report(ndjson: &str) -> ReportSummary {
@@ -182,7 +182,7 @@ where
         }
         // An analysis row: tally its events by severity -- each analyzer's slot
         // in `events`, plus any `additional_events` (`{"analyzer", "event"}`,
-        // patch 0048 / T-OR-126: further events one analyzer raised for the
+        // patch 0050 / T-OR-126: further events one analyzer raised for the
         // same packet; absent from older reports).
         let slots = v.get("events").and_then(|e| e.as_array());
         let extra = v.get("additional_events").and_then(|e| e.as_array());
@@ -395,7 +395,7 @@ mod tests {
 
     #[test]
     fn summarize_counts_additional_events() {
-        // patch 0048 (T-OR-126): one analyzer's slot holds its most severe
+        // patch 0050 (T-OR-126): one analyzer's slot holds its most severe
         // event; further events for the same packet are in additional_events.
         let ndjson = format!(
             "{META_NEW}\n{}\n",

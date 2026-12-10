@@ -8,9 +8,9 @@ writes. Tickets T-OR-126..129 ([ROADMAP.md](../ROADMAP.md)). Research:
 
 ## Sprint 8.1: Structural enablers (v2.1.0, part 1)
 
-- [x] T-OR-126 (patch 0048): refactor the analysis result type so one message can yield >1 event per analyzer
+- [x] T-OR-126 (patch 0050): refactor the analysis result type so one message can yield >1 event per analyzer
       (upstream #1139). Preserves existing single-event analyzers. Prerequisite for T-OR-139 scoring.
-- [x] T-OR-127 (patch 0049): lift the heuristic harness into a single place that accepts non-DIAG inputs
+- [x] T-OR-127 (patch 0051): lift the heuristic harness into a single place that accepts non-DIAG inputs
       (Wi-Fi/GPS/timing), mirroring upstream #1185. Keep DIAG dispatch byte-identical.
 
 Acceptance: existing analyzer tests unchanged and green; a new unit test emits two events from one
@@ -18,7 +18,7 @@ message; the harness accepts a synthetic non-DIAG event.
 
 ## Sprint 8.2: Reject-cause / bidding-down analyzer (v2.1.0, part 2)
 
-- [x] T-OR-128 (patch 0050, LTE EMM causes; follow-ups: ESM causes and the intra-LTE
+- [x] T-OR-128 (patch 0052, LTE EMM causes; follow-ups: ESM causes and the intra-LTE
       frequency redirect, which needs the T-OR-132/134 baseline): new analyzer that **parses and classifies** the **LTE EMM/ESM** reject-cause catalog
       (Attach/TAU/Service Reject + Auth reject, incl. the benign/operational causes #8/#11/#13/#15
       **and** the attack-indicative ones). The 2G/3G GMM/MM messages (LAU/RAU/CM-Service) need legacy
@@ -56,7 +56,7 @@ message; the harness accepts a synthetic non-DIAG event.
       Verification vectors for v2.1.0: each attack-indicative cause alerts; the benign causes
       (#8/#11/#13/#15) are non-alerting by default severity (cause-based, not security-phase-based);
       the recorded security phase is `unknown` for every reject.
-- [x] T-OR-129 (table + patch 0051): populate `docs/DETECTION-HEURISTICS.md` (scaffolded in this PR: per-detector
+- [x] T-OR-129 (table + patch 0053): populate `docs/DETECTION-HEURISTICS.md` (scaffolded in this PR: per-detector
       indicator, DIAG source, FP risk, calibration status, severity) and correct the RC400L-is-not-5G
       claims (upstream #1129).
 

@@ -43,7 +43,7 @@ section 5.
   turns the display red and triggers a `Warning` notification (5 minute debounce).
 - Results are stored per recording as ndjson (`REPORT_VERSION = 2`) with each analyzer's version,
   and can be recomputed with `POST /api/analysis/{name}` or `rayhunter-check`.
-- **Several events per analyzer per message (T-OR-126, patch 0048).** The harness calls one
+- **Several events per analyzer per message (T-OR-126, patch 0050).** The harness calls one
   trait method, `analyze_events(&HeuristicInput, packet_num, timestamp) -> Vec<Event>`, whose
   default routes to the single-event methods above, so an analyzer that raises at most one event
   per packet needs no change. In a report row, `events` keeps one slot per analyzer (its index
@@ -52,7 +52,7 @@ section 5.
   empty, so reports from single-event analyzers are byte-identical and `REPORT_VERSION` stays 2;
   older readers still see each analyzer's most severe event. `rayhunter-check`, the daemon's live
   status, the web UI and `orx archive` count additional events.
-- **Non-DIAG input (T-OR-127, patch 0049).** `Harness::analyze_external` hands an
+- **Non-DIAG input (T-OR-127, patch 0051).** `Harness::analyze_external` hands an
   `ExternalObservation` (a position fix, or a Wi-Fi access point reduced to its OUI) to every
   analyzer through the same dispatch. It does not advance the DIAG packet counter, so DIAG rows
   are unchanged; DIAG analyzers ignore it. Nothing feeds it yet (GPS intake is T-OR-144, the
@@ -122,7 +122,7 @@ commercial cell-site simulator, and upstreamability.
 
 | Rank | Ticket | Analyzer (proposed key) | Key observable | Data today? | Proposed severity | FP risk | Flag |
 |---|---|---|---|---|---|---|---|
-| 1 | T-OR-052, T-OR-128 | NAS Reject cause classifier -- **Landed** (patch 0007; full LTE cause catalog in patch 0050, analyzer version 1, key `nas_reject_identity`) | the EMM cause of every Attach/TAU/Service Reject: #9 (identity-forcing: the UE deletes its GUTI and re-attaches with its IMSI) or #10 (implicit detach: forces a re-attach but is **not** identity-forcing); the downgrade/denial causes #3, #6, #7, #12, #14, #35; every other cause (including the routine #8, #11, #13, #15) recorded as Informational. Security phase recorded as unknown (T-OR-171) | yes (NAS) | **Medium** #9; **Low** #10 and the downgrade/denial causes; **Informational** (no warning) for every other cause; configurable per cause (`nas_reject_cause_severity`) | medium until calibrated: keying on the cause alone, #9/#10 also occur benignly (MME restart, GUTI/MME-pool mismatch, idle-timer implicit detach) | [UPSTREAM] |
+| 1 | T-OR-052, T-OR-128 | NAS Reject cause classifier -- **Landed** (patch 0007; full LTE cause catalog in patch 0052, analyzer version 1, key `nas_reject_identity`) | the EMM cause of every Attach/TAU/Service Reject: #9 (identity-forcing: the UE deletes its GUTI and re-attaches with its IMSI) or #10 (implicit detach: forces a re-attach but is **not** identity-forcing); the downgrade/denial causes #3, #6, #7, #12, #14, #35; every other cause (including the routine #8, #11, #13, #15) recorded as Informational. Security phase recorded as unknown (T-OR-171) | yes (NAS) | **Medium** #9; **Low** #10 and the downgrade/denial causes; **Informational** (no warning) for every other cause; configurable per cause (`nas_reject_cause_severity`) | medium until calibrated: keying on the cause alone, #9/#10 also occur benignly (MME restart, GUTI/MME-pool mismatch, idle-timer implicit detach) | [UPSTREAM] |
 | 2 | T-OR-053 | Authentication failure / reject -- **Landed** (patch 0008, key `auth_failure`) | UE `AuthenticationFailure` #20/#21/#26 (#26 = non-EPS authentication unacceptable); network `AuthenticationReject`. Matches plain/decrypted EMM only: an integrity-protected `AuthenticationFailure` wrapper on a raw GSMTAP/PCAP feed would be skipped (the decrypted DIAG feed is not expected to carry one; unverified on-device) | yes (NAS) | **High** #20 / **Low** #21 / **Medium** #26 / **High** reject (stateless; stateful suppression T-OR-109) | low for failures; reject can storm High on an inactive/unprovisioned SIM until T-OR-109 dedup | [UPSTREAM] |
 | 3 | T-OR-054 | Own permanent-identity disclosure -- **Landed** (patch 0013, `identity_disclosure`) | UE `IdentityResponse` with IMSI (Medium) or IMEI/IMEISV (High); `AttachRequest` using an IMSI as its EPS mobile identity (Low) | yes -- `EPSID`/`ID` decode since T-OR-110 (patch 0012) | IMSI response Medium / IMEI response High / IMSI attach Low (stateless; home-PLMN/no-auth escalation stays in stateful `imsi_requested`) | low | [UPSTREAM] (request side already covered by upstream `imsi_requested`) |
 | 4 | T-OR-055 | Null integrity (NAS) -- **NAS half landed** (patch 0009, key `null_integrity`) | NAS Security Mode Command with EIA0 (RRC SMC and handover half landed separately, patch 0016; DRB-before-SMC deferred to T-OR-111). **Blind-spot caveat:** it matches only an unwrapped SMC in the plain NAS log; a compliant UE must reject a non-emergency EIA0 SMC (TS 24.301 5.4.3.5), and if the modem drops it before logging the plain PDU, only the security-header-wrapped frame is logged and this analyzer never sees the attack. Unverified on-device (needs an active SIM, T-OR-061) | yes (NAS) | **High** EIA0 in NAS SMC (the event names the selected cipher by its 3GPP name, e.g. EEA0 (null) or 128-EEA2) | low (emergency attach uses EIA0) | [UPSTREAM] |
@@ -143,7 +143,7 @@ this version because the parser does not yet support them: confirming the reject
 integrity-unprotected (the NAS security-header type is not preserved through the decrypted-NAS log)
 and confirming an IMSI re-attach followed (the EPS mobile identity in an Attach Request was an
 empty generated struct in `pycrate-rs` until T-OR-110, patch 0012). The broader cause tiers
-were folded in by T-OR-128 (patch 0050): the downgrade/denial causes (#3, #6, #7, #12, #14,
+were folded in by T-OR-128 (patch 0052): the downgrade/denial causes (#3, #6, #7, #12, #14,
 and #35) warn at Low (cause-based), every other cause is recorded as Informational. Over the 52
 recordings pulled 2026-12-08 (567,729 messages, inactive SIM) this records 37 real Attach
 Rejects -- #8 x27, #15 x5, #13 x4, #11 x1 -- and adds no warning. Folding the broader
