@@ -13,8 +13,8 @@ in upstream releases: the `lib/diag` refactor (`04cf2cb`), the ML1 serving-cell 
 v0.13.0. v0.13.0's `lib/src/diag/diaglog/ml1.rs` is the branch's `measurement.rs` under a new name
 (the same structs, getters and V4/V5 headers). The branch itself is a stale copy of that work cut
 271 commits before v0.13.0. So T-OR-130 needed no adoption: it extended what v0.13.0 already
-parses (RSRQ/RSSI to analyzers, a neighbour-count bound, the daemon and web display; patches
-0052-0053).
+parses (RSRQ/RSSI to analyzers and the daemon and web display, patches 0054-0055; the
+neighbour-count bound shipped earlier, in patch 0048).
 
 ## `fix-457` was merged, then removed, then partly re-added (narrows line 23)
 
@@ -30,7 +30,7 @@ The original recommends adopting `fix-457` for T-OR-131. History:
 Measured on 40,634 MAC logs from the development unit (2026-12-08): v0.13.0's subpacket framing is
 correct for this modem (the `size` field includes the 4-byte subpacket header); the part that did
 not decode was the original writer, which wrote raw Qualcomm subpacket records as the GSMTAP MAC
-payload. T-OR-131 (patch 0054) decodes the transport-block samples per SCAT's layouts instead.
+payload. T-OR-131 (patch 0056) decodes the transport-block samples per SCAT's layouts instead.
 
 ## SCAT's MAC subpacket size convention does not match this modem
 

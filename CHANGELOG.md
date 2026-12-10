@@ -322,23 +322,21 @@
     is in `docs/DETECTION-HEURISTICS.md`.
   - **Docs:** the inactive-SIM Attach Reject is EMM cause **#8**, not #7 as the 2026-11-28
     capture analysis said (raw bytes checked; `ref-docs/orbic-reject-cause-errata-2026-12-08.md`).
-- **Detection depth II, part 1** (v2.2.0 work, Phase 9 Sprint 9.1, patches 0052-0055; NOT in the
+- **Detection depth II, part 1** (v2.2.0 work, Phase 9 Sprint 9.1, patches 0054-0056; NOT in the
   v1.10.0 build):
-  - **Serving and neighbour cells in the system stats** (T-OR-130, 0052-0053): ML1 measurements
+  - **Serving and neighbour cells in the system stats** (T-OR-130, 0054-0055): ML1 measurements
     now carry RSRQ and RSSI as well as RSRP, with 3GPP reporting-range checks; the daemon keeps
     the latest serving cell (PCI, EARFCN, RSRP/RSRQ/RSSI) and the latest neighbour report per
     carrier (cell count and strongest cell), serves them as an optional `cell` object in
     `GET /api/system-stats` (with each report's age), and the web UI's System Information panel
     shows them. Upstream's `fix-81-2` parser was already in v0.12.0+, so nothing was adopted.
-  - **LTE MAC transport blocks in pcap exports** (T-OR-131, 0054): MAC DL/UL logs
+  - **LTE MAC transport blocks in pcap exports** (T-OR-131, 0056): MAC DL/UL logs
     (`0xb063`/`0xb064`) become framed MAC-LTE GSMTAP frames in `rayhunter-check --pcapify` and the
     daemon's pcap download, one per logged transport block (MAC header only, as with SCAT).
     Analysis is unchanged: reports over the 52 unit recordings are byte-identical.
-  - **Parser hardening** (0052, 0055): a garbled neighbour report, DIAG container header or UMTS
-    NAS length could make the parser reserve gigabytes before reading -- a "capacity overflow"
-    panic on the 32-bit device, and an outright allocation abort (128 GiB) for a container header
-    on any platform. Each count is now bounded (32 neighbour cells per report; the 10 MiB read
-    buffer for containers; the log body for UMTS NAS), so such records are parse errors.
+  - The DIAG count bounds this work found (neighbour cells, container header, UMTS NAS length)
+    were pulled forward into v1.10.0 as patch 0048 (T-OR-197, above), so they are not repeated
+    here.
 
 ### Changed
 

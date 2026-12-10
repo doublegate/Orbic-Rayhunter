@@ -19,11 +19,11 @@ Parse-only; the one device-touching item (T-OR-137) is config-only. Tickets T-OR
 - [x] T-OR-130: adopt/rebase upstream `fix-81-2` -- serving + neighbour RSRP/RSRQ/PCI/EARFCN via ML1
       0xB17F/0xB180, modularizing `lib/diag`. Feeds the `Ml1Measurement`/`report_measurement` trait
       already landed by T-OR-058 (patch 0018, done), extending it to serving + neighbour cells.
-      **Done (patches 0052, 0053, 0055):** `fix-81-2` was already in upstream (v0.12.0+); RSRQ/RSSI
-      and reporting-range checks added, neighbour and container counts bounded, and the latest
-      serving/neighbour cells shown in `/api/system-stats` and the web System Information panel.
+      **Done (patches 0054, 0055):** `fix-81-2` was already in upstream (v0.12.0+); RSRQ/RSSI
+      and reporting-range checks added (the neighbour and container count bounds shipped earlier
+      in patch 0048, T-OR-197), and the latest serving/neighbour cells shown in `/api/system-stats` and the web System Information panel.
 - [x] T-OR-131: adopt upstream `fix-457` -- LTE MAC DL/UL parsing into GSMTAP/PCAP (foxhunting data).
-      **Done (patch 0054):** transport blocks decoded per SCAT's layouts and exported as framed
+      **Done (patch 0056):** transport blocks decoded per SCAT's layouts and exported as framed
       MAC-LTE in `--pcapify` and the daemon's pcap download; the analyzer path is unchanged.
 
 Acceptance: the T-OR-137 capture profiles enable 0xB0C1/0xB0C2/0xB0EA/0xB0EB/0xB061/0xB062/0xB167/
