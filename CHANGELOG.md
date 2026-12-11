@@ -337,6 +337,12 @@
   - The DIAG count bounds this work found (neighbour cells, container header, UMTS NAS length)
     were pulled forward into v1.10.0 as patch 0048 (T-OR-197, above), so they are not repeated
     here.
+  - **Docs:** `ref-docs/orbic-capture-analysis-2026-12-10.md` re-checks the v1.10.0 install and
+    re-soak recordings with this branch's checker. It found 0 parse errors, 0 skips and 0
+    false-positive warnings, and it gives input for T-OR-128/132/134/137/171: modem retries
+    after reject causes #13 and #15, a boot cell-scan grace window, (EARFCN, PCI) keying,
+    `freqBandIndicator-v9e0`, and capture-profile byte shares. It also gives the on-disk idle
+    growth: about 0.15 MB/h compressed.
 
 ### Changed
 
