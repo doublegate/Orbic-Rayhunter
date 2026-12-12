@@ -1,5 +1,28 @@
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-12
+
+Detection depth I (Phase 8). Four `[UPSTREAM]` analysis patches (0051-0054) on top of v2.0.0, so
+the series is 0001-0054 on upstream Rayhunter v0.13.0, and the default behaviour is unchanged.
+
+- **Reports:** one analyzer can now report several events per message.
+- **Harness:** non-DIAG input (position fixes, Wi-Fi access points) now goes through the same
+  analyzer dispatch.
+- **Reject causes:** `nas_reject_identity` classifies every LTE EMM reject cause.
+- **Docs:** upstream's Orbic page no longer claims 5G.
+
+The release candidate (daemon `b30c670f...`) passed the on-device smoke list on
+`ORB400L_V1.2.0_BVZRT` and @@SOAK@@.
+
+A capture analysis of the 17 newest recordings
+(`ref-docs/orbic-capture-analysis-2026-12-12.md`) found two daemon defects, ticketed for v2.2.0:
+
+- **T-OR-206:** a recording-name collision truncates the older recording.
+- **T-OR-207:** after an unclean reboot the boot clock can be days stale, and recording names
+  follow it.
+
+The known issues T-OR-200 and T-OR-201 are unchanged and move to v2.2.0.
+
 ### Added
 
 - **Detection depth I** (Phase 8, patches 0051-0054):

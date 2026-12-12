@@ -3,23 +3,25 @@
 Single source of truth for the current state of Orbic-Rayhunter. Other files point here instead
 of restating status. Updated at every sprint and phase boundary.
 
-- Last updated: 2026-12-12 (**v2.0.0 released** as tag v2.0.0 from the merge of PR #78; Phase 7
-  closed).
-  - **Build:** the installed and tested build is the v2.0.0 release candidate (patches 0001-0050;
-    daemon sha256 `cd53cb9709c3fe4476070a25509c9be945fb674e894baa6b822075ce9a55e2fb`), installed
-    2026-12-12 02:26 EST from the verified backup `backups/2026-12-12-pre-v2.0.0-rc-install`.
-  - **Rehearsal (T-OR-103):** the uninstall/restore rehearsal passed first. The device went back to
-    stock (stock `misc-daemon` `8f9bb4ce...`, no Rayhunter files, stock UI running).
-  - **Smoke and soak:** the smoke list passed; soak: a 3 h sampled soak passed (4 hourly samples: RSS 3.7-3.8 MiB, CPU 1.22-1.38%, free RAM 98.5-99.2 MiB), after 6.3 h of unsampled running since the install with no reboot.
-  - **T-OR-198 on the device:** a dummy Wi-Fi client config was written to
-    `/data/rayhunter/wpa_sta.conf` as `-rw-------` with no temp file left behind, and was removed
-    again when the config was restored.
-  - **v1.10.0:** released and installed earlier on 2026-12-12 (daemon `23708040...`).
-  - **Known issues:** T-OR-200 and T-OR-201 are unchanged and moved to v2.1.0; both need a person at
-    the device.
+- Last updated: 2026-12-12 (**v2.1.0 release candidate installed and in its soak**; PR #80
+  merged as 63ef5fc; Phase 8 done).
+  - **Build:** the installed build is the v2.1.0 release candidate (patches 0001-0054 from `main`
+    63ef5fc; daemon sha256 `b30c670ff2fc2fc2555898953bdadc9f4ddb0e2d5d2002e6f2f9516a6441cde3`),
+    installed 2026-12-12 16:36 EST from the verified backup
+    `backups/2026-12-12-pre-v2.1.0-rc-install`.
+  - **Smoke and soak:** the smoke list passed (daemon and boot-hook hashes, recording, `orx check`
+    healthy, :24 closed); soak: @@SOAK@@.
+  - **Recordings:** the 17 newest were analysed
+    ([ref-docs/orbic-capture-analysis-2026-12-12.md](ref-docs/orbic-capture-analysis-2026-12-12.md)).
+    The analysis found T-OR-206 (a recording-name collision truncates the older recording) and
+    T-OR-207 (a stale boot clock misnames recordings). Then all 71 completed recordings were pulled
+    with a verified manifest to `backups/2026-12-12-purge-pull/` and purged from the unit.
+  - **Known issues:** T-OR-200 and T-OR-201 are unchanged and move to v2.2.0. The 2026-12-12
+    on-device tests did not reproduce a reboot; a modem crash or kernel panic is the lead (see
+    `to-dos/PHASE-8-v2.1-detection-reject-cause.md`).
   - **History:** earlier states are in [Status history](#status-history) below; full release
     notes are in [CHANGELOG.md](CHANGELOG.md).
-- Version: 2.0.0 (`Cargo.toml` `workspace.package.version = "2.0.0"`); latest release v2.0.0, released 2026-12-12 (tag v2.0.0, security audit + `wpa_sta.conf` 0600 + `[UPSTREAM]`-only check); before it v1.10.0, released 2026-12-12 (tag v1.10.0, display modes + stock-UI takeover + dependency refresh; known issue T-OR-200); before it v1.9.0 released 2026-12-06 (tag v1.9.0, firmware tier first pass + display menu fix); v1.8.0 released 2026-12-06 (tag v1.8.0, host data pipeline T-OR-089/090/093; scrub/bundle T-OR-091/092 deferred to T-OR-145)
+- Version: 2.1.0 (`Cargo.toml` `workspace.package.version = "2.1.0"`); latest release v2.1.0, released 2026-12-12 (tag v2.1.0, detection depth I, patches 0051-0054); before it v2.0.0 (2026-12-12, security audit, `wpa_sta.conf` 0600, `[UPSTREAM]`-only check).
 - Upstream pin: EFForg/rayhunter v0.13.0 (cd462a1)
 - Target: Orbic RC400L, `ORB400L_V1.2.0_BVZRT`
 
@@ -27,6 +29,10 @@ of restating status. Updated at every sprint and phase boundary.
 
 Dated snapshots of the "Last updated" line, newest first. They record what was true on that date
 and are not updated afterwards.
+
+- **2026-12-12, v2.0.0 released and installed:** tag v2.0.0 (PR #78) with the tested daemon
+  `cd53cb97...` after the uninstall/restore rehearsal and a 3 h soak; installed from the release
+  asset at 12:28 EST.
 
 - **2026-12-12, v1.10.0 released and installed:** tag v1.10.0 (PR #79) with the tested daemon
   `23708040...`; known issues T-OR-200 and T-OR-201 found in the release checks.
@@ -186,10 +192,10 @@ write-restore proof (T-OR-147). Phases 8-14 (v2.1.0-v3.0.0) are planned in
 | Host crates | 1 (`orx-cli`) | `Cargo.toml` workspace members |
 | Host unit tests | 285 orx-cli tests (265 lib + 12 bin + 8 CLI integration against the built binary) plus 1 env-gated golden test; 7 Python tool self-tests in CI (incl. `scripts/soak.py` and `scripts/calib-snapshot.py`), the supervisor test (`tests/supervise-respawn.sh`, fails rather than skips in CI) and the vendored reviewer self-test | `cargo test` (local and CI) |
 | CI runs | `ci` run 48233116981 green on `main` at `4e3741e` (PR #74 merge; `docs` and `security` incl. `daemon-audit` also green); the `main` ruleset requires 12 checks since 2026-12-09, when `daemon-audit` was added (see docs/CI.md) | GitHub Actions |
-| Latest release | v2.0.0 (2026-12-12, security audit T-OR-104, `wpa_sta.conf` 0600 patch 0050 T-OR-198, `[UPSTREAM]`-only check T-OR-199, RC uninstall/restore rehearsal T-OR-103). Before it v1.10.0 (2026-12-12, display modes 0035-0036, web theme 0037, stock-UI takeover 0039, review fixes 0040-0047 T-OR-196, DIAG-parser bounds 0048 and dependency refresh 0049 T-OR-197; 72 h soak, every sample met the criteria; known issue T-OR-200). Before it v1.9.0 (2026-12-06, firmware-level tier first pass: hash-gated minimal boot hook T-OR-095, aboot/recovery/diagchar RE T-OR-094/099/170, OTA reversal T-OR-096, service inventory T-OR-097, display menu fix T-OR-172 patch 0034; installed and verified on the unit). Previous: v1.8.0 (2026-12-06, host data pipeline: `orx` archive index + reanalyze + SCAT cross-check, T-OR-089/090/093; scrub/bundle T-OR-091/092 deferred to T-OR-145; host tool only, no device change) | `gh release list` |
+| Latest release | v2.1.0 (2026-12-12, detection depth I: multi-event reports T-OR-126 0051, non-DIAG harness input T-OR-127 0052, reject-cause classification T-OR-128 0053, LTE-only doc T-OR-129 0054). Before it v2.0.0 (2026-12-12, security audit T-OR-104, `wpa_sta.conf` 0600 T-OR-198, `[UPSTREAM]`-only check T-OR-199) and v1.10.0 (2026-12-12) | `gh release list` |
 | Local devel daemon build | not tracked here: local `dist/` builds change with every build; the installed build's SHA-256 is in the Device firmware row (the 2026-11-22 entry, 16291376 bytes unstripped, `1bad88b8...a091c`, is historical) | `ls -l dist/`, `dist/SHA256SUMS` |
-| Device firmware | `ORB400L_V1.2.0_BVZRT`; **now: the v2.0.0 release candidate** (patches 0001-0050, daemon SHA `cd53cb97...`, installed 2026-12-12 02:26 EST after the uninstall/restore rehearsal; 3 h soak PASS; see the header); before it the v1.10.0 release build (patches 0001-0049 from `main` 4e3741e, daemon SHA `23708040...`, installed from the release asset 2026-12-12), and before that the merged build `06c7833b...` (d104378, installed 2026-12-07), and before that the **v1.9.0 release** (daemon SHA `3d189359...` = released asset, `misc-daemon` `dc8a6e99...` = boot-verified hook; see [Status history](#status-history)). Earlier record, kept for its detail: **v1.7.0 patched daemon installed & verified 2026-12-06** (stripped release, 33 patches; on-device `sha256sum /data/rayhunter/rayhunter-daemon` = `6d89ba60b49b2e76ab3f1f269f4274442a3979ac7bcc922749821f664c40d043`, byte-identical to the released asset; install gated on the original stock backup (which stays the rollback to stock and was not replaced), fresh verified pre-install backup in `backups/2026-12-06-pre-v1.7.0/`). Config active-settings preserved byte-for-byte (`capture_profile=full`, 128 MB retention, 7 detectors); `[api_auth]` left UNSET (auth off, no lockout). `orx check` healthy post-reboot: daemon up, recording, `:24` and `:8081` closed. Prior **v1.6.0** install verified 2026-11-28 (SHA `feab2b84...`). T-OR-061 FP-baseline recordings preserved | [docs/DEVICE-PROFILE.md](docs/DEVICE-PROFILE.md) |
-| Device backup | latest: `backups/2026-12-12-pre-v2.0.0-rc-install/` (verified on the stock state left by the uninstall rehearsal: `/`, `/data`, `/usrdata`, `/cache` all `ok`; `MANIFEST.txt` sha256 `dfbedee87a937da62e15e1134559add6b578b9116ad041d893a01931f4e48709`); before it `backups/2026-12-12-pre-v1.10.0-release-install/` (verified) and `backups/2026-12-09-pre-v1.10.0-resoak/` (verified before the re-soak install: `/`, `/data`, `/usrdata`, `/cache` all `ok`; `MANIFEST.txt` sha256 `118847c3957c6abdaf0321a58e93676314c850506b34ad6e417c4c884b572a64`); before it `backups/2026-12-07-pre-v1.10.0-install/` (verified before the v1.10.0 install: `/`, `/data`, `/usrdata`, `/cache` all `ok`; `MANIFEST.txt` sha256 `60ed728bc4965ee926bd5058c18230ce44807d0b0bb741276994df629a80fa04`; no off-repo copy, by the owner's decision of 2026-12-07); the rollback to stock stays the original verified `backups/2026-11-23-V1.2.0/fs/` with its encrypted off-repo copy | `backups/` |
+| Device firmware | `ORB400L_V1.2.0_BVZRT`; **now: the v2.1.0 release candidate** (patches 0001-0054 from `main` 63ef5fc, daemon SHA `b30c670f...`, installed 2026-12-12 16:36 EST; soak in progress, see the header); before it the v2.0.0 release asset (`cd53cb97...`, installed 12:28 EST) | [docs/DEVICE-PROFILE.md](docs/DEVICE-PROFILE.md) |
+| Device backup | latest: `backups/2026-12-12-pre-v2.1.0-rc-install/` (verified: `/`, `/data`, `/usrdata`, `/cache` all `ok`); recordings: all 72 pulled to `backups/2026-12-12-purge-pull/` (verified `PULL-MANIFEST.txt`) before the 71 completed ones were purged | `backups/` |
 | Performance baseline | measured on the unit from v1.4.0 (T-OR-069) onward, plus the v1.10.0 display CPU figures; runs, conditions and open cells are in the table there | [docs/PERFORMANCE.md](docs/PERFORMANCE.md) |
 
 ## Timeline

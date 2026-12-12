@@ -92,6 +92,20 @@ from the backup's `root.tar`) on 2026-12-12 to narrow them down.
       reboots recur and read the last lines. A daemon wakelock while recording stays cheap insurance,
       not a fix.
 
+## Follow-ups found during the v2.1.0 release (scheduled for v2.2.0)
+
+- [ ] T-OR-205: `nas_reject_identity` v1 polish from the PR #80 review (log wording and value
+      truncation, strict `additional_events: null`, field doc comment, network-initiated Detach
+      Request tracking).
+- [ ] T-OR-206: a recording-name collision truncates the older recording (`QmdlStore::new_entry`
+      uses `File::create` on a seconds-resolution name). Fix with an exclusive create and a fresh
+      name on a clash, plus a regression test.
+- [ ] T-OR-207: after an unclean reboot the boot clock can be days stale (`bootmisc.sh` restores
+      `/etc/timestamp`), so recordings are misnamed and misordered. Detect the clock step and keep
+      `/etc/timestamp` fresh while running.
+
+Evidence for T-OR-206 and T-OR-207: `ref-docs/orbic-capture-analysis-2026-12-12.md`.
+
 ## Verification
 
 - Host gate (`cargo +1.98.0 fmt --all --check && cargo +1.98.0 clippy --all-targets --locked -- -D warnings && cargo +1.98.0 test --locked`),

@@ -318,3 +318,15 @@ neighbour measurements (0xB180), and search (0xB114), far more often:
 The raw rate rose from 0.28 to 0.36 MB/h when the cell weakened on the second night. The
 threshold is internal to the modem: the cell's broadcast SIB3 search thresholds do not explain it.
 Size storage budgets for the weak-signal case.
+
+The v2.0.0 release-candidate soak (2026-12-12 08:38-12:29) ran at the weakest signal seen so far.
+Its numbers, and the storage horizon they imply, are below
+([ref-docs/orbic-capture-analysis-2026-12-12.md](../ref-docs/orbic-capture-analysis-2026-12-12.md)):
+
+- **Signal:** serving RSRP -116 to -118 dBm, RSRQ -15 to -17.
+- **Logging:** 2,000-3,900 neighbour records per hour.
+- **Raw growth:** **0.86 MB/h**, 2.7x the 72 h average.
+
+At that rate, and the same gzip ratio, the 32 MB floor would be reached in about 12 days rather
+than 32. After the unit was repositioned (RSRP -103 dBm) the rate fell to 0.33 MB/h with no
+neighbour logging.
