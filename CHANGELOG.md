@@ -8,13 +8,18 @@
     only when non-empty; single-event reports are unchanged and older reports still read
     (`rayhunter-check`, live status, web UI and `orx archive` updated).
   - **Non-DIAG harness input** (T-OR-127, 0052): position fixes and Wi-Fi APs (OUI only) can
-    be fed through the same analyzer dispatch; nothing feeds it yet.
+    be fed through the same analyzer dispatch; nothing feeds it yet. An invalid position fix
+    (non-finite, out of range, negative accuracy) is recorded as skipped and not dispatched.
   - **`nas_reject_identity` v1 records every LTE reject cause** (T-OR-128, 0053): #9 (Medium)
     and #10 (Low) unchanged; the downgrade/denial causes #3, #6, #7, #12, #14 and #35 warn at
     Low; every other cause (this unit's per-boot #8 among them) is an Informational record
     without a warning; the security phase is reported as unknown. Per-cause severities can be
     set in `[analyzers] nas_reject_cause_severity`. Still off in the daemon's code defaults.
     Over the 52 recordings on the unit (567,729 messages): 0 new warnings.
+    Every cause the decoder names carries its 3GPP meaning in the message. A malformed
+    override (a non-string value, or a value the decoder cannot name) is logged and ignored
+    without failing the config load; follow-ups are T-OR-202 (ESM causes), T-OR-203 (frequency
+    redirects) and T-OR-204 (unnamed cause numbers).
   - **Upstream's Orbic page no longer claims 5G** (T-OR-129, 0054, upstream #1129): the RC400L
     is LTE Cat 4 (bands 2/4/5/13/66 per its FCC grant) with Wi-Fi a/n/ac. A per-detector table
     is in `docs/DETECTION-HEURISTICS.md`.

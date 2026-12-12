@@ -18,8 +18,9 @@ message; the harness accepts a synthetic non-DIAG event.
 
 ## Sprint 8.2: Reject-cause / bidding-down analyzer (v2.1.0, part 2)
 
-- [x] T-OR-128 (patch 0053, LTE EMM causes; follow-ups: ESM causes and the intra-LTE
-      frequency redirect, which needs the T-OR-132/134 baseline): new analyzer that **parses and classifies** the **LTE EMM/ESM** reject-cause catalog
+- [x] T-OR-128 (patch 0053, LTE EMM causes; follow-ups: ESM causes T-OR-202, the intra-LTE
+      frequency redirect T-OR-203, which needs the T-OR-132/134 baseline, and unnamed cause numbers
+      T-OR-204): new analyzer that **parses and classifies** the **LTE EMM/ESM** reject-cause catalog
       (Attach/TAU/Service Reject + Auth reject, incl. the benign/operational causes #8/#11/#13/#15
       **and** the attack-indicative ones). The 2G/3G GMM/MM messages (LAU/RAU/CM-Service) need legacy
       decoding and are deferred to T-OR-140 (v2.3.0), NOT part of this ticket. v2.1.0 alerts on the attack-indicative
@@ -82,8 +83,9 @@ from the backup's `root.tar`) on 2026-12-12 to narrow them down.
       is on, and the takeover holds none.
       On-device tests (2026-12-12, evidence in `backups/2026-12-12-t201-tests/`): a short press with no
       wakelock held did not suspend; 4 min unplugged with no wakelock gave one aborted suspend attempt,
-      no reboot and no recording gap. Suspend is ruled out. The reboots were not preceded by daemon
-      restarts (stock UI never resumed), so `qt_daemon`'s power-off path is ruled out too. Every boot
+      no reboot and no recording gap: neither reproduced a reboot, so suspend is unlikely but not
+      excluded. The reboots were not preceded by daemon
+      restarts (stock UI never resumed), so `qt_daemon`'s power-off path is unlikely too. Every boot
       records a PS_HOLD (software) power-off, and the next boot found the QMDL manifest empty (no sync).
       With the modem's subsystem `restart_level` at `SYSTEM` and `kernel.panic=5`, the leading
       candidates are a modem crash or a kernel panic. Next: stream `/proc/kmsg` to the host when the

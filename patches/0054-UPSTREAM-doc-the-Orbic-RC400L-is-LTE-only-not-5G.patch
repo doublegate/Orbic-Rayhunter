@@ -1,4 +1,4 @@
-From 6561ef7b7d4123a85c43b693cd4884c0f1983d66 Mon Sep 17 00:00:00 2001
+From 0fe6c482fee1f6e66564850a4360c1b4b5633e98 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Tue, 8 Dec 2026 19:40:29 -0500
 Subject: [PATCH] [UPSTREAM] doc: the Orbic RC400L is LTE-only, not 5G

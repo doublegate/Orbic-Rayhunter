@@ -221,7 +221,8 @@ write-restore proof (T-OR-147). Phases 8-14 (v2.1.0-v3.0.0) are planned in
 
 1. v2.1.0 (Phase 8, `feat/v2.1.0-detection-depth-1`, patches 0051-0054, rebased onto `main` after
    the v2.0.0 squash-merge): review and release. T-OR-200 and T-OR-201 stay open until someone is at
-   the device; the 2026-12-12 tests ruled out suspend and a stock-UI resume as the reboot cause (see
+   the device; the 2026-12-12 tests did not reproduce a reboot, and the timing makes suspend and a
+   stock-UI resume unlikely causes (see
    `to-dos/PHASE-8-v2.1-detection-reject-cause.md`).
 2. v2.2.0 (Phase 9, `feat/v2.2.0-sprint-9.1-ml1-mac`, patches 0055-0063): rebase onto v2.1.0 once it
    merges, then review and release.

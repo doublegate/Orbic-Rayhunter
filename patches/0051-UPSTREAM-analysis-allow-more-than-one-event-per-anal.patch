@@ -1,4 +1,4 @@
-From bd5166650fe28b705fc72577bc2445d61939aea6 Mon Sep 17 00:00:00 2001
+From 33c87727fffd4864e0e98ece3bc3b1a4abe20998 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Tue, 8 Dec 2026 19:30:38 -0500
 Subject: [PATCH] [UPSTREAM] analysis: allow more than one event per analyzer
@@ -35,14 +35,20 @@ for the new field and for reports without it.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Signed-off-by: DoubleGate <parobek@gmail.com>
+
+Review follow-up: the web UI rejects a malformed additional_events value
+(not an array, a missing or null event, an analyzer index outside the
+report's analyzer list), so the parser, the statistics and the table agree;
+a Rust test pins is_empty() for a row whose only warning is an additional
+event.
 ---
- check/src/main.rs                             |  41 ++-
+ check/src/main.rs                             |  41 +-
  daemon/src/analysis.rs                        |   8 +-
- daemon/web/src/lib/analysis.svelte.spec.ts    |  31 ++
- daemon/web/src/lib/analysis.svelte.ts         |  23 +-
+ daemon/web/src/lib/analysis.svelte.spec.ts    |  49 +++
+ daemon/web/src/lib/analysis.svelte.ts         |  42 +-
  .../src/lib/components/AnalysisTable.svelte   |   4 +-
- lib/src/analysis/analyzer.rs                  | 344 ++++++++++++++----
- 6 files changed, 362 insertions(+), 89 deletions(-)
+ lib/src/analysis/analyzer.rs                  | 365 ++++++++++++++----
+ 6 files changed, 418 insertions(+), 91 deletions(-)
 
 diff --git a/check/src/main.rs b/check/src/main.rs
 index 96a533d..ab8d485 100644
@@ -142,10 +148,10 @@ index 05e50f1..08a741b 100644
              }
              if !row.is_empty() {
 diff --git a/daemon/web/src/lib/analysis.svelte.spec.ts b/daemon/web/src/lib/analysis.svelte.spec.ts
-index 531649e..fb9561e 100644
+index 531649e..ab2efe6 100644
 --- a/daemon/web/src/lib/analysis.svelte.spec.ts
 +++ b/daemon/web/src/lib/analysis.svelte.spec.ts
-@@ -79,4 +79,35 @@ describe('analysis report parsing', () => {
+@@ -79,4 +79,53 @@ describe('analysis report parsing', () => {
          expect(report.statistics.num_warnings).toEqual(2);
          expect(report.statistics.num_skipped_packets).toEqual(1);
      });
@@ -180,9 +186,27 @@ index 531649e..fb9561e 100644
 +            }
 +        }
 +    });
++
++    it('rejects malformed additional events', () => {
++        const row = (additional_events: unknown) => [
++            SAMPLE_V2_REPORT_NDJSON[0],
++            {
++                packet_timestamp: '2024-08-19T03:33:54.318Z',
++                events: [{ event_type: 'Low', message: 'first' }, null],
++                additional_events,
++            },
++        ];
++        const ok = { event_type: 'Low', message: 'second' };
++        expect(() => parse_finished_report(row({ analyzer: 0, event: ok }))).toThrow();
++        expect(() => parse_finished_report(row([{ analyzer: 2, event: ok }]))).toThrow();
++        expect(() => parse_finished_report(row([{ analyzer: -1, event: ok }]))).toThrow();
++        expect(() => parse_finished_report(row([{ analyzer: 1, event: null }]))).toThrow();
++        expect(() => parse_finished_report(row([{ analyzer: 1 }]))).toThrow();
++        expect(parse_finished_report(row([{ analyzer: 1, event: ok }])).rows).toHaveLength(1);
++    });
  });
 diff --git a/daemon/web/src/lib/analysis.svelte.ts b/daemon/web/src/lib/analysis.svelte.ts
-index e45bb1c..3c219eb 100644
+index e45bb1c..d35a1aa 100644
 --- a/daemon/web/src/lib/analysis.svelte.ts
 +++ b/daemon/web/src/lib/analysis.svelte.ts
 @@ -51,7 +51,16 @@ export type SkippedPacket = {
@@ -202,17 +226,41 @@ index e45bb1c..3c219eb 100644
  };
  
  export type EventType = 'Informational' | 'Low' | 'Medium' | 'High';
-@@ -85,11 +94,20 @@ function get_rows(row_jsons: any[]): AnalysisRow[] {
+@@ -69,7 +78,7 @@ function get_event(event_json: any): Event {
+     return event_json;
+ }
+ 
+-function get_rows(row_jsons: any[]): AnalysisRow[] {
++function get_rows(row_jsons: any[], num_analyzers: number): AnalysisRow[] {
+     const rows: AnalysisRow[] = [];
+     for (const row_json of row_jsons) {
+         if (row_json.skipped_message_reason) {
+@@ -85,11 +94,35 @@ function get_rows(row_jsons: any[]): AnalysisRow[] {
                  return get_event(event_json);
              }
          });
 -        if (events.some((event) => event !== null)) {
-+        const additional_events: AdditionalEvent[] = (row_json.additional_events ?? []).map(
++        const extras_json = row_json.additional_events ?? [];
++        if (!Array.isArray(extras_json)) {
++            throw `Invalid additional_events: expected an array`;
++        }
++        const additional_events: AdditionalEvent[] = extras_json.map(
 +            (extra: any): AdditionalEvent => {
-+                if (!Number.isInteger(extra?.analyzer) || extra.analyzer < 0) {
++                if (
++                    !Number.isInteger(extra?.analyzer) ||
++                    extra.analyzer < 0 ||
++                    extra.analyzer >= num_analyzers
++                ) {
 +                    throw `Invalid additional event analyzer index: ${extra?.analyzer}`;
 +                }
-+                return { analyzer: extra.analyzer, event: get_event(extra.event)! };
++                if (extra.event === null || typeof extra.event !== 'object') {
++                    throw `Invalid additional event for analyzer ${extra.analyzer}`;
++                }
++                const event = get_event(extra.event);
++                if (event === null) {
++                    throw `Invalid additional event for analyzer ${extra.analyzer}`;
++                }
++                return { analyzer: extra.analyzer, event };
 +            }
 +        );
 +        if (events.some((event) => event !== null) || additional_events.length > 0) {
@@ -224,7 +272,7 @@ index e45bb1c..3c219eb 100644
              });
          }
      }
-@@ -104,7 +122,8 @@ function get_report_stats(rows: AnalysisRow[]): ReportStatistics {
+@@ -104,7 +137,8 @@ function get_report_stats(rows: AnalysisRow[]): ReportStatistics {
          if (row.type === AnalysisRowType.Skipped) {
              num_skipped_packets++;
          } else {
@@ -234,6 +282,15 @@ index e45bb1c..3c219eb 100644
                  if (event !== null) {
                      if (event.event_type === 'Informational') {
                          num_informational_logs++;
+@@ -124,7 +158,7 @@ function get_report_stats(rows: AnalysisRow[]): ReportStatistics {
+ 
+ export function parse_finished_report(report_json: NewlineDeliminatedJson): AnalysisReport {
+     const metadata = new ReportMetadata(report_json[0]);
+-    const rows = get_rows(report_json.slice(1));
++    const rows = get_rows(report_json.slice(1), metadata.analyzers?.length ?? 0);
+     const statistics = get_report_stats(rows);
+     return {
+         statistics,
 diff --git a/daemon/web/src/lib/components/AnalysisTable.svelte b/daemon/web/src/lib/components/AnalysisTable.svelte
 index 518bdda..ffa3df9 100644
 --- a/daemon/web/src/lib/components/AnalysisTable.svelte
@@ -250,7 +307,7 @@ index 518bdda..ffa3df9 100644
                                      {@const event_type_class = {
                                          Informational: '',
 diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
-index c11a223..b7d4cfa 100644
+index c11a223..1f52c1f 100644
 --- a/lib/src/analysis/analyzer.rs
 +++ b/lib/src/analysis/analyzer.rs
 @@ -178,6 +178,35 @@ pub struct Event {
@@ -615,10 +672,31 @@ index c11a223..b7d4cfa 100644
      }
  
      fn packet_suffix(&self) -> String {
-@@ -1134,6 +1207,125 @@ mod tests {
+@@ -1134,6 +1207,146 @@ mod tests {
          assert!(event.message.ends_with(" (packet 3)"));
      }
  
++    #[test]
++    fn a_row_whose_only_warning_is_an_additional_event_is_not_empty() {
++        // `AnalysisRow` has public fields and its own Deserialize, so a row can
++        // arrive with an empty slot and the warning only in
++        // `additional_events`; it must still be written and counted.
++        let row = AnalysisRow {
++            packet_timestamp: None,
++            skipped_message_reason: None,
++            events: vec![None],
++            additional_events: vec![AdditionalEvent {
++                analyzer: 0,
++                event: Event {
++                    event_type: EventType::Low,
++                    message: "extra".to_string(),
++                },
++            }],
++        };
++        assert!(row.contains_warnings());
++        assert!(!row.is_empty());
++    }
++
 +    // A test analyzer that raises THREE events for every packet (T-OR-126):
 +    // Low "a", Medium "b", Low "c".
 +    struct ThreeEvents;

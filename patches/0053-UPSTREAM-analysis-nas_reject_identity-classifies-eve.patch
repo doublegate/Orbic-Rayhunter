@@ -1,4 +1,4 @@
-From 775dbecfb1d218116a2c4608cf8d953d3306a7ec Mon Sep 17 00:00:00 2001
+From 07ac06ad4ce7ae8affcb30b4939c73c9d7da082e Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Tue, 8 Dec 2026 19:37:01 -0500
 Subject: [PATCH] [UPSTREAM] analysis: nas_reject_identity classifies every LTE
@@ -15,9 +15,11 @@ base station uses:
   not allowed in this PLMN, #35 requested service option not authorized;
 - every other cause, including the routine #8, #11, #13 and #15 that real
   networks send (all four seen on an inactive SIM), is recorded as an
-  Informational event: visible in the report, never a warning.
+  Informational event, never a warning: it shows in rayhunter-check output
+  and the live status (the device report holds only warnings and skips).
 
-Every message names the cause number and its 3GPP meaning and says the
+Every message names the cause number and, for every cause the decoder
+names, its 3GPP meaning (a value it does not name shows as "#?"), and says the
 security phase is unknown: the warning is cause-based. This modem's
 plain-NAS log (0xB0EC) cannot tell an unprotected reject from the
 decrypted inner message of a protected one, so the pre/post-security split
@@ -26,30 +28,57 @@ legacy decoding (T-OR-140).
 
 Severity is configurable per cause in `[analyzers]
 nas_reject_cause_severity` (`"8" = "low"`); an entry that cannot be read is
-logged and ignored, so a config mistake never stops analysis. The daemon's
+logged and ignored, so a config mistake never stops analysis: a
+non-string value is dropped while the config deserializes, and an
+override for a value the decoder cannot name (pycrate-rs keeps no number
+for `Other`) is refused with a warning. The daemon's
 config-secret guard allows that one non-boolean analyzer key and checks it
 holds only strings. Still off in the code defaults; analyzer version 0 -> 1.
 
 Tests: severities per class for all three reject types, the exact message
-wording, an unnamed cause value, overrides (and ignored bad entries), the
+wording, an unnamed cause value, overrides (and ignored bad entries,
+including an unnameable cause and non-string values via JSON and TOML),
+the JSON round trip the web UI relies on, the
 optional T3346 IE, the real-capture cause #8 vector (now recorded as
 Informational, still no warning, with the #9 sanity check), synthetic
-golden vectors for every catalogued cause, and the config table reaching
+golden vectors for every named cause (each with its catalog meaning), and
+the config table reaching
 the analyzer through the harness.
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Signed-off-by: DoubleGate <parobek@gmail.com>
 ---
- daemon/src/config.rs           |  14 +
- lib/src/analysis/analyzer.rs   |  37 ++-
- lib/src/analysis/nas_reject.rs | 518 ++++++++++++++++++++++++++-------
- 3 files changed, 470 insertions(+), 99 deletions(-)
+ daemon/src/config.rs               |  27 ++
+ daemon/web/src/lib/utils.svelte.ts |   3 +
+ lib/src/analysis/analyzer.rs       | 117 +++++-
+ lib/src/analysis/nas_reject.rs     | 588 ++++++++++++++++++++++++-----
+ 4 files changed, 636 insertions(+), 99 deletions(-)
 
 diff --git a/daemon/src/config.rs b/daemon/src/config.rs
-index 4eacc12..e7072fa 100644
+index dd7e73f..4ec9b62 100644
 --- a/daemon/src/config.rs
 +++ b/daemon/src/config.rs
-@@ -863,6 +863,8 @@ mod tests {
+@@ -777,6 +777,19 @@ mod tests {
+     use rayhunter::diag_device::{LOG_CODES_FOR_RAW_PACKET_LOGGING, LOG_CODES_SIGNALLING_ONLY};
+     use std::collections::HashSet;
+ 
++    #[test]
++    fn a_bad_severity_override_does_not_stop_the_config_loading() {
++        // T-OR-128: a non-string severity in the optional override table is
++        // dropped with a warning; the config (and so recording) still loads.
++        let config: Config = toml::from_str(
++            "[analyzers]\nnull_cipher = false\nnas_reject_cause_severity = { \"8\" = 1, \"9\" = \"low\" }\n",
++        )
++        .unwrap();
++        assert!(!config.analyzers.null_cipher);
++        assert_eq!(config.analyzers.nas_reject_cause_severity.len(), 1);
++        assert_eq!(config.analyzers.nas_reject_cause_severity["9"], "low");
++    }
++
+     #[test]
+     fn capture_profile_defaults_to_full() {
+         assert_eq!(CaptureProfile::default(), CaptureProfile::Full);
+@@ -993,6 +1006,8 @@ mod tests {
  
      /// Subtrees whose leaves are all booleans (analyzer on/off switches), so
      /// they cannot hold a secret; the test checks that instead of listing them.
@@ -58,7 +87,7 @@ index 4eacc12..e7072fa 100644
      const BOOLEAN_CONFIG_SUBTREES: &[&str] = &["analyzers"];
  
      fn collect_config_keys(prefix: &str, value: &serde_json::Value, out: &mut Vec<String>) {
-@@ -881,6 +883,18 @@ mod tests {
+@@ -1011,6 +1026,18 @@ mod tests {
                      panic!("{path} is not an object");
                  };
                  for (leaf, v) in leaves {
@@ -77,23 +106,84 @@ index 4eacc12..e7072fa 100644
                      assert!(v.is_boolean(), "{path}/{leaf} is not a boolean: {v}");
                  }
                  continue;
+diff --git a/daemon/web/src/lib/utils.svelte.ts b/daemon/web/src/lib/utils.svelte.ts
+index 113509e..4189076 100644
+--- a/daemon/web/src/lib/utils.svelte.ts
++++ b/daemon/web/src/lib/utils.svelte.ts
+@@ -12,6 +12,9 @@ export interface AnalyzerConfig {
+     test_analyzer: boolean;
+     diagnostic_analyzer: boolean;
+     no_nas_messages: boolean;
++    // Per-cause severity overrides for nas_reject_identity (T-OR-128). Not
++    // edited in the form; kept as fetched so a save round-trips it unchanged.
++    nas_reject_cause_severity?: Record<string, string>;
+ }
+ 
+ export enum enabled_notifications {
 diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
-index 5241d8c..a7ea6bf 100644
+index 2399120..35fbe22 100644
 --- a/lib/src/analysis/analyzer.rs
 +++ b/lib/src/analysis/analyzer.rs
-@@ -53,6 +53,11 @@ pub struct AnalyzerConfig {
+@@ -53,6 +53,58 @@ pub struct AnalyzerConfig {
      pub imsi_paging: bool,
      pub rrc_null_integrity: bool,
      pub cell_consistency: bool,
 +    /// Per-cause severity overrides for `nas_reject_identity` (T-OR-128): EMM
 +    /// cause number (as a string key, `"9"`) to `"info"`, `"low"`, `"medium"`
 +    /// or `"high"`. Causes not listed keep their catalog default. An entry
-+    /// that cannot be read is logged and ignored, never a config error.
++    /// that cannot be read is logged and ignored, never a config error: a
++    /// non-string value (`"8" = 1`) or a non-table setting is dropped here
++    /// with a warning, and a bad key or severity word by the analyzer.
++    #[serde(deserialize_with = "lenient_severity_map")]
 +    pub nas_reject_cause_severity: std::collections::BTreeMap<String, String>,
++}
++
++/// Deserialize `nas_reject_cause_severity` without ever failing: keep the
++/// string-valued entries, warn about and drop anything else. A tuning mistake
++/// in this optional table must not stop the config from loading (and with it,
++/// recording).
++fn lenient_severity_map<'de, D>(
++    deserializer: D,
++) -> Result<std::collections::BTreeMap<String, String>, D::Error>
++where
++    D: serde::Deserializer<'de>,
++{
++    #[derive(Deserialize)]
++    #[serde(untagged)]
++    enum Entry {
++        Severity(String),
++        Other(serde::de::IgnoredAny),
++    }
++    #[derive(Deserialize)]
++    #[serde(untagged)]
++    enum Table {
++        Map(std::collections::BTreeMap<String, Entry>),
++        Other(serde::de::IgnoredAny),
++    }
++    let entries = match Table::deserialize(deserializer)? {
++        Table::Map(map) => map,
++        Table::Other(_) => {
++            log::warn!("ignoring nas_reject_cause_severity: expected a table of cause = severity");
++            return Ok(Default::default());
++        }
++    };
++    let mut out = std::collections::BTreeMap::new();
++    for (key, entry) in entries {
++        match entry {
++            Entry::Severity(value) => {
++                out.insert(key, value);
++            }
++            Entry::Other(_) => log::warn!(
++                "ignoring nas_reject_cause_severity entry {key:?}: the severity must be a string \
++                 (info/low/medium/high)"
++            ),
++        }
++    }
++    Ok(out)
  }
  
  impl Default for AnalyzerConfig {
-@@ -96,6 +101,8 @@ impl Default for AnalyzerConfig {
+@@ -96,6 +148,8 @@ impl Default for AnalyzerConfig {
              // Off by default: a cell's identity can legitimately change (network
              // re-planning, MOCN sharing), so it needs per-network calibration.
              cell_consistency: false,
@@ -102,7 +192,7 @@ index 5241d8c..a7ea6bf 100644
          }
      }
  }
-@@ -578,7 +585,9 @@ impl Harness {
+@@ -603,7 +657,9 @@ impl Harness {
          }
  
          if analyzer_config.nas_reject_identity {
@@ -113,7 +203,7 @@ index 5241d8c..a7ea6bf 100644
          }
  
          if analyzer_config.auth_failure {
-@@ -1041,6 +1050,32 @@ mod tests {
+@@ -1075,6 +1131,65 @@ mod tests {
          }));
      }
  
@@ -143,14 +233,47 @@ index 5241d8c..a7ea6bf 100644
 +        assert!(plain.nas_reject_cause_severity.is_empty());
 +    }
 +
++    #[test]
++    fn a_malformed_severity_table_never_fails_the_config() {
++        // A non-string value is dropped and the valid entries kept; a
++        // non-table setting is dropped whole. Neither is a config error.
++        let config: AnalyzerConfig = serde_json::from_value(json!({
++            "null_cipher": false,
++            "nas_reject_cause_severity": { "8": 1, "9": "low", "10": ["high"] }
++        }))
++        .unwrap();
++        assert_eq!(config.nas_reject_cause_severity.len(), 1);
++        assert_eq!(config.nas_reject_cause_severity["9"], "low");
++        assert!(!config.null_cipher, "the rest of the config still loads");
++        let config: AnalyzerConfig =
++            serde_json::from_value(json!({ "nas_reject_cause_severity": 5 })).unwrap();
++        assert!(config.nas_reject_cause_severity.is_empty());
++    }
++
++    #[test]
++    fn severity_overrides_survive_a_json_round_trip() {
++        // The web UI fetches /api/config and posts the same object back with
++        // only its checkboxes changed, so the table must round-trip intact.
++        let config: AnalyzerConfig = serde_json::from_value(json!({
++            "nas_reject_cause_severity": { "8": "low", "13": "info" }
++        }))
++        .unwrap();
++        let back: AnalyzerConfig =
++            serde_json::from_value(serde_json::to_value(&config).unwrap()).unwrap();
++        assert_eq!(
++            back.nas_reject_cause_severity,
++            config.nas_reject_cause_severity
++        );
++    }
++
      #[test]
      fn new_with_config_wires_cell_consistency_only_when_enabled() {
          let metadata = DeviceMetadata::default();
 diff --git a/lib/src/analysis/nas_reject.rs b/lib/src/analysis/nas_reject.rs
-index db442ce..f86518d 100644
+index db442ce..f11e4cb 100644
 --- a/lib/src/analysis/nas_reject.rs
 +++ b/lib/src/analysis/nas_reject.rs
-@@ -1,33 +1,60 @@
+@@ -1,33 +1,66 @@
 -//! Flags a NAS Reject (Attach, Tracking Area Update or Service Reject) carrying
 -//! EMM cause #9 "UE identity cannot be derived by the network" or #10
 -//! "implicitly detached". In a Tracking Area Update or Service Reject, cause #9
@@ -204,7 +327,10 @@ index db442ce..f86518d 100644
 +//! off the network. They warn at Low by default.
 +//!
 +//! **Every other cause is recorded without a warning** -- an Informational
-+//! event naming the cause, so the reject is visible in the report. That
++//! event naming the cause, so the reject shows in `rayhunter-check` output and
++//! the live analysis status. (The daemon writes a report row only when it holds
++//! a warning or a skip, so an Informational record is not in the device's own
++//! report file.) That
 +//! includes the causes a real network sends routinely, such as #8 "EPS and
 +//! non-EPS services not allowed" (an unprovisioned SIM), #11 "PLMN not
 +//! allowed", #13 "Roaming not allowed in this tracking area" and #15 "No
@@ -213,7 +339,10 @@ index db442ce..f86518d 100644
 +//!
 +//! **Severity is configurable per cause** (`[analyzers]
 +//! nas_reject_cause_severity`, e.g. `"8" = "low"`), so a deployment can raise a
-+//! cause its network never sends or silence one it sends routinely.
++//! cause its network never sends or silence one it sends routinely. An
++//! override applies only to a cause the decoder names (the values listed in
++//! [`NAMED_CAUSES`]): pycrate-rs decodes any other value as `Other` without the
++//! number, so such an override is ignored with a warning when the config loads.
 +//!
 +//! **What this does not claim.** Every warning is cause-based: the security
 +//! phase of the reject (sent before or after NAS security was set up) is
@@ -236,7 +365,7 @@ index db442ce..f86518d 100644
  use pycrate_rs::nas::NASMessage;
  use pycrate_rs::nas::emm::EMMMessage;
  use pycrate_rs::nas::generated::emm::emm_attach_reject::EMMCauseEMMCause as AttachRejectCause;
-@@ -37,39 +64,196 @@ use pycrate_rs::nas::generated::emm::emm_tracking_area_update_reject::EMMCauseEM
+@@ -37,39 +70,260 @@ use pycrate_rs::nas::generated::emm::emm_tracking_area_update_reject::EMMCauseEM
  use super::analyzer::{Analyzer, Event, EventType};
  use super::information_element::{InformationElement, LteInformationElement};
  
@@ -304,6 +433,13 @@ index db442ce..f86518d 100644
  }
  
 -pub struct NasRejectAnalyzer;
++/// Every EMM cause number the decoder names (the `cause_number!` arms). Any
++/// other value arrives as `Other`, without its number.
++pub const NAMED_CAUSES: &[u8] = &[
++    2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 35,
++    39, 40, 42, 95, 96, 97, 98, 99, 100, 101, 111,
++];
++
 +/// What a cause means for detection.
 +#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 +pub enum CauseClass {
@@ -364,7 +500,60 @@ index db442ce..f86518d 100644
 +        17 => (Operational, Informational, "network failure"),
 +        18 => (Operational, Informational, "CS domain not available"),
 +        19 => (Operational, Informational, "ESM failure"),
++        20 => (Operational, Informational, "MAC failure"),
++        21 => (Operational, Informational, "synch failure"),
 +        22 => (Operational, Informational, "congestion"),
++        23 => (
++            Operational,
++            Informational,
++            "UE security capabilities mismatch",
++        ),
++        24 => (
++            Operational,
++            Informational,
++            "security mode rejected, unspecified",
++        ),
++        25 => (Operational, Informational, "not authorized for this CSG"),
++        26 => (
++            Operational,
++            Informational,
++            "non-EPS authentication unacceptable",
++        ),
++        39 => (
++            Operational,
++            Informational,
++            "CS service temporarily not available",
++        ),
++        40 => (
++            Operational,
++            Informational,
++            "no EPS bearer context activated",
++        ),
++        42 => (Operational, Informational, "severe network failure"),
++        95 => (Operational, Informational, "semantically incorrect message"),
++        96 => (Operational, Informational, "invalid mandatory information"),
++        97 => (
++            Operational,
++            Informational,
++            "message type non-existent or not implemented",
++        ),
++        98 => (
++            Operational,
++            Informational,
++            "message type not compatible with the protocol state",
++        ),
++        99 => (
++            Operational,
++            Informational,
++            "information element non-existent or not implemented",
++        ),
++        100 => (Operational, Informational, "conditional IE error"),
++        101 => (
++            Operational,
++            Informational,
++            "message not compatible with the protocol state",
++        ),
++        111 => (Operational, Informational, "protocol error, unspecified"),
 +        _ => (Operational, Informational, "other cause"),
 +    }
 +}
@@ -402,6 +591,10 @@ index db442ce..f86518d 100644
 +        let mut overrides = BTreeMap::new();
 +        for (key, value) in config {
 +            match (key.trim().parse::<u8>(), parse_severity(value)) {
++                (Ok(cause), Some(_)) if !NAMED_CAUSES.contains(&cause) => warn!(
++                    "ignoring nas_reject_cause_severity entry {key:?} = {value:?}: the decoder \
++                     does not name cause #{cause}, so an override for it can never apply"
++                ),
 +                (Ok(cause), Some(severity)) => {
 +                    overrides.insert(cause, severity);
 +                }
@@ -455,7 +648,7 @@ index db442ce..f86518d 100644
      }
  }
  
-@@ -80,21 +264,27 @@ impl Analyzer for NasRejectAnalyzer {
+@@ -80,21 +334,27 @@ impl Analyzer for NasRejectAnalyzer {
  
      fn get_description(&self) -> Cow<'_, str> {
          Cow::from(
@@ -494,7 +687,7 @@ index db442ce..f86518d 100644
      }
  
      fn analyze_information_element(
-@@ -110,18 +300,18 @@ impl Analyzer for NasRejectAnalyzer {
+@@ -110,18 +370,18 @@ impl Analyzer for NasRejectAnalyzer {
              return None;
          };
          match emm {
@@ -522,7 +715,7 @@ index db442ce..f86518d 100644
              _ => None,
          }
      }
-@@ -141,45 +331,93 @@ mod tests {
+@@ -141,45 +401,93 @@ mod tests {
      const CAUSE_IMPLICITLY_DETACHED: u8 = 10;
      const CAUSE_CONGESTION: u8 = 22;
  
@@ -566,11 +759,9 @@ index db442ce..f86518d 100644
 +            severity(ATTACH_REJECT, CAUSE_IMPLICITLY_DETACHED),
 +            EventType::Low
 +        );
-     }
- 
-     #[test]
--    fn other_causes_are_ignored() {
--        assert!(one(ATTACH_REJECT, CAUSE_CONGESTION).is_empty());
++    }
++
++    #[test]
 +    fn other_causes_are_recorded_without_a_warning() {
 +        // Congestion: recorded as Informational, never a warning.
 +        assert_eq!(
@@ -592,9 +783,11 @@ index db442ce..f86518d 100644
 +                );
 +            }
 +        }
-+    }
-+
-+    #[test]
+     }
+ 
+     #[test]
+-    fn other_causes_are_ignored() {
+-        assert!(one(ATTACH_REJECT, CAUSE_CONGESTION).is_empty());
 +    fn the_downgrade_and_denial_causes_warn_low() {
 +        for message_type in [ATTACH_REJECT, TAU_REJECT, SERVICE_REJECT] {
 +            for cause in [3, 6, 7, 12, 14, 35] {
@@ -636,7 +829,7 @@ index db442ce..f86518d 100644
              );
          }
      }
-@@ -194,26 +432,68 @@ mod tests {
+@@ -194,26 +502,73 @@ mod tests {
      #[test]
      fn the_matched_cause_is_named_in_the_message() {
          // Alerts must be actionable and accurate: #9 and #10 produce distinct
@@ -695,6 +888,7 @@ index db442ce..f86518d 100644
 +            ("x", "low"),       // not a number: ignored
 +            ("300", "low"),     // out of range: ignored
 +            ("15", "critical"), // unknown severity: ignored
++            ("200", "high"),    // a value the decoder cannot name: ignored
 +        ]
 +        .into_iter()
 +        .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -706,10 +900,14 @@ index db442ce..f86518d 100644
 +        assert_eq!(sev(&mut a, 7), EventType::High);
 +        assert_eq!(sev(&mut a, 15), EventType::Informational, "default kept");
 +        assert_eq!(sev(&mut a, 10), EventType::Low, "untouched cause");
++        // pycrate-rs decodes 200 as `Other` without the number, so the override
++        // was rejected at load and the reject stays Informational.
++        assert!(!a.overrides.contains_key(&200));
++        assert_eq!(sev(&mut a, 200), EventType::Informational);
      }
  
      #[test]
-@@ -223,7 +503,7 @@ mod tests {
+@@ -223,7 +578,7 @@ mod tests {
          // cause from being read.
          for message_type in [TAU_REJECT, SERVICE_REJECT] {
              let events = collect_events(
@@ -718,7 +916,7 @@ index db442ce..f86518d 100644
                  &[(
                      emm_message(
                          message_type,
-@@ -255,18 +535,60 @@ mod tests {
+@@ -255,18 +610,55 @@ mod tests {
          // prove the cause-classification below.
          let real = hex("074408");
          assert_eq!(real, [0x07, ATTACH_REJECT, 8]);
@@ -751,34 +949,29 @@ index db442ce..f86518d 100644
 +        // only): plain-NAS Attach Reject `07 44 <cause>` for each catalogued
 +        // cause, through the same nas_plain() boundary as the real vector.
 +        use crate::analysis::test_util::nas_plain;
-+        let expected: &[(u8, EventType)] = &[
-+            (2, EventType::Informational),
-+            (3, EventType::Low),
-+            (5, EventType::Informational),
-+            (6, EventType::Low),
-+            (7, EventType::Low),
-+            (8, EventType::Informational),
-+            (9, EventType::Medium),
-+            (10, EventType::Low),
-+            (11, EventType::Informational),
-+            (12, EventType::Low),
-+            (13, EventType::Informational),
-+            (14, EventType::Low),
-+            (15, EventType::Informational),
-+            (17, EventType::Informational),
-+            (22, EventType::Informational),
-+            (35, EventType::Low),
-+            (111, EventType::Informational),
-+        ];
-+        for &(cause, want) in expected {
++        let low = [3, 6, 7, 10, 12, 14, 35];
++        let expected: Vec<(u8, EventType)> = NAMED_CAUSES
++            .iter()
++            .map(|&c| {
++                let want = match c {
++                    9 => EventType::Medium,
++                    c if low.contains(&c) => EventType::Low,
++                    _ => EventType::Informational,
++                };
++                (c, want)
++            })
++            .collect();
++        for (cause, want) in expected {
 +            let events = collect_events(
 +                &mut NasRejectAnalyzer::new(),
 +                &[(nas_plain(&[0x07, ATTACH_REJECT, cause]), packet_time(0))],
 +            );
 +            assert_eq!(events.len(), 1, "cause #{cause}");
 +            assert_eq!(events[0].1.event_type, want, "cause #{cause}");
++            let (_, _, name) = cause_catalog(cause);
++            assert_ne!(name, "other cause", "cause #{cause} has no catalog name");
 +            assert!(
-+                events[0].1.message.contains(&format!("#{cause} ")),
++                events[0].1.message.contains(&format!("#{cause} ({name}")),
 +                "{}",
 +                events[0].1.message
 +            );
