@@ -114,7 +114,7 @@ The known issues T-OR-200 and T-OR-201 are unchanged and move to v2.2.0.
     after reject causes #13 and #15, a boot cell-scan grace window, (EARFCN, PCI) keying,
     `freqBandIndicator-v9e0`, and capture-profile byte shares. It also gives the on-disk idle
     growth: about 0.15 MB/h compressed.
-- **Detection depth II, part 2** (Phase 9, patches 0058-0061; off by default):
+- **Detection depth II, part 2** (Phase 9, patches 0058-0062; off by default):
   - **Pre-security reject label** (T-OR-171 first step, 0058): `nas_reject_identity` v2 labels an
     Attach Reject `pre-security` when the Attach Request identified the UE by IMSI/IMEI (no usable
     security context) and no Security Mode Command followed; other rejects stay `security phase
@@ -124,6 +124,9 @@ The known issues T-OR-200 and T-OR-201 are unchanged and move to v2.2.0.
     as Informational (at most 32). The corpus has 11, from reselections and re-scans.
   - **UEInformationRequest before AS security** (T-OR-136, 0060): new analyzer
     `pre_security_ue_info`, Medium.
+  - **Serving-cell power jump** (T-OR-133, 0062): new analyzer `propagation_fingerprint`
+    records, as Informational, a change to a serving cell at least 20 dB stronger than the previous
+    one. It is the first consumer of the ML1 measurement interface; 0 records on the corpus.
   - **`forensic` capture profile** (T-OR-137, 0061): `full` plus the security-protected NAS, RRC
     MIB / serving-cell info and RACH codes. Opt-in; whether the modem emits each code is still to
     be confirmed on the device.

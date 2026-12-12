@@ -37,7 +37,7 @@ existing corpus is reproducible.
 
 - [ ] T-OR-132: cell-identity consistency monitor (ECGI/PCI/EARFCN/TAC churn; TAC-change-while-
       stationary using GPS when available) -- realizes T-OR-118. Corroborating-weight; per-region tuning.
-- [ ] T-OR-133: anomalous-propagation / RSRP fingerprint (impossible power; post-reselection
+- [x] T-OR-133 (patch 0062, `propagation_fingerprint`): anomalous-propagation / RSRP fingerprint (impossible power; post-reselection
       dominance). Corroborating-weight only (RF swings from mobility/multipath = high FP alone).
 - [ ] T-OR-134: SIB/MIB distribution monitor -- learn per-operator SIB1/SIB2 field distributions and
       flag outliers; harden the existing SIB6/7 + incomplete-SIB rules.
