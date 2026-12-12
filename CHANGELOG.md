@@ -94,6 +94,26 @@ The known issues T-OR-200 and T-OR-201 are unchanged and move to v2.2.0.
     is in `docs/DETECTION-HEURISTICS.md`.
   - **Docs:** the inactive-SIM Attach Reject is EMM cause **#8**, not #7 as the 2026-11-28
     capture analysis said (raw bytes checked; `ref-docs/orbic-reject-cause-errata-2026-12-08.md`).
+- **Detection depth II, part 1** (Phase 9 Sprint 9.1, patches 0055-0057):
+  - **Serving and neighbour cells in the system stats** (T-OR-130, 0055-0056): ML1 measurements
+    now carry RSRQ and RSSI as well as RSRP, with 3GPP reporting-range checks; the daemon keeps
+    the latest serving cell (PCI, EARFCN, RSRP/RSRQ/RSSI) and the latest neighbour report per
+    carrier (cell count and strongest cell), serves them as an optional `cell` object in
+    `GET /api/system-stats` (with each report's age), and the web UI's System Information panel
+    shows them. Upstream's `fix-81-2` parser was already in v0.12.0+, so nothing was adopted.
+  - **LTE MAC transport blocks in pcap exports** (T-OR-131, 0057): MAC DL/UL logs
+    (`0xb063`/`0xb064`) become framed MAC-LTE GSMTAP frames in `rayhunter-check --pcapify` and the
+    daemon's pcap download, one per logged transport block (MAC header only, as with SCAT).
+    Analysis is unchanged: reports over the 52 unit recordings are byte-identical.
+  - The DIAG count bounds this work found (neighbour cells, container header, UMTS NAS length)
+    were pulled forward into v1.10.0 as patch 0048 (T-OR-197, above), so they are not repeated
+    here.
+  - **Docs:** `ref-docs/orbic-capture-analysis-2026-12-10.md` re-checks the v1.10.0 install and
+    re-soak recordings with this branch's checker. It found 0 parse errors, 0 skips and 0
+    false-positive warnings, and it gives input for T-OR-128/132/134/137/171: modem retries
+    after reject causes #13 and #15, a boot cell-scan grace window, (EARFCN, PCI) keying,
+    `freqBandIndicator-v9e0`, and capture-profile byte shares. It also gives the on-disk idle
+    growth: about 0.15 MB/h compressed.
 
 ## [2.0.0] - 2026-12-12
 

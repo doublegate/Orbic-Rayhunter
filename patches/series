@@ -59,3 +59,6 @@
 0056-UPSTREAM-daemon-re-date-the-current-recording-when-t.patch
 0057-LOCAL-dist-keep-the-boot-clock-s-fallback-timestamp-.patch
 0058-UPSTREAM-analysis-derive-the-API-schema-for-Event.patch
+0055-UPSTREAM-analysis-ML1-measurements-carry-RSRQ-RSSI.patch
+0056-UPSTREAM-daemon-show-the-serving-and-neighbour-cells.patch
+0057-UPSTREAM-gsmtap-export-LTE-MAC-DL-UL-transport-block.patch

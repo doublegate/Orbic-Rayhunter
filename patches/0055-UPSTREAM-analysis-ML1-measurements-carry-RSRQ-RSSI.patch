@@ -1,0 +1,200 @@
+From 277d6b0440e0be5f40d2de243f773e895b8ce27d Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Tue, 8 Dec 2026 20:12:26 -0500
+Subject: [PATCH] [UPSTREAM] analysis: ML1 measurements carry RSRQ/RSSI
+
+T-OR-130. The ML1 serving/neighbour parser this extends (0xb17f/0xb180)
+came from Will Greenberg's `fix-81-2` work and has been in upstream since
+v0.12.0 (lib/src/diag/diaglog/ml1.rs); `Ml1Measurement` (patch 0018,
+T-OR-058) delivered only PCI/EARFCN/RSRP to analyzers. Now:
+
+- `Ml1ServingCell` and `Ml1NeighborCell` also carry RSRQ (dB) and RSSI
+  (dBm), `Some` when decoded from a log and `None` from the `new`
+  constructors (`with_quality` sets them). The types stay
+  `#[non_exhaustive]`, so the added fields do not break callers.
+- `rsrp_in_range`/`rsrq_in_range`/`rssi_in_range` give the reportable
+  ranges (TS 36.133), so a consumer can tell a real value from a garbled
+  one: the decoders span -180..+76 dBm, -30..+34 dB and -110..+18 dBm, and
+  one of SCAT's own test records decodes to RSSI +2.75 dBm.
+- The neighbour-count cap this patch first carried (`MAX_NEIGHBOR_CELLS`
+  = 32, TS 36.331 maxCellMeas, with its tests) landed earlier as part of
+  patch 0048 (T-OR-197), so it is not repeated here.
+
+Tests: RSRQ/RSSI on the existing vectors and the range helpers.
+---
+ lib/src/analysis/measurement.rs | 88 +++++++++++++++++++++++++++++++--
+ 1 file changed, 83 insertions(+), 5 deletions(-)
+
+diff --git a/lib/src/analysis/measurement.rs b/lib/src/analysis/measurement.rs
+index c76e27e..0d5b7c0 100644
+--- a/lib/src/analysis/measurement.rs
++++ b/lib/src/analysis/measurement.rs
+@@ -15,8 +15,14 @@
+ //! would come from other DIAG logs (e.g. `0xb192`/`0xb193`/`0xb197`), a future
+ //! addition.
+ //!
++//! Signal quality: RSRP is always present; RSRQ and RSSI are present when the
++//! report came from a decoded ML1 log (`None` only for a value built with a
++//! `new` constructor). Values are the decoded log fields as-is; use
++//! [`rsrp_in_range`]/[`rsrq_in_range`]/[`rssi_in_range`] to tell a physically
++//! reportable value from a garbled one before showing or scoring it.
++//!
+ //! The measurement types are `#[non_exhaustive]`: ML1 carries more than is
+-//! modelled here (RSRQ/RSSI, and RACH timing advance from other logs), so new
++//! modelled here (RACH timing advance from other logs, for example), so new
+ //! variants and fields are expected and must not break a downstream `match`.
+ //! The flip side is that code outside this crate cannot build them with a
+ //! struct literal or match them exhaustively: it uses the `new` constructors
+@@ -27,24 +33,46 @@
+ 
+ use crate::diag::diaglog::LogBody;
+ 
++/// RSRP reporting range, dBm (3GPP TS 36.133 9.1.4: -156 to -31 with the
++/// extended range). A decoded value outside it is not a real measurement.
++pub fn rsrp_in_range(dbm: f32) -> bool {
++    (-156.0..=-31.0).contains(&dbm)
++}
++
++/// RSRQ reporting range, dB (TS 36.133 9.1.7, extended: -34 to +2.5).
++pub fn rsrq_in_range(db: f32) -> bool {
++    (-34.0..=2.5).contains(&db)
++}
++
++/// Carrier RSSI range treated as physical, dBm: the decoder's floor (-110) up
++/// to -10 (a receiver input above that would be saturating, not measuring).
++pub fn rssi_in_range(dbm: f32) -> bool {
++    (-110.0..=-10.0).contains(&dbm)
++}
++
+ /// The serving cell seen in an ML1 serving-cell measurement: its physical cell
+-/// id, carrier, and measured reference-signal received power (dBm).
++/// id, carrier, measured reference-signal received power (dBm) and, from a
++/// decoded log, reference-signal received quality (dB) and carrier RSSI (dBm).
+ #[derive(Debug, Clone, Copy, PartialEq)]
+ #[non_exhaustive]
+ pub struct Ml1ServingCell {
+     pub pci: u16,
+     pub earfcn: u32,
+     pub rsrp_dbm: f32,
++    pub rsrq_db: Option<f32>,
++    pub rssi_dbm: Option<f32>,
+ }
+ 
+ /// One neighbor cell on the carrier of an ML1 neighbor measurement: its physical
+-/// cell id and measured RSRP (dBm). The carrier EARFCN is on the parent
+-/// [`Ml1Measurement::NeighborCells`].
++/// cell id, measured RSRP (dBm) and, from a decoded log, RSRQ (dB) and RSSI
++/// (dBm). The carrier EARFCN is on the parent [`Ml1Measurement::NeighborCells`].
+ #[derive(Debug, Clone, Copy, PartialEq)]
+ #[non_exhaustive]
+ pub struct Ml1NeighborCell {
+     pub pci: u16,
+     pub rsrp_dbm: f32,
++    pub rsrq_db: Option<f32>,
++    pub rssi_dbm: Option<f32>,
+ }
+ 
+ impl Ml1ServingCell {
+@@ -58,15 +86,36 @@ impl Ml1ServingCell {
+             pci,
+             earfcn,
+             rsrp_dbm,
++            rsrq_db: None,
++            rssi_dbm: None,
+         }
+     }
++
++    /// The same measurement with RSRQ (dB) and RSSI (dBm) attached.
++    pub fn with_quality(mut self, rsrq_db: f32, rssi_dbm: f32) -> Self {
++        self.rsrq_db = Some(rsrq_db);
++        self.rssi_dbm = Some(rssi_dbm);
++        self
++    }
+ }
+ 
+ impl Ml1NeighborCell {
+     /// Construct a neighbor-cell measurement (see [`Ml1ServingCell::new`] for why
+     /// a constructor is provided).
+     pub fn new(pci: u16, rsrp_dbm: f32) -> Self {
+-        Self { pci, rsrp_dbm }
++        Self {
++            pci,
++            rsrp_dbm,
++            rsrq_db: None,
++            rssi_dbm: None,
++        }
++    }
++
++    /// The same measurement with RSRQ (dB) and RSSI (dBm) attached.
++    pub fn with_quality(mut self, rsrq_db: f32, rssi_dbm: f32) -> Self {
++        self.rsrq_db = Some(rsrq_db);
++        self.rssi_dbm = Some(rssi_dbm);
++        self
+     }
+ }
+ 
+@@ -107,6 +156,8 @@ impl Ml1Measurement {
+                     pci: data.get_pci(),
+                     earfcn: data.get_earfcn(),
+                     rsrp_dbm: data.get_meas_rsrp(),
++                    rsrq_db: Some(data.get_meas_rsrq()),
++                    rssi_dbm: Some(data.get_meas_rssi()),
+                 }))
+             }
+             LogBody::LteMl1NeighborCellsMeasurements { data } => {
+@@ -116,6 +167,8 @@ impl Ml1Measurement {
+                     .map(|c| Ml1NeighborCell {
+                         pci: c.pci,
+                         rsrp_dbm: c.get_meas_rsrp(),
++                        rsrq_db: Some(c.get_meas_rsrq()),
++                        rssi_dbm: Some(c.get_meas_rssi()),
+                     })
+                     .collect();
+                 Some(Ml1Measurement::NeighborCells(Ml1NeighborCells {
+@@ -143,6 +196,8 @@ mod tests {
+                 pci: 214,
+                 earfcn: 6300,
+                 rsrp_dbm: -101.25,
++                rsrq_db: Some(-14.0625),
++                rssi_dbm: Some(-66.625),
+             })
+         );
+     }
+@@ -158,11 +213,34 @@ mod tests {
+                 cells: vec![Ml1NeighborCell {
+                     pci: 131,
+                     rsrp_dbm: -102.125,
++                    rsrq_db: Some(-17.3125),
++                    rssi_dbm: Some(-75.75),
+                 }],
+             })
+         );
+     }
+ 
++    #[test]
++    fn quality_fields_are_none_from_new_and_set_by_with_quality() {
++        let s = Ml1ServingCell::new(1, 2, -90.0);
++        assert_eq!((s.rsrq_db, s.rssi_dbm), (None, None));
++        let s = s.with_quality(-10.0, -60.0);
++        assert_eq!((s.rsrq_db, s.rssi_dbm), (Some(-10.0), Some(-60.0)));
++        let n = Ml1NeighborCell::new(3, -95.0).with_quality(-12.5, -70.0);
++        assert_eq!((n.rsrq_db, n.rssi_dbm), (Some(-12.5), Some(-70.0)));
++    }
++
++    #[test]
++    fn reporting_ranges_reject_garbled_values() {
++        // The decoders cover -180..+76 dBm (RSRP), -30..+34 dB (RSRQ) and
++        // -110..+18 dBm (RSSI); only the physical part is reportable.
++        assert!(rsrp_in_range(-101.25) && rsrp_in_range(-156.0) && rsrp_in_range(-31.0));
++        assert!(!rsrp_in_range(-180.0) && !rsrp_in_range(-30.0) && !rsrp_in_range(f32::NAN));
++        assert!(rsrq_in_range(-14.0625) && rsrq_in_range(-34.0) && rsrq_in_range(2.5));
++        assert!(!rsrq_in_range(2.75) && !rsrq_in_range(33.9));
++        assert!(rssi_in_range(-66.625) && !rssi_in_range(2.75) && !rssi_in_range(-9.0));
++    }
++
+     #[test]
+     fn constructors_set_every_field_including_large_earfcns_and_no_cells() {
+         // A 32-bit EARFCN (Band 66/71 range) and an empty neighbor list are
+-- 
+2.56.1
+

@@ -16,10 +16,15 @@ Parse-only; the one device-touching item (T-OR-137) is config-only. Tickets T-OR
       and T-OR-171 (0xB0EA, paired with 0xB0EC) consume these codes. T-OR-130 does **not** depend on
       this profile: its ML1 `0xB17F`/`0xB180` are already captured by the default `full` profile and
       dropped only by `signalling` (patch 0024), so T-OR-130 requires `capture_profile = "full"`.
-- [ ] T-OR-130: adopt/rebase upstream `fix-81-2` -- serving + neighbour RSRP/RSRQ/PCI/EARFCN via ML1
+- [x] T-OR-130: adopt/rebase upstream `fix-81-2` -- serving + neighbour RSRP/RSRQ/PCI/EARFCN via ML1
       0xB17F/0xB180, modularizing `lib/diag`. Feeds the `Ml1Measurement`/`report_measurement` trait
       already landed by T-OR-058 (patch 0018, done), extending it to serving + neighbour cells.
-- [ ] T-OR-131: adopt upstream `fix-457` -- LTE MAC DL/UL parsing into GSMTAP/PCAP (foxhunting data).
+      **Done (patches 0055, 0056):** `fix-81-2` was already in upstream (v0.12.0+); RSRQ/RSSI
+      and reporting-range checks added (the neighbour and container count bounds shipped earlier
+      in patch 0048, T-OR-197), and the latest serving/neighbour cells shown in `/api/system-stats` and the web System Information panel.
+- [x] T-OR-131: adopt upstream `fix-457` -- LTE MAC DL/UL parsing into GSMTAP/PCAP (foxhunting data).
+      **Done (patch 0057):** transport blocks decoded per SCAT's layouts and exported as framed
+      MAC-LTE in `--pcapify` and the daemon's pcap download; the analyzer path is unchanged.
 
 Acceptance: the T-OR-137 capture profiles enable 0xB0C1/0xB0C2/0xB0EA/0xB0EB/0xB061/0xB062/0xB167/
 0xB168 on-device (verify packet versions) with **no contention with any stock DIAG client** (per the
@@ -94,6 +99,23 @@ so they are not missed when v2.2.0 closes.
 - [ ] T-OR-203: intra-LTE frequency redirect anomaly.
 - [ ] T-OR-204: unnamed EMM cause numbers (pycrate-rs).
 - [ ] T-OR-205: `nas_reject_identity` v1 polish from the PR #80 review.
+
+## Capture input (2026-12-10)
+
+From `ref-docs/orbic-capture-analysis-2026-12-10.md` (the v1.10.0 install and re-soak
+recordings). Each point is also noted on its ROADMAP row.
+
+- [x] Re-check the corpus with the Sprint 9.1 checker: 0 parse errors, 0 skips, 0 malformed MAC
+      frames, all ML1 records V5, neighbour reports 1-3 cells.
+- [ ] T-OR-171: try the sequence rule first ("no SMC since the attach this recording saw" =
+      pre-security). It covers every corpus reject without `0xB0EA`.
+- [ ] T-OR-128/136: add the boot #13/#15/#15 retry burst across TAs as a benign synthetic vector.
+- [ ] T-OR-132: grace window over the first-attach/cell-search phase (minutes); key cells on
+      (EARFCN, PCI) or the ECGI (the serving PCI is reused on a second carrier).
+- [ ] T-OR-132/134: read `freqBandIndicator-v9e0` / `multiBandInfoList-v9e0` (the band-66 cell
+      signals 64).
+- [ ] T-OR-137: size profiles across serving-RSRP regimes. In idle, `0xB063` duplicates
+      RRC paging and `0xB17F` is 49-58% of bytes.
 
 ## Verification
 

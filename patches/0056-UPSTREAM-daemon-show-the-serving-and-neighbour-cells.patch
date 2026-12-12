@@ -1,0 +1,565 @@
+From 934b0fd435b173bda705768d9ad2544ae4f85618 Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Tue, 8 Dec 2026 20:19:11 -0500
+Subject: [PATCH] [UPSTREAM] daemon: show the serving and neighbour cells in
+ the system stats
+
+T-OR-130. The ML1 serving/neighbour measurements (0xb17f/0xb180) reached
+analyzers only; nothing showed them. The diag loop already parses each
+container once for the status screens, so it now also hands every ML1
+measurement to `live_status`, which keeps:
+
+- the latest serving cell: PCI, EARFCN, RSRP and, when reportable, RSRQ
+  and RSSI (a report with an impossible RSRP is garbled and ignored;
+  out-of-range RSRQ/RSSI are dropped to "absent");
+- the latest neighbour report per carrier: cell count and the strongest
+  in-range cell, for at most 8 carriers.
+
+`GET /api/system-stats` gains an optional `cell` object (absent until a
+measurement arrives, and with the `signalling` capture profile, which
+does not log ML1) with an `age_secs` per report: ML1 idle-mode logs pause
+while the modem is connected, so an old value reads as "last seen". The
+web UI's System Information panel shows a Serving Cell row and one
+Neighbour Cells row per carrier.
+
+These fields identify the network's cell, never the subscriber or the
+device (the `live_status` module note says so).
+
+Tests: snapshot recording, garbled-value handling, per-carrier
+replacement and the 8-carrier bound, the serialized `cell` block, and
+vitest for the web formatters.
+---
+ daemon/src/diag.rs                            |  10 +-
+ daemon/src/live_status.rs                     | 187 +++++++++++++++++-
+ daemon/src/stats.rs                           |  77 ++++++++
+ .../lib/components/SystemStatsTable.svelte    |  29 ++-
+ daemon/web/src/lib/systemStats.spec.ts        |  41 ++++
+ daemon/web/src/lib/systemStats.ts             |  48 +++++
+ 6 files changed, 386 insertions(+), 6 deletions(-)
+ create mode 100644 daemon/web/src/lib/systemStats.spec.ts
+
+diff --git a/daemon/src/diag.rs b/daemon/src/diag.rs
+index e640ce0..7e31d6d 100644
+--- a/daemon/src/diag.rs
++++ b/daemon/src/diag.rs
+@@ -25,6 +25,7 @@ use rayhunter::DeviceMetadata;
+ #[cfg(feature = "apidocs")]
+ use rayhunter::analysis::analyzer::ReportMetadata;
+ use rayhunter::analysis::analyzer::{AnalysisLineNormalizer, AnalyzerConfig, EventType};
++use rayhunter::analysis::measurement::Ml1Measurement;
+ use rayhunter::diag::{DataType, Message, MessagesContainer};
+ use rayhunter::diag_device::DiagDevice;
+ use rayhunter::qmdl::QmdlWriter;
+@@ -468,17 +469,22 @@ impl DiagTask {
+                 debug!("done!");
+             }
+ 
+-            // Extract the latest packet timestamp from this container, and count its
+-            // messages by log type for the status screens (one parse for both).
++            // Extract the latest packet timestamp from this container, count its
++            // messages by log type for the status screens, and keep the latest ML1
++            // cell measurements for the system stats (one parse for all three).
+             let mut counts = crate::live_status::KindCounts::default();
+             let mut latest_ts = None;
+             for message in container.messages().into_iter().flatten() {
+                 if let Message::Log {
+                     timestamp,
+                     log_type,
++                    body,
+                     ..
+                 } = message
+                 {
++                    if let Some(m) = Ml1Measurement::from_log_body(&body) {
++                        crate::live_status::record_measurement(&m);
++                    }
+                     counts.add(log_type);
+                     let ts = timestamp.to_datetime().timestamp();
+                     latest_ts = Some(latest_ts.map_or(ts, |t: i64| t.max(ts)));
+diff --git a/daemon/src/live_status.rs b/daemon/src/live_status.rs
+index 31e3696..c48f012 100644
+--- a/daemon/src/live_status.rs
++++ b/daemon/src/live_status.rs
+@@ -1,15 +1,19 @@
+ //! A process-wide snapshot of what the daemon is doing, for the on-device status screens.
+ //!
+ //! The diag loop and the analysis writer push updates here; the display renders from a copy.
+-//! It holds counts, sizes, times, analyzer names and analyzer event messages only. Analyzers
+-//! never put identifier values (IMSI, IMEI, TMSI) in their event messages, so nothing here
+-//! identifies the subscriber or the device.
++//! It holds counts, sizes, times, analyzer names, analyzer event messages, and the latest
++//! ML1 cell measurements (the serving cell's PCI/EARFCN and signal levels, neighbour counts).
++//! Analyzers never put identifier values (IMSI, IMEI, TMSI) in their event messages, and the
++//! cell fields identify the network's cell, not the subscriber or the device.
+ 
+ use std::collections::VecDeque;
+ use std::sync::{LazyLock, Mutex};
+ use std::time::{Duration, Instant};
+ 
+ use rayhunter::analysis::analyzer::EventType;
++use rayhunter::analysis::measurement::{
++    Ml1Measurement, rsrp_in_range, rsrq_in_range, rssi_in_range,
++};
+ 
+ /// Message categories counted for the technical screen, keyed by DIAG log code.
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+@@ -60,6 +64,34 @@ impl MsgKind {
+     }
+ }
+ 
++/// The latest serving-cell ML1 measurement (cell identity and signal, never a
++/// subscriber identifier). RSRQ/RSSI are `None` when the log did not carry a
++/// reportable value.
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub struct ServingCellSnapshot {
++    pub at: Instant,
++    pub pci: u16,
++    pub earfcn: u32,
++    pub rsrp_dbm: f32,
++    pub rsrq_db: Option<f32>,
++    pub rssi_dbm: Option<f32>,
++}
++
++/// The latest neighbour report on one carrier: how many cells it listed and
++/// the strongest of them.
++#[derive(Debug, Clone, Copy, PartialEq)]
++pub struct NeighborCarrierSnapshot {
++    pub at: Instant,
++    pub earfcn: u32,
++    pub cells: usize,
++    pub best_pci: Option<u16>,
++    pub best_rsrp_dbm: Option<f32>,
++}
++
++/// Carriers kept in [`LiveStatus::neighbors`]; the oldest report is dropped
++/// beyond this.
++pub const MAX_NEIGHBOR_CARRIERS: usize = 8;
++
+ /// The most recent non-informational analyzer event.
+ #[derive(Debug, Clone)]
+ pub struct LastWarning {
+@@ -85,6 +117,11 @@ pub struct LiveStatus {
+     pub top_warning: Option<LastWarning>,
+     /// Enabled analyzers in harness order, with this recording's non-informational hits.
+     pub analyzers: Vec<(String, u64)>,
++    /// The latest serving-cell measurement (ML1 `0xb17f`), kept across recordings:
++    /// it describes the radio, not the capture.
++    pub serving: Option<ServingCellSnapshot>,
++    /// The latest neighbour report per carrier (ML1 `0xb180`), newest last.
++    pub neighbors: Vec<NeighborCarrierSnapshot>,
+     /// (time, cumulative messages) samples for the message rate.
+     rate_samples: VecDeque<(Instant, u64)>,
+ }
+@@ -102,10 +139,54 @@ impl LiveStatus {
+             last_warning: None,
+             top_warning: None,
+             analyzers: Vec::new(),
++            serving: None,
++            neighbors: Vec::new(),
+             rate_samples: VecDeque::new(),
+         }
+     }
+ 
++    /// Fold in one ML1 measurement. A report whose RSRP is outside the
++    /// reportable range is garbled and leaves the previous snapshot as it was;
++    /// RSRQ/RSSI outside theirs are dropped to `None`.
++    fn record_measurement(&mut self, now: Instant, m: &Ml1Measurement) {
++        match m {
++            Ml1Measurement::ServingCell(c) => {
++                if !rsrp_in_range(c.rsrp_dbm) {
++                    return;
++                }
++                self.serving = Some(ServingCellSnapshot {
++                    at: now,
++                    pci: c.pci,
++                    earfcn: c.earfcn,
++                    rsrp_dbm: c.rsrp_dbm,
++                    rsrq_db: c.rsrq_db.filter(|v| rsrq_in_range(*v)),
++                    rssi_dbm: c.rssi_dbm.filter(|v| rssi_in_range(*v)),
++                });
++            }
++            Ml1Measurement::NeighborCells(n) => {
++                let best = n
++                    .cells
++                    .iter()
++                    .filter(|c| rsrp_in_range(c.rsrp_dbm))
++                    .max_by(|a, b| a.rsrp_dbm.total_cmp(&b.rsrp_dbm));
++                let report = NeighborCarrierSnapshot {
++                    at: now,
++                    earfcn: n.earfcn,
++                    cells: n.cells.len(),
++                    best_pci: best.map(|c| c.pci),
++                    best_rsrp_dbm: best.map(|c| c.rsrp_dbm),
++                };
++                self.neighbors.retain(|r| r.earfcn != n.earfcn);
++                self.neighbors.push(report);
++                if self.neighbors.len() > MAX_NEIGHBOR_CARRIERS {
++                    self.neighbors.remove(0);
++                }
++            }
++            // `Ml1Measurement` is non_exhaustive: a future kind is not shown here.
++            _ => {}
++        }
++    }
++
+     pub fn kind_count(&self, kind: MsgKind) -> u64 {
+         self.by_kind[kind.index()]
+     }
+@@ -281,6 +362,11 @@ pub fn analysis_failed() {
+     with(|s| s.analysis_errors += 1);
+ }
+ 
++/// One ML1 serving or neighbour measurement from the DIAG stream.
++pub fn record_measurement(m: &Ml1Measurement) {
++    with(|s| s.record_measurement(Instant::now(), m));
++}
++
+ /// One analyzer event; `index` is the analyzer's position in the harness.
+ pub fn record_event(index: usize, severity: EventType, message: &str) {
+     with(|s| s.record_event(Instant::now(), index, severity, message));
+@@ -365,4 +451,99 @@ mod tests {
+         assert_eq!(s.kind_count(MsgKind::Nas), 0);
+         assert_eq!(s.message_rate(t0 + Duration::from_secs(2)), 0.0);
+     }
++
++    use rayhunter::analysis::measurement::{Ml1NeighborCell, Ml1NeighborCells, Ml1ServingCell};
++
++    #[test]
++    fn serving_measurement_is_kept_and_garbled_values_are_dropped() {
++        let t = Instant::now();
++        let mut s = LiveStatus::new();
++        let good = Ml1ServingCell::new(214, 6300, -101.25).with_quality(-14.0625, -66.625);
++        s.record_measurement(t, &Ml1Measurement::ServingCell(good));
++        let snap = s.serving.expect("recorded");
++        assert_eq!((snap.pci, snap.earfcn, snap.rsrp_dbm), (214, 6300, -101.25));
++        assert_eq!(
++            (snap.rsrq_db, snap.rssi_dbm),
++            (Some(-14.0625), Some(-66.625))
++        );
++        // An impossible RSRP is a garbled report: the previous snapshot stays.
++        let garbled = Ml1ServingCell::new(1, 1, 60.0);
++        s.record_measurement(t, &Ml1Measurement::ServingCell(garbled));
++        assert_eq!(s.serving.expect("kept").pci, 214);
++        // RSRQ/RSSI out of range are dropped, RSRP kept.
++        let odd = Ml1ServingCell::new(333, 6300, -127.125).with_quality(-22.25, 2.75);
++        s.record_measurement(t, &Ml1Measurement::ServingCell(odd));
++        let snap = s.serving.expect("recorded");
++        assert_eq!(
++            (snap.pci, snap.rsrq_db, snap.rssi_dbm),
++            (333, Some(-22.25), None)
++        );
++    }
++
++    #[test]
++    fn neighbour_reports_are_kept_per_carrier_and_bounded() {
++        let t = Instant::now();
++        let mut s = LiveStatus::new();
++        let report =
++            |earfcn, cells| Ml1Measurement::NeighborCells(Ml1NeighborCells::new(earfcn, cells));
++        s.record_measurement(
++            t,
++            &report(
++                6300,
++                vec![
++                    Ml1NeighborCell::new(131, -102.125),
++                    Ml1NeighborCell::new(7, -95.0),
++                    Ml1NeighborCell::new(9, 50.0), // garbled: never the "best"
++                ],
++            ),
++        );
++        let n = s.neighbors[0];
++        assert_eq!(
++            (n.earfcn, n.cells, n.best_pci, n.best_rsrp_dbm),
++            (6300, 3, Some(7), Some(-95.0))
++        );
++        // A newer report on the same carrier replaces it; an empty one has no best.
++        s.record_measurement(t, &report(6300, Vec::new()));
++        assert_eq!(s.neighbors.len(), 1);
++        assert_eq!((s.neighbors[0].cells, s.neighbors[0].best_pci), (0, None));
++        // At most MAX_NEIGHBOR_CARRIERS carriers; the oldest goes first.
++        for earfcn in 0..(MAX_NEIGHBOR_CARRIERS as u32 + 3) {
++            s.record_measurement(t, &report(earfcn, Vec::new()));
++        }
++        assert_eq!(s.neighbors.len(), MAX_NEIGHBOR_CARRIERS);
++        assert_eq!(
++            s.neighbors.last().expect("newest").earfcn,
++            MAX_NEIGHBOR_CARRIERS as u32 + 2
++        );
++        assert!(!s.neighbors.iter().any(|r| r.earfcn == 6300));
++    }
++
++    #[test]
++    fn system_stats_cell_block_is_absent_until_a_measurement_and_then_serialized() {
++        use crate::stats::CellStats;
++        let t0 = Instant::now();
++        let mut s = LiveStatus::new();
++        assert_eq!(CellStats::from_live(&s, t0), None, "no measurement yet");
++        let good = Ml1ServingCell::new(214, 6300, -101.25).with_quality(-14.0625, 2.75);
++        s.record_measurement(t0, &Ml1Measurement::ServingCell(good));
++        s.record_measurement(
++            t0,
++            &Ml1Measurement::NeighborCells(Ml1NeighborCells::new(
++                6300,
++                vec![Ml1NeighborCell::new(131, -102.125)],
++            )),
++        );
++        let stats = CellStats::from_live(&s, t0 + Duration::from_secs(5)).expect("present");
++        let json = serde_json::to_value(&stats).expect("serializes");
++        assert_eq!(
++            json,
++            serde_json::json!({
++                "serving": {"pci": 214, "earfcn": 6300, "rsrp_dbm": -101.25,
++                            "rsrq_db": -14.0625, "age_secs": 5},
++                "neighbors": [{"earfcn": 6300, "cells": 1, "best_pci": 131,
++                               "best_rsrp_dbm": -102.125, "age_secs": 5}]
++            }),
++            "RSSI +2.75 dBm is not reportable, so it is omitted"
++        );
++    }
+ }
+diff --git a/daemon/src/stats.rs b/daemon/src/stats.rs
+index 38fd100..3323133 100644
+--- a/daemon/src/stats.rs
++++ b/daemon/src/stats.rs
+@@ -24,11 +24,88 @@ pub struct SystemStats {
+     pub runtime_metadata: RuntimeMetadata,
+     #[serde(skip_serializing_if = "Option::is_none")]
+     pub battery_status: Option<BatteryState>,
++    /// The latest ML1 cell measurements, absent until the modem has logged one
++    /// (and with the `signalling` capture profile, which drops ML1 logs).
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub cell: Option<CellStats>,
++}
++
++/// Latest serving-cell and per-carrier neighbour measurements from the ML1
++/// logs. Cell identity and signal levels only. `age_secs` is how long ago the
++/// report arrived: ML1 idle-mode logs pause while the modem is connected, so
++/// an old report means "last seen", not "now".
++#[derive(Debug, Serialize, PartialEq)]
++#[cfg_attr(feature = "apidocs", derive(utoipa::ToSchema))]
++pub struct CellStats {
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub serving: Option<ServingCellStats>,
++    pub neighbors: Vec<NeighborCarrierStats>,
++}
++
++#[derive(Debug, Serialize, PartialEq)]
++#[cfg_attr(feature = "apidocs", derive(utoipa::ToSchema))]
++pub struct ServingCellStats {
++    pub pci: u16,
++    pub earfcn: u32,
++    pub rsrp_dbm: f32,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub rsrq_db: Option<f32>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub rssi_dbm: Option<f32>,
++    pub age_secs: u64,
++}
++
++#[derive(Debug, Serialize, PartialEq)]
++#[cfg_attr(feature = "apidocs", derive(utoipa::ToSchema))]
++pub struct NeighborCarrierStats {
++    pub earfcn: u32,
++    pub cells: usize,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub best_pci: Option<u16>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub best_rsrp_dbm: Option<f32>,
++    pub age_secs: u64,
++}
++
++impl CellStats {
++    /// From the live snapshot, or `None` when no measurement has been seen.
++    pub fn from_live(
++        live: &crate::live_status::LiveStatus,
++        now: std::time::Instant,
++    ) -> Option<Self> {
++        if live.serving.is_none() && live.neighbors.is_empty() {
++            return None;
++        }
++        let age = |at: std::time::Instant| now.saturating_duration_since(at).as_secs();
++        Some(Self {
++            serving: live.serving.map(|s| ServingCellStats {
++                pci: s.pci,
++                earfcn: s.earfcn,
++                rsrp_dbm: s.rsrp_dbm,
++                rsrq_db: s.rsrq_db,
++                rssi_dbm: s.rssi_dbm,
++                age_secs: age(s.at),
++            }),
++            neighbors: live
++                .neighbors
++                .iter()
++                .map(|n| NeighborCarrierStats {
++                    earfcn: n.earfcn,
++                    cells: n.cells,
++                    best_pci: n.best_pci,
++                    best_rsrp_dbm: n.best_rsrp_dbm,
++                    age_secs: age(n.at),
++                })
++                .collect(),
++        })
++    }
+ }
+ 
+ impl SystemStats {
+     pub async fn new(qmdl_path: &str, device: &Device) -> Result<Self, String> {
+         Ok(Self {
++            cell: crate::live_status::snapshot()
++                .and_then(|live| CellStats::from_live(&live, std::time::Instant::now())),
+             disk_stats: DiskStats::new(qmdl_path)?,
+             memory_stats: MemoryStats::new(device).await?,
+             runtime_metadata: RuntimeMetadata::new(),
+diff --git a/daemon/web/src/lib/components/SystemStatsTable.svelte b/daemon/web/src/lib/components/SystemStatsTable.svelte
+index 604c10b..2af3c5e 100644
+--- a/daemon/web/src/lib/components/SystemStatsTable.svelte
++++ b/daemon/web/src/lib/components/SystemStatsTable.svelte
+@@ -1,5 +1,10 @@
+ <script lang="ts">
+-    import { type SystemStats } from '$lib/systemStats';
++    import {
++        type SystemStats,
++        format_age,
++        format_neighbor_carrier,
++        format_serving_cell,
++    } from '$lib/systemStats';
+     import { gps_mode_label, GpsMode, type GpsData } from '$lib/utils.svelte';
+     let {
+         stats,
+@@ -61,6 +66,28 @@
+                     Free: {stats.memory_stats.free}, Used: {stats.memory_stats.used}
+                 </td>
+             </tr>
++            {#if stats.cell}
++                {#if stats.cell.serving}
++                    <tr class="border-b border-gray-200">
++                        <td class="py-1 pr-4 text-gray-500 font-medium">Serving Cell</td>
++                        <td class="py-1">
++                            {format_serving_cell(stats.cell.serving)}
++                            <span class="text-gray-400">
++                                ({format_age(stats.cell.serving.age_secs)})</span
++                            >
++                        </td>
++                    </tr>
++                {/if}
++                {#each stats.cell.neighbors as carrier (carrier.earfcn)}
++                    <tr class="border-b border-gray-200">
++                        <td class="py-1 pr-4 text-gray-500 font-medium">Neighbour Cells</td>
++                        <td class="py-1">
++                            {format_neighbor_carrier(carrier)}
++                            <span class="text-gray-400">({format_age(carrier.age_secs)})</span>
++                        </td>
++                    </tr>
++                {/each}
++            {/if}
+             <tr class={gps_mode !== GpsMode.Disabled ? 'border-b border-gray-200' : ''}>
+                 <td class="py-1 pr-4 text-gray-500 font-medium">Battery</td>
+                 <td class="py-1">
+diff --git a/daemon/web/src/lib/systemStats.spec.ts b/daemon/web/src/lib/systemStats.spec.ts
+new file mode 100644
+index 0000000..c62c727
+--- /dev/null
++++ b/daemon/web/src/lib/systemStats.spec.ts
+@@ -0,0 +1,41 @@
++import { describe, expect, it } from 'vitest';
++import { format_age, format_neighbor_carrier, format_serving_cell } from './systemStats';
++
++describe('cell measurement formatting', () => {
++    it('formats a serving cell with and without the optional quality fields', () => {
++        expect(
++            format_serving_cell({
++                pci: 214,
++                earfcn: 6300,
++                rsrp_dbm: -101.25,
++                rsrq_db: -14.0625,
++                rssi_dbm: -66.625,
++                age_secs: 3,
++            })
++        ).toBe('PCI 214 / EARFCN 6300: RSRP -101.3 dBm, RSRQ -14.1 dB, RSSI -66.6 dBm');
++        expect(format_serving_cell({ pci: 1, earfcn: 2, rsrp_dbm: -90, age_secs: 0 })).toBe(
++            'PCI 1 / EARFCN 2: RSRP -90.0 dBm'
++        );
++    });
++
++    it('formats a neighbour carrier, with and without a strongest cell', () => {
++        expect(
++            format_neighbor_carrier({
++                earfcn: 6300,
++                cells: 2,
++                best_pci: 131,
++                best_rsrp_dbm: -102.125,
++                age_secs: 1,
++            })
++        ).toBe('EARFCN 6300: 2 cells, best PCI 131 at -102.1 dBm');
++        expect(format_neighbor_carrier({ earfcn: 5230, cells: 1, age_secs: 1 })).toBe(
++            'EARFCN 5230: 1 cell'
++        );
++    });
++
++    it('formats the age of a report', () => {
++        expect(format_age(5)).toBe('5 s ago');
++        expect(format_age(125)).toBe('2 min ago');
++        expect(format_age(7300)).toBe('2 h ago');
++    });
++});
+diff --git a/daemon/web/src/lib/systemStats.ts b/daemon/web/src/lib/systemStats.ts
+index 88f44cd..3f819ec 100644
+--- a/daemon/web/src/lib/systemStats.ts
++++ b/daemon/web/src/lib/systemStats.ts
+@@ -3,6 +3,54 @@ export interface SystemStats {
+     memory_stats: MemoryStats;
+     runtime_metadata: RuntimeMetadata;
+     battery_status?: BatteryStatus;
++    cell?: CellStats;
++}
++
++/** Latest ML1 cell measurements; absent until the modem has logged one. */
++export interface CellStats {
++    serving?: ServingCellStats;
++    neighbors: NeighborCarrierStats[];
++}
++
++export interface ServingCellStats {
++    pci: number;
++    earfcn: number;
++    rsrp_dbm: number;
++    rsrq_db?: number;
++    rssi_dbm?: number;
++    age_secs: number;
++}
++
++export interface NeighborCarrierStats {
++    earfcn: number;
++    cells: number;
++    best_pci?: number;
++    best_rsrp_dbm?: number;
++    age_secs: number;
++}
++
++/** "3 s ago", "4 min ago", "2 h ago": ML1 idle logs pause while connected. */
++export function format_age(secs: number): string {
++    if (secs < 60) return `${secs} s ago`;
++    if (secs < 3600) return `${Math.floor(secs / 60)} min ago`;
++    return `${Math.floor(secs / 3600)} h ago`;
++}
++
++/** One-line serving-cell summary, e.g. "PCI 214 / EARFCN 6300: RSRP -101.3 dBm, RSRQ -14.1 dB". */
++export function format_serving_cell(s: ServingCellStats): string {
++    const parts = [`RSRP ${s.rsrp_dbm.toFixed(1)} dBm`];
++    if (s.rsrq_db !== undefined) parts.push(`RSRQ ${s.rsrq_db.toFixed(1)} dB`);
++    if (s.rssi_dbm !== undefined) parts.push(`RSSI ${s.rssi_dbm.toFixed(1)} dBm`);
++    return `PCI ${s.pci} / EARFCN ${s.earfcn}: ${parts.join(', ')}`;
++}
++
++/** One-line neighbour summary for a carrier, e.g. "EARFCN 6300: 2 cells, best PCI 131 at -102.1 dBm". */
++export function format_neighbor_carrier(n: NeighborCarrierStats): string {
++    const count = `${n.cells} cell${n.cells === 1 ? '' : 's'}`;
++    if (n.best_pci === undefined || n.best_rsrp_dbm === undefined) {
++        return `EARFCN ${n.earfcn}: ${count}`;
++    }
++    return `EARFCN ${n.earfcn}: ${count}, best PCI ${n.best_pci} at ${n.best_rsrp_dbm.toFixed(1)} dBm`;
+ }
+ 
+ export interface RuntimeMetadata {
+-- 
+2.56.1
+
