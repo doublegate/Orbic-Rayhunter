@@ -1,4 +1,4 @@
-From a15696193ed5cf3050ae3ee448bb3c5abb8ee5aa Mon Sep 17 00:00:00 2001
+From 3f5920f9b8b0727b85dc804359d00aa8d677d8bc Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Tue, 8 Dec 2026 19:02:00 -0500
 Subject: [PATCH] [UPSTREAM] display: status-screen layout fixes from review
@@ -23,8 +23,7 @@ diff --git a/daemon/src/display/font5x7.rs b/daemon/src/display/font5x7.rs
 index f8abff5..45684f7 100644
 --- a/daemon/src/display/font5x7.rs
 +++ b/daemon/src/display/font5x7.rs
-@@ -188,9 +188,14 @@ impl Canvas<'_> {
-         self.draw_str(self.width.saturating_sub(w) / 2, y, text, rgb, scale);
+@@ -189,7 +189,12 @@ impl Canvas<'_> {
      }
  
 -    /// A one-pixel horizontal rule from x0 to x1 (inclusive).
@@ -39,9 +38,7 @@ index f8abff5..45684f7 100644
 +        self.fill_rect(x0, y, (x1 - x0).saturating_add(1), 1, rgb);
      }
  
-     /// A bar gauge in `rect` (x, y, w, h): outline in `frame`, filled to `fraction`
-@@ -293,4 +298,19 @@ mod tests {
-             "fraction clamps to full"
+@@ -294,3 +299,18 @@ mod tests {
          );
      }
 +
@@ -64,17 +61,14 @@ diff --git a/daemon/src/display/screens.rs b/daemon/src/display/screens.rs
 index b70c138..faf12be 100644
 --- a/daemon/src/display/screens.rs
 +++ b/daemon/src/display/screens.rs
-@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
- 
+@@ -8,5 +8,5 @@ use std::time::{Duration, Instant};
  use rayhunter::analysis::analyzer::EventType;
  
 -use crate::display::font5x7::{CELL_H, CELL_W, Canvas, GLYPH_H, glyph};
 +use crate::display::font5x7::{CELL_H, CELL_W, Canvas, GLYPH_H, GLYPH_W, glyph};
  use crate::live_status::{LiveStatus, MsgKind};
  
- pub type Rgb = (u8, u8, u8);
-@@ -289,25 +289,85 @@ fn label(canvas: &mut Canvas, y: u32, text: &str) {
- }
+@@ -290,23 +290,83 @@ fn label(canvas: &mut Canvas, y: u32, text: &str) {
  
  /// Severity counts "L0 M1 H0", each number coloured when non-zero; returns the end x.
 +///
@@ -167,18 +161,14 @@ index b70c138..faf12be 100644
 +        _ if colorblind => BLUE,
          _ => GREEN,
      }
- }
-@@ -380,7 +440,7 @@ pub fn render_status(
-             canvas.gauge(
+@@ -381,5 +441,5 @@ pub fn render_status(
                  (VALUE_X, y, 46, 7),
                  p as f32 / 100.0,
 -                battery_color(p),
 +                battery_color(p, colorblind),
                  LABEL,
              );
-             let text = if sys.plugged_in == Some(true) {
-@@ -497,6 +557,16 @@ pub fn render_tech(
-     page_dots(canvas, page % TECH_PAGES, TECH_PAGES, accent);
+@@ -498,4 +558,14 @@ pub fn render_tech(
  }
  
 +/// Where a right-aligned value of `width` pixels starts so it ends at `right`,
@@ -193,9 +183,7 @@ index b70c138..faf12be 100644
 +
  fn tech_stream(canvas: &mut Canvas, live: &LiveStatus, sys: &SysInfo, now: Instant, accent: Rgb) {
      let w = canvas.width;
-     let mid = w / 2;
-@@ -520,8 +590,10 @@ fn tech_stream(canvas: &mut Canvas, live: &LiveStatus, sys: &SysInfo, now: Insta
-             } else {
+@@ -521,6 +591,8 @@ fn tech_stream(canvas: &mut Canvas, live: &LiveStatus, sys: &SysInfo, now: Insta
                  w.saturating_sub(MARGIN)
              };
 -            canvas.draw_str(x0, y, kind.label(), LABEL, 1);
@@ -206,9 +194,7 @@ index b70c138..faf12be 100644
 +            canvas.draw_str(x, y, &count, WHITE, 1);
          }
          y += 10;
-     }
-@@ -876,6 +948,70 @@ mod tests {
-         }
+@@ -877,4 +949,68 @@ mod tests {
      }
  
 +    /// Rightmost column holding any non-black pixel in rows y..y+7.
@@ -277,7 +263,6 @@ index b70c138..faf12be 100644
 +
      #[test]
      fn formats() {
-         assert_eq!(blink_clock(9, 5, 0), "09:05");
 -- 
 2.56.1
 

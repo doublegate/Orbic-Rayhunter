@@ -111,7 +111,7 @@ true-positive path to calibrate. Treat this as the gate for T-OR-156/157.
 ## Data handling
 
 Raw lab QMDL **does contain the test-SIM's identifiers** (IMSI/IMEI of the test SIM/UE). It stays
-gitignored and is **never committed or shared raw** -- it must be scrubbed (`orx scrub`, T-OR-091)
+gitignored and is **never committed or shared raw** -- it must be scrubbed (`orx scrub`, T-OR-091, not yet built: deferred to T-OR-145; until it exists nothing raw leaves the lab)
 before any export, exactly like field captures. "Test SIM" does not make raw QMDL safe to share. Only
 synthetic / public golden vectors (test PLMN 001/01, no real identifiers) are committed.
 

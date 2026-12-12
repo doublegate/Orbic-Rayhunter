@@ -1,5 +1,29 @@
 ## [Unreleased]
 
+### Security
+
+- **Security audit** (T-OR-104): `docs/SECURITY-MODEL.md` re-checked claim by claim
+  against the code that became v1.10.0 (`main` + T-OR-196), with an "Audit 2026-12-08" verdict table. Corrected:
+  `orx scrub` does not exist yet (deferred to T-OR-145); 0x11EB is not yet verified on the device;
+  `orx install` already refuses an unverifiable daemon; the unparsable-`bind_address` fallback to
+  `0.0.0.0`; the takeover's (PID, start time) identity. Found: CI's `cargo audit` covers only the
+  `orx-cli` lockfile, while the daemon's lockfile carries 22 RustSec advisories (the 20 below plus
+  two `cargo audit`'s summary omits; fixed in
+  v1.10.0 as T-OR-197); `wpa_sta.conf` is chmod'ed 0600 only after it is written (T-OR-198). gitleaks (full history),
+  CodeQL and Dependabot: clean.
+- **`wpa_sta.conf` is owner-only from creation** (T-OR-198, patch 0050, `[UPSTREAM]`).
+  The station config holding the Wi-Fi client key used to be written by `wifi-station` with the
+  default mode and chmod'ed 0600 afterwards; the daemon now writes a `.tmp` file created
+  exclusively with mode 0600 and `O_NOFOLLOW` under a name unique to each write, then renames it
+  over the target, so the key is never readable by other local processes, nothing is written
+  through a symlink, and two config saves at once cannot corrupt the file.
+- **Patch-series order** (T-OR-199): `docs/PATCH-POLICY.md` described `[UPSTREAM]`
+  patches as coming before `[LOCAL]` ones, which the release-ordered series never did. The
+  policy now asks for what that order was meant to protect: the `[UPSTREAM]` patches alone apply
+  onto the pinned tag and build. `PATCH_SET=upstream scripts/apply-patches.sh` checks that they
+  apply (regression-tested) and a new CI step `cargo check --locked`s that tree; 0045 is regenerated with two lines of context so it no longer
+  depends on `[LOCAL]` 0039, and the full series still produces a byte-identical tree.
+
 ## [1.10.0] - 2026-12-12
 
 Display, web-UI and hardening release (Phase 7, v1.10.0 scope). It contains:

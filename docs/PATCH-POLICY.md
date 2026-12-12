@@ -10,8 +10,15 @@ All changes to Rayhunter live in `patches/` as a series applied onto the pinned 
 - Subject prefix: `[UPSTREAM]` for generic changes intended for EFForg/rayhunter, `[LOCAL]` for
   Orbic-only changes. Body references the roadmap ticket (`T-OR-NNN`) and, once submitted, the
   upstream PR URL.
-- Order in `patches/series` is the application order; `[UPSTREAM]` patches come before
-  `[LOCAL]` ones so the upstreamable set stays independent of local changes.
+- Order in `patches/series` is the application order, which is release order: a `[LOCAL]`
+  patch sits among the `[UPSTREAM]` ones of the release that added it, and numbers are never
+  reshuffled after a release. What keeps the upstreamable set independent of local changes is
+  a check, not the order: the `[UPSTREAM]` patches alone must apply onto the pinned tag
+  (`PATCH_SET=upstream scripts/apply-patches.sh <dir>`) and build (`cargo check --locked` in
+  that tree); CI runs both. The tag is the first word of the subject after `[PATCH ...]`. An `[UPSTREAM]`
+  patch that touches code next to a `[LOCAL]` change keeps its hunks' context to lines both
+  trees share (for example `git format-patch -U2` for that patch, as 0045 does); the tree the
+  whole series produces must stay byte-identical (T-OR-199).
 
 ## Authoring a patch
 

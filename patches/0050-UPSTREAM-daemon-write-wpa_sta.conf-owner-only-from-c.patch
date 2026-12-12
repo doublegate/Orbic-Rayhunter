@@ -1,0 +1,347 @@
+From 9a1c368b22db29d76fd76a73bb448472319c8141 Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Thu, 10 Dec 2026 22:52:26 -0500
+Subject: [PATCH] [UPSTREAM] daemon: write wpa_sta.conf owner-only from
+ creation
+
+T-OR-198 (from the T-OR-104 audit). `wifi_station::update_wpa_conf`
+(wifi-station 0.10.1) writes the station config, which holds the Wi-Fi
+client key, with the default mode and chmods it 0600 afterwards: a new
+file is readable under the umask until the chmod, and an existing file
+keeps its old mode while the new key is written into it.
+
+The config endpoint now calls a daemon-side `write_wpa_conf` with the
+same rules (write when SSID and password are both non-blank, remove the
+file when the SSID is blank, warn and leave it when only the password
+is blank) and the same `wifi_station::format_wpa_conf` content, but
+writes a temporary file, `<name>.tmp.<pid>.<nanos>.<n>`, unique per call
+and created exclusively (O_EXCL, O_NOFOLLOW; an existing name is skipped,
+never removed) with mode 0600, flushes and syncs it, and renames it over
+the target, then syncs the directory. The flush matters: tokio's File
+may finish a write in the background, and only flush reports its error
+(sync_all records it but returns Ok), so a failed write is never renamed
+into place. Overlapping
+config saves never share, unlink or rename each other's temporary file;
+each rename installs one complete file. The rename replaces a symlink at
+the target instead of writing through it. A guard removes the temporary
+file the call created on any failure or if the call is cancelled, and
+the old file is then left as it was.
+A failure to remove the file when the SSID is cleared is now logged.
+
+Tests: owner-only mode and exact content on creation; a 0644 file is
+replaced by a new inode; nothing is written through a symlink; the
+remove/skip rules match wifi-station; a failed open keeps the old file
+and removes nothing; 16 overlapping writes leave one
+complete 0600 file and no temporary file (this one fails on a fixed
+temporary name).
+---
+ daemon/src/config.rs | 274 +++++++++++++++++++++++++++++++++++++++++++
+ daemon/src/server.rs |   2 +-
+ 2 files changed, 275 insertions(+), 1 deletion(-)
+
+diff --git a/daemon/src/config.rs b/daemon/src/config.rs
+index 4eacc12..dd7e73f 100644
+--- a/daemon/src/config.rs
++++ b/daemon/src/config.rs
+@@ -563,6 +563,136 @@ async fn tighten_open_file(file: &tokio::fs::File) -> bool {
+     }
+ }
+ 
++/// Where `wifi_station` puts the station config when none is configured.
++const WIFI_STATION_DEFAULT_WPA_CONF: &str = "/etc/wpa_supplicant/wpa_sta.conf";
++
++/// Write (or remove) the wpa_supplicant station config, with the same rules as
++/// `wifi_station::update_wpa_conf`, except that the file holding the Wi-Fi
++/// client key is owner-only from its first byte. `update_wpa_conf` writes it
++/// with the default mode and chmods it 0600 afterwards, so for a moment the key
++/// is readable under the umask (and an existing file keeps its old mode while
++/// the new key goes into it).
++pub async fn write_wpa_conf(config: &wifi_station::WifiConfig) {
++    let path = config
++        .wpa_conf_path
++        .as_deref()
++        .unwrap_or(WIFI_STATION_DEFAULT_WPA_CONF);
++    write_wpa_conf_at(config, std::path::Path::new(path)).await;
++}
++
++async fn write_wpa_conf_at(config: &wifi_station::WifiConfig, path: &std::path::Path) {
++    let ssid = config.wifi_ssid.as_deref().filter(|s| !s.trim().is_empty());
++    let password = config
++        .wifi_password
++        .as_deref()
++        .filter(|s| !s.trim().is_empty());
++    match (ssid, password) {
++        (Some(ssid), Some(password)) => {
++            let conf = wifi_station::format_wpa_conf(
++                ssid,
++                password,
++                config.ctrl_interface.as_deref(),
++                config.security_type.unwrap_or_default(),
++            );
++            if let Err(e) = write_owner_only(path, conf.as_bytes()).await {
++                warn!("failed to write wpa_supplicant config: {e}");
++            }
++        }
++        (None, _) => match tokio::fs::remove_file(path).await {
++            Ok(()) => {}
++            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
++            Err(e) => warn!("failed to remove wpa_supplicant config: {e}"),
++        },
++        (Some(_), None) => {
++            warn!("wifi_ssid set without wifi_password, skipping wpa_supplicant config")
++        }
++    }
++}
++
++/// Replace `path` with a new file holding `contents`, mode 0600 from creation:
++/// written to a temporary file beside it, flushed and synced, then renamed over
++/// `path`.
++///
++/// The temporary name is unique per call (`<name>.tmp.<pid>.<nanos>.<n>`) and
++/// created exclusively (`O_EXCL`, which also refuses a symlink; a name that
++/// exists is skipped), so overlapping writes, such as two config saves in
++/// flight at once, never share, unlink or rename each other's file: each
++/// rename installs one complete file and the last one wins. The rename
++/// replaces whatever is at `path`, a symlink included, instead of writing
++/// through it. A temporary file this call created is removed if anything fails
++/// or the call is cancelled, and `path` is then left as it was; nothing else is
++/// ever removed. The directory is synced after the rename (best effort) so the
++/// new name survives a power cut.
++async fn write_owner_only(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
++    use std::sync::atomic::{AtomicU64, Ordering};
++    use tokio::io::AsyncWriteExt;
++    static NEXT: AtomicU64 = AtomicU64::new(0);
++
++    /// Removes the temporary file on drop unless disarmed: covers errors and a
++    /// cancelled future (a dropped HTTP handler) alike.
++    struct TmpGuard(Option<std::path::PathBuf>);
++    impl Drop for TmpGuard {
++        fn drop(&mut self) {
++            if let Some(tmp) = self.0.take() {
++                let _ = std::fs::remove_file(tmp);
++            }
++        }
++    }
++
++    let name = path
++        .file_name()
++        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no file name"))?;
++    // The pid and a clock reading keep names apart across restarts and reboots;
++    // the counter keeps them apart within this process.
++    let stamp = std::time::SystemTime::now()
++        .duration_since(std::time::UNIX_EPOCH)
++        .map(|d| d.as_nanos())
++        .unwrap_or(0);
++    let mut attempt = 0;
++    let (mut file, mut guard) = loop {
++        let mut tmp_name = name.to_owned();
++        tmp_name.push(format!(
++            ".tmp.{}.{stamp}.{}",
++            std::process::id(),
++            NEXT.fetch_add(1, Ordering::Relaxed)
++        ));
++        let tmp = path.with_file_name(tmp_name);
++        match tokio::fs::OpenOptions::new()
++            .write(true)
++            .create_new(true)
++            .mode(0o600)
++            .custom_flags(libc::O_NOFOLLOW)
++            .open(&tmp)
++            .await
++        {
++            Ok(file) => break (file, TmpGuard(Some(tmp))),
++            // Not ours: never removed. Try the next name.
++            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 8 => {
++                attempt += 1;
++            }
++            Err(e) => return Err(e),
++        }
++    };
++    file.write_all(contents).await?;
++    // tokio's File may finish a write in the background after write_all
++    // returns; flush is what reports that write's error (sync_all records it
++    // but still returns Ok), so a failed write never gets renamed into place.
++    file.flush().await?;
++    file.sync_all().await?;
++    drop(file);
++    let tmp = guard.0.as_deref().expect("set until disarmed");
++    tokio::fs::rename(tmp, path).await?;
++    guard.0 = None;
++    let dir = match path.parent() {
++        Some(d) if !d.as_os_str().is_empty() => d,
++        _ => std::path::Path::new("."),
++    };
++    if let Ok(dir) = tokio::fs::File::open(dir).await {
++        let _ = dir.sync_all().await;
++    }
++    Ok(())
++}
++
+ /// A config parse error described without any of the document's content: a
+ /// fixed category chosen from the parser's message, plus the line and column.
+ /// No text from the parser's message is forwarded. `toml::de::Error`'s own
+@@ -1140,4 +1270,148 @@ mod tests {
+         assert_eq!(got, None);
+         assert_eq!(read_config_file(dir.path().join("missing")).await, None);
+     }
++
++    fn wifi_cfg(ssid: Option<&str>, password: Option<&str>) -> wifi_station::WifiConfig {
++        wifi_station::WifiConfig {
++            wifi_ssid: ssid.map(Into::into),
++            wifi_password: password.map(Into::into),
++            ..Default::default()
++        }
++    }
++
++    #[tokio::test]
++    async fn write_wpa_conf_creates_the_file_owner_only() {
++        let dir = tempfile::tempdir().unwrap();
++        let path = dir.path().join("wpa_sta.conf");
++        let cfg = wifi_cfg(Some("home"), Some("hunter22"));
++
++        write_wpa_conf_at(&cfg, &path).await;
++
++        assert_eq!(mode_of(&path), 0o600);
++        let want = wifi_station::format_wpa_conf("home", "hunter22", None, Default::default());
++        assert_eq!(std::fs::read_to_string(&path).unwrap(), want);
++        // No temporary file is left behind.
++        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
++    }
++
++    #[tokio::test]
++    async fn write_wpa_conf_replaces_a_looser_file_with_a_new_owner_only_one() {
++        let dir = tempfile::tempdir().unwrap();
++        let path = dir.path().join("wpa_sta.conf");
++        std::fs::write(&path, "old").unwrap();
++        set_mode(&path, 0o644);
++        use std::os::unix::fs::MetadataExt;
++        let old_ino = std::fs::metadata(&path).unwrap().ino();
++
++        write_wpa_conf_at(&wifi_cfg(Some("home"), Some("hunter22")), &path).await;
++
++        assert_eq!(mode_of(&path), 0o600);
++        // A new file, not the old one written in place: the key never sat in
++        // the 0644 inode.
++        assert_ne!(std::fs::metadata(&path).unwrap().ino(), old_ino);
++        assert!(std::fs::read_to_string(&path).unwrap().contains("hunter22"));
++    }
++
++    #[tokio::test]
++    async fn write_wpa_conf_never_writes_through_a_symlink() {
++        let dir = tempfile::tempdir().unwrap();
++        let path = dir.path().join("wpa_sta.conf");
++        let target = dir.path().join("elsewhere");
++        std::fs::write(&target, "untouched").unwrap();
++        std::os::unix::fs::symlink(&target, &path).unwrap();
++        // A symlink planted at a temporary-looking name is never used.
++        let tmp_target = dir.path().join("tmp-elsewhere");
++        std::fs::write(&tmp_target, "untouched").unwrap();
++        let planted = dir.path().join("wpa_sta.conf.tmp");
++        std::os::unix::fs::symlink(&tmp_target, &planted).unwrap();
++
++        write_wpa_conf_at(&wifi_cfg(Some("home"), Some("hunter22")), &path).await;
++
++        assert_eq!(std::fs::read_to_string(&target).unwrap(), "untouched");
++        assert_eq!(std::fs::read_to_string(&tmp_target).unwrap(), "untouched");
++        assert!(
++            !std::fs::symlink_metadata(&path)
++                .unwrap()
++                .file_type()
++                .is_symlink()
++        );
++        assert_eq!(mode_of(&path), 0o600);
++        assert!(
++            std::fs::symlink_metadata(&planted)
++                .unwrap()
++                .file_type()
++                .is_symlink()
++        );
++        // Only the target, the two planted entries and the link: no temporary file left.
++        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 4);
++    }
++
++    #[tokio::test]
++    async fn a_failed_wpa_conf_write_leaves_the_old_file_and_removes_nothing() {
++        use std::os::unix::fs::PermissionsExt;
++        let dir = tempfile::tempdir().unwrap();
++        let path = dir.path().join("wpa_sta.conf");
++        std::fs::write(&path, "old").unwrap();
++        set_mode(&path, 0o600);
++        let other = dir.path().join("wpa_sta.conf.tmp.1.2.3");
++        std::fs::write(&other, "someone else's").unwrap();
++        // A directory the daemon cannot create files in: the open fails.
++        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
++        let writable = std::fs::OpenOptions::new()
++            .write(true)
++            .create_new(true)
++            .open(dir.path().join("probe"))
++            .is_ok();
++
++        write_wpa_conf_at(&wifi_cfg(Some("home"), Some("hunter22")), &path).await;
++
++        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
++        if writable {
++            // Running as root: permissions do not stop the open, nothing to test.
++            return;
++        }
++        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
++        assert_eq!(std::fs::read_to_string(&other).unwrap(), "someone else's");
++        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
++    }
++
++    #[tokio::test]
++    async fn overlapping_wpa_conf_writes_each_install_a_complete_file() {
++        let dir = tempfile::tempdir().unwrap();
++        let path = dir.path().join("wpa_sta.conf");
++        let passwords: Vec<String> = (0..16).map(|i| format!("password-{i:02}")).collect();
++        let writes = passwords.iter().map(|p| {
++            let cfg = wifi_cfg(Some("home"), Some(p));
++            let path = path.clone();
++            tokio::spawn(async move { write_wpa_conf_at(&cfg, &path).await })
++        });
++        for w in writes.collect::<Vec<_>>() {
++            w.await.unwrap();
++        }
++        // Whichever rename came last, the file is one whole config, never empty
++        // or mixed, and owner-only; no temporary file is left behind.
++        let got = std::fs::read_to_string(&path).unwrap();
++        assert!(passwords.iter().any(|p| {
++            got == wifi_station::format_wpa_conf("home", p, None, Default::default())
++        }));
++        assert_eq!(mode_of(&path), 0o600);
++        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
++    }
++
++    #[tokio::test]
++    async fn write_wpa_conf_removes_or_keeps_like_wifi_station() {
++        let dir = tempfile::tempdir().unwrap();
++        let path = dir.path().join("wpa_sta.conf");
++        std::fs::write(&path, "old").unwrap();
++
++        // SSID without a password: warn, leave the file alone.
++        write_wpa_conf_at(&wifi_cfg(Some("home"), Some("  ")), &path).await;
++        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
++
++        // No SSID: the station config is removed.
++        write_wpa_conf_at(&wifi_cfg(Some(" "), Some("hunter22")), &path).await;
++        assert!(!path.exists());
++        write_wpa_conf_at(&wifi_cfg(None, None), &path).await;
++        assert!(!path.exists());
++    }
+ }
+diff --git a/daemon/src/server.rs b/daemon/src/server.rs
+index db7256b..74dc43a 100644
+--- a/daemon/src/server.rs
++++ b/daemon/src/server.rs
+@@ -349,7 +349,7 @@ pub async fn set_config(
+         )
+     })?;
+ 
+-    wifi_station::update_wpa_conf(&config.wifi_config()).await;
++    crate::config::write_wpa_conf(&config.wifi_config()).await;
+ 
+     // Trigger daemon restart after writing config
+     state.daemon_restart_token.cancel();
+-- 
+2.56.1
+

@@ -5,6 +5,11 @@
 # build/rayhunter (or $1). Each line of patches/series names a patch file;
 # blank lines and lines starting with '#' are ignored.
 #
+# PATCH_SET=upstream applies only the [UPSTREAM] patches (Subject tag), skipping
+# [LOCAL] ones, to prove the upstreamable set does not depend on local changes
+# (docs/PATCH-POLICY.md); a patch carrying neither tag is then an error. The
+# default, PATCH_SET=all, applies the whole series.
+#
 # Staging is incremental so cached builds stay both warm and correct:
 #   1. upstream (git archive of the committed submodule tree) + patches are
 #      assembled in a scratch directory;
@@ -30,6 +35,11 @@ patches_arg="${PATCHES_DIR:-$root/patches}"   # override only for tests/apply-pa
 patches_dir="$(cd "$patches_arg" 2>/dev/null && pwd -P)" \
     || { echo "error: patch directory not found: $patches_arg" >&2; exit 1; }
 series="$patches_dir/series"
+patch_set="${PATCH_SET:-all}"
+case "$patch_set" in
+    all|upstream) ;;
+    *) echo "error: PATCH_SET must be 'all' or 'upstream', not '$patch_set'" >&2; exit 1 ;;
+esac
 
 if [[ ! -e "$root/upstream/.git" ]]; then
     echo "error: upstream submodule missing; run: git submodule update --init" >&2
@@ -45,6 +55,7 @@ trap 'rm -rf "$scratch"' EXIT
 git -C "$root/upstream" archive --format=tar HEAD | tar -x -C "$scratch"
 
 count=0
+skipped=0
 while IFS= read -r line || [[ -n "$line" ]]; do
     line="${line%%#*}"
     line="$(echo "$line" | xargs)"
@@ -53,6 +64,34 @@ while IFS= read -r line || [[ -n "$line" ]]; do
     if [[ ! -f "$patch_file" ]]; then
         echo "error: series lists missing patch: $line" >&2
         exit 1
+    fi
+    if [[ "$patch_set" == upstream ]]; then
+        # The tag is the first word of the subject after any "[PATCH ...]"
+        # prefix, so a title that merely mentions the other tag is not misread.
+        # git mailinfo -k reads the mail header the way git am does: it unfolds
+        # a long Subject and decodes a MIME-encoded one (format-patch encodes a
+        # non-ASCII title), keeping the bracketed prefix and tag.
+        # awk reads all of mailinfo's output (no early exit, so no SIGPIPE under
+        # pipefail) and keeps the first Subject line.
+        subject="$(git mailinfo -k /dev/null /dev/null < "$patch_file" \
+            | awk '!seen && sub(/^Subject: /, "") { print; seen = 1 }')"
+        subject="${subject#"${subject%%[![:space:]]*}"}"
+        while [[ "$subject" == "[PATCH]"* || "$subject" == "[PATCH "*"]"* ]]; do
+            subject="${subject#*]}"
+            subject="${subject#"${subject%%[![:space:]]*}"}"
+        done
+        case "$subject" in
+            "[LOCAL]" | "[LOCAL]"[[:space:]]*)
+                echo "skipping $line ([LOCAL])"
+                skipped=$((skipped + 1))
+                continue
+                ;;
+            "[UPSTREAM]" | "[UPSTREAM]"[[:space:]]*) ;;
+            *)
+                echo "error: $line does not start its subject with [UPSTREAM] or [LOCAL]" >&2
+                exit 1
+                ;;
+        esac
     fi
     echo "applying $line"
     # git apply must act as plain patch(1) on $scratch. Without a ceiling, git
@@ -74,4 +113,8 @@ rsync -rlp --checksum --delete \
     --exclude=/target --exclude=/node_modules \
     "$scratch/" "$dest/"
 
-echo "upstream $(git -C "$root/upstream" describe --tags --always) + $count patch(es) -> $dest"
+if [[ "$patch_set" == upstream ]]; then
+    echo "upstream $(git -C "$root/upstream" describe --tags --always) + $count [UPSTREAM] patch(es), $skipped [LOCAL] skipped -> $dest"
+else
+    echo "upstream $(git -C "$root/upstream" describe --tags --always) + $count patch(es) -> $dest"
+fi

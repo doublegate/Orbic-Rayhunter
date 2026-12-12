@@ -236,7 +236,8 @@ Added to v1.10.0 during the sprint (user requests and v1.9.0 review follow-ups):
       1.2%, 0.164 MB/h on disk; `docs/PERFORMANCE.md`); `orx alert test` against a host TLS
       listener: the device's rustls completed a TLS 1.3 handshake and rejected the untrusted
       certificate, as it should
-- [ ] T-OR-198 (v2.0.0): create `wpa_sta.conf` 0600 from the start
+- [x] T-OR-198 (v2.0.0): create `wpa_sta.conf` 0600 from the start (patch 0050, 2026-12-10:
+      daemon-side `write_wpa_conf`, per-write temp file 0600 + `O_NOFOLLOW` + flush + rename; 6 tests)
 - [x] After the soak: confirm technical-screen paging after the press debounce (`ui_level` 7).
       Confirmed on hardware 2026-12-12: pages rotate, a press turns the page at once and holds
       it, the screen sleeps after 30 s and OK wakes it
@@ -264,7 +265,13 @@ cargo run -p orx-cli -- verify
 
 - [ ] T-OR-196 remainder: the two reviewer-template items (`agy-review.sh` bracket-expression
       check, `agy_jail_rt` guard), fixed in `antigravity-pr-review` and then re-synced
-- [ ] T-OR-104: final security audit (SECURITY-MODEL.md walked end to end) and docs sweep
+- [x] T-OR-104: final security audit (SECURITY-MODEL.md walked end to end) and docs sweep
+      (2026-12-08; results in SECURITY-MODEL.md "Audit 2026-12-08")
+- [x] Mint the T-OR-104 follow-ups: T-OR-197 (daemon `Cargo.lock` + CI daemon audit; done in
+      v1.10.0, Sprint 7.4 above) and T-OR-198 (`wpa_sta.conf` 0600 from the start; done, patch 0050)
+- [x] T-OR-199: patch-series order -- `PATCH-POLICY.md` now states release order plus an
+      `[UPSTREAM]`-only apply check (`PATCH_SET=upstream`) and compile check, both in CI; 0045 regenerated so that set
+      applies and builds without the `[LOCAL]` patches; full-series tree byte-identical
 - [ ] T-OR-105: release v2.0.0 per [docs/RELEASE-PROCESS.md](../docs/RELEASE-PROCESS.md)
 
 Acceptance criteria: every `[UPSTREAM]` ticket merged upstream, open as a PR, or declined with
