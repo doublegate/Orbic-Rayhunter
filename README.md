@@ -22,7 +22,7 @@ submodule, and this project adds a patch series, host tooling, device configurat
 engineering notes and documentation on top. Generic improvements are written to be submitted
 back to EFForg/rayhunter.
 
-> Status: **latest release v1.10.0** (being tagged 2026-12-12). The reproducible build runs on the real
+> Status: **latest release v1.10.0** (2026-12-12). The reproducible build runs on the real
 > `ORB400L_V1.2.0_BVZRT`; which build is installed right now, and its verification, is recorded only
 > in [PROJECT-STATUS.md](PROJECT-STATUS.md). Release by release:
 > **v1.6.0** security hardening (`orx harden`, [docs/STOCK-HARDENING.md](docs/STOCK-HARDENING.md),

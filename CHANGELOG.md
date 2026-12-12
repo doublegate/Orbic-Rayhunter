@@ -13,7 +13,8 @@ Display, web-UI and hardening release (Phase 7, v1.10.0 scope). It contains:
 
 The patch series is 0001-0049 on upstream Rayhunter v0.13.0. The released daemon passed a
 72 h soak on `ORB400L_V1.2.0_BVZRT` with flat memory (`docs/PERFORMANCE.md`). The device's new
-TLS stack was also exercised end to end with `orx alert test`.
+TLS stack was exercised with `orx alert test` against a host TLS listener: it completed a TLS 1.3
+handshake and rejected the listener's untrusted certificate. No alert was delivered.
 
 ### Added
 
@@ -363,7 +364,8 @@ TLS stack was also exercised end to end with `orx alert test`.
     from the web UI, `orx alert set`, or a supervisor restart after a crash all restart it.
   - **Effect:** the panel turns white and the OK button no longer wakes it.
   - **Not affected:** recording, detection and the web UI carry on normally.
-  - **Workaround:** power-cycle the unit.
+  - **Workaround:** power-cycle the unit by holding the power button until it switches off (with
+    the takeover, the first hold may only hand the screen over, so hold again), then switch it on.
   - **To avoid it:** wake the screen (press OK) before changing the config, or set
     `stock_ui_takeover = false`. With the takeover off, the stock screen can break into the
     full-screen modes again.

@@ -3,8 +3,8 @@
 Single source of truth for the current state of Orbic-Rayhunter. Other files point here instead
 of restating status. Updated at every sprint and phase boundary.
 
-- Last updated: 2026-12-12 (**v1.10.0 release candidate**: every on-device check has passed,
-  and the release PR, the pre-release audit and the draft tag are in progress).
+- Last updated: 2026-12-12 (**v1.10.0 released** as tag v1.10.0 from the merge of release PR #79;
+  every on-device check and the pre-release audit passed).
   - **Build:** the installed and tested build is main `4e3741e` (patches 0001-0049; daemon sha256
     `23708040cbd7975caa6b6366972b9bfc237fb604adc25463aabc05cca9c7d682`), installed 2026-12-09 from
     the verified backup `backups/2026-12-09-pre-v1.10.0-resoak`.
@@ -19,7 +19,7 @@ of restating status. Updated at every sprint and phase boundary.
   - **v2.0.0:** in draft PR #78.
   - **History:** earlier states are in [Status history](#status-history) below; full release
     notes are in [CHANGELOG.md](CHANGELOG.md).
-- Version: 1.10.0 on `main` (`Cargo.toml` `workspace.package.version = "1.10.0"`, merged in PR #66, not yet released); latest release v1.9.0 -- v1.9.0 released 2026-12-06 (tag v1.9.0, firmware tier first pass + display menu fix); v1.8.0 released 2026-12-06 (tag v1.8.0, host data pipeline T-OR-089/090/093; scrub/bundle T-OR-091/092 deferred to T-OR-145)
+- Version: 1.10.0 (`Cargo.toml` `workspace.package.version = "1.10.0"`); latest release v1.10.0, released 2026-12-12 (tag v1.10.0, display modes + stock-UI takeover + dependency refresh; known issue T-OR-200); before it v1.9.0 released 2026-12-06 (tag v1.9.0, firmware tier first pass + display menu fix); v1.8.0 released 2026-12-06 (tag v1.8.0, host data pipeline T-OR-089/090/093; scrub/bundle T-OR-091/092 deferred to T-OR-145)
 - Upstream pin: EFForg/rayhunter v0.13.0 (cd462a1)
 - Target: Orbic RC400L, `ORB400L_V1.2.0_BVZRT`
 
@@ -186,7 +186,7 @@ write-restore proof (T-OR-147). Phases 8-14 (v2.1.0-v3.0.0) are planned in
 | Latest release | v1.9.0 (2026-12-06, firmware-level tier first pass: hash-gated minimal boot hook T-OR-095, aboot/recovery/diagchar RE T-OR-094/099/170, OTA reversal T-OR-096, service inventory T-OR-097, display menu fix T-OR-172 patch 0034; installed and verified on the unit). Previous: v1.8.0 (2026-12-06, host data pipeline: `orx` archive index + reanalyze + SCAT cross-check, T-OR-089/090/093; scrub/bundle T-OR-091/092 deferred to T-OR-145; host tool only, no device change) | `gh release list` |
 | Local devel daemon build | not tracked here: local `dist/` builds change with every build; the installed build's SHA-256 is in the Device firmware row (the 2026-11-22 entry, 16291376 bytes unstripped, `1bad88b8...a091c`, is historical) | `ls -l dist/`, `dist/SHA256SUMS` |
 | Device firmware | `ORB400L_V1.2.0_BVZRT`; **now: the v1.10.0 release build** (patches 0001-0049 from `main` 4e3741e, daemon SHA `23708040...`, installed 2026-12-09, 72 h soak PASS; see the header); before it the merged build `06c7833b...` (d104378, installed 2026-12-07), and before that the **v1.9.0 release** (daemon SHA `3d189359...` = released asset, `misc-daemon` `dc8a6e99...` = boot-verified hook; see [Status history](#status-history)). Earlier record, kept for its detail: **v1.7.0 patched daemon installed & verified 2026-12-06** (stripped release, 33 patches; on-device `sha256sum /data/rayhunter/rayhunter-daemon` = `6d89ba60b49b2e76ab3f1f269f4274442a3979ac7bcc922749821f664c40d043`, byte-identical to the released asset; install gated on the original stock backup (which stays the rollback to stock and was not replaced), fresh verified pre-install backup in `backups/2026-12-06-pre-v1.7.0/`). Config active-settings preserved byte-for-byte (`capture_profile=full`, 128 MB retention, 7 detectors); `[api_auth]` left UNSET (auth off, no lockout). `orx check` healthy post-reboot: daemon up, recording, `:24` and `:8081` closed. Prior **v1.6.0** install verified 2026-11-28 (SHA `feab2b84...`). T-OR-061 FP-baseline recordings preserved | [docs/DEVICE-PROFILE.md](docs/DEVICE-PROFILE.md) |
-| Device backup | latest: `backups/2026-12-09-pre-v1.10.0-resoak/` (verified before the re-soak install); before it `backups/2026-12-07-pre-v1.10.0-install/` (verified before the v1.10.0 install: `/`, `/data`, `/usrdata`, `/cache` all `ok`; `MANIFEST.txt` sha256 `60ed728bc4965ee926bd5058c18230ce44807d0b0bb741276994df629a80fa04`; no off-repo copy, by the owner's decision of 2026-12-07); the rollback to stock stays the original verified `backups/2026-11-23-V1.2.0/fs/` with its encrypted off-repo copy | `backups/` |
+| Device backup | latest: `backups/2026-12-09-pre-v1.10.0-resoak/` (verified before the re-soak install: `/`, `/data`, `/usrdata`, `/cache` all `ok`; `MANIFEST.txt` sha256 `118847c3957c6abdaf0321a58e93676314c850506b34ad6e417c4c884b572a64`); before it `backups/2026-12-07-pre-v1.10.0-install/` (verified before the v1.10.0 install: `/`, `/data`, `/usrdata`, `/cache` all `ok`; `MANIFEST.txt` sha256 `60ed728bc4965ee926bd5058c18230ce44807d0b0bb741276994df629a80fa04`; no off-repo copy, by the owner's decision of 2026-12-07); the rollback to stock stays the original verified `backups/2026-11-23-V1.2.0/fs/` with its encrypted off-repo copy | `backups/` |
 | Performance baseline | measured on the unit from v1.4.0 (T-OR-069) onward, plus the v1.10.0 display CPU figures; runs, conditions and open cells are in the table there | [docs/PERFORMANCE.md](docs/PERFORMANCE.md) |
 
 ## Timeline
@@ -216,10 +216,8 @@ write-restore proof (T-OR-147). Phases 8-14 (v2.1.0-v3.0.0) are planned in
 
 ## Prioritized remaining work
 
-1. Finish v1.10.0: release PR, pre-release audit (RELEASE-PROCESS step 3), draft tag, check
-   that the draft's daemon is `23708040...`, publish. Then T-OR-200 (screen stuck white after a
-   restart while dark) in the next release.
-2. v2.0.0: the T-OR-104 audit (done on `chore/v2.0.0-security-audit`), T-OR-198
+1. v1.10.0 wrap-up: confirm the published daemon is `23708040...`, remove the soak sampler units.
+2. v2.0.0: T-OR-200 (screen stuck white after a restart while dark), the T-OR-104 audit (done on `chore/v2.0.0-security-audit`), T-OR-198
    (`wpa_sta.conf` 0600 from creation), release (T-OR-105). Then v2.1.0 (Phase 8, done on
    `feat/v2.1.0-detection-depth-1`) and v2.2.0 (Sprint 9.1 done on
    `feat/v2.2.0-sprint-9.1-ml1-mac`); both need their patch numbers shifted after T-OR-197.

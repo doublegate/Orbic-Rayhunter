@@ -245,6 +245,8 @@ keep the partial sample. Anything else is a FAIL that names the reason.
 - **Build:** main `4e3741e`, patches 0001-0049; daemon sha256 `23708040...` (full hash in
   `PROJECT-STATUS.md`).
 - **Conditions:** idle LTE, SIM inactive, all detectors on, 0 hotspot clients, USB-connected.
+  The display was at `ui_level` 6 (live status) with `stock_ui_takeover` on, so the panel was
+  dark (nothing drawn) except for the first 30 s and the few times it was woken.
 - **Run:** 73 hourly samples (hours 0-72), 00:16 EST 12-09 to 00:42 EST 12-12. There were no
   gaps and no notes.
 - **Ending:** the sampler was stopped by SIGTERM after the hour-72 sample. A `--hours 72.005`
@@ -268,13 +270,17 @@ Selected rows (the full CSV and report are in the gitignored
 Over the whole run:
 
 - **CPU:** 1.20-1.26% of one core, averaged over each hour. The two higher readings are the
-  host's own downloads. The figure is above the v1.2.1 profile (0.40%), in line with the display
-  cost measured for v1.10.0 above (1.8% over 30 s at `ui_level` 3).
+  host's own downloads. The figure is above the v1.2.1 profile (0.40%, `ui_level` 1) and below
+  the lit-screen figures measured for v1.10.0 above (1.8% over 30 s), which fits a panel that is
+  dark most of the time. The cause of the gap to 0.40% was not profiled.
 - **RSS:** 4.0-4.1 MiB, flat, so no leak.
 - **Free RAM:** 98.2-99.1 MiB.
-- **`/data` free:** 153-176 MiB. It moves with stock-firmware activity and has no downward trend.
+- **`/data` free:** 153-176 MiB, moving by up to about 10 MiB from hour to hour with stock-firmware
+  activity. Over the run it fell 21 MiB (175.0 to 154.1), of which 11.3 MiB is the recording
+  itself; there was no steady decline beyond that.
 
-**Storage.** The recording grew to 11.81 MB stored (22.67 MB raw) in 72.0 h. That is
+**Storage.** The recording grew to 11.81 MB stored (22.67 MB raw; decimal MB from the API and
+the downloaded file, where the table's QMDL column is MiB) over its 72.0 h span. That is
 **0.164 MB/h on disk** (gzip ratio 0.52; 0.315 MB/h raw), or about 3.9 MB/day. At about 160 MB
 free, `/data` lasts more than 40 days.
 
