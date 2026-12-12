@@ -1,4 +1,4 @@
-From 1dd584d569e6f69ea9242972f5eae59706ba7cfc Mon Sep 17 00:00:00 2001
+From 8c372f421abdd8580ca05e4a090954f10104c881 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Tue, 8 Dec 2026 19:31:37 -0500
 Subject: [PATCH] [UPSTREAM] analysis: the harness accepts non-DIAG
@@ -38,15 +38,18 @@ must not carry the coordinates (documented on ExternalObservation).
 Review round 2: a Wi-Fi signal strength outside -127..=20 dBm is refused
 the same way, and the test asserts that a refused observation fills no
 analyzer slot at all.
+
+Review round 3: ExternalObservation's Debug output redacts the coordinates,
+so a log line cannot leak a position.
 ---
- lib/src/analysis/analyzer.rs | 226 ++++++++++++++++++++++++++++++++++-
- 1 file changed, 225 insertions(+), 1 deletion(-)
+ lib/src/analysis/analyzer.rs | 260 ++++++++++++++++++++++++++++++++++-
+ 1 file changed, 259 insertions(+), 1 deletion(-)
 
 diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
-index 300148a..ecf3ae1 100644
+index 300148a..c606381 100644
 --- a/lib/src/analysis/analyzer.rs
 +++ b/lib/src/analysis/analyzer.rs
-@@ -188,6 +188,52 @@ pub enum HeuristicInput<'a> {
+@@ -188,6 +188,71 @@ pub enum HeuristicInput<'a> {
      /// A packet no analyzer parses, reported for its timestamp only (see
      /// [`Analyzer::report_skipped_packet`]).
      SkippedPacket,
@@ -60,8 +63,9 @@ index 300148a..ecf3ae1 100644
 +/// no subscriber identity; a Wi-Fi access point is reduced to its OUI (the
 +/// vendor prefix), never its full BSSID. A position is sensitive location
 +/// data: an analyzer may use it but must not copy the coordinates into an event
-+/// message, which is written to the report and sent to alert sinks.
-+#[derive(Debug, Clone, PartialEq)]
++/// message, which is written to the report and sent to alert sinks. Its
++/// `Debug` output redacts the coordinates for the same reason.
++#[derive(Clone, PartialEq)]
 +#[non_exhaustive]
 +pub enum ExternalObservation {
 +    /// A position fix: WGS84 degrees, horizontal accuracy in metres if known.
@@ -72,6 +76,24 @@ index 300148a..ecf3ae1 100644
 +    },
 +    /// One access point seen in a Wi-Fi scan.
 +    WifiAccessPoint { oui: [u8; 3], rssi_dbm: i16 },
++}
++
++impl std::fmt::Debug for ExternalObservation {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        match self {
++            ExternalObservation::Position { accuracy_m, .. } => f
++                .debug_struct("Position")
++                .field("latitude", &"<redacted>")
++                .field("longitude", &"<redacted>")
++                .field("accuracy_m", accuracy_m)
++                .finish(),
++            ExternalObservation::WifiAccessPoint { oui, rssi_dbm } => f
++                .debug_struct("WifiAccessPoint")
++                .field("oui", oui)
++                .field("rssi_dbm", rssi_dbm)
++                .finish(),
++        }
++    }
 +}
 +
 +impl ExternalObservation {
@@ -99,7 +121,7 @@ index 300148a..ecf3ae1 100644
  }
  
  /// An event beyond the first that one analyzer raised for one packet.
-@@ -289,6 +335,10 @@ pub trait Analyzer {
+@@ -289,6 +354,10 @@ pub trait Analyzer {
              HeuristicInput::SkippedPacket => {
                  self.report_skipped_packet(timestamp).into_iter().collect()
              }
@@ -110,7 +132,7 @@ index 300148a..ecf3ae1 100644
          }
      }
  
-@@ -730,6 +780,33 @@ impl Harness {
+@@ -730,6 +799,33 @@ impl Harness {
          row
      }
  
@@ -144,7 +166,7 @@ index 300148a..ecf3ae1 100644
      pub fn analyze_qmdl_messages(&mut self, container: MessagesContainer) -> Vec<AnalysisRow> {
          container
              .messages()
-@@ -752,7 +829,10 @@ impl Harness {
+@@ -752,7 +848,10 @@ impl Harness {
          input: &HeuristicInput,
          timestamp: DateTime<FixedOffset>,
      ) {
@@ -156,7 +178,7 @@ index 300148a..ecf3ae1 100644
          let packet_num = self.packet_num;
          let mut events = Vec::with_capacity(self.analyzers.len());
          let mut additional = Vec::new();
-@@ -1348,6 +1428,150 @@ mod tests {
+@@ -1348,6 +1447,165 @@ mod tests {
          assert_eq!(back.events, row.events);
      }
  
@@ -251,6 +273,21 @@ index 300148a..ecf3ae1 100644
 +            assert!(row.events.is_empty(), "{rssi_dbm}");
 +            assert!(row.skipped_message_reason.is_some());
 +        }
++    }
++
++    #[test]
++    fn a_position_debug_print_redacts_the_coordinates() {
++        let fix = ExternalObservation::Position {
++            latitude: 12.345678,
++            longitude: -98.765432,
++            accuracy_m: Some(5.0),
++        };
++        let text = format!("{fix:?}");
++        assert!(!text.contains("12.34") && !text.contains("98.76"), "{text}");
++        assert!(
++            text.contains("<redacted>") && text.contains("5.0"),
++            "{text}"
++        );
 +    }
 +
 +    #[test]

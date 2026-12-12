@@ -1,4 +1,4 @@
-From e38656a8cd0eec0c16021e9278ba17c32e5b7420 Mon Sep 17 00:00:00 2001
+From a8786af04818cf980c680fd730511d0b37d7510e Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Tue, 8 Dec 2026 19:37:01 -0500
 Subject: [PATCH] [UPSTREAM] analysis: nas_reject_identity classifies every LTE
@@ -52,12 +52,15 @@ Review round 2: override entries are also checked while the config loads
 (cause number, severity word, a cause the decoder names), so a bad entry
 is reported even with the analyzer off and is not kept; a daemon test
 saves and reloads a config with overrides through TOML.
+
+Review round 3: overrides are stored canonically (one entry per cause,
+lowercase severity word), so "08", " 8 " and "8" cannot coexist.
 ---
  daemon/src/config.rs               |  56 +++
  daemon/web/src/lib/utils.svelte.ts |   3 +
- lib/src/analysis/analyzer.rs       | 134 ++++++-
+ lib/src/analysis/analyzer.rs       | 150 ++++++-
  lib/src/analysis/nas_reject.rs     | 601 ++++++++++++++++++++++++-----
- 4 files changed, 695 insertions(+), 99 deletions(-)
+ 4 files changed, 711 insertions(+), 99 deletions(-)
 
 diff --git a/daemon/src/config.rs b/daemon/src/config.rs
 index dd7e73f..8687a26 100644
@@ -155,10 +158,10 @@ index 113509e..4189076 100644
  
  export enum enabled_notifications {
 diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
-index ecf3ae1..f32e11d 100644
+index c606381..dc8f0e2 100644
 --- a/lib/src/analysis/analyzer.rs
 +++ b/lib/src/analysis/analyzer.rs
-@@ -53,6 +53,68 @@ pub struct AnalyzerConfig {
+@@ -53,6 +53,76 @@ pub struct AnalyzerConfig {
      pub imsi_paging: bool,
      pub rrc_null_integrity: bool,
      pub cell_consistency: bool,
@@ -208,9 +211,17 @@ index ecf3ae1..f32e11d 100644
 +            // entry is reported even with `nas_reject_identity` off and is not
 +            // kept in the loaded config.
 +            Entry::Severity(value) => {
++                // Stored in canonical form (`"8"` = `"low"`), so `"08"`, `" 8 "`
++                // and `"8"` cannot coexist and silently overwrite one another.
 +                match crate::analysis::nas_reject::override_entry(&key, &value) {
-+                    Ok(_) => {
-+                        out.insert(key, value);
++                    Ok((cause, _)) => {
++                        let canonical = value.trim().to_ascii_lowercase();
++                        if let Some(prev) = out.insert(cause.to_string(), canonical) {
++                            log::warn!(
++                                "nas_reject_cause_severity names cause #{cause} more than once; \
++                                 {key:?} replaces {prev:?}"
++                            );
++                        }
 +                    }
 +                    Err(why) => log::warn!(
 +                        "ignoring nas_reject_cause_severity entry {key:?} = {value:?}: {why}"
@@ -227,7 +238,7 @@ index ecf3ae1..f32e11d 100644
  }
  
  impl Default for AnalyzerConfig {
-@@ -96,6 +158,8 @@ impl Default for AnalyzerConfig {
+@@ -96,6 +166,8 @@ impl Default for AnalyzerConfig {
              // Off by default: a cell's identity can legitimately change (network
              // re-planning, MOCN sharing), so it needs per-network calibration.
              cell_consistency: false,
@@ -236,7 +247,7 @@ index ecf3ae1..f32e11d 100644
          }
      }
  }
-@@ -604,7 +668,9 @@ impl Harness {
+@@ -623,7 +695,9 @@ impl Harness {
          }
  
          if analyzer_config.nas_reject_identity {
@@ -247,7 +258,7 @@ index ecf3ae1..f32e11d 100644
          }
  
          if analyzer_config.auth_failure {
-@@ -1076,6 +1142,72 @@ mod tests {
+@@ -1095,6 +1169,80 @@ mod tests {
          }));
      }
  
@@ -296,6 +307,14 @@ index ecf3ae1..f32e11d 100644
 +        .unwrap();
 +        assert_eq!(config.nas_reject_cause_severity.len(), 1);
 +        assert_eq!(config.nas_reject_cause_severity["13"], "info");
++        // Keys and words are stored canonically, one entry per cause.
++        let config: AnalyzerConfig = serde_json::from_value(json!({
++            "nas_reject_cause_severity": { " 9 ": " LOW ", "08": "Info" }
++        }))
++        .unwrap();
++        assert_eq!(config.nas_reject_cause_severity["9"], "low");
++        assert_eq!(config.nas_reject_cause_severity["8"], "info");
++        assert_eq!(config.nas_reject_cause_severity.len(), 2);
 +        let config: AnalyzerConfig =
 +            serde_json::from_value(json!({ "nas_reject_cause_severity": 5 })).unwrap();
 +        assert!(config.nas_reject_cause_severity.is_empty());
