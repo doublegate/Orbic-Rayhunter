@@ -373,6 +373,13 @@ to a server with a valid certificate was not exercised on the device.
     `stock_ui_takeover = false`. With the takeover off, the stock screen can break into the
     full-screen modes again.
   - **Fix:** planned under T-OR-200.
+- **Unexplained reboots seen once, under investigation** (T-OR-201). During the release checks
+  the unit rebooted four times in 17 minutes (one reboot coincided with an OK press), then ran
+  normally through many presses. Each was a processor-controlled shutdown with nothing in
+  Rayhunter's log, so the trigger is not yet known: the stock firmware and the screen takeover
+  are both candidates. They followed a T-OR-200 white screen and several daemon restarts; the
+  72 h soak before them had none. If it happens to you, setting `stock_ui_takeover = false` is
+  the first thing to try.
 
 ## [1.9.0] - 2026-12-06
 

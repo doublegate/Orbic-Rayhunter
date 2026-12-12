@@ -242,6 +242,8 @@ Added to v1.10.0 during the sprint (user requests and v1.9.0 review follow-ups):
       it, the screen sleeps after 30 s and OK wakes it
 - [ ] T-OR-200 (v2.0.0): screen stuck white after a daemon restart while the screen is dark
       (`stock_ui_takeover`); found in the same session, shipped in v1.10.0 as a known issue
+- [ ] T-OR-201 (v2.0.0): unexplained device reboots (4 in 17 min, 2026-12-12); capture the
+      kernel log across a recurrence, test with the takeover off
 
 Acceptance criteria: soak with no daemon exit, no storage exhaustion, hotspot reachable
 throughout; restore rehearsal passes.
