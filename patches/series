@@ -51,3 +51,7 @@
 0048-UPSTREAM-diag-bound-device-supplied-counts-before-de.patch
 0049-UPSTREAM-deps-refresh-Cargo.lock-past-the-RustSec-ad.patch
 0050-UPSTREAM-daemon-write-wpa_sta.conf-owner-only-from-c.patch
+0051-UPSTREAM-analysis-allow-more-than-one-event-per-anal.patch
+0052-UPSTREAM-analysis-the-harness-accepts-non-DIAG-obser.patch
+0053-UPSTREAM-analysis-nas_reject_identity-classifies-eve.patch
+0054-UPSTREAM-doc-the-Orbic-RC400L-is-LTE-only-not-5G.patch
