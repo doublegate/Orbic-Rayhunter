@@ -44,8 +44,8 @@ v0.13.0 (`upstream/`, commit cd462a1).
 | v1.7.0 | API authentication (carried-forward security) | 7 | T-OR-081, T-OR-125 |
 | v1.8.0 | Host data pipeline (read/catalog/verify) | 7 | T-OR-089, T-OR-090, T-OR-093 (T-OR-091/092 deferred to T-OR-145) |
 | v1.9.0 | Firmware-level work (aggressive tier) | 7 | T-OR-094 .. T-OR-099, T-OR-170 |
-| v1.10.0 | Upstream sync and 72 h soak; display modes and stock-UI takeover; review backlog; daemon review leftovers and dependency advisories (re-soaked) | 7 | T-OR-100 .. T-OR-103, T-OR-176 .. T-OR-186, T-OR-193, T-OR-195 .. T-OR-197 |
-| v2.0.0 | Stable release | 7 | T-OR-104 .. T-OR-105, T-OR-198, T-OR-200 |
+| v1.10.0 | Upstream sync and 72 h soak; display modes and stock-UI takeover; review backlog; daemon review leftovers and dependency advisories (re-soaked) | 7 | T-OR-100 .. T-OR-102, T-OR-176 .. T-OR-186, T-OR-193, T-OR-195 .. T-OR-197 |
+| v2.0.0 | Stable release | 7 | T-OR-103 .. T-OR-105, T-OR-198, T-OR-200 |
 | v2.1.0 | Detection depth I: reject-cause / bidding-down + structural enablers | 8 | T-OR-126 .. T-OR-129 |
 | v2.2.0 | Detection depth II: signal / cell-identity / measurement | 9 | T-OR-130 .. T-OR-137, T-OR-171 |
 | v2.3.0 | Marlin Identity-Exposure engine + scoring + 2G/3G | 10 | T-OR-138 .. T-OR-140 |

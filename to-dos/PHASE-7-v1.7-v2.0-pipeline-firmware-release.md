@@ -239,7 +239,7 @@ Added to v1.10.0 during the sprint (user requests and v1.9.0 review follow-ups):
 - [x] After the soak: confirm technical-screen paging after the press debounce (`ui_level` 7).
       Confirmed on hardware 2026-12-12: pages rotate, a press turns the page at once and holds
       it, the screen sleeps after 30 s and OK wakes it
-- [ ] T-OR-200: screen stuck white after a daemon restart while the screen is dark
+- [ ] T-OR-200 (v2.0.0): screen stuck white after a daemon restart while the screen is dark
       (`stock_ui_takeover`); found in the same session, shipped in v1.10.0 as a known issue
 
 Acceptance criteria: soak with no daemon exit, no storage exhaustion, hotspot reachable

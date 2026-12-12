@@ -190,9 +190,9 @@ rows below were measured on the v1.2.1 daemon, the boot and restart rows on v1.4
 | Daemon RSS | idle LTE, SIM inactive, all detectors on | v1.2.1 daemon | 2026-11-28 | 1 (60 samples/15 min) | **~3.03 MB steady** (VmHWM 3136 kB), flat (no leak) | `grep VmRSS/VmHWM /proc/<pid>/status` every 15 s |
 | Daemon RSS | active LTE | | | | | needs an active SIM + a client passing traffic |
 | Free RAM | daemon stopped | | | | | |
-| Free RAM | daemon running | | | | | |
+| Free RAM | daemon running | v1.10.0 re-soak daemon | 2026-12-12 | 1 (72 h) | **98.2-99.1 MiB** `MemAvailable` | `scripts/soak.py` hourly samples (see "Results: soak") |
 | Storage growth | idle LTE, 0 clients, SIM inactive | v1.2.1 daemon (patches 0001-0023, all detectors on) | 2026-11-28 | 1 (10 samples/27 min) | **~0.17 MB/hr (~4 MB/day)** compressed QMDL | `/api/qmdl-manifest` `qmdl_size_bytes` sampled every 3 min (T-OR-068); the rate is the slope of those samples over the 27 min window (0.17 MB/hr there is about 77 KB), not the recording's total size, so the 176 KB `du` figure below (the whole recording, including what it held before sampling) does not divide into it. `/data` free-space dropped faster (~8 MB/hr) but on-device `du` showed QMDL 176 KB + analysis NDJSON 8 KB + log 2 KB -- the rest is shared stock-firmware activity, not rayhunter |
-| Storage growth | idle LTE, 0 clients, SIM inactive, 72 h | v1.10.0 re-soak daemon (patches 0001-0049, all detectors on) | 2026-12-12 | 1 (72 h) | **0.164 MB/hr (~3.9 MB/day)** stored, 0.315 MB/hr raw | `/api/qmdl-manifest` `qmdl_size_bytes` (stored, gzip) over the whole recording; raw from the downloaded QMDL. Rises when the serving cell is weak (see "Results: soak") |
+| Storage growth | idle LTE, 0 clients, SIM inactive, 72 h | v1.10.0 re-soak daemon (patches 0001-0049, all detectors on) | 2026-12-12 | 1 (72 h) | **0.164 MB/hr (~3.9 MB/day)** stored, 0.315 MB/hr raw (over the recording's 72.0 h span) | `/api/qmdl-manifest` `qmdl_size_bytes` (stored, gzip) over the whole recording; raw from the downloaded QMDL. Rises when the serving cell is weak (see "Results: soak") |
 | Storage growth | active LTE | | | | | needs a hotspot client passing traffic |
 | Log growth | idle LTE, SIM inactive | v1.2.1 daemon | 2026-11-28 | 1 (~1 h) | ~2 KB/hr (`rayhunter.log`) | `du -sk`; rotated to `.1` on restart since patch 0026 (T-OR-066) |
 | Battery drain | `ui_level = 1`, 0 clients | | | | | |
@@ -282,7 +282,8 @@ Over the whole run:
 **Storage.** The recording grew to 11.81 MB stored (22.67 MB raw; decimal MB from the API and
 the downloaded file, where the table's QMDL column is MiB) over its 72.0 h span. That is
 **0.164 MB/h on disk** (gzip ratio 0.52; 0.315 MB/h raw), or about 3.9 MB/day. At about 160 MB
-free, `/data` lasts more than 40 days.
+free, `/data` lasts more than 40 days at this rate, and still about a month at the weak-signal
+rate below (before any retention cap applies).
 
 **The rate depends on signal strength.** Below a serving RSRP of about -107 dBm, the modem logs
 neighbour measurements (0xB180), and search (0xB114), far more often:
