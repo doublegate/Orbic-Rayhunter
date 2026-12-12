@@ -4,7 +4,8 @@ Single source of truth for the current state of Orbic-Rayhunter. Other files poi
 of restating status. Updated at every sprint and phase boundary.
 
 - Last updated: 2026-12-12 (**v1.10.0 released** as tag v1.10.0 from the merge of release PR #79;
-  every on-device check and the pre-release audit passed).
+  the soak, alert/TLS and paging checks and the pre-release audit passed; two known issues,
+  T-OR-200 and T-OR-201, were found in the same session and ship documented).
   - **Build:** the installed and tested build is main `4e3741e` (patches 0001-0049; daemon sha256
     `23708040cbd7975caa6b6366972b9bfc237fb604adc25463aabc05cca9c7d682`), installed 2026-12-09 from
     the verified backup `backups/2026-12-09-pre-v1.10.0-resoak`.

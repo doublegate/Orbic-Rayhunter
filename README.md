@@ -48,7 +48,8 @@ back to EFForg/rayhunter.
 > dependencies that clears the RustSec advisories inherited from upstream v0.13.0 (T-OR-197), and
 > bounds on device-supplied counts in the DIAG parsers; that build passed a 72 h soak. Known
 > issue: with the stock-UI takeover on and a full-screen display mode, a daemon restart while the
-> screen is dark can leave it white until a power cycle (T-OR-200). **Next:** v2.0.0 (final security audit T-OR-104, done on a branch), then
+> screen is dark can leave it white until a power cycle (T-OR-200), and four unexplained reboots
+> seen once during the release checks are under investigation (T-OR-201). **Next:** v2.0.0 (final security audit T-OR-104, done on a branch), then
 > v2.1.0 detection depth I (multi-event reports, reject-cause classification; done on a branch)
 > and v2.2.0 (serving/neighbour cell measurements and LTE MAC capture export; first sprint done
 > on a branch).

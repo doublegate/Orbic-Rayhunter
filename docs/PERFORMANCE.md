@@ -188,6 +188,7 @@ rows below were measured on the v1.2.1 daemon, the boot and restart rows on v1.4
 | Daemon CPU | idle LTE, 0 clients, SIM inactive, all detectors on | v1.2.1 daemon (patches 0001-0023) | 2026-11-28 | 1 (60 samples/15 min) | **0.40% mean, 0.47% p95** of one core | `/proc/<pid>/stat` utime+stime every 15 s (T-OR-070) |
 | Daemon CPU | active LTE, 1 client | | | | | needs an active SIM + a client passing traffic |
 | Daemon RSS | idle LTE, SIM inactive, all detectors on | v1.2.1 daemon | 2026-11-28 | 1 (60 samples/15 min) | **~3.03 MB steady** (VmHWM 3136 kB), flat (no leak) | `grep VmRSS/VmHWM /proc/<pid>/status` every 15 s |
+| Daemon RSS | idle LTE, SIM inactive, all detectors on, 72 h | v1.10.0 re-soak daemon (patches 0001-0049) | 2026-12-12 | 1 (72 h) | **4.0-4.1 MiB**, flat (no leak) | `scripts/soak.py` hourly `VmRSS` (see "Results: soak") |
 | Daemon RSS | active LTE | | | | | needs an active SIM + a client passing traffic |
 | Free RAM | daemon stopped | | | | | |
 | Free RAM | daemon running | v1.10.0 re-soak daemon | 2026-12-12 | 1 (72 h) | **98.2-99.1 MiB** `MemAvailable` | `scripts/soak.py` hourly samples (see "Results: soak") |
@@ -248,7 +249,7 @@ keep the partial sample. Anything else is a FAIL that names the reason.
   The display was at `ui_level` 6 (live status) with `stock_ui_takeover` on, so the panel was
   dark (nothing drawn) except for the first 30 s and the few times it was woken.
 - **Run:** 73 hourly samples (hours 0-72), 00:16 EST 12-09 to 00:42 EST 12-12. There were no
-  gaps and no notes.
+  gaps, and the sampler recorded no notes (the Notes column below is annotation).
 - **Ending:** the sampler was stopped by SIGTERM after the hour-72 sample. A `--hours 72.005`
   restart margin had rounded its sample count up to hour 73. The sampler's own verdict is therefore
   `FAIL: interrupted (SIGTERM)`, not PASS. Its checks over the 73 samples found no other problem,
