@@ -1,4 +1,4 @@
-From 6883fe63370d5b466061e1dd673de817cab78b43 Mon Sep 17 00:00:00 2001
+From 13c72a08c3d932bc50fd88e1fb99ad910c85ed0e Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 12 Dec 2026 10:38:30 -0500
 Subject: [PATCH] [UPSTREAM] analysis: label an Attach Reject after an attach
@@ -33,12 +33,12 @@ the device (three IMSI attaches rejected #13, #15, #15, then #8).
  1 file changed, 205 insertions(+), 23 deletions(-)
 
 diff --git a/lib/src/analysis/nas_reject.rs b/lib/src/analysis/nas_reject.rs
-index f86518d..2027690 100644
+index 32f710d..6a030dd 100644
 --- a/lib/src/analysis/nas_reject.rs
 +++ b/lib/src/analysis/nas_reject.rs
-@@ -37,13 +37,22 @@
- //! nas_reject_cause_severity`, e.g. `"8" = "low"`), so a deployment can raise a
- //! cause its network never sends or silence one it sends routinely.
+@@ -43,13 +43,22 @@
+ //! [`NAMED_CAUSES`]): pycrate-rs decodes any other value as `Other` without the
+ //! number, so such an override is ignored with a warning when the config loads.
  //!
 -//! **What this does not claim.** Every warning is cause-based: the security
 -//! phase of the reject (sent before or after NAS security was set up) is
@@ -66,7 +66,7 @@ index f86518d..2027690 100644
  //! re-attach followed. So a genuine but uncommon reject -- an MME restart, a
  //! GUTI/MME-pool mismatch, an idle-timer implicit detach, a roaming or
  //! subscription restriction -- is a false positive. The analyzer is off by
-@@ -60,6 +69,7 @@ use pycrate_rs::nas::emm::EMMMessage;
+@@ -66,6 +75,7 @@ use pycrate_rs::nas::emm::EMMMessage;
  use pycrate_rs::nas::generated::emm::emm_attach_reject::EMMCauseEMMCause as AttachRejectCause;
  use pycrate_rs::nas::generated::emm::emm_service_reject::EMMCauseEMMCause as ServiceRejectCause;
  use pycrate_rs::nas::generated::emm::emm_tracking_area_update_reject::EMMCauseEMMCause as TauRejectCause;
@@ -74,7 +74,7 @@ index f86518d..2027690 100644
  
  use super::analyzer::{Analyzer, Event, EventType};
  use super::information_element::{InformationElement, LteInformationElement};
-@@ -191,6 +201,31 @@ fn parse_severity(value: &str) -> Option<EventType> {
+@@ -275,6 +285,31 @@ fn parse_severity(value: &str) -> Option<EventType> {
  pub struct NasRejectAnalyzer {
      /// Per-cause severity overrides from the config.
      overrides: BTreeMap<u8, EventType>,
@@ -106,8 +106,8 @@ index f86518d..2027690 100644
  }
  
  impl NasRejectAnalyzer {
-@@ -216,10 +251,13 @@ impl NasRejectAnalyzer {
-                 ),
+@@ -299,10 +334,13 @@ impl NasRejectAnalyzer {
+                 }
              }
          }
 -        Self { overrides }
@@ -122,7 +122,7 @@ index f86518d..2027690 100644
          let (class, default, name) = match cause {
              Some(n) => cause_catalog(n),
              None => (
-@@ -240,15 +278,13 @@ impl NasRejectAnalyzer {
+@@ -323,15 +361,13 @@ impl NasRejectAnalyzer {
          };
          // Concise per-event message (for NDJSON and size-limited notification
          // sinks); the mechanism, severities and caveats are in get_description().
@@ -143,7 +143,7 @@ index f86518d..2027690 100644
          };
          Event {
              event_type: severity,
-@@ -273,9 +309,11 @@ impl Analyzer for NasRejectAnalyzer {
+@@ -356,9 +392,11 @@ impl Analyzer for NasRejectAnalyzer {
               deletion, so it is weaker and more often benign. Downgrade/denial (Low): #3, #6, #7, \
               #12, #14 and #35 push a UE off LTE or off the network. Every other cause, including \
               the routine #8, #11, #13 and #15, is recorded without a warning. Severities are \
@@ -157,7 +157,7 @@ index f86518d..2027690 100644
               causes exist (MME restart, GUTI/MME-pool mismatch, idle-timer implicit detach, \
               roaming or subscription restrictions).",
          )
-@@ -284,7 +322,9 @@ impl Analyzer for NasRejectAnalyzer {
+@@ -367,7 +405,9 @@ impl Analyzer for NasRejectAnalyzer {
      fn get_version(&self) -> u32 {
          // v1 (T-OR-128): the full LTE cause catalog, every reject recorded,
          // downgrade/denial causes added, per-cause severity overrides.
@@ -168,7 +168,7 @@ index f86518d..2027690 100644
      }
  
      fn analyze_information_element(
-@@ -300,17 +340,42 @@ impl Analyzer for NasRejectAnalyzer {
+@@ -383,17 +423,42 @@ impl Analyzer for NasRejectAnalyzer {
              return None;
          };
          match emm {
@@ -215,7 +215,7 @@ index f86518d..2027690 100644
              )),
              _ => None,
          }
-@@ -591,4 +656,121 @@ mod tests {
+@@ -674,4 +739,121 @@ mod tests {
              );
          }
      }

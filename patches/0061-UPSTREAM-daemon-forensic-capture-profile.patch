@@ -1,4 +1,4 @@
-From c56fc4674f9c2ce86c6582117991515704d53240 Mon Sep 17 00:00:00 2001
+From af7410e72e758e7f134d7538fa87d4010a4d6a3f Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 12 Dec 2026 10:38:31 -0500
 Subject: [PATCH] [UPSTREAM] daemon: forensic capture profile
@@ -18,7 +18,7 @@ before a detector depends on it. A test pins exactly the codes added.
  3 files changed, 77 insertions(+)
 
 diff --git a/daemon/src/config.rs b/daemon/src/config.rs
-index 03426cd..cec71c0 100644
+index 8687a26..7af9cd0 100644
 --- a/daemon/src/config.rs
 +++ b/daemon/src/config.rs
 @@ -68,6 +68,10 @@ pub enum CaptureProfile {
@@ -40,7 +40,7 @@ index 03426cd..cec71c0 100644
          }
      }
  }
-@@ -791,6 +796,35 @@ mod tests {
+@@ -833,6 +838,35 @@ mod tests {
          );
      }
  

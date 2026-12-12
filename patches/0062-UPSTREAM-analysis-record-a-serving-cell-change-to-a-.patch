@@ -1,4 +1,4 @@
-From fcb9eb94a7389ae32be49cdac3c3e1cc0e816511 Mon Sep 17 00:00:00 2001
+From e8cbaea996c583e2f1a8bc5fda3ecb7c3596e0ea Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 12 Dec 2026 11:05:31 -0500
 Subject: [PATCH] [UPSTREAM] analysis: record a serving-cell change to a much
@@ -28,7 +28,7 @@ On a stationary Orbic RC400L's 57-recording corpus: 0 records.
  create mode 100644 lib/src/analysis/propagation_fingerprint.rs
 
 diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
-index 10cbabf..9a3e1b7 100644
+index 33072f9..5cdc807 100644
 --- a/lib/src/analysis/analyzer.rs
 +++ b/lib/src/analysis/analyzer.rs
 @@ -27,6 +27,7 @@ use super::{
@@ -47,7 +47,7 @@ index 10cbabf..9a3e1b7 100644
      /// Per-cause severity overrides for `nas_reject_identity` (T-OR-128): EMM
      /// cause number (as a string key, `"9"`) to `"info"`, `"low"`, `"medium"`
      /// or `"high"`. Causes not listed keep their catalog default. An entry
-@@ -106,6 +108,9 @@ impl Default for AnalyzerConfig {
+@@ -171,6 +173,9 @@ impl Default for AnalyzerConfig {
              // Off by default: a non-conformant network can send the request
              // early, so it needs per-network calibration (T-OR-157).
              pre_security_ue_info: false,
@@ -57,7 +57,7 @@ index 10cbabf..9a3e1b7 100644
              // No overrides: every cause uses its catalog default.
              nas_reject_cause_severity: std::collections::BTreeMap::new(),
          }
-@@ -627,6 +632,10 @@ impl Harness {
+@@ -737,6 +742,10 @@ impl Harness {
              harness.add_analyzer(Box::new(PreSecurityUeInfoAnalyzer::default()))
          }
  
@@ -68,7 +68,7 @@ index 10cbabf..9a3e1b7 100644
          if analyzer_config.diagnostic_analyzer {
              harness.add_analyzer(Box::new(DiagnosticAnalyzer {}));
          }
-@@ -900,6 +909,7 @@ mod tests {
+@@ -1019,6 +1028,7 @@ mod tests {
          assert!(!config.rrc_null_integrity);
          assert!(!config.cell_consistency);
          assert!(!config.pre_security_ue_info);
@@ -76,7 +76,7 @@ index 10cbabf..9a3e1b7 100644
          // A config that sets an existing key keeps the rest at their defaults.
          let config: AnalyzerConfig =
              serde_json::from_value(json!({ "imsi_requested": true })).unwrap();
-@@ -913,6 +923,7 @@ mod tests {
+@@ -1032,6 +1042,7 @@ mod tests {
          assert!(!config.rrc_null_integrity);
          assert!(!config.cell_consistency);
          assert!(!config.pre_security_ue_info);

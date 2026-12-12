@@ -1,4 +1,4 @@
-From 47f576cb332213b077b460f0ef4ef3cdd3a114ed Mon Sep 17 00:00:00 2001
+From d60e7c7fd4c003f382a161a92b1cac3a9d47a3fa Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 12 Dec 2026 11:16:12 -0500
 Subject: [PATCH] [UPSTREAM] analysis: cell_consistency flags a SIB2 change
