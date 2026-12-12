@@ -1,0 +1,213 @@
+From f24815fc974694b27acfaef16fdad74fa2cd816e Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Tue, 8 Dec 2026 19:31:37 -0500
+Subject: [PATCH] [UPSTREAM] analysis: the harness accepts non-DIAG
+ observations
+
+T-OR-127 (cf. the EFForg/rayhunter#1185 harness work). Heuristics that use
+input from outside the modem's DIAG stream -- a position from a companion
+device, a Wi-Fi scan -- now go through the same single dispatch as DIAG
+packets instead of needing a second harness.
+
+- `HeuristicInput::External(&ExternalObservation)`, with
+  `ExternalObservation::{Position, WifiAccessPoint}` (non-exhaustive). No
+  subscriber identity: a Wi-Fi access point is reduced to its OUI.
+- `Harness::analyze_external(observation, timestamp) -> AnalysisRow`
+  dispatches it to every analyzer. It is not a DIAG packet, so it does not
+  advance the packet counter: DIAG rows keep their `(packet N)` numbering
+  and are byte-identical. Its events end in `(external observation)`.
+- The default `analyze_events` ignores external input (and does not tick
+  a time-based analyzer's clock with another device's timestamp), so the
+  DIAG analyzers are unaffected.
+
+Nothing in the daemon feeds external observations yet; GPS intake is
+T-OR-144 and the Wi-Fi OUI heuristic T-OR-159.
+
+Test: a position-aware test analyzer reacts while a DIAG analyzer stays
+silent, a Wi-Fi observation it does not handle yields nothing, and an
+external observation leaves the next DIAG row at `(packet 1)`.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: DoubleGate <parobek@gmail.com>
+---
+ lib/src/analysis/analyzer.rs | 136 ++++++++++++++++++++++++++++++++++-
+ 1 file changed, 135 insertions(+), 1 deletion(-)
+
+diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
+index b7d4cfa..5241d8c 100644
+--- a/lib/src/analysis/analyzer.rs
++++ b/lib/src/analysis/analyzer.rs
+@@ -188,6 +188,26 @@ pub enum HeuristicInput<'a> {
+     /// A packet no analyzer parses, reported for its timestamp only (see
+     /// [`Analyzer::report_skipped_packet`]).
+     SkippedPacket,
++    /// An observation from OUTSIDE the DIAG stream (GPS, Wi-Fi, ...), fed in
++    /// with [`Harness::analyze_external`]. DIAG analyzers ignore it.
++    External(&'a ExternalObservation),
++}
++
++/// Input a heuristic can use that does not come from the modem's DIAG stream:
++/// a position from a companion device, or what a Wi-Fi scan saw. These carry
++/// no subscriber identity; a Wi-Fi access point is reduced to its OUI (the
++/// vendor prefix), never its full BSSID.
++#[derive(Debug, Clone, PartialEq)]
++#[non_exhaustive]
++pub enum ExternalObservation {
++    /// A position fix: WGS84 degrees, horizontal accuracy in metres if known.
++    Position {
++        latitude: f64,
++        longitude: f64,
++        accuracy_m: Option<f32>,
++    },
++    /// One access point seen in a Wi-Fi scan.
++    WifiAccessPoint { oui: [u8; 3], rssi_dbm: i16 },
+ }
+ 
+ /// An event beyond the first that one analyzer raised for one packet.
+@@ -289,6 +309,10 @@ pub trait Analyzer {
+             HeuristicInput::SkippedPacket => {
+                 self.report_skipped_packet(timestamp).into_iter().collect()
+             }
++            // Not a DIAG packet: an analyzer that does not use external input
++            // ignores it entirely (its clock does not advance either, since an
++            // external timestamp comes from another device's clock).
++            HeuristicInput::External(_) => Vec::new(),
+         }
+     }
+ 
+@@ -730,6 +754,24 @@ impl Harness {
+         row
+     }
+ 
++    /// Hand a non-DIAG observation (GPS, Wi-Fi, ...) to every analyzer through
++    /// the same dispatch as DIAG packets, and return its row. It is not a DIAG
++    /// packet, so it does not advance the packet counter: the `(packet N)`
++    /// numbering of the DIAG rows, and so their report lines, are unchanged.
++    /// Its events end in ` (external observation)` instead.
++    pub fn analyze_external(
++        &mut self,
++        observation: &ExternalObservation,
++        timestamp: DateTime<FixedOffset>,
++    ) -> AnalysisRow {
++        let mut row = AnalysisRow {
++            packet_timestamp: Some(timestamp),
++            ..AnalysisRow::default()
++        };
++        self.dispatch(&mut row, &HeuristicInput::External(observation), timestamp);
++        row
++    }
++
+     pub fn analyze_qmdl_messages(&mut self, container: MessagesContainer) -> Vec<AnalysisRow> {
+         container
+             .messages()
+@@ -752,7 +794,10 @@ impl Harness {
+         input: &HeuristicInput,
+         timestamp: DateTime<FixedOffset>,
+     ) {
+-        let packet_str = self.packet_suffix();
++        let packet_str = match input {
++            HeuristicInput::External(_) => " (external observation)".to_string(),
++            _ => self.packet_suffix(),
++        };
+         let packet_num = self.packet_num;
+         let mut events = Vec::with_capacity(self.analyzers.len());
+         let mut additional = Vec::new();
+@@ -1279,6 +1324,95 @@ mod tests {
+         assert_eq!(back.events, row.events);
+     }
+ 
++    // A test analyzer that only reacts to an external position fix (T-OR-127).
++    struct PositionEcho;
++    impl Analyzer for PositionEcho {
++        fn get_name(&self) -> Cow<'_, str> {
++            Cow::from("position echo")
++        }
++        fn get_description(&self) -> Cow<'_, str> {
++            Cow::from("test analyzer reacting to external positions")
++        }
++        fn get_version(&self) -> u32 {
++            0
++        }
++        fn analyze_information_element(
++            &mut self,
++            _ie: &InformationElement,
++            _packet_num: usize,
++            _timestamp: DateTime<FixedOffset>,
++        ) -> Option<Event> {
++            None
++        }
++        fn analyze_events(
++            &mut self,
++            input: &HeuristicInput,
++            _packet_num: usize,
++            _timestamp: DateTime<FixedOffset>,
++        ) -> Vec<Event> {
++            match input {
++                HeuristicInput::External(ExternalObservation::Position { accuracy_m, .. }) => {
++                    vec![Event {
++                        event_type: EventType::Informational,
++                        message: format!("fix accuracy {accuracy_m:?}"),
++                    }]
++                }
++                _ => Vec::new(),
++            }
++        }
++    }
++
++    #[test]
++    fn the_harness_takes_a_non_diag_observation() {
++        let mut harness = Harness::new();
++        harness.add_analyzer(Box::new(NoNasMessagesAnalyzer::new()));
++        harness.add_analyzer(Box::new(PositionEcho));
++        let ts = DateTime::parse_from_rfc3339("2026-12-08T00:00:00+00:00").unwrap();
++        let row = harness.analyze_external(
++            &ExternalObservation::Position {
++                latitude: 0.0,
++                longitude: 0.0,
++                accuracy_m: Some(5.0),
++            },
++            ts,
++        );
++        assert_eq!(row.packet_timestamp, Some(ts));
++        // DIAG analyzers ignore it; the external-aware one reacts.
++        assert!(row.events[0].is_none());
++        assert_eq!(
++            row.events[1].as_ref().unwrap().message,
++            "fix accuracy Some(5.0) (external observation)"
++        );
++        // A Wi-Fi observation the echo does not handle yields nothing.
++        let row = harness.analyze_external(
++            &ExternalObservation::WifiAccessPoint {
++                oui: [0, 0, 0],
++                rssi_dbm: -60,
++            },
++            ts,
++        );
++        assert!(row.events.iter().all(Option::is_none));
++        // It did not advance the DIAG packet numbering.
++        let mut probe = Harness::new();
++        probe.add_analyzer(Box::new(ThreeEvents));
++        probe.analyze_external(
++            &ExternalObservation::WifiAccessPoint {
++                oui: [0, 0, 0],
++                rssi_dbm: -60,
++            },
++            ts,
++        );
++        let row =
++            probe.analyze_qmdl_message(Ok(log_message(0, LogBody::IpTraffic { msg: vec![] })));
++        assert!(
++            row.events[0]
++                .as_ref()
++                .unwrap()
++                .message
++                .ends_with(" (packet 1)")
++        );
++    }
++
+     #[test]
+     fn single_event_rows_serialize_exactly_as_before() {
+         // No additional events: the field is omitted, so existing analyzers'
+-- 
+2.56.1
+

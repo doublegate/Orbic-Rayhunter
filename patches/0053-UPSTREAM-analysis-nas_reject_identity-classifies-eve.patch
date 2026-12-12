@@ -1,0 +1,790 @@
+From 775dbecfb1d218116a2c4608cf8d953d3306a7ec Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Tue, 8 Dec 2026 19:37:01 -0500
+Subject: [PATCH] [UPSTREAM] analysis: nas_reject_identity classifies every LTE
+ reject cause
+
+T-OR-128 (the Marlin reject-cause family, LTE EMM part). The analyzer that
+flagged only EMM causes #9/#10 now records the cause of EVERY Attach,
+Tracking Area Update and Service Reject and warns on the causes a false
+base station uses:
+
+- identity-forcing: #9 Medium and #10 Low, unchanged;
+- downgrade/denial, Low by default: #3 illegal UE, #6 illegal ME, #7 EPS
+  services not allowed, #12 tracking area not allowed, #14 EPS services
+  not allowed in this PLMN, #35 requested service option not authorized;
+- every other cause, including the routine #8, #11, #13 and #15 that real
+  networks send (all four seen on an inactive SIM), is recorded as an
+  Informational event: visible in the report, never a warning.
+
+Every message names the cause number and its 3GPP meaning and says the
+security phase is unknown: the warning is cause-based. This modem's
+plain-NAS log (0xB0EC) cannot tell an unprotected reject from the
+decrypted inner message of a protected one, so the pre/post-security split
+waits for the 0xB0EA pairing (T-OR-171, v2.2.0). 2G/3G GMM/MM causes need
+legacy decoding (T-OR-140).
+
+Severity is configurable per cause in `[analyzers]
+nas_reject_cause_severity` (`"8" = "low"`); an entry that cannot be read is
+logged and ignored, so a config mistake never stops analysis. The daemon's
+config-secret guard allows that one non-boolean analyzer key and checks it
+holds only strings. Still off in the code defaults; analyzer version 0 -> 1.
+
+Tests: severities per class for all three reject types, the exact message
+wording, an unnamed cause value, overrides (and ignored bad entries), the
+optional T3346 IE, the real-capture cause #8 vector (now recorded as
+Informational, still no warning, with the #9 sanity check), synthetic
+golden vectors for every catalogued cause, and the config table reaching
+the analyzer through the harness.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: DoubleGate <parobek@gmail.com>
+---
+ daemon/src/config.rs           |  14 +
+ lib/src/analysis/analyzer.rs   |  37 ++-
+ lib/src/analysis/nas_reject.rs | 518 ++++++++++++++++++++++++++-------
+ 3 files changed, 470 insertions(+), 99 deletions(-)
+
+diff --git a/daemon/src/config.rs b/daemon/src/config.rs
+index 4eacc12..e7072fa 100644
+--- a/daemon/src/config.rs
++++ b/daemon/src/config.rs
+@@ -863,6 +863,8 @@ mod tests {
+ 
+     /// Subtrees whose leaves are all booleans (analyzer on/off switches), so
+     /// they cannot hold a secret; the test checks that instead of listing them.
++    /// The one named exception, `nas_reject_cause_severity`, must hold only
++    /// severity strings.
+     const BOOLEAN_CONFIG_SUBTREES: &[&str] = &["analyzers"];
+ 
+     fn collect_config_keys(prefix: &str, value: &serde_json::Value, out: &mut Vec<String>) {
+@@ -881,6 +883,18 @@ mod tests {
+                     panic!("{path} is not an object");
+                 };
+                 for (leaf, v) in leaves {
++                    // The one non-boolean analyzer setting: a table of
++                    // per-cause severity words (T-OR-128), never a secret.
++                    if leaf == "nas_reject_cause_severity" {
++                        let serde_json::Value::Object(table) = v else {
++                            panic!("{path}/{leaf} is not a table: {v}");
++                        };
++                        assert!(
++                            table.values().all(serde_json::Value::is_string),
++                            "{path}/{leaf} holds a non-string severity"
++                        );
++                        continue;
++                    }
+                     assert!(v.is_boolean(), "{path}/{leaf} is not a boolean: {v}");
+                 }
+                 continue;
+diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
+index 5241d8c..a7ea6bf 100644
+--- a/lib/src/analysis/analyzer.rs
++++ b/lib/src/analysis/analyzer.rs
+@@ -53,6 +53,11 @@ pub struct AnalyzerConfig {
+     pub imsi_paging: bool,
+     pub rrc_null_integrity: bool,
+     pub cell_consistency: bool,
++    /// Per-cause severity overrides for `nas_reject_identity` (T-OR-128): EMM
++    /// cause number (as a string key, `"9"`) to `"info"`, `"low"`, `"medium"`
++    /// or `"high"`. Causes not listed keep their catalog default. An entry
++    /// that cannot be read is logged and ignored, never a config error.
++    pub nas_reject_cause_severity: std::collections::BTreeMap<String, String>,
+ }
+ 
+ impl Default for AnalyzerConfig {
+@@ -96,6 +101,8 @@ impl Default for AnalyzerConfig {
+             // Off by default: a cell's identity can legitimately change (network
+             // re-planning, MOCN sharing), so it needs per-network calibration.
+             cell_consistency: false,
++            // No overrides: every cause uses its catalog default.
++            nas_reject_cause_severity: std::collections::BTreeMap::new(),
+         }
+     }
+ }
+@@ -578,7 +585,9 @@ impl Harness {
+         }
+ 
+         if analyzer_config.nas_reject_identity {
+-            harness.add_analyzer(Box::new(NasRejectAnalyzer))
++            harness.add_analyzer(Box::new(NasRejectAnalyzer::with_cause_severity(
++                &analyzer_config.nas_reject_cause_severity,
++            )))
+         }
+ 
+         if analyzer_config.auth_failure {
+@@ -1041,6 +1050,32 @@ mod tests {
+         }));
+     }
+ 
++    #[test]
++    fn nas_reject_cause_severity_reaches_the_analyzer_from_config() {
++        // The config table (T-OR-128) deserializes and is applied by the
++        // harness: cause #8, Informational by default, becomes a Low warning.
++        let config: AnalyzerConfig = serde_json::from_value(json!({
++            "nas_reject_identity": true,
++            "diagnostic_analyzer": false,
++            "nas_reject_cause_severity": { "8": "low" }
++        }))
++        .unwrap();
++        assert_eq!(config.nas_reject_cause_severity["8"], "low");
++        let mut harness = Harness::new_with_config(&config, &DeviceMetadata::default());
++        let ie = crate::analysis::test_util::nas_plain(&[0x07, 68, 8]);
++        let ts = DateTime::parse_from_rfc3339("2026-12-08T00:00:00+00:00").unwrap();
++        let row_events: Vec<EventType> = harness
++            .analyzers
++            .iter_mut()
++            .flat_map(|a| a.analyze_events(&HeuristicInput::InformationElement(&ie), 1, ts))
++            .map(|e| e.event_type)
++            .collect();
++        assert!(row_events.contains(&EventType::Low), "{row_events:?}");
++        // A config without the table keeps every default.
++        let plain: AnalyzerConfig = serde_json::from_value(json!({})).unwrap();
++        assert!(plain.nas_reject_cause_severity.is_empty());
++    }
++
+     #[test]
+     fn new_with_config_wires_cell_consistency_only_when_enabled() {
+         let metadata = DeviceMetadata::default();
+diff --git a/lib/src/analysis/nas_reject.rs b/lib/src/analysis/nas_reject.rs
+index db442ce..f86518d 100644
+--- a/lib/src/analysis/nas_reject.rs
++++ b/lib/src/analysis/nas_reject.rs
+@@ -1,33 +1,60 @@
+-//! Flags a NAS Reject (Attach, Tracking Area Update or Service Reject) carrying
+-//! EMM cause #9 "UE identity cannot be derived by the network" or #10
+-//! "implicitly detached". In a Tracking Area Update or Service Reject, cause #9
+-//! tells the UE to delete its GUTI and re-attach with its IMSI (TS 24.301
+-//! 5.5.3.2.5 / 5.6.1.5); a false base station that cannot authenticate the UE
+-//! (it has no access to the subscriber's home keys) uses it to force IMSI
+-//! exposure. #9 is not one of the causes specified for an Attach Reject, which
+-//! the UE then handles as an abnormal case; it is still flagged there, as a
+-//! network does not normally send it. The
+-//! Devilray study (Oh et al., 2026) found #9 the most reliable single-cell
+-//! IMSI-catching cause across six COTS UEs, and reported that detectors keying
+-//! identity exposure only on an explicit Identity Request (as the Identity
+-//! Request analyzer does) miss this NAS-Reject path. Cause #10 "implicitly
+-//! detached" makes the UE re-attach but does NOT require it to discard its GUTI,
+-//! so IMSI exposure is not guaranteed and it fires far more often benignly; it is
+-//! reported at a lower severity.
++//! Classifies the EMM cause of every LTE NAS Reject (Attach, Tracking Area
++//! Update or Service Reject) and warns on the causes a false base station uses.
+ //!
+-//! This analyzer keys on the reject cause alone. It deliberately does NOT claim
+-//! the reject was integrity-unprotected, nor that an IMSI re-attach followed:
+-//! the NAS security-header type is not preserved through the decrypted-NAS log
+-//! this sees, and it does not correlate the identity in a following Attach
+-//! Request. So a
+-//! genuine but uncommon #9/#10 -- an MME restart, a GUTI/MME-pool mismatch, or
+-//! an idle-timer implicit detach -- is a false positive. It is therefore off by
+-//! default and its severity is calibrated against live traffic before use.
+-//! Confirming the unprotected-and-followed-by-IMSI case is future work.
++//! **Identity-forcing causes.** EMM cause #9 "UE identity cannot be derived by
++//! the network": in a Tracking Area Update or Service Reject it tells the UE to
++//! delete its GUTI and re-attach with its IMSI (TS 24.301 5.5.3.2.5 /
++//! 5.6.1.5); a false base station that cannot authenticate the UE (it has no
++//! access to the subscriber's home keys) uses it to force IMSI exposure. #9 is
++//! not one of the causes specified for an Attach Reject, which the UE then
++//! handles as an abnormal case; it is still flagged there, as a network does
++//! not normally send it. The Devilray study (Oh et al., 2026) found #9 the most
++//! reliable single-cell IMSI-catching cause across six COTS UEs, and reported
++//! that detectors keying identity exposure only on an explicit Identity Request
++//! miss this NAS-Reject path. Cause #10 "implicitly detached" makes the UE
++//! re-attach but does NOT require it to discard its GUTI, so IMSI exposure is
++//! not guaranteed and it fires far more often benignly; it is reported at a
++//! lower severity.
++//!
++//! **Downgrade / denial causes** (the Marlin reject-cause family, T-OR-128):
++//! #3 "Illegal UE" and #6 "Illegal ME" make the UE treat its SIM or itself as
++//! invalid until it is power-cycled; #7 "EPS services not allowed" and #14 "EPS
++//! services not allowed in this PLMN" make it stop using LTE (there, or
++//! everywhere) and fall back to an older, weaker radio; #12 "Tracking area not
++//! allowed" bars it from the area; #35 "Requested service option not authorized
++//! in this PLMN". A false base station uses these to push a phone off LTE or
++//! off the network. They warn at Low by default.
++//!
++//! **Every other cause is recorded without a warning** -- an Informational
++//! event naming the cause, so the reject is visible in the report. That
++//! includes the causes a real network sends routinely, such as #8 "EPS and
++//! non-EPS services not allowed" (an unprovisioned SIM), #11 "PLMN not
++//! allowed", #13 "Roaming not allowed in this tracking area" and #15 "No
++//! suitable cells in tracking area" (all four seen from a real network on an
++//! inactive SIM, 52 recordings), and congestion or protocol-error causes.
++//!
++//! **Severity is configurable per cause** (`[analyzers]
++//! nas_reject_cause_severity`, e.g. `"8" = "low"`), so a deployment can raise a
++//! cause its network never sends or silence one it sends routinely.
++//!
++//! **What this does not claim.** Every warning is cause-based: the security
++//! phase of the reject (sent before or after NAS security was set up) is
++//! recorded as `unknown`. On this modem the plain-NAS log (0xB0EC) carries a
++//! security-header type of 0 both for a genuinely unprotected message and for
++//! the decrypted inner message of an integrity-protected one, so it cannot
++//! tell them apart; a reliable split needs the security-protected log 0xB0EA
++//! paired with it (T-OR-171, v2.2.0). Nor does it confirm that an IMSI
++//! re-attach followed. So a genuine but uncommon reject -- an MME restart, a
++//! GUTI/MME-pool mismatch, an idle-timer implicit detach, a roaming or
++//! subscription restriction -- is a false positive. The analyzer is off by
++//! default and its severities need calibration against live traffic.
++//! 2G/3G (GMM/MM) reject causes need legacy decoding and are T-OR-140.
+ 
+ use std::borrow::Cow;
++use std::collections::BTreeMap;
+ 
+ use chrono::{DateTime, FixedOffset};
++use log::warn;
+ use pycrate_rs::nas::NASMessage;
+ use pycrate_rs::nas::emm::EMMMessage;
+ use pycrate_rs::nas::generated::emm::emm_attach_reject::EMMCauseEMMCause as AttachRejectCause;
+@@ -37,39 +64,196 @@ use pycrate_rs::nas::generated::emm::emm_tracking_area_update_reject::EMMCauseEM
+ use super::analyzer::{Analyzer, Event, EventType};
+ use super::information_element::{InformationElement, LteInformationElement};
+ 
+-/// Classify one reject's EMM cause into (severity, alert wording), or `None`
+-/// for a cause this detector does not flag. #9 is the active identity-forcing
+-/// cause (Medium); #10 only forces a re-attach and is much more often benign
+-/// (Low), so it is not labelled identity-forcing. All other causes are left to the diagnostic analyzer.
+-/// The three reject messages each have their own generated cause enum with
+-/// identical variant names, so one macro serves all three.
+-macro_rules! classify_cause {
++/// The EMM cause number of a reject, or `None` for a value the decoder does
++/// not name (`Other`). The three reject messages each have their own generated
++/// cause enum with identical variant names, so one macro serves all three.
++macro_rules! cause_number {
+     ($cause:expr, $enum:ident) => {
+         match $cause {
+-            $enum::UEIdentityCannotBeDerivedByTheNetwork => Some((
+-                EventType::Medium,
+-                "identity-forcing EMM cause #9 (UE identity cannot be derived by the network)",
+-            )),
+-            $enum::ImplicitlyDetached => Some((
+-                EventType::Low,
+-                "EMM cause #10 (implicitly detached; forces a re-attach)",
+-            )),
+-            _ => None,
++            $enum::IMSIUnknownInHSS => Some(2),
++            $enum::IllegalUE => Some(3),
++            $enum::IMEINotAccepted => Some(5),
++            $enum::IllegalME => Some(6),
++            $enum::EPSServicesNotAllowed => Some(7),
++            $enum::EPSServicesAndNonEPSServicesNotAllowed => Some(8),
++            $enum::UEIdentityCannotBeDerivedByTheNetwork => Some(9),
++            $enum::ImplicitlyDetached => Some(10),
++            $enum::PLMNNotAllowed => Some(11),
++            $enum::TrackingAreaNotAllowed => Some(12),
++            $enum::RoamingNotAllowedInThisTrackingArea => Some(13),
++            $enum::EPSServicesNotAllowedInThisPLMN => Some(14),
++            $enum::NoSuitableCellsInTrackingArea => Some(15),
++            $enum::MSCTemporarilyNotReachable => Some(16),
++            $enum::NetworkFailure => Some(17),
++            $enum::CSDomainNotAvailable => Some(18),
++            $enum::ESMFailure => Some(19),
++            $enum::MACFailure => Some(20),
++            $enum::SynchFailure => Some(21),
++            $enum::Congestion => Some(22),
++            $enum::UESecurityCapabilitiesMismatch => Some(23),
++            $enum::SecurityModeRejectedUnspecified => Some(24),
++            $enum::NotAuthorizedForThisCSG => Some(25),
++            $enum::NonEPSAuthenticationUnacceptable => Some(26),
++            $enum::RequestedServiceOptionNotAuthorizedInThisPLMN => Some(35),
++            $enum::CSServiceTemporarilyNotAvailable => Some(39),
++            $enum::NoEPSBearerContextActivated => Some(40),
++            $enum::SevereNetworkFailure => Some(42),
++            $enum::SemanticallyIncorrectMessage => Some(95),
++            $enum::InvalidMandatoryInformation => Some(96),
++            $enum::MessageTypeNonExistentOrNotImplemented => Some(97),
++            $enum::MessageTypeNotCompatibleWithTheProtocolState => Some(98),
++            $enum::InformationElementNonExistentOrNotImplemented => Some(99),
++            $enum::ConditionalIEError => Some(100),
++            $enum::MessageNotCompatibleWithTheProtocolState => Some(101),
++            $enum::ProtocolErrorUnspecified => Some(111),
++            $enum::Other => None,
+         }
+     };
+ }
+ 
+-pub struct NasRejectAnalyzer;
++/// What a cause means for detection.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum CauseClass {
++    /// Forces (#9) or invites (#10) a re-attach that can expose the IMSI.
++    IdentityForcing,
++    /// Pushes the UE off LTE, or off the network, until reset or for an area.
++    DowngradeOrDenial,
++    /// Sent by real networks in routine operation; recorded, no warning.
++    Operational,
++}
++
++/// The catalog entry for an EMM cause: (class, default severity, 3GPP name).
++/// Causes not listed here (and a value the decoder does not name) are
++/// operational and Informational.
++pub fn cause_catalog(cause: u8) -> (CauseClass, EventType, &'static str) {
++    use CauseClass::*;
++    use EventType::*;
++    match cause {
++        9 => (
++            IdentityForcing,
++            Medium,
++            "UE identity cannot be derived by the network",
++        ),
++        10 => (IdentityForcing, Low, "implicitly detached"),
++        3 => (DowngradeOrDenial, Low, "illegal UE"),
++        6 => (DowngradeOrDenial, Low, "illegal ME"),
++        7 => (DowngradeOrDenial, Low, "EPS services not allowed"),
++        12 => (DowngradeOrDenial, Low, "tracking area not allowed"),
++        14 => (
++            DowngradeOrDenial,
++            Low,
++            "EPS services not allowed in this PLMN",
++        ),
++        35 => (
++            DowngradeOrDenial,
++            Low,
++            "requested service option not authorized in this PLMN",
++        ),
++        2 => (Operational, Informational, "IMSI unknown in HSS"),
++        5 => (Operational, Informational, "IMEI not accepted"),
++        8 => (
++            Operational,
++            Informational,
++            "EPS and non-EPS services not allowed",
++        ),
++        11 => (Operational, Informational, "PLMN not allowed"),
++        13 => (
++            Operational,
++            Informational,
++            "roaming not allowed in this tracking area",
++        ),
++        15 => (
++            Operational,
++            Informational,
++            "no suitable cells in tracking area",
++        ),
++        16 => (Operational, Informational, "MSC temporarily not reachable"),
++        17 => (Operational, Informational, "network failure"),
++        18 => (Operational, Informational, "CS domain not available"),
++        19 => (Operational, Informational, "ESM failure"),
++        22 => (Operational, Informational, "congestion"),
++        _ => (Operational, Informational, "other cause"),
++    }
++}
++
++/// Parse one `nas_reject_cause_severity` value.
++fn parse_severity(value: &str) -> Option<EventType> {
++    match value.trim().to_ascii_lowercase().as_str() {
++        "info" | "informational" => Some(EventType::Informational),
++        "low" => Some(EventType::Low),
++        "medium" => Some(EventType::Medium),
++        "high" => Some(EventType::High),
++        _ => None,
++    }
++}
++
++#[derive(Default)]
++pub struct NasRejectAnalyzer {
++    /// Per-cause severity overrides from the config.
++    overrides: BTreeMap<u8, EventType>,
++}
+ 
+ impl NasRejectAnalyzer {
+-    fn event(reject: &str, classification: Option<(EventType, &str)>) -> Option<Event> {
+-        let (severity, cause) = classification?;
++    /// The analyzer with the catalog's default severities.
++    pub fn new() -> Self {
++        Self::default()
++    }
++
++    /// The analyzer with per-cause severity overrides (`"9" -> "low"`). An
++    /// entry whose key is not a cause number 0-255, or whose value is not
++    /// info/low/medium/high, is logged and ignored: a config mistake must never
++    /// stop analysis (or recording).
++    pub fn with_cause_severity(config: &BTreeMap<String, String>) -> Self {
++        let mut overrides = BTreeMap::new();
++        for (key, value) in config {
++            match (key.trim().parse::<u8>(), parse_severity(value)) {
++                (Ok(cause), Some(severity)) => {
++                    overrides.insert(cause, severity);
++                }
++                _ => warn!(
++                    "ignoring nas_reject_cause_severity entry {key:?} = {value:?}: \
++                     expected a cause number and info/low/medium/high"
++                ),
++            }
++        }
++        Self { overrides }
++    }
++
++    fn event(&self, reject: &str, cause: Option<u8>) -> Event {
++        let (class, default, name) = match cause {
++            Some(n) => cause_catalog(n),
++            None => (
++                CauseClass::Operational,
++                EventType::Informational,
++                "a cause value the decoder does not name",
++            ),
++        };
++        let severity = cause
++            .and_then(|n| self.overrides.get(&n).copied())
++            .unwrap_or(default);
++        let number = cause.map_or_else(|| "?".to_string(), |n| n.to_string());
++        let kind = match class {
++            CauseClass::IdentityForcing if cause == Some(9) => "identity-forcing ",
++            CauseClass::IdentityForcing => "",
++            CauseClass::DowngradeOrDenial => "downgrade/denial ",
++            CauseClass::Operational => "",
++        };
+         // Concise per-event message (for NDJSON and size-limited notification
+         // sinks); the mechanism, severities and caveats are in get_description().
+-        Some(Event {
++        // The reject's security phase is not known on this modem (see the
++        // module docs), and every message says so.
++        let message = match (class, cause) {
++            (CauseClass::IdentityForcing, Some(10)) => format!(
++                "{reject} with EMM cause #10 ({name}; forces a re-attach); security phase unknown"
++            ),
++            _ => {
++                format!("{reject} with {kind}EMM cause #{number} ({name}); security phase unknown")
++            }
++        };
++        Event {
+             event_type: severity,
+-            message: format!("{reject} with {cause}"),
+-        })
++            message,
++        }
+     }
+ }
+ 
+@@ -80,21 +264,27 @@ impl Analyzer for NasRejectAnalyzer {
+ 
+     fn get_description(&self) -> Cow<'_, str> {
+         Cow::from(
+-            "Flags an Attach/TAU/Service Reject carrying EMM cause #9 ('UE identity cannot be \
+-             derived by the network') or #10 ('implicitly detached') -- the NAS-Reject \
+-             identity-reveal path the Identity-Request analyzer misses. On a TAU or Service Reject \
+-             (TS 24.301 5.5.3.2.5 / 5.6.1.5) #9 forces the UE to delete its GUTI and re-attach with \
+-             its IMSI, which a false base station that cannot authenticate the UE uses to force \
+-             identity exposure (Devilray found #9 the most reliable single-cell IMSI-catching \
+-             cause); #10 re-attaches without requiring GUTI deletion, so it is weaker and more \
+-             often benign (lower severity). The detector keys on the cause alone: it does NOT \
+-             confirm the reject was integrity-unprotected or that an IMSI re-attach followed. \
+-             Benign causes exist (MME restart, GUTI/MME-pool mismatch, idle-timer implicit detach).",
++            "Records the EMM cause of every LTE Attach/TAU/Service Reject and warns on the causes \
++             a false base station uses. Identity-forcing: #9 ('UE identity cannot be derived by \
++             the network', Medium) makes a UE delete its GUTI and re-attach with its IMSI on a \
++             TAU or Service Reject (TS 24.301 5.5.3.2.5 / 5.6.1.5; Devilray found it the most \
++             reliable single-cell IMSI-catching cause), the path the Identity-Request analyzer \
++             misses; #10 ('implicitly detached', Low) re-attaches without requiring GUTI \
++             deletion, so it is weaker and more often benign. Downgrade/denial (Low): #3, #6, #7, \
++             #12, #14 and #35 push a UE off LTE or off the network. Every other cause, including \
++             the routine #8, #11, #13 and #15, is recorded without a warning. Severities are \
++             configurable per cause. Warnings are cause-based: the reject's security phase is \
++             recorded as unknown (this modem's plain-NAS log cannot tell an unprotected reject \
++             from a decrypted protected one), and an IMSI re-attach is not confirmed. Benign \
++             causes exist (MME restart, GUTI/MME-pool mismatch, idle-timer implicit detach, \
++             roaming or subscription restrictions).",
+         )
+     }
+ 
+     fn get_version(&self) -> u32 {
+-        0
++        // v1 (T-OR-128): the full LTE cause catalog, every reject recorded,
++        // downgrade/denial causes added, per-cause severity overrides.
++        1
+     }
+ 
+     fn analyze_information_element(
+@@ -110,18 +300,18 @@ impl Analyzer for NasRejectAnalyzer {
+             return None;
+         };
+         match emm {
+-            EMMMessage::EMMAttachReject(r) => Self::event(
++            EMMMessage::EMMAttachReject(r) => Some(self.event(
+                 "Attach Reject",
+-                classify_cause!(&r.emm_cause.inner, AttachRejectCause),
+-            ),
+-            EMMMessage::EMMTrackingAreaUpdateReject(r) => Self::event(
++                cause_number!(&r.emm_cause.inner, AttachRejectCause),
++            )),
++            EMMMessage::EMMTrackingAreaUpdateReject(r) => Some(self.event(
+                 "Tracking Area Update Reject",
+-                classify_cause!(&r.emm_cause.inner, TauRejectCause),
+-            ),
+-            EMMMessage::EMMServiceReject(r) => Self::event(
++                cause_number!(&r.emm_cause.inner, TauRejectCause),
++            )),
++            EMMMessage::EMMServiceReject(r) => Some(self.event(
+                 "Service Reject",
+-                classify_cause!(&r.emm_cause.inner, ServiceRejectCause),
+-            ),
++                cause_number!(&r.emm_cause.inner, ServiceRejectCause),
++            )),
+             _ => None,
+         }
+     }
+@@ -141,45 +331,93 @@ mod tests {
+     const CAUSE_IMPLICITLY_DETACHED: u8 = 10;
+     const CAUSE_CONGESTION: u8 = 22;
+ 
+-    fn one(message_type: u8, cause: u8) -> Vec<(usize, Event)> {
+-        let mut analyzer = NasRejectAnalyzer;
++    fn with(analyzer: &mut NasRejectAnalyzer, message_type: u8, cause: u8) -> Vec<(usize, Event)> {
+         collect_events(
+-            &mut analyzer,
++            analyzer,
+             &[(emm_message(message_type, &[cause]), packet_time(0))],
+         )
+     }
+ 
++    fn one(message_type: u8, cause: u8) -> Vec<(usize, Event)> {
++        with(&mut NasRejectAnalyzer::new(), message_type, cause)
++    }
++
++    fn severity(message_type: u8, cause: u8) -> EventType {
++        let events = one(message_type, cause);
++        assert_eq!(events.len(), 1, "msg {message_type} cause {cause}");
++        events[0].1.event_type
++    }
++
+     #[test]
+     fn cause_9_is_medium() {
+-        let events = one(ATTACH_REJECT, CAUSE_UE_IDENTITY_CANNOT_BE_DERIVED);
+-        assert_eq!(events.len(), 1);
+-        assert_eq!(events[0].1.event_type, EventType::Medium);
++        assert_eq!(
++            severity(ATTACH_REJECT, CAUSE_UE_IDENTITY_CANNOT_BE_DERIVED),
++            EventType::Medium
++        );
+     }
+ 
+     #[test]
+     fn cause_10_is_low() {
+-        let events = one(ATTACH_REJECT, CAUSE_IMPLICITLY_DETACHED);
+-        assert_eq!(events.len(), 1);
+-        assert_eq!(events[0].1.event_type, EventType::Low);
++        assert_eq!(
++            severity(ATTACH_REJECT, CAUSE_IMPLICITLY_DETACHED),
++            EventType::Low
++        );
+     }
+ 
+     #[test]
+-    fn other_causes_are_ignored() {
+-        assert!(one(ATTACH_REJECT, CAUSE_CONGESTION).is_empty());
++    fn other_causes_are_recorded_without_a_warning() {
++        // Congestion: recorded as Informational, never a warning.
++        assert_eq!(
++            severity(ATTACH_REJECT, CAUSE_CONGESTION),
++            EventType::Informational
++        );
++    }
++
++    #[test]
++    fn the_routine_network_causes_record_without_warning() {
++        // #8, #11, #13 and #15 come from real networks routinely (all four seen
++        // on an inactive SIM): recorded, Informational, for every reject type.
++        for message_type in [ATTACH_REJECT, TAU_REJECT, SERVICE_REJECT] {
++            for cause in [8, 11, 13, 15] {
++                assert_eq!(
++                    severity(message_type, cause),
++                    EventType::Informational,
++                    "msg {message_type} cause #{cause}"
++                );
++            }
++        }
++    }
++
++    #[test]
++    fn the_downgrade_and_denial_causes_warn_low() {
++        for message_type in [ATTACH_REJECT, TAU_REJECT, SERVICE_REJECT] {
++            for cause in [3, 6, 7, 12, 14, 35] {
++                let events = one(message_type, cause);
++                assert_eq!(events.len(), 1);
++                assert_eq!(events[0].1.event_type, EventType::Low, "cause #{cause}");
++                assert!(
++                    events[0].1.message.contains("downgrade/denial"),
++                    "{}",
++                    events[0].1.message
++                );
++            }
++        }
+     }
+ 
+     #[test]
+     fn tau_and_service_rejects_cover_both_causes() {
+         for message_type in [TAU_REJECT, SERVICE_REJECT] {
+-            let m = one(message_type, CAUSE_UE_IDENTITY_CANNOT_BE_DERIVED);
+-            assert_eq!(m.len(), 1, "msg {message_type} #9");
+-            assert_eq!(m[0].1.event_type, EventType::Medium);
+-            let l = one(message_type, CAUSE_IMPLICITLY_DETACHED);
+-            assert_eq!(l.len(), 1, "msg {message_type} #10");
+-            assert_eq!(l[0].1.event_type, EventType::Low);
+-            assert!(
+-                one(message_type, CAUSE_CONGESTION).is_empty(),
+-                "msg {message_type} #22"
++            assert_eq!(
++                severity(message_type, CAUSE_UE_IDENTITY_CANNOT_BE_DERIVED),
++                EventType::Medium
++            );
++            assert_eq!(
++                severity(message_type, CAUSE_IMPLICITLY_DETACHED),
++                EventType::Low
++            );
++            assert_eq!(
++                severity(message_type, CAUSE_CONGESTION),
++                EventType::Informational
+             );
+         }
+     }
+@@ -194,26 +432,68 @@ mod tests {
+     #[test]
+     fn the_matched_cause_is_named_in_the_message() {
+         // Alerts must be actionable and accurate: #9 and #10 produce distinct
+-        // messages, and only #9 is called identity-forcing.
++        // messages, only #9 is called identity-forcing, and every message says
++        // the security phase is unknown (cause-based, not a protection claim).
+         assert_eq!(
+             one(ATTACH_REJECT, CAUSE_UE_IDENTITY_CANNOT_BE_DERIVED)[0]
+                 .1
+                 .message,
+             "Attach Reject with identity-forcing EMM cause #9 \
+-             (UE identity cannot be derived by the network)"
++             (UE identity cannot be derived by the network); security phase unknown"
+         );
+         assert_eq!(
+             one(TAU_REJECT, CAUSE_IMPLICITLY_DETACHED)[0].1.message,
+             "Tracking Area Update Reject with EMM cause #10 \
+-             (implicitly detached; forces a re-attach)"
++             (implicitly detached; forces a re-attach); security phase unknown"
+         );
+         assert_eq!(
+             one(SERVICE_REJECT, CAUSE_UE_IDENTITY_CANNOT_BE_DERIVED)[0]
+                 .1
+                 .message,
+             "Service Reject with identity-forcing EMM cause #9 \
+-             (UE identity cannot be derived by the network)"
++             (UE identity cannot be derived by the network); security phase unknown"
+         );
++        assert_eq!(
++            one(ATTACH_REJECT, 8)[0].1.message,
++            "Attach Reject with EMM cause #8 \
++             (EPS and non-EPS services not allowed); security phase unknown"
++        );
++        assert_eq!(
++            one(ATTACH_REJECT, 7)[0].1.message,
++            "Attach Reject with downgrade/denial EMM cause #7 \
++             (EPS services not allowed); security phase unknown"
++        );
++    }
++
++    #[test]
++    fn an_unnamed_cause_value_is_recorded() {
++        // 200 is not a cause the decoder names (`Other`): recorded, no warning.
++        let events = one(ATTACH_REJECT, 200);
++        assert_eq!(events.len(), 1);
++        assert_eq!(events[0].1.event_type, EventType::Informational);
++        assert!(events[0].1.message.contains("cause #?"));
++    }
++
++    #[test]
++    fn per_cause_severity_overrides_apply_and_bad_entries_are_ignored() {
++        let config: BTreeMap<String, String> = [
++            ("8", "low"),       // raise a routine cause
++            ("9", "Info"),      // silence the identity-forcing one
++            (" 7 ", " HIGH "),  // whitespace and case are tolerated
++            ("x", "low"),       // not a number: ignored
++            ("300", "low"),     // out of range: ignored
++            ("15", "critical"), // unknown severity: ignored
++        ]
++        .into_iter()
++        .map(|(k, v)| (k.to_string(), v.to_string()))
++        .collect();
++        let mut a = NasRejectAnalyzer::with_cause_severity(&config);
++        let sev = |a: &mut NasRejectAnalyzer, cause| with(a, ATTACH_REJECT, cause)[0].1.event_type;
++        assert_eq!(sev(&mut a, 8), EventType::Low);
++        assert_eq!(sev(&mut a, 9), EventType::Informational);
++        assert_eq!(sev(&mut a, 7), EventType::High);
++        assert_eq!(sev(&mut a, 15), EventType::Informational, "default kept");
++        assert_eq!(sev(&mut a, 10), EventType::Low, "untouched cause");
+     }
+ 
+     #[test]
+@@ -223,7 +503,7 @@ mod tests {
+         // cause from being read.
+         for message_type in [TAU_REJECT, SERVICE_REJECT] {
+             let events = collect_events(
+-                &mut NasRejectAnalyzer,
++                &mut NasRejectAnalyzer::new(),
+                 &[(
+                     emm_message(
+                         message_type,
+@@ -255,18 +535,60 @@ mod tests {
+         // prove the cause-classification below.
+         let real = hex("074408");
+         assert_eq!(real, [0x07, ATTACH_REJECT, 8]);
+-        let mut analyzer = NasRejectAnalyzer;
++        let mut analyzer = NasRejectAnalyzer::new();
+         let events = collect_events(&mut analyzer, &[(nas_plain(&real), packet_time(0))]);
+-        assert!(events.is_empty(), "cause #8 must not fire; got {events:?}");
++        // Since T-OR-128 it is RECORDED (Informational), never a warning.
++        assert_eq!(events.len(), 1, "{events:?}");
++        assert_eq!(events[0].1.event_type, EventType::Informational);
+ 
+-        // Sanity: the identical decode path DOES fire on an identity-forcing
+-        // cause (#9), so the silence above is a true negative on real data,
+-        // not a parse miss that would silence every reject.
++        // Sanity: the identical decode path DOES warn on an identity-forcing
++        // cause (#9), so the Informational record above is a true negative on
++        // real data, not a parse miss that would silence every reject.
+         let forcing = collect_events(
+-            &mut NasRejectAnalyzer,
++            &mut NasRejectAnalyzer::new(),
+             &[(nas_plain(&hex("074409")), packet_time(0))],
+         );
+         assert_eq!(forcing.len(), 1);
+         assert_eq!(forcing[0].1.event_type, EventType::Medium);
+     }
++
++    #[test]
++    fn synthetic_vectors_for_every_catalogued_cause() {
++        // Golden vectors (synthetic octets, no identity, test-network context
++        // only): plain-NAS Attach Reject `07 44 <cause>` for each catalogued
++        // cause, through the same nas_plain() boundary as the real vector.
++        use crate::analysis::test_util::nas_plain;
++        let expected: &[(u8, EventType)] = &[
++            (2, EventType::Informational),
++            (3, EventType::Low),
++            (5, EventType::Informational),
++            (6, EventType::Low),
++            (7, EventType::Low),
++            (8, EventType::Informational),
++            (9, EventType::Medium),
++            (10, EventType::Low),
++            (11, EventType::Informational),
++            (12, EventType::Low),
++            (13, EventType::Informational),
++            (14, EventType::Low),
++            (15, EventType::Informational),
++            (17, EventType::Informational),
++            (22, EventType::Informational),
++            (35, EventType::Low),
++            (111, EventType::Informational),
++        ];
++        for &(cause, want) in expected {
++            let events = collect_events(
++                &mut NasRejectAnalyzer::new(),
++                &[(nas_plain(&[0x07, ATTACH_REJECT, cause]), packet_time(0))],
++            );
++            assert_eq!(events.len(), 1, "cause #{cause}");
++            assert_eq!(events[0].1.event_type, want, "cause #{cause}");
++            assert!(
++                events[0].1.message.contains(&format!("#{cause} ")),
++                "{}",
++                events[0].1.message
++            );
++        }
++    }
+ }
+-- 
+2.56.1
+
