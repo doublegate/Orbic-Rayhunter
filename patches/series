@@ -50,3 +50,4 @@
 0047-LOCAL-display-stock-UI-takeover-follow-ups-fro.patch
 0048-UPSTREAM-diag-bound-device-supplied-counts-before-de.patch
 0049-UPSTREAM-deps-refresh-Cargo.lock-past-the-RustSec-ad.patch
+0050-UPSTREAM-daemon-write-wpa_sta.conf-owner-only-from-c.patch

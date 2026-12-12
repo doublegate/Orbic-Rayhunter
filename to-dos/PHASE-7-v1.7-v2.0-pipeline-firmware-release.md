@@ -172,7 +172,9 @@ lsusb -d 05c6:9008
       (**none merged upstream as of 2026-12-06**)
 - [x] T-OR-102: 72 h continuous recording soak; hourly samples into the PERFORMANCE.md soak table
       (done 2026-12-12 on the v1.10.0 release build; see the re-soak item below)
-- [ ] T-OR-103: v2.0.0-rc.1; full uninstall/restore rehearsal on the RC
+- [x] T-OR-103: v2.0.0-rc.1; full uninstall/restore rehearsal on the RC (2026-12-12: uninstall to
+      stock verified, RC `cd53cb97...` installed, smoke list passed, `wpa_sta.conf` written 0600 on
+      the device and removed again)
 
 Added to v1.10.0 during the sprint (user requests and v1.9.0 review follow-ups):
 
@@ -236,13 +238,14 @@ Added to v1.10.0 during the sprint (user requests and v1.9.0 review follow-ups):
       1.2%, 0.164 MB/h on disk; `docs/PERFORMANCE.md`); `orx alert test` against a host TLS
       listener: the device's rustls completed a TLS 1.3 handshake and rejected the untrusted
       certificate, as it should
-- [ ] T-OR-198 (v2.0.0): create `wpa_sta.conf` 0600 from the start
+- [x] T-OR-198 (v2.0.0): create `wpa_sta.conf` 0600 from the start (patch 0050, 2026-12-10:
+      daemon-side `write_wpa_conf`, per-write temp file 0600 + `O_NOFOLLOW` + flush + rename; 6 tests)
 - [x] After the soak: confirm technical-screen paging after the press debounce (`ui_level` 7).
       Confirmed on hardware 2026-12-12: pages rotate, a press turns the page at once and holds
       it, the screen sleeps after 30 s and OK wakes it
-- [ ] T-OR-200 (v2.0.0): screen stuck white after a daemon restart while the screen is dark
+- [ ] T-OR-200 (moved to v2.1.0): screen stuck white after a daemon restart while the screen is dark
       (`stock_ui_takeover`); found in the same session, shipped in v1.10.0 as a known issue
-- [ ] T-OR-201 (v2.0.0): unexplained device reboots (4 in 17 min, 2026-12-12); capture the
+- [ ] T-OR-201 (moved to v2.1.0): unexplained device reboots (4 in 17 min, 2026-12-12); capture the
       kernel log across a recurrence, test with the takeover off
 
 Acceptance criteria: soak with no daemon exit, no storage exhaustion, hotspot reachable
@@ -264,8 +267,14 @@ cargo run -p orx-cli -- verify
 
 - [ ] T-OR-196 remainder: the two reviewer-template items (`agy-review.sh` bracket-expression
       check, `agy_jail_rt` guard), fixed in `antigravity-pr-review` and then re-synced
-- [ ] T-OR-104: final security audit (SECURITY-MODEL.md walked end to end) and docs sweep
-- [ ] T-OR-105: release v2.0.0 per [docs/RELEASE-PROCESS.md](../docs/RELEASE-PROCESS.md)
+- [x] T-OR-104: final security audit (SECURITY-MODEL.md walked end to end) and docs sweep
+      (2026-12-08; results in SECURITY-MODEL.md "Audit 2026-12-08")
+- [x] Mint the T-OR-104 follow-ups: T-OR-197 (daemon `Cargo.lock` + CI daemon audit; done in
+      v1.10.0, Sprint 7.4 above) and T-OR-198 (`wpa_sta.conf` 0600 from the start; done, patch 0050)
+- [x] T-OR-199: patch-series order -- `PATCH-POLICY.md` now states release order plus an
+      `[UPSTREAM]`-only apply check (`PATCH_SET=upstream`) and compile check, both in CI; 0045 regenerated so that set
+      applies and builds without the `[LOCAL]` patches; full-series tree byte-identical
+- [x] T-OR-105: release v2.0.0 per [docs/RELEASE-PROCESS.md](../docs/RELEASE-PROCESS.md) (2026-12-12)
 
 Acceptance criteria: every `[UPSTREAM]` ticket merged upstream, open as a PR, or declined with
 the reason recorded; release checklist passes.

@@ -186,6 +186,10 @@ jobs:
         run: bash tests/apply-patches.sh
       - name: Apply patches/series onto pinned upstream
         run: scripts/apply-patches.sh
+      # docs/PATCH-POLICY.md: the upstreamable set must not depend on [LOCAL]
+      # changes, so the [UPSTREAM] patches alone must apply onto the pinned tag.
+      - name: "[UPSTREAM] patches apply without the [LOCAL] ones"
+        run: PATCH_SET=upstream scripts/apply-patches.sh "$RUNNER_TEMP/upstream-only"
       # Daemon supervisor (T-OR-074): exercises the shipped __supervise respawn
       # logic in the staged (patched) init script with a fake daemon -- here,
       # after apply-patches, so it tests the patch rather than skipping.
@@ -221,6 +225,19 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build daemon + rootshell (firmware-devel)
         run: scripts/build.sh devel
+      # The [UPSTREAM]-only tree staged above must also compile, not just apply
+      # (docs/PATCH-POLICY.md). The daemon only embeds the built web UI's files,
+      # so empty stand-ins replace a second web build; a newly embedded file
+      # fails this step loudly.
+      - name: "[UPSTREAM]-only tree compiles"
+        working-directory: ${{ runner.temp }}/upstream-only
+        run: |
+          trap 'cd "$RUNNER_TEMP" && rm -rf upstream-only' EXIT
+          mkdir -p daemon/web/build
+          touch daemon/web/build/rayhunter_orca_only.png daemon/web/build/rayhunter_text.png \
+            daemon/web/build/favicon.png
+          printf '' | gzip > daemon/web/build/index.html.gz
+          cargo check --locked -p rayhunter -p rayhunter-daemon -p rayhunter-check --all-targets
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: orbic-rayhunter-devel

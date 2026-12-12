@@ -55,7 +55,7 @@ applies).
 | `wifi_enabled` | `false` | `false` | `false` | client mode made the AP and web UI unreachable on V1.2.0 in #1033; WPA3-SAE unsupported (#1177) |
 | `wifi_ssid` | none | absent | absent | stored in `wpa_sta.conf`, managed by the web UI |
 | `wifi_security` | none | absent | absent | `wpa_psk` or `sae`; stored in `wpa_sta.conf` |
-| `wifi_password` | none | absent | absent | stored in `wpa_sta.conf`; never returned by the API |
+| `wifi_password` | none | absent | absent | stored in `wpa_sta.conf` (mode 0600 from creation, patch 0050); never returned by the API |
 | `dns_servers` | none (effective Quad9 `9.9.9.9`, `149.112.112.112`) | commented | absent | only used in Wi-Fi client mode |
 
 ## `[webdav]`

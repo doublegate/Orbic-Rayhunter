@@ -1,5 +1,44 @@
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-12
+
+Stable release (Phase 7 close). v2.0.0 adds no new features to v1.10.0. It contains:
+
+- the final security audit (T-OR-104);
+- a daemon fix that writes the Wi-Fi client config owner-only from creation (T-OR-198, patch 0050);
+- a build check that the `[UPSTREAM]` patches apply and compile without the `[LOCAL]` ones
+  (T-OR-199).
+
+The patch series is 0001-0050 on upstream Rayhunter v0.13.0. The release candidate passed the full
+uninstall/restore rehearsal (T-OR-103) and the on-device smoke list on `ORB400L_V1.2.0_BVZRT`, and
+then a soak: a 3 h sampled soak passed (4 hourly samples: RSS 3.7-3.8 MiB, CPU 1.22-1.38%, free RAM 98.5-99.2 MiB), after 6.3 h of unsampled running since the install with no reboot. The known issues T-OR-200 (screen stuck white after a restart while dark)
+and T-OR-201 (unexplained reboots seen once) from v1.10.0 are unchanged and move to v2.1.0,
+because a fix for either can only be verified with someone at the device.
+
+### Security
+
+- **Security audit** (T-OR-104): `docs/SECURITY-MODEL.md` re-checked claim by claim
+  against the code that became v1.10.0 (`main` + T-OR-196), with an "Audit 2026-12-08" verdict table. Corrected:
+  `orx scrub` does not exist yet (deferred to T-OR-145); 0x11EB is not yet verified on the device;
+  `orx install` already refuses an unverifiable daemon; the unparsable-`bind_address` fallback to
+  `0.0.0.0`; the takeover's (PID, start time) identity. Found: CI's `cargo audit` covers only the
+  `orx-cli` lockfile, while the daemon's lockfile carries 22 RustSec advisories (the 20 below plus
+  two `cargo audit`'s summary omits; fixed in
+  v1.10.0 as T-OR-197); `wpa_sta.conf` is chmod'ed 0600 only after it is written (T-OR-198). gitleaks (full history),
+  CodeQL and Dependabot: clean.
+- **`wpa_sta.conf` is owner-only from creation** (T-OR-198, patch 0050, `[UPSTREAM]`).
+  The station config holding the Wi-Fi client key used to be written by `wifi-station` with the
+  default mode and chmod'ed 0600 afterwards; the daemon now writes a `.tmp` file created
+  exclusively with mode 0600 and `O_NOFOLLOW` under a name unique to each write, then renames it
+  over the target, so the key is never readable by other local processes, nothing is written
+  through a symlink, and two config saves at once cannot corrupt the file.
+- **Patch-series order** (T-OR-199): `docs/PATCH-POLICY.md` described `[UPSTREAM]`
+  patches as coming before `[LOCAL]` ones, which the release-ordered series never did. The
+  policy now asks for what that order was meant to protect: the `[UPSTREAM]` patches alone apply
+  onto the pinned tag and build. `PATCH_SET=upstream scripts/apply-patches.sh` checks that they
+  apply (regression-tested) and a new CI step `cargo check --locked`s that tree; 0045 is regenerated with two lines of context so it no longer
+  depends on `[LOCAL]` 0039, and the full series still produces a byte-identical tree.
+
 ## [1.10.0] - 2026-12-12
 
 Display, web-UI and hardening release (Phase 7, v1.10.0 scope). It contains:

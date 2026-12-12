@@ -65,6 +65,22 @@ SIM (#8/#11/#13/#15) at their default severity, and alerts on the identity-forci
 `rayhunter-check` over the existing corpus stays 0-warning with
 the detector off and produces only the expected events when forced on.
 
+## Sprint 8.3: Device follow-ups from the v1.10.0 release checks (v2.1.0, part 3)
+
+Both need a person at the device to verify; the stock firmware was reverse-engineered (read-only,
+from the backup's `root.tar`) on 2026-12-12 to narrow them down.
+
+- [ ] T-OR-200: screen stuck white after a daemon restart while the screen is dark (`stock_ui_takeover`).
+      Findings: `qt_daemon`'s power-off routine holds the panel's `reset_gpio` low before shutting down,
+      rebooting or parking, and its own screen-on waits 100 ms between `sleep_mode=1` and `bl_gpio=1`,
+      which the takeover does not. Candidates: the 100 ms wake delay; never leave the stock program
+      paused inside its power-off path; re-assert `reset_gpio` and re-wake if it was left in reset.
+- [ ] T-OR-201: unexplained reboots (4 in 17 min, 2026-12-12). Findings: the stock `qmi_shutdown_modem`
+      reads the shared power key and writes `mem` to `/sys/power/state` (system suspend) on every press
+      under 2 s (`halt` on longer ones); `qt_daemon` holds the `app_lock` wakelock only while the screen
+      is on, and the takeover holds none. Candidate: the daemon holds its own wakelock while recording.
+      Verify by capturing the kernel's suspend messages across presses.
+
 ## Verification
 
 - Host gate (`cargo +1.98.0 fmt --all --check && cargo +1.98.0 clippy --all-targets --locked -- -D warnings && cargo +1.98.0 test --locked`),
