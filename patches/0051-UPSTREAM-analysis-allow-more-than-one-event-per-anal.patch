@@ -1,4 +1,4 @@
-From 33c87727fffd4864e0e98ece3bc3b1a4abe20998 Mon Sep 17 00:00:00 2001
+From 57af918f4e5fcca7c363fe253706288d39cae978 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Tue, 8 Dec 2026 19:30:38 -0500
 Subject: [PATCH] [UPSTREAM] analysis: allow more than one event per analyzer
@@ -41,14 +41,17 @@ Review follow-up: the web UI rejects a malformed additional_events value
 report's analyzer list), so the parser, the statistics and the table agree;
 a Rust test pins is_empty() for a row whose only warning is an additional
 event.
+
+Review round 2: a test pins that on a severity tie the first event takes
+the analyzer's slot and the rest go to additional_events.
 ---
  check/src/main.rs                             |  41 +-
  daemon/src/analysis.rs                        |   8 +-
  daemon/web/src/lib/analysis.svelte.spec.ts    |  49 +++
  daemon/web/src/lib/analysis.svelte.ts         |  42 +-
  .../src/lib/components/AnalysisTable.svelte   |   4 +-
- lib/src/analysis/analyzer.rs                  | 365 ++++++++++++++----
- 6 files changed, 418 insertions(+), 91 deletions(-)
+ lib/src/analysis/analyzer.rs                  | 413 ++++++++++++++----
+ 6 files changed, 466 insertions(+), 91 deletions(-)
 
 diff --git a/check/src/main.rs b/check/src/main.rs
 index 96a533d..ab8d485 100644
@@ -307,7 +310,7 @@ index 518bdda..ffa3df9 100644
                                      {@const event_type_class = {
                                          Informational: '',
 diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
-index c11a223..1f52c1f 100644
+index c11a223..300148a 100644
 --- a/lib/src/analysis/analyzer.rs
 +++ b/lib/src/analysis/analyzer.rs
 @@ -178,6 +178,35 @@ pub struct Event {
@@ -672,7 +675,7 @@ index c11a223..1f52c1f 100644
      }
  
      fn packet_suffix(&self) -> String {
-@@ -1134,6 +1207,146 @@ mod tests {
+@@ -1134,6 +1207,194 @@ mod tests {
          assert!(event.message.ends_with(" (packet 3)"));
      }
  
@@ -695,6 +698,54 @@ index c11a223..1f52c1f 100644
 +        };
 +        assert!(row.contains_warnings());
 +        assert!(!row.is_empty());
++    }
++
++    // A test analyzer raising two events of EQUAL severity (T-OR-126).
++    struct TwoTied;
++    impl Analyzer for TwoTied {
++        fn get_name(&self) -> Cow<'_, str> {
++            Cow::from("two tied events")
++        }
++        fn get_description(&self) -> Cow<'_, str> {
++            Cow::from("test analyzer raising two equally severe events per packet")
++        }
++        fn get_version(&self) -> u32 {
++            0
++        }
++        fn analyze_information_element(
++            &mut self,
++            _ie: &InformationElement,
++            _packet_num: usize,
++            _timestamp: DateTime<FixedOffset>,
++        ) -> Option<Event> {
++            None
++        }
++        fn analyze_events(
++            &mut self,
++            _input: &HeuristicInput,
++            _packet_num: usize,
++            _timestamp: DateTime<FixedOffset>,
++        ) -> Vec<Event> {
++            ["first", "second"]
++                .into_iter()
++                .map(|m| Event {
++                    event_type: EventType::Medium,
++                    message: m.to_string(),
++                })
++                .collect()
++        }
++    }
++
++    #[test]
++    fn on_a_severity_tie_the_first_event_takes_the_slot() {
++        let mut harness = Harness::new();
++        harness.add_analyzer(Box::new(TwoTied));
++        let row =
++            harness.analyze_qmdl_message(Ok(log_message(0, LogBody::IpTraffic { msg: vec![] })));
++        let slot = row.events[0].as_ref().unwrap();
++        assert!(slot.message.starts_with("first"), "{}", slot.message);
++        assert_eq!(row.additional_events.len(), 1);
++        assert!(row.additional_events[0].event.message.starts_with("second"));
 +    }
 +
 +    // A test analyzer that raises THREE events for every packet (T-OR-126):

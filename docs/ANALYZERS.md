@@ -146,8 +146,8 @@ empty generated struct in `pycrate-rs` until T-OR-110, patch 0012). The broader 
 were folded in by T-OR-128 (patch 0053): the downgrade/denial causes (#3, #6, #7, #12, #14,
 and #35) warn at Low (cause-based), every other cause is recorded as Informational. Over the 52
 recordings pulled 2026-12-08 (567,729 messages, inactive SIM) this records 37 real Attach
-Rejects -- #8 x27, #15 x5, #13 x4, #11 x1 -- and adds no warning. Folding the broader
-causes in, and adding the two confirmations once the parser supports them, is tracked as T-OR-108
+Rejects -- #8 x27, #15 x5, #13 x4, #11 x1 -- and adds no warning. Adding the two
+confirmations once the parser supports them is tracked as T-OR-108
 (the mobile-identity parsing it needs is T-OR-110, which also unblocks T-OR-054; the
 integrity-protection check overlaps T-OR-061).
 

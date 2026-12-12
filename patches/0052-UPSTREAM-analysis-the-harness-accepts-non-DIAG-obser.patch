@@ -1,4 +1,4 @@
-From 82cc186f2753bd8eb9c2dcafe7c77f1cb5725f0d Mon Sep 17 00:00:00 2001
+From 1dd584d569e6f69ea9242972f5eae59706ba7cfc Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Tue, 8 Dec 2026 19:31:37 -0500
 Subject: [PATCH] [UPSTREAM] analysis: the harness accepts non-DIAG
@@ -34,15 +34,19 @@ Review follow-up: a position fix is checked at the harness boundary (finite,
 latitude -90..90, longitude -180..180, accuracy finite and non-negative);
 an invalid one is recorded as skipped and not dispatched. Event messages
 must not carry the coordinates (documented on ExternalObservation).
+
+Review round 2: a Wi-Fi signal strength outside -127..=20 dBm is refused
+the same way, and the test asserts that a refused observation fills no
+analyzer slot at all.
 ---
- lib/src/analysis/analyzer.rs | 214 ++++++++++++++++++++++++++++++++++-
- 1 file changed, 213 insertions(+), 1 deletion(-)
+ lib/src/analysis/analyzer.rs | 226 ++++++++++++++++++++++++++++++++++-
+ 1 file changed, 225 insertions(+), 1 deletion(-)
 
 diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
-index 1f52c1f..2399120 100644
+index 300148a..ecf3ae1 100644
 --- a/lib/src/analysis/analyzer.rs
 +++ b/lib/src/analysis/analyzer.rs
-@@ -188,6 +188,51 @@ pub enum HeuristicInput<'a> {
+@@ -188,6 +188,52 @@ pub enum HeuristicInput<'a> {
      /// A packet no analyzer parses, reported for its timestamp only (see
      /// [`Analyzer::report_skipped_packet`]).
      SkippedPacket,
@@ -73,7 +77,8 @@ index 1f52c1f..2399120 100644
 +impl ExternalObservation {
 +    /// Whether the values are physically meaningful: a finite WGS84 position
 +    /// (latitude -90..=90, longitude -180..=180) with a finite, non-negative
-+    /// accuracy. Input from outside the modem is checked here, at the harness
++    /// accuracy, or a Wi-Fi signal strength in the reportable range
++    /// (-127..=20 dBm). Input from outside the modem is checked here, at the harness
 +    /// boundary, so an analyzer never sees NaN or an impossible fix.
 +    pub fn is_valid(&self) -> bool {
 +        match self {
@@ -88,13 +93,13 @@ index 1f52c1f..2399120 100644
 +                    && (-180.0..=180.0).contains(longitude)
 +                    && accuracy_m.is_none_or(|a| a.is_finite() && a >= 0.0)
 +            }
-+            ExternalObservation::WifiAccessPoint { .. } => true,
++            ExternalObservation::WifiAccessPoint { rssi_dbm, .. } => (-127..=20).contains(rssi_dbm),
 +        }
 +    }
  }
  
  /// An event beyond the first that one analyzer raised for one packet.
-@@ -289,6 +334,10 @@ pub trait Analyzer {
+@@ -289,6 +335,10 @@ pub trait Analyzer {
              HeuristicInput::SkippedPacket => {
                  self.report_skipped_packet(timestamp).into_iter().collect()
              }
@@ -105,7 +110,7 @@ index 1f52c1f..2399120 100644
          }
      }
  
-@@ -730,6 +779,33 @@ impl Harness {
+@@ -730,6 +780,33 @@ impl Harness {
          row
      }
  
@@ -139,7 +144,7 @@ index 1f52c1f..2399120 100644
      pub fn analyze_qmdl_messages(&mut self, container: MessagesContainer) -> Vec<AnalysisRow> {
          container
              .messages()
-@@ -752,7 +828,10 @@ impl Harness {
+@@ -752,7 +829,10 @@ impl Harness {
          input: &HeuristicInput,
          timestamp: DateTime<FixedOffset>,
      ) {
@@ -151,7 +156,7 @@ index 1f52c1f..2399120 100644
          let packet_num = self.packet_num;
          let mut events = Vec::with_capacity(self.analyzers.len());
          let mut additional = Vec::new();
-@@ -1300,6 +1379,139 @@ mod tests {
+@@ -1348,6 +1428,150 @@ mod tests {
          assert_eq!(back.events, row.events);
      }
  
@@ -215,10 +220,9 @@ index 1f52c1f..2399120 100644
 +                },
 +                ts,
 +            );
-+            assert!(
-+                row.events.iter().all(Option::is_none),
-+                "{latitude} {longitude}"
-+            );
++            // Not dispatched at all: no analyzer slot was even filled in.
++            assert!(row.events.is_empty(), "{latitude} {longitude}");
++            assert!(row.additional_events.is_empty());
 +            assert_eq!(
 +                row.skipped_message_reason.as_deref(),
 +                Some("invalid external observation")
@@ -235,6 +239,18 @@ index 1f52c1f..2399120 100644
 +        );
 +        assert!(row.skipped_message_reason.is_none());
 +        assert!(row.events[0].is_some());
++        // An impossible Wi-Fi signal strength is refused the same way.
++        for rssi_dbm in [i16::MIN, -128, 21, i16::MAX] {
++            let row = harness.analyze_external(
++                &ExternalObservation::WifiAccessPoint {
++                    oui: [0, 0, 0],
++                    rssi_dbm,
++                },
++                ts,
++            );
++            assert!(row.events.is_empty(), "{rssi_dbm}");
++            assert!(row.skipped_message_reason.is_some());
++        }
 +    }
 +
 +    #[test]
