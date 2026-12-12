@@ -71,9 +71,11 @@ while IFS= read -r line || [[ -n "$line" ]]; do
         # git mailinfo -k reads the mail header the way git am does: it unfolds
         # a long Subject and decodes a MIME-encoded one (format-patch encodes a
         # non-ASCII title), keeping the bracketed prefix and tag.
+        # --no-inbody-headers: a "Subject:" line at the start of the body must
+        # not replace the real subject, or a body could flip the tag.
         # awk reads all of mailinfo's output (no early exit, so no SIGPIPE under
         # pipefail) and keeps the first Subject line.
-        subject="$(git mailinfo -k /dev/null /dev/null < "$patch_file" \
+        subject="$(git mailinfo --no-inbody-headers -k /dev/null /dev/null < "$patch_file" \
             | awk '!seen && sub(/^Subject: /, "") { print; seen = 1 }')"
         subject="${subject#"${subject%%[![:space:]]*}"}"
         while [[ "$subject" == "[PATCH]"* || "$subject" == "[PATCH "*"]"* ]]; do

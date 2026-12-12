@@ -180,6 +180,27 @@ if PATCH_SET=upstream PATCHES_DIR="$work/patches" "$script" "$work/up7" >/dev/nu
 else
     ok "a tag glued to a word is not a tag"
 fi
+# A "Subject:" line at the start of the body (an in-body header, which git am
+# would honour) must not override the real subject's tag, in either direction.
+awk 'done == 0 && /^$/ { print; print "Subject: [PATCH] [LOCAL] in-body header"; print ""; done = 1; next } { print }' \
+    "$work/patches/0003-upstream.patch" > "$work/patches/0010-inbody-local.patch"
+awk 'done == 0 && /^$/ { print; print "Subject: [PATCH] [UPSTREAM] in-body header"; print ""; done = 1; next } { print }' \
+    "$work/patches/0001-test-marker.patch" > "$work/patches/0011-inbody-upstream.patch"
+printf '0010-inbody-local.patch\n' > "$work/patches/series"
+if PATCH_SET=upstream PATCHES_DIR="$work/patches" "$script" "$work/up8" >/dev/null \
+    && grep -q 'ORX-APPLY-PATCHES-TEST-MARKER' "$work/up8/README.md"; then
+    ok "an [UPSTREAM] patch with an in-body [LOCAL] Subject is applied"
+else
+    bad "an in-body [LOCAL] Subject overrode the [UPSTREAM] subject"
+fi
+printf '0011-inbody-upstream.patch\n' > "$work/patches/series"
+if out="$(PATCH_SET=upstream PATCHES_DIR="$work/patches" "$script" "$work/up9")" \
+    && ! grep -q 'ORX-APPLY-PATCHES-TEST-MARKER' "$work/up9/README.md" \
+    && grep -q '0 \[UPSTREAM\] patch(es), 1 \[LOCAL\] skipped' <<<"$out"; then
+    ok "a [LOCAL] patch with an in-body [UPSTREAM] Subject is skipped"
+else
+    bad "an in-body [UPSTREAM] Subject overrode the [LOCAL] subject"
+fi
 if PATCH_SET=local PATCHES_DIR="$work/patches" "$script" "$work/up3" >/dev/null 2>&1; then
     bad "an unknown PATCH_SET was accepted"
 else

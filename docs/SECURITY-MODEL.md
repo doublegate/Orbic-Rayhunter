@@ -142,7 +142,7 @@ claims were checked against the patched daemon tree and init script, not the uni
 | `:8080` API auth (0033) | verified | `[api_auth]` off by default, config-file-only (`daemon/src/config.rs`); no failed-login rate limit (documented limitation) |
 | Bind address (0028) | **stale, fixed** | landed in v1.5.0; the unparsable-value fallback to `0.0.0.0` (fail-open, keeps recording) was not stated here |
 | Config 0600 (0029, 0040) | verified, updated | `tighten_secret_file` with no-follow tests; 0040 reads through the same descriptor |
-| `wpa_sta.conf` mode | **new residual, fixed in v2.0.0** (T-OR-198, patch 0050) | `wifi-station` 0.10.1 `config.rs` writes with the default mode, then chmods 0600 |
+| `wpa_sta.conf` mode | **fixed in v2.0.0** for files written by config saves (T-OR-198, patch 0050); a file left loose by an older build is not retightened until the next save. Check with `ls -l /data/rayhunter/wpa_sta.conf` (the Orbic's path); fix with `chmod 600` on it or a config save | `wifi-station` 0.10.1 `config.rs` writes with the default mode, then chmods 0600 |
 | Takeover (0039, 0047) | **stale, fixed** | identity is now (PID, start time, `comm`) with `pid > 0` (`display/stock_ui.rs:77,254`); init script keeps the stock UI paused under an orphaned daemon (`dist/scripts/rayhunter_daemon:31`) |
 | OTA block | verified | `orx harden` verifies the `.orx-disabled` renames (`crates/orx-cli/src/harden.rs`) |
 | Backup-before-write gates | verified | `install`/`uninstall` (`install.rs` `execute` -> `verify::gate`), `harden --apply`, `purge --apply` (verified pull or `--force`), `alert set --apply` (config snapshot) |
