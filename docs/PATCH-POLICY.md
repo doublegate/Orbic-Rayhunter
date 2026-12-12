@@ -14,8 +14,8 @@ All changes to Rayhunter live in `patches/` as a series applied onto the pinned 
   patch sits among the `[UPSTREAM]` ones of the release that added it, and numbers are never
   reshuffled after a release. What keeps the upstreamable set independent of local changes is
   a check, not the order: the `[UPSTREAM]` patches alone must apply onto the pinned tag
-  (`PATCH_SET=upstream scripts/apply-patches.sh <dir>`) and build (`cargo check --locked` in
-  that tree); CI runs both. The tag is the first word of the subject after `[PATCH ...]`. An `[UPSTREAM]`
+  (`PATCH_SET=upstream scripts/apply-patches.sh <dir>`) and build (`cargo check --locked` of the
+  `rayhunter`, `rayhunter-daemon` and `rayhunter-check` crates in that tree); CI runs both. The tag is the first word of the subject after `[PATCH ...]`. An `[UPSTREAM]`
   patch that touches code next to a `[LOCAL]` change keeps its hunks' context to lines both
   trees share (for example `git format-patch -U2` for that patch, as 0045 does); the tree the
   whole series produces must stay byte-identical (T-OR-199).

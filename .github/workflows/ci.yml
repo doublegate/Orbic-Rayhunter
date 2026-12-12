@@ -237,7 +237,7 @@ jobs:
           touch daemon/web/build/rayhunter_orca_only.png daemon/web/build/rayhunter_text.png \
             daemon/web/build/favicon.png
           printf '' | gzip > daemon/web/build/index.html.gz
-          cargo check --locked -p rayhunter -p rayhunter-daemon --all-targets
+          cargo check --locked -p rayhunter -p rayhunter-daemon -p rayhunter-check --all-targets
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: orbic-rayhunter-devel
