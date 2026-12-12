@@ -28,6 +28,10 @@ key_input_mode = 1
 # break in. OK pages/wakes, Menu opens the stock menu for 8 s, holding OK 2 s
 # hands over too. Confirmed on this unit 2026-12-06: menu opens and closes,
 # screen sleeps after 30 s and wakes on OK, a second OK hold powers off.
+# Known issue (T-OR-200, v1.10.0): at a full-screen ui_level, a daemon restart
+# while the screen is dark (config save, crash restart) can leave it plain white
+# until a power cycle; recording is unaffected. Wake the screen before saving the
+# config, or set this to false (the stock screen can then break in again).
 stock_ui_takeover = true
 
 # Notifications (upstream supports ntfy). Set a private, unguessable topic.

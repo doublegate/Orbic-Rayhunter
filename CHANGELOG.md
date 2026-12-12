@@ -355,13 +355,18 @@ TLS stack was also exercised end to end with `orx alert test`.
 ### Known issues
 
 - **The screen can stick on plain white after a daemon restart** (T-OR-200). This affects only
-  units with `stock_ui_takeover = true`, which is off by default and on in the Orbic template.
+  units that have `stock_ui_takeover = true` and a full-screen `ui_level` (2-7) together.
+  - The takeover is off in the daemon's defaults. The Orbic template turns it on but installs
+    `ui_level = 1`, where the takeover does not run, so a template install is unaffected until
+    a full-screen mode is chosen.
   - **Trigger:** the daemon restarts while the screen is dark (after 30 s idle). A config save
     from the web UI, `orx alert set`, or a supervisor restart after a crash all restart it.
   - **Effect:** the panel turns white and the OK button no longer wakes it.
   - **Not affected:** recording, detection and the web UI carry on normally.
-  - **Workaround:** power-cycle the unit. To avoid it, wake the screen (press OK) before
-    changing the config.
+  - **Workaround:** power-cycle the unit.
+  - **To avoid it:** wake the screen (press OK) before changing the config, or set
+    `stock_ui_takeover = false`. With the takeover off, the stock screen can break into the
+    full-screen modes again.
   - **Fix:** planned under T-OR-200.
 
 ## [1.9.0] - 2026-12-06
