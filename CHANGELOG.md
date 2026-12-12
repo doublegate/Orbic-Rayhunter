@@ -1,5 +1,20 @@
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-12
+
+Stable release (Phase 7 close). v2.0.0 adds no new features to v1.10.0. It contains:
+
+- the final security audit (T-OR-104);
+- a daemon fix that writes the Wi-Fi client config owner-only from creation (T-OR-198, patch 0050);
+- a build check that the `[UPSTREAM]` patches apply and compile without the `[LOCAL]` ones
+  (T-OR-199).
+
+The patch series is 0001-0050 on upstream Rayhunter v0.13.0. The release candidate passed the full
+uninstall/restore rehearsal (T-OR-103) and the on-device smoke list on `ORB400L_V1.2.0_BVZRT`, and
+then a soak: a 3 h sampled soak passed (4 hourly samples: RSS 3.7-3.8 MiB, CPU 1.22-1.38%, free RAM 98.5-99.2 MiB), after 6.3 h of unsampled running since the install with no reboot. The known issues T-OR-200 (screen stuck white after a restart while dark)
+and T-OR-201 (unexplained reboots seen once) from v1.10.0 are unchanged and move to v2.1.0,
+because a fix for either can only be verified with someone at the device.
+
 ### Security
 
 - **Security audit** (T-OR-104): `docs/SECURITY-MODEL.md` re-checked claim by claim

@@ -241,6 +241,26 @@ read it) and, unless `--no-shell`, read the daemon's figures and closed the root
 a `:24` close that cannot be confirmed fails the run. Ctrl-C, SIGTERM and SIGHUP end the run but
 keep the partial sample. Anything else is a FAIL that names the reason.
 
+### v2.0.0 release-candidate soak (2026-12-12): PASS
+
+- **Build:** the v2.0.0 RC, patches 0001-0050 (daemon sha256 `cd53cb97...`). The only daemon change
+  since v1.10.0 is patch 0050 (`wpa_sta.conf` written owner-only).
+- **Install:** installed at 02:26 EST, after the uninstall/restore rehearsal (T-OR-103). It then ran
+  6.3 h unsampled with no reboot.
+- **Soak:** `scripts/soak.py --hours 3`, 08:42-11:42 EST, with the sampler's own verdict **PASS**.
+- **Conditions:** same as the v1.10.0 re-soak below (`ui_level` 6, takeover on, idle LTE, SIM
+  inactive).
+
+| Hour | CPU | RSS | Free RAM | `/data` free | QMDL | Battery |
+|---|---|---|---|---|---|---|
+| 0 | | 3.8 MiB | 98.5 MiB | 159.2 MiB | 0.0 MiB | 100% |
+| 1 | 1.22% | 3.7 MiB | 98.9 MiB | 164.3 MiB | 0.3 MiB | 100% |
+| 2 | 1.28% | 3.7 MiB | 99.2 MiB | 163.1 MiB | 0.6 MiB | 100% |
+| 3 | 1.38% | 3.7 MiB | 99.2 MiB | 161.0 MiB | 1.1 MiB | 100% |
+
+The figures match the v1.10.0 72 h soak. The shorter soak is enough because the daemon differs only in
+the Wi-Fi config writer, which runs on a config save and not during recording.
+
 ### v1.10.0 re-soak (2026-12-09 to 2026-12-12): every sample met the criteria
 
 - **Build:** main `4e3741e`, patches 0001-0049; daemon sha256 `23708040...` (full hash in

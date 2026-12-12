@@ -172,7 +172,9 @@ lsusb -d 05c6:9008
       (**none merged upstream as of 2026-12-06**)
 - [x] T-OR-102: 72 h continuous recording soak; hourly samples into the PERFORMANCE.md soak table
       (done 2026-12-12 on the v1.10.0 release build; see the re-soak item below)
-- [ ] T-OR-103: v2.0.0-rc.1; full uninstall/restore rehearsal on the RC
+- [x] T-OR-103: v2.0.0-rc.1; full uninstall/restore rehearsal on the RC (2026-12-12: uninstall to
+      stock verified, RC `cd53cb97...` installed, smoke list passed, `wpa_sta.conf` written 0600 on
+      the device and removed again)
 
 Added to v1.10.0 during the sprint (user requests and v1.9.0 review follow-ups):
 
@@ -272,7 +274,7 @@ cargo run -p orx-cli -- verify
 - [x] T-OR-199: patch-series order -- `PATCH-POLICY.md` now states release order plus an
       `[UPSTREAM]`-only apply check (`PATCH_SET=upstream`) and compile check, both in CI; 0045 regenerated so that set
       applies and builds without the `[LOCAL]` patches; full-series tree byte-identical
-- [ ] T-OR-105: release v2.0.0 per [docs/RELEASE-PROCESS.md](../docs/RELEASE-PROCESS.md)
+- [x] T-OR-105: release v2.0.0 per [docs/RELEASE-PROCESS.md](../docs/RELEASE-PROCESS.md) (2026-12-12)
 
 Acceptance criteria: every `[UPSTREAM]` ticket merged upstream, open as a PR, or declined with
 the reason recorded; release checklist passes.
