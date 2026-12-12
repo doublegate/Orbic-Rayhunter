@@ -170,7 +170,8 @@ lsusb -d 05c6:9008
       re-check before v2.0.0-rc.1)
 - [x] T-OR-101: drop `[UPSTREAM]` patches merged upstream; CHANGELOG entry per dropped patch
       (**none merged upstream as of 2026-12-06**)
-- [ ] T-OR-102: 72 h continuous recording soak; hourly samples into the PERFORMANCE.md soak table
+- [x] T-OR-102: 72 h continuous recording soak; hourly samples into the PERFORMANCE.md soak table
+      (done 2026-12-12 on the v1.10.0 release build; see the re-soak item below)
 - [ ] T-OR-103: v2.0.0-rc.1; full uninstall/restore rehearsal on the RC
 
 Added to v1.10.0 during the sprint (user requests and v1.9.0 review follow-ups):
@@ -227,13 +228,22 @@ Added to v1.10.0 during the sprint (user requests and v1.9.0 review follow-ups):
       (patch 0049), remaining non-firmware advisories listed with reasons in
       `.github/daemon-audit-ignore.txt`, `daemon-audit` CI job; with it the DIAG-parser
       allocation bounds (patch 0048)
-- [ ] Re-soak (T-OR-102) the v1.10.0 release build (the 49-patch build): stop the old sampler
+- [x] Re-soak (T-OR-102) the v1.10.0 release build (the 49-patch build): stop the old sampler
       unit, fresh verified backup, install, 72 h soak; send `orx alert test` right after install
       and near the end, so the upgraded TLS stack (rustls) actually runs on the device (with the
       inactive SIM no warning fires, so nothing else would exercise it); then the verdict, the
-      paging check and the tag
+      paging check and the tag. Done 2026-12-12: 72 h, every sample met the PASS criteria (sampler stopped by SIGTERM after hour 72; RSS 4.0-4.1 MiB flat, CPU
+      1.2%, 0.164 MB/h on disk; `docs/PERFORMANCE.md`); `orx alert test` against a host TLS
+      listener: the device's rustls completed a TLS 1.3 handshake and rejected the untrusted
+      certificate, as it should
 - [ ] T-OR-198 (v2.0.0): create `wpa_sta.conf` 0600 from the start
-- [ ] After the soak: confirm technical-screen paging after the press debounce (`ui_level` 7)
+- [x] After the soak: confirm technical-screen paging after the press debounce (`ui_level` 7).
+      Confirmed on hardware 2026-12-12: pages rotate, a press turns the page at once and holds
+      it, the screen sleeps after 30 s and OK wakes it
+- [ ] T-OR-200 (v2.0.0): screen stuck white after a daemon restart while the screen is dark
+      (`stock_ui_takeover`); found in the same session, shipped in v1.10.0 as a known issue
+- [ ] T-OR-201 (v2.0.0): unexplained device reboots (4 in 17 min, 2026-12-12); capture the
+      kernel log across a recurrence, test with the takeover off
 
 Acceptance criteria: soak with no daemon exit, no storage exhaustion, hotspot reachable
 throughout; restore rehearsal passes.

@@ -1,5 +1,22 @@
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-12
+
+Display, web-UI and hardening release (Phase 7, v1.10.0 scope). It contains:
+
+- three new on-device screens (glyph rain, live status, technical status);
+- an optional takeover of the Orbic's stock screen and buttons;
+- a web-UI light/dark theme;
+- the daemon and web-UI review fixes (T-OR-196);
+- a refreshed daemon dependency lockfile, past its RustSec advisories, plus DIAG-parser
+  allocation bounds (T-OR-197).
+
+The patch series is 0001-0049 on upstream Rayhunter v0.13.0. The released daemon passed a
+72 h soak on `ORB400L_V1.2.0_BVZRT` with flat memory (`docs/PERFORMANCE.md`). The device's new
+TLS stack was exercised with `orx alert test` against a host TLS listener: it completed a TLS 1.3
+handshake and rejected the listener's untrusted certificate. No alert was delivered, and delivery
+to a server with a valid certificate was not exercised on the device.
+
 ### Added
 
 - **Three new on-device display modes** (patches 0035-0036, `[UPSTREAM]`, T-OR-176..178),
@@ -336,6 +353,33 @@
   `actions/setup-python` v5 -> v7.1.0 (Node 24; the removed `pip-install` input and EOL Python
   versions are unused here, the job pins Python 3.12), `taiki-e/install-action` v2.90.8 ->
   v2.90.11, and `github/codeql-action` `init`/`analyze` to the current v4 commit.
+
+### Known issues
+
+- **The screen can stick on plain white after a daemon restart** (T-OR-200). This affects only
+  units that have `stock_ui_takeover = true` and a full-screen `ui_level` (2-7) together.
+  - The takeover is off in the daemon's defaults. The Orbic template turns it on but installs
+    `ui_level = 1`, where the takeover does not run, so a template install is unaffected until
+    a full-screen mode is chosen.
+  - **Trigger:** the daemon restarts while the screen is dark (after 30 s idle). A config save
+    from the web UI, an `orx alert set --apply` that changes the value (a dry run does not restart),
+    or a supervisor restart after a crash all restart it.
+  - **Effect:** the panel turns white and the power/OK button no longer wakes it.
+  - **Not affected:** recording, detection and the web UI carry on normally.
+  - **Workaround:** power-cycle the unit by holding the power/OK button until it switches off (the
+    screen stays white meanwhile; with the takeover, the first hold may only hand the screen over,
+    so hold again), then switch it on.
+  - **To avoid it:** wake the screen (press OK) before changing the config, or set
+    `stock_ui_takeover = false`. With the takeover off, the stock screen can break into the
+    full-screen modes again.
+  - **Fix:** planned under T-OR-200.
+- **Unexplained reboots seen once, under investigation** (T-OR-201). During the release checks
+  the unit rebooted four times in 17 minutes (one reboot coincided with an OK press), then ran
+  normally through many presses. Each was a processor-controlled shutdown with nothing in
+  Rayhunter's log, so the trigger is not yet known: the stock firmware and the screen takeover
+  are both candidates. They followed a T-OR-200 white screen and several daemon restarts; the
+  72 h soak before them had none. If it happens to you, setting `stock_ui_takeover = false` is
+  the first thing to try.
 
 ## [1.9.0] - 2026-12-06
 
