@@ -15,7 +15,7 @@ these files break them into sprint tasks. Current state is reported only in
 | [PHASE-4-orx-tooling.md](PHASE-4-orx-tooling.md) | 4 | v0.5.0..v1.0.0 | T-OR-032..T-OR-044, T-OR-106, T-OR-114, T-OR-187..T-OR-190 |
 | [PHASE-5-v1.1-v1.3-features.md](PHASE-5-v1.1-v1.3-features.md) | 5 | v1.1.0..v1.3.0 | T-OR-045..T-OR-068, T-OR-107..T-OR-113, T-OR-115..T-OR-123, T-OR-191 |
 | [PHASE-6-v1.4-v1.6-performance-hardening.md](PHASE-6-v1.4-v1.6-performance-hardening.md) | 6 | v1.4.0..v1.6.0 | T-OR-069..T-OR-088, T-OR-124, T-OR-125 |
-| [PHASE-7-v1.7-v2.0-pipeline-firmware-release.md](PHASE-7-v1.7-v2.0-pipeline-firmware-release.md) | 7 | v1.7.0..v2.0.0 | T-OR-089..T-OR-105, T-OR-170, T-OR-173..T-OR-186, T-OR-192, T-OR-193, T-OR-195..T-OR-198 |
+| [PHASE-7-v1.7-v2.0-pipeline-firmware-release.md](PHASE-7-v1.7-v2.0-pipeline-firmware-release.md) | 7 | v1.7.0..v2.0.0 | T-OR-089..T-OR-105, T-OR-170, T-OR-173..T-OR-186, T-OR-192, T-OR-193, T-OR-195..T-OR-198, T-OR-200 |
 | [PHASE-8-v2.1-detection-reject-cause.md](PHASE-8-v2.1-detection-reject-cause.md) | 8 | v2.1.0 | T-OR-126..T-OR-129 |
 | [PHASE-9-v2.2-detection-signal-cell-identity.md](PHASE-9-v2.2-detection-signal-cell-identity.md) | 9 | v2.2.0 | T-OR-130..T-OR-137, T-OR-171 |
 | [PHASE-10-v2.3-marlin-identity-exposure.md](PHASE-10-v2.3-marlin-identity-exposure.md) | 10 | v2.3.0 | T-OR-138..T-OR-140 |

@@ -192,6 +192,7 @@ rows below were measured on the v1.2.1 daemon, the boot and restart rows on v1.4
 | Free RAM | daemon stopped | | | | | |
 | Free RAM | daemon running | | | | | |
 | Storage growth | idle LTE, 0 clients, SIM inactive | v1.2.1 daemon (patches 0001-0023, all detectors on) | 2026-11-28 | 1 (10 samples/27 min) | **~0.17 MB/hr (~4 MB/day)** compressed QMDL | `/api/qmdl-manifest` `qmdl_size_bytes` sampled every 3 min (T-OR-068); the rate is the slope of those samples over the 27 min window (0.17 MB/hr there is about 77 KB), not the recording's total size, so the 176 KB `du` figure below (the whole recording, including what it held before sampling) does not divide into it. `/data` free-space dropped faster (~8 MB/hr) but on-device `du` showed QMDL 176 KB + analysis NDJSON 8 KB + log 2 KB -- the rest is shared stock-firmware activity, not rayhunter |
+| Storage growth | idle LTE, 0 clients, SIM inactive, 72 h | v1.10.0 re-soak daemon (patches 0001-0049, all detectors on) | 2026-12-12 | 1 (72 h) | **0.164 MB/hr (~3.9 MB/day)** stored, 0.315 MB/hr raw | `/api/qmdl-manifest` `qmdl_size_bytes` (stored, gzip) over the whole recording; raw from the downloaded QMDL. Rises when the serving cell is weak (see "Results: soak") |
 | Storage growth | active LTE | | | | | needs a hotspot client passing traffic |
 | Log growth | idle LTE, SIM inactive | v1.2.1 daemon | 2026-11-28 | 1 (~1 h) | ~2 KB/hr (`rayhunter.log`) | `du -sk`; rotated to `.1` on restart since patch 0026 (T-OR-066) |
 | Battery drain | `ui_level = 1`, 0 clients | | | | | |
@@ -239,6 +240,50 @@ read it) and, unless `--no-shell`, read the daemon's figures and closed the root
 a `:24` close that cannot be confirmed fails the run. Ctrl-C, SIGTERM and SIGHUP end the run but
 keep the partial sample. Anything else is a FAIL that names the reason.
 
+### v1.10.0 re-soak (2026-12-09 to 2026-12-12): PASS
+
+- **Build:** main `4e3741e`, patches 0001-0049; daemon sha256 `23708040...` (full hash in
+  `PROJECT-STATUS.md`).
+- **Conditions:** idle LTE, SIM inactive, all detectors on, 0 hotspot clients, USB-connected.
+- **Run:** 73 hourly samples (hours 0-72), 00:16 EST 12-09 to 00:42 EST 12-12. There were no
+  gaps and no notes.
+- **Ending:** the sampler was stopped by SIGTERM after the hour-72 sample. A `--hours 72.005`
+  restart margin had rounded its sample count up to hour 73. The verdict listed no problem other
+  than the interruption.
+
+Selected rows (the full CSV and report are in the gitignored
+`backups/2026-12-09-soak-v1.10.0-resoak/`):
+
 | Hour | CPU | RSS | Free RAM | `/data` free | QMDL | Battery | Notes |
 |---|---|---|---|---|---|---|---|
-| | | | | | | | |
+| 0 | | 4.1 MiB | 99.0 MiB | 175.0 MiB | 0.0 MiB | 100% | CPU needs two samples |
+| 12 | 1.23% | 4.1 MiB | 99.0 MiB | 169.4 MiB | 1.7 MiB | 100% | |
+| 24 | 1.22% | 4.1 MiB | 98.6 MiB | 169.1 MiB | 3.4 MiB | 100% | |
+| 36 | 1.22% | 4.1 MiB | 98.4 MiB | 161.1 MiB | 5.0 MiB | 100% | |
+| 43 | 1.63% | 4.1 MiB | 98.3 MiB | 158.4 MiB | 6.0 MiB | 100% | host downloaded the recordings |
+| 48 | 1.22% | 4.1 MiB | 98.3 MiB | 168.3 MiB | 6.9 MiB | 100% | |
+| 60 | 1.24% | 4.1 MiB | 98.2 MiB | 157.4 MiB | 9.1 MiB | 100% | |
+| 72 | 1.55% | 4.1 MiB | 98.2 MiB | 154.1 MiB | 11.3 MiB | 100% | host downloaded the recording |
+
+Over the whole run:
+
+- **CPU:** 1.20-1.26% of one core, averaged over each hour. The two higher readings are the
+  host's own downloads. The figure is above the v1.2.1 profile (0.40%), in line with the display
+  cost measured for v1.10.0 above (1.8% over 30 s at `ui_level` 3).
+- **RSS:** 4.0-4.1 MiB, flat, so no leak.
+- **Free RAM:** 98.2-99.1 MiB.
+- **`/data` free:** 153-176 MiB. It moves with stock-firmware activity and has no downward trend.
+
+**Storage.** The recording grew to 11.81 MB stored (22.67 MB raw) in 72.0 h. That is
+**0.164 MB/h on disk** (gzip ratio 0.52; 0.315 MB/h raw), or about 3.9 MB/day. At about 160 MB
+free, `/data` lasts more than 40 days.
+
+**The rate depends on signal strength.** Below a serving RSRP of about -107 dBm, the modem logs
+neighbour measurements (0xB180), and search (0xB114), far more often:
+
+- about 30 neighbour records per hour at -105 dBm;
+- about 1,300 per hour at -110 dBm.
+
+The raw rate rose from 0.28 to 0.36 MB/h when the cell weakened on the second night. The
+threshold is internal to the modem: the cell's broadcast SIB3 search thresholds do not explain it.
+Size storage budgets for the weak-signal case.

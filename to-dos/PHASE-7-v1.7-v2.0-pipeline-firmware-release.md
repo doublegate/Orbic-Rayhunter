@@ -227,13 +227,20 @@ Added to v1.10.0 during the sprint (user requests and v1.9.0 review follow-ups):
       (patch 0049), remaining non-firmware advisories listed with reasons in
       `.github/daemon-audit-ignore.txt`, `daemon-audit` CI job; with it the DIAG-parser
       allocation bounds (patch 0048)
-- [ ] Re-soak (T-OR-102) the v1.10.0 release build (the 49-patch build): stop the old sampler
+- [x] Re-soak (T-OR-102) the v1.10.0 release build (the 49-patch build): stop the old sampler
       unit, fresh verified backup, install, 72 h soak; send `orx alert test` right after install
       and near the end, so the upgraded TLS stack (rustls) actually runs on the device (with the
       inactive SIM no warning fires, so nothing else would exercise it); then the verdict, the
-      paging check and the tag
+      paging check and the tag. Done 2026-12-12: 72 h PASS (RSS 4.0-4.1 MiB flat, CPU
+      1.2%, 0.164 MB/h on disk; `docs/PERFORMANCE.md`); `orx alert test` against a host TLS
+      listener: the device's rustls completed a TLS 1.3 handshake and rejected the untrusted
+      certificate, as it should
 - [ ] T-OR-198 (v2.0.0): create `wpa_sta.conf` 0600 from the start
-- [ ] After the soak: confirm technical-screen paging after the press debounce (`ui_level` 7)
+- [x] After the soak: confirm technical-screen paging after the press debounce (`ui_level` 7).
+      Confirmed on hardware 2026-12-12: pages rotate, a press turns the page at once and holds
+      it, the screen sleeps after 30 s and OK wakes it
+- [ ] T-OR-200: screen stuck white after a daemon restart while the screen is dark
+      (`stock_ui_takeover`); found in the same session, shipped in v1.10.0 as a known issue
 
 Acceptance criteria: soak with no daemon exit, no storage exhaustion, hotspot reachable
 throughout; restore rehearsal passes.

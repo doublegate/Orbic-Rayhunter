@@ -45,7 +45,7 @@ v0.13.0 (`upstream/`, commit cd462a1).
 | v1.8.0 | Host data pipeline (read/catalog/verify) | 7 | T-OR-089, T-OR-090, T-OR-093 (T-OR-091/092 deferred to T-OR-145) |
 | v1.9.0 | Firmware-level work (aggressive tier) | 7 | T-OR-094 .. T-OR-099, T-OR-170 |
 | v1.10.0 | Upstream sync and 72 h soak; display modes and stock-UI takeover; review backlog; daemon review leftovers and dependency advisories (re-soaked) | 7 | T-OR-100 .. T-OR-103, T-OR-176 .. T-OR-186, T-OR-193, T-OR-195 .. T-OR-197 |
-| v2.0.0 | Stable release | 7 | T-OR-104 .. T-OR-105, T-OR-198 |
+| v2.0.0 | Stable release | 7 | T-OR-104 .. T-OR-105, T-OR-198, T-OR-200 |
 | v2.1.0 | Detection depth I: reject-cause / bidding-down + structural enablers | 8 | T-OR-126 .. T-OR-129 |
 | v2.2.0 | Detection depth II: signal / cell-identity / measurement | 9 | T-OR-130 .. T-OR-137, T-OR-171 |
 | v2.3.0 | Marlin Identity-Exposure engine + scoring + 2G/3G | 10 | T-OR-138 .. T-OR-140 |
@@ -378,6 +378,7 @@ throughout.
 |---|---|---|---|
 | T-OR-104 | Final security audit and documentation sweep | doc | open |
 | T-OR-198 | `wpa_sta.conf` created 0600 from the start (from T-OR-104): the `wifi-station` crate (0.10.1) writes it with the default mode and chmods afterwards, so the Wi-Fi client key is briefly readable by local processes. Fix upstream in `wifi-station` or wrap the write in the daemon. Minted 2026-12-08 | [UPSTREAM] | open |
+| T-OR-200 | Screen stuck white after a daemon restart while the screen is dark (`stock_ui_takeover`, patch 0039; found in the v1.10.0 release checks 2026-12-12). Reproduced: with the screen dark (30 s idle), a config save restarts the daemon, which resumes `qt_daemon` and pauses it again 2 s later; the panel then shows plain white, OK does not wake it, and only a power cycle recovers it. The driver reads the normal dark state (`bl_gpio=0`, `sleep_mode=0`) and the daemon keeps recording. Suspected: the resumed `qt_daemon` starts its own panel wake and is paused partway through. Fix: re-initialise or re-wake the panel when taking over, or wait for the stock program to settle before pausing it; add an on-device check. Also: after a cold boot the first wake press was once missed. Shipped in v1.10.0 as a known issue (the takeover is off by default). Minted 2026-12-12 | [LOCAL] | open |
 | T-OR-105 | Release v2.0.0 | host | open |
 
 Exit criteria: [docs/RELEASE-PROCESS.md](docs/RELEASE-PROCESS.md) checklist passes; all

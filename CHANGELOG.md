@@ -1,5 +1,20 @@
 ## [Unreleased]
 
+## [1.10.0] - 2026-12-12
+
+Display, web-UI and hardening release (Phase 7, v1.10.0 scope). It contains:
+
+- three new on-device screens (glyph rain, live status, technical status);
+- an optional takeover of the Orbic's stock screen and buttons;
+- a web-UI light/dark theme;
+- the daemon and web-UI review fixes (T-OR-196);
+- a refreshed daemon dependency lockfile, past its RustSec advisories, plus DIAG-parser
+  allocation bounds (T-OR-197).
+
+The patch series is 0001-0049 on upstream Rayhunter v0.13.0. The released daemon passed a
+72 h soak on `ORB400L_V1.2.0_BVZRT` with flat memory (`docs/PERFORMANCE.md`). The device's new
+TLS stack was also exercised end to end with `orx alert test`.
+
 ### Added
 
 - **Three new on-device display modes** (patches 0035-0036, `[UPSTREAM]`, T-OR-176..178),
@@ -336,6 +351,18 @@
   `actions/setup-python` v5 -> v7.1.0 (Node 24; the removed `pip-install` input and EOL Python
   versions are unused here, the job pins Python 3.12), `taiki-e/install-action` v2.90.8 ->
   v2.90.11, and `github/codeql-action` `init`/`analyze` to the current v4 commit.
+
+### Known issues
+
+- **The screen can stick on plain white after a daemon restart** (T-OR-200). This affects only
+  units with `stock_ui_takeover = true`, which is off by default and on in the Orbic template.
+  - **Trigger:** the daemon restarts while the screen is dark (after 30 s idle). A config save
+    from the web UI, `orx alert set`, or a supervisor restart after a crash all restart it.
+  - **Effect:** the panel turns white and the OK button no longer wakes it.
+  - **Not affected:** recording, detection and the web UI carry on normally.
+  - **Workaround:** power-cycle the unit. To avoid it, wake the screen (press OK) before
+    changing the config.
+  - **Fix:** planned under T-OR-200.
 
 ## [1.9.0] - 2026-12-06
 

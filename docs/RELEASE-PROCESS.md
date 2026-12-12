@@ -34,7 +34,7 @@ every release note.
    the tag (it reproduces a build only to within a few hundred bytes, see
    `re/notes/reproducible-build.md`) and creates the release as a **draft**. While it is a
    draft, compare the asset's SHA-256 with the daemon that passed on-device verification (and
-   the soak, when the release has one; for v1.10.0 that is `06c7833b...`, the installed build,
+   the soak, when the release has one; for v1.10.0 that is `23708040...`, the re-soaked build,
    recorded in `PROJECT-STATUS.md`). If they differ, replace the draft's asset with the tested
    build: copy it to a file named exactly `rayhunter-daemon` (`gh` names an asset after the
    file's basename, so any other name adds a second asset instead of replacing it), run
