@@ -362,7 +362,8 @@ to a server with a valid certificate was not exercised on the device.
     `ui_level = 1`, where the takeover does not run, so a template install is unaffected until
     a full-screen mode is chosen.
   - **Trigger:** the daemon restarts while the screen is dark (after 30 s idle). A config save
-    from the web UI, `orx alert set`, or a supervisor restart after a crash all restart it.
+    from the web UI, an `orx alert set --apply` that changes the value (a dry run does not restart),
+    or a supervisor restart after a crash all restart it.
   - **Effect:** the panel turns white and the power/OK button no longer wakes it.
   - **Not affected:** recording, detection and the web UI carry on normally.
   - **Workaround:** power-cycle the unit by holding the power/OK button until it switches off (the

@@ -170,7 +170,8 @@ lsusb -d 05c6:9008
       re-check before v2.0.0-rc.1)
 - [x] T-OR-101: drop `[UPSTREAM]` patches merged upstream; CHANGELOG entry per dropped patch
       (**none merged upstream as of 2026-12-06**)
-- [ ] T-OR-102: 72 h continuous recording soak; hourly samples into the PERFORMANCE.md soak table
+- [x] T-OR-102: 72 h continuous recording soak; hourly samples into the PERFORMANCE.md soak table
+      (done 2026-12-12 on the v1.10.0 release build; see the re-soak item below)
 - [ ] T-OR-103: v2.0.0-rc.1; full uninstall/restore rehearsal on the RC
 
 Added to v1.10.0 during the sprint (user requests and v1.9.0 review follow-ups):
@@ -231,7 +232,7 @@ Added to v1.10.0 during the sprint (user requests and v1.9.0 review follow-ups):
       unit, fresh verified backup, install, 72 h soak; send `orx alert test` right after install
       and near the end, so the upgraded TLS stack (rustls) actually runs on the device (with the
       inactive SIM no warning fires, so nothing else would exercise it); then the verdict, the
-      paging check and the tag. Done 2026-12-12: 72 h PASS (RSS 4.0-4.1 MiB flat, CPU
+      paging check and the tag. Done 2026-12-12: 72 h, every sample met the PASS criteria (sampler stopped by SIGTERM after hour 72; RSS 4.0-4.1 MiB flat, CPU
       1.2%, 0.164 MB/h on disk; `docs/PERFORMANCE.md`); `orx alert test` against a host TLS
       listener: the device's rustls completed a TLS 1.3 handshake and rejected the untrusted
       certificate, as it should

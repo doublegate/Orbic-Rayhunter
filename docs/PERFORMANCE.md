@@ -240,7 +240,7 @@ read it) and, unless `--no-shell`, read the daemon's figures and closed the root
 a `:24` close that cannot be confirmed fails the run. Ctrl-C, SIGTERM and SIGHUP end the run but
 keep the partial sample. Anything else is a FAIL that names the reason.
 
-### v1.10.0 re-soak (2026-12-09 to 2026-12-12): PASS
+### v1.10.0 re-soak (2026-12-09 to 2026-12-12): every sample met the criteria
 
 - **Build:** main `4e3741e`, patches 0001-0049; daemon sha256 `23708040...` (full hash in
   `PROJECT-STATUS.md`).
@@ -250,8 +250,9 @@ keep the partial sample. Anything else is a FAIL that names the reason.
 - **Run:** 73 hourly samples (hours 0-72), 00:16 EST 12-09 to 00:42 EST 12-12. There were no
   gaps and no notes.
 - **Ending:** the sampler was stopped by SIGTERM after the hour-72 sample. A `--hours 72.005`
-  restart margin had rounded its sample count up to hour 73. The verdict listed no problem other
-  than the interruption.
+  restart margin had rounded its sample count up to hour 73. The sampler's own verdict is therefore
+  `FAIL: interrupted (SIGTERM)`, not PASS. Its checks over the 73 samples found no other problem,
+  so every sample met the PASS criteria.
 
 Selected rows (the full CSV and report are in the gitignored
 `backups/2026-12-09-soak-v1.10.0-resoak/`):
@@ -282,8 +283,10 @@ Over the whole run:
 **Storage.** The recording grew to 11.81 MB stored (22.67 MB raw; decimal MB from the API and
 the downloaded file, where the table's QMDL column is MiB) over its 72.0 h span. That is
 **0.164 MB/h on disk** (gzip ratio 0.52; 0.315 MB/h raw), or about 3.9 MB/day. At about 160 MB
-free, `/data` lasts more than 40 days at this rate, and still about a month at the weak-signal
-rate below (before any retention cap applies).
+free, recording growth alone would take `/data` down to the template's
+`min_space_to_continue_recording_mb = 32` in about 32 days, or about 27 days at the weak-signal
+rate below. That ignores stock-firmware use of `/data`. In practice the template's
+`max_recording_store_size_mb = 128` deletes the oldest recordings first.
 
 **The rate depends on signal strength.** Below a serving RSRP of about -107 dBm, the modem logs
 neighbour measurements (0xB180), and search (0xB114), far more often:
