@@ -39,7 +39,7 @@ existing corpus is reproducible.
       stationary using GPS when available) -- realizes T-OR-118. Corroborating-weight; per-region tuning.
 - [x] T-OR-133 (patch 0062, `propagation_fingerprint`): anomalous-propagation / RSRP fingerprint (impossible power; post-reselection
       dominance). Corroborating-weight only (RF swings from mobility/multipath = high FP alone).
-- [ ] T-OR-134: SIB/MIB distribution monitor -- learn per-operator SIB1/SIB2 field distributions and
+- [ ] T-OR-134 (SIB2-without-value-tag check done, patch 0063; learned distributions open): SIB/MIB distribution monitor -- learn per-operator SIB1/SIB2 field distributions and
       flag outliers; harden the existing SIB6/7 + incomplete-SIB rules.
 - [ ] T-OR-135: RACH timing-advance outlier (0xB167/0xB168/0xB062 -> `report_measurement`) -- realizes
       T-OR-117 (upstream #756). Single-sample, corroborating-only; needs active SIM to calibrate.
