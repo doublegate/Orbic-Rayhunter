@@ -8,7 +8,7 @@ Parse-only; the one device-touching item (T-OR-137) is config-only. Tickets T-OR
 
 ## Sprint 9.1: Capture profiles + measurement / MAC parsing (v2.2.0, part 1)
 
-- [ ] T-OR-137: detector-targeted DIAG capture profiles (forensic/rach/measurement) enabling
+- [ ] T-OR-137 (`forensic` profile done, patch 0061; on-device confirmation open): detector-targeted DIAG capture profiles (forensic/rach/measurement) enabling
       0xB0C1/0xB0C2/0xB0EA/0xB0EB/0xB061/**0xB062**/0xB167/0xB168, plugging into the existing
       `capture_profile` config + configurable `DiagDevice` log set (T-OR-067, patch 0024). Config-only
       (low-risk). **Gated on the read-only diagchar-contention check T-OR-099 (v1.9.0, Phase 7).**
@@ -44,7 +44,7 @@ existing corpus is reproducible.
 - [ ] T-OR-135: RACH timing-advance outlier (0xB167/0xB168/0xB062 -> `report_measurement`) -- realizes
       T-OR-117 (upstream #756). Single-sample, corroborating-only; needs active SIM to calibrate.
       Its DIAG codes are enabled by T-OR-137, which now lands first in Sprint 9.1.
-- [ ] T-OR-136: paging anomaly + pre-security measurement/UEInformationRequest-solicitation flags.
+- [ ] T-OR-136 (UEInformationRequest part done, patch 0060; paging rate and LPP open): paging anomaly + pre-security measurement/UEInformationRequest-solicitation flags.
 
 Acceptance: each heuristic ships golden vectors and is off-by-default pending T-OR-157; documented in
 `docs/DETECTION-HEURISTICS.md` with its FP risk and the data it consumes; 0 new warnings on the
@@ -107,10 +107,10 @@ recordings). Each point is also noted on its ROADMAP row.
 
 - [x] Re-check the corpus with the Sprint 9.1 checker: 0 parse errors, 0 skips, 0 malformed MAC
       frames, all ML1 records V5, neighbour reports 1-3 cells.
-- [ ] T-OR-171: try the sequence rule first ("no SMC since the attach this recording saw" =
+- [x] T-OR-171: try the sequence rule first (done, patch 0058: by IMSI/IMEI attach only; all 43 corpus rejects labelled pre-security) ("no SMC since the attach this recording saw" =
       pre-security). It covers every corpus reject without `0xB0EA`.
 - [ ] T-OR-128/136: add the boot #13/#15/#15 retry burst across TAs as a benign synthetic vector.
-- [ ] T-OR-132: grace window over the first-attach/cell-search phase (minutes); key cells on
+- [x] T-OR-132: grace window over the first-attach/cell-search phase (done, patch 0059: 5 min, ECGI key) (minutes); key cells on
       (EARFCN, PCI) or the ECGI (the serving PCI is reused on a second carrier).
 - [ ] T-OR-132/134: read `freqBandIndicator-v9e0` / `multiBandInfoList-v9e0` (the band-66 cell
       signals 64).

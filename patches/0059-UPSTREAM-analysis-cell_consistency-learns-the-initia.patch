@@ -1,0 +1,246 @@
+From 8e620830254b2485e213632968ce211a7aa799fb Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Sat, 12 Dec 2026 10:38:30 -0500
+Subject: [PATCH] [UPSTREAM] analysis: cell_consistency learns the initial cell
+ search, records new cells after it
+
+T-OR-132. A cold boot reads SIB1 from many cells: 9 cells over 6
+tracking areas on 4 bands within about 2 minutes on an Orbic RC400L.
+cell_consistency (v1) now treats the first 5 minutes after the
+recording's first SIB1 as the initial search, and after that records,
+once per cell and as Informational, a cell (keyed on the ECGI, never the
+PCI, which this unit's serving cell reuses on a second carrier) not seen
+before in the recording. A false base station needs the UE to camp on a
+new cell, but a moving UE or a coverage change produces one too, so the
+record is a timeline marker for corroboration, never a warning; at most
+32 are recorded per recording, then one note. A clock step back restarts
+the grace window. The same-ECGI/two-TAC warning (Low) is unchanged.
+
+On a stationary unit's 57-recording corpus (about two weeks): 11 records,
+around reselections and re-scans after coverage loss, and no warnings.
+---
+ lib/src/analysis/cell_consistency.rs | 150 +++++++++++++++++++++++++--
+ 1 file changed, 144 insertions(+), 6 deletions(-)
+
+diff --git a/lib/src/analysis/cell_consistency.rs b/lib/src/analysis/cell_consistency.rs
+index 9911420..e691972 100644
+--- a/lib/src/analysis/cell_consistency.rs
++++ b/lib/src/analysis/cell_consistency.rs
+@@ -31,8 +31,26 @@
+ //!   marks when the cap is hit so the blind spot is visible; bounded eviction is
+ //!   future work.
+ //!
++//! **New serving cell after the initial search (v1, T-OR-132).** A SIB1 is
++//! decoded for the cell the modem camps on (and, during cell search, the
++//! candidates it reads). A cold boot reads many: 9 cells over 6 tracking areas
++//! on 4 bands within about 2 minutes on this unit (2026-12-10 captures), so
++//! everything in the first `STARTUP_GRACE` after the recording's first SIB1 is
++//! the initial search and is only learned. After that, a cell (ECGI) not seen
++//! before in the recording is reported once, as Informational: a false base
++//! station needs the UE to camp on a new cell, but a moving UE, a coverage
++//! change or a reselection between co-sited carriers also produces one, so it
++//! is a timeline marker for corroboration, never a warning. Even this
++//! stationary unit produced 11 across its 52-recording corpus (about two weeks;
++//! reselections and re-scans after a coverage loss, some within seconds of each
++//! other), though none in a 72 h run on one cell. At most `MAX_NEW_CELL_REPORTS`
++//! are reported per recording, then one note that further ones are not.
++//! Keying on the ECGI (not the PCI) matters: this unit's serving PCI is reused
++//! on a second carrier. A timestamp earlier than the first SIB1 (the device
++//! clock stepped back) restarts the grace window.
++//!
+ //! Privacy: compares the ECGI and TAC but never puts either in an event; it
+-//! reports only that a mismatch occurred.
++//! reports only that a mismatch or a new cell occurred.
+ 
+ use std::borrow::Cow;
+ use std::collections::HashMap;
+@@ -50,6 +68,13 @@ use super::information_element::{InformationElement, LteInformationElement};
+ /// new cells past this to bound memory on the MDM9207.
+ const MAX_TRACKED_CELLS: usize = 4096;
+ 
++/// The initial cell search after the recording starts: new cells seen within
++/// this time of the first SIB1 are learned, not reported.
++const STARTUP_GRACE_SECONDS: i64 = 300;
++
++/// New-cell reports per recording before they are summarised and stopped.
++const MAX_NEW_CELL_REPORTS: u32 = 32;
++
+ /// A cell's global identity, as a small `Copy` key (no per-SIB1 heap churn).
+ /// MCC is 3 digits; MNC is 2 or 3, so `mnc_len` keeps `01` distinct from `001`.
+ /// Never logged, so `Debug` exists only for test assertions.
+@@ -102,6 +127,10 @@ pub struct CellConsistencyAnalyzer {
+     cells: HashMap<Ecgi, CellState>,
+     /// Set once the cap is hit, so the saturation diagnostic fires only once.
+     saturated_reported: bool,
++    /// Timestamp of the first SIB1 in the recording (start of the grace window).
++    first_sib1: Option<DateTime<FixedOffset>>,
++    /// New-cell reports made so far (bounded by `MAX_NEW_CELL_REPORTS`).
++    new_cell_reports: u32,
+ }
+ 
+ impl CellConsistencyAnalyzer {
+@@ -116,6 +145,52 @@ impl CellConsistencyAnalyzer {
+         }
+     }
+ 
++    fn new_cell_event() -> Event {
++        Event {
++            event_type: EventType::Informational,
++            message: format!(
++                "A cell not seen earlier in this recording became the camped cell more than \
++                 {} minutes after the initial cell search. Expected when the unit moves; on a \
++                 stationary unit it can mark a new transmitter",
++                STARTUP_GRACE_SECONDS / 60
++            ),
++        }
++    }
++
++    fn new_cell_cap_event() -> Event {
++        Event {
++            event_type: EventType::Informational,
++            message: format!(
++                "{MAX_NEW_CELL_REPORTS} new cells reported in this recording; further new cells \
++                 are not reported"
++            ),
++        }
++    }
++
++    /// Whether `timestamp` is past the initial-search grace window, starting the
++    /// window at the first SIB1 (and restarting it if the clock steps back).
++    fn past_grace(&mut self, timestamp: DateTime<FixedOffset>) -> bool {
++        match self.first_sib1 {
++            Some(first) if timestamp >= first => {
++                (timestamp - first).num_seconds() >= STARTUP_GRACE_SECONDS
++            }
++            _ => {
++                self.first_sib1 = Some(timestamp);
++                false
++            }
++        }
++    }
++
++    /// The report for a newly learned cell after the grace window, if any is due.
++    fn report_new_cell(&mut self) -> Option<Event> {
++        self.new_cell_reports = self.new_cell_reports.saturating_add(1);
++        match self.new_cell_reports {
++            n if n <= MAX_NEW_CELL_REPORTS => Some(Self::new_cell_event()),
++            n if n == MAX_NEW_CELL_REPORTS + 1 => Some(Self::new_cell_cap_event()),
++            _ => None,
++        }
++    }
++
+     fn saturation_event() -> Event {
+         Event {
+             event_type: EventType::Informational,
+@@ -138,20 +213,23 @@ impl Analyzer for CellConsistencyAnalyzer {
+             "Flags an E-UTRAN cell that advertises the same identity (ECGI = PLMN + cellIdentity, \
+              from SIB1) with two different tracking area codes within one recording -- possible \
+              identity cloning or tracking-area rotation by a false base station. Corroborative and \
+-             Low; fires once per cell; off by default pending calibration. Compares identifiers but \
+-             never reports their values.",
++             Low; fires once per cell. Also records, as Informational, each cell first camped on \
++             more than 5 minutes after the recording's initial cell search (expected when moving; \
++             a timeline marker on a stationary unit). Off by default pending calibration. Compares \
++             identifiers but never reports their values.",
+         )
+     }
+ 
+     fn get_version(&self) -> u32 {
+-        0
++        // v1 (T-OR-132): startup grace window and new-cell-after-search records.
++        1
+     }
+ 
+     fn analyze_information_element(
+         &mut self,
+         ie: &InformationElement,
+         _packet_num: usize,
+-        _timestamp: DateTime<FixedOffset>,
++        timestamp: DateTime<FixedOffset>,
+     ) -> Option<Event> {
+         let InformationElement::LTE(lte) = ie else {
+             return None;
+@@ -173,6 +251,7 @@ impl Analyzer for CellConsistencyAnalyzer {
+         let tac =
+             u16::try_from(fold_bits(cari.tracking_area_code.0.iter().map(|b| *b), 16)?).ok()?;
+         let ecgi = Ecgi::new(&cari.plmn_identity_list.0.first()?.plmn_identity, eci)?;
++        let past_grace = self.past_grace(timestamp);
+ 
+         match self.cells.get(&ecgi) {
+             Some(CellState::Reported) => None,
+@@ -187,7 +266,11 @@ impl Analyzer for CellConsistencyAnalyzer {
+                 // time the cap blocks a new cell, so the blind spot is visible.
+                 if self.cells.len() < MAX_TRACKED_CELLS {
+                     self.cells.insert(ecgi, CellState::Seen(tac));
+-                    None
++                    if past_grace {
++                        self.report_new_cell()
++                    } else {
++                        None
++                    }
+                 } else if !self.saturated_reported {
+                     self.saturated_reported = true;
+                     Some(Self::saturation_event())
+@@ -369,4 +452,59 @@ mod tests {
+         let three = Ecgi::new(&plmn(Some(&[0, 0, 1]), &[0, 1, 0]), 1).unwrap();
+         assert_ne!(two, three, "01 and 010 must be different ECGIs");
+     }
++
++    // --- v1 (T-OR-132): grace window and new cells after the initial search ---
++
++    #[test]
++    fn new_cells_during_the_initial_search_are_learned_quietly() {
++        let mut a = CellConsistencyAnalyzer::default();
++        assert!(run(&mut a, A_PLMN1_TAC1, 0).is_none());
++        // 299 s after the first SIB1: still the initial search.
++        assert!(run(&mut a, B_PLMN1_TAC1, 299).is_none());
++    }
++
++    #[test]
++    fn a_new_cell_after_the_grace_window_is_recorded_once() {
++        let mut a = CellConsistencyAnalyzer::default();
++        assert!(run(&mut a, A_PLMN1_TAC1, 0).is_none());
++        let ev = run(&mut a, B_PLMN1_TAC1, 300).expect("new cell after the search");
++        assert_eq!(ev.event_type, EventType::Informational);
++        assert!(ev.message.contains("not seen earlier"));
++        for leaked in ["0001", "1234567", "19088743", "001"] {
++            assert!(!ev.message.contains(leaked), "{leaked} in {}", ev.message);
++        }
++        // The same cell again, and the first cell returning, are quiet.
++        assert!(run(&mut a, B_PLMN1_TAC1, 400).is_none());
++        assert!(run(&mut a, A_PLMN1_TAC1, 500).is_none());
++    }
++
++    #[test]
++    fn a_tac_mismatch_after_the_grace_window_still_warns_low() {
++        let mut a = CellConsistencyAnalyzer::default();
++        assert!(run(&mut a, A_PLMN1_TAC1, 0).is_none());
++        let ev = run(&mut a, A_PLMN1_TAC2, 1000).expect("mismatch fires");
++        assert_eq!(ev.event_type, EventType::Low);
++    }
++
++    #[test]
++    fn a_clock_step_back_restarts_the_grace_window() {
++        let mut a = CellConsistencyAnalyzer::default();
++        assert!(run(&mut a, A_PLMN1_TAC1, 1000).is_none());
++        // Earlier than the first SIB1: the window restarts there, so a new cell
++        // 100 s later is still inside it.
++        assert!(run(&mut a, B_PLMN1_TAC2, 10).is_none());
++        assert_eq!(a.first_sib1, Some(packet_time(10)));
++    }
++
++    #[test]
++    fn new_cell_reports_are_capped_with_one_note() {
++        let mut a = CellConsistencyAnalyzer::default();
++        for _ in 0..MAX_NEW_CELL_REPORTS {
++            let ev = a.report_new_cell().expect("within the cap");
++            assert!(ev.message.contains("not seen earlier"));
++        }
++        let note = a.report_new_cell().expect("one cap note");
++        assert!(note.message.contains("further new cells are not reported"));
++        assert!(a.report_new_cell().is_none());
++    }
+ }
+-- 
+2.56.1
+

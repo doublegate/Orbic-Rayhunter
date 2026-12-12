@@ -62,3 +62,7 @@
 0055-UPSTREAM-analysis-ML1-measurements-carry-RSRQ-RSSI.patch
 0056-UPSTREAM-daemon-show-the-serving-and-neighbour-cells.patch
 0057-UPSTREAM-gsmtap-export-LTE-MAC-DL-UL-transport-block.patch
+0058-UPSTREAM-analysis-label-an-Attach-Reject-after-an-at.patch
+0059-UPSTREAM-analysis-cell_consistency-learns-the-initia.patch
+0060-UPSTREAM-analysis-flag-a-UEInformationRequest-before.patch
+0061-UPSTREAM-daemon-forensic-capture-profile.patch
