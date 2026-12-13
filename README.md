@@ -194,7 +194,7 @@ flowchart TD
 | Release history | [CHANGELOG.md](CHANGELOG.md) |
 | Plan and tickets (`T-OR-NNN`) | [ROADMAP.md](ROADMAP.md), [to-dos/](to-dos/) |
 | Install, backup and recovery | [docs/INSTALL.md](docs/INSTALL.md), [docs/BACKUP-AND-RECOVERY.md](docs/BACKUP-AND-RECOVERY.md), [docs/NAND-BACKUP.md](docs/NAND-BACKUP.md) |
-| Configuration | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) |
+| Configuration | [docs/CONFIGURATION.md](docs/CONFIGURATION.md), [docs/DIAG-TAP.md](docs/DIAG-TAP.md) (raw DIAG stream for SCAT/QCSuper) |
 | Detectors | [docs/ANALYZERS.md](docs/ANALYZERS.md), [docs/DETECTION-HEURISTICS.md](docs/DETECTION-HEURISTICS.md), [docs/LAB-VALIDATION.md](docs/LAB-VALIDATION.md) |
 | Host tooling and data | [docs/HOST-PIPELINE.md](docs/HOST-PIPELINE.md), [docs/CELL-DATABASE.md](docs/CELL-DATABASE.md) |
 | Security and hardening | [SECURITY.md](SECURITY.md), [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md), [docs/STOCK-HARDENING.md](docs/STOCK-HARDENING.md) |

@@ -1,5 +1,15 @@
 ## [Unreleased]
 
+### Added
+
+- **Raw DIAG tap** (T-OR-141, patch 0076, `[UPSTREAM]`; off by default): with `[diag_tap] port` set
+  and an `[api_auth]` password, the daemon streams the modem's raw DIAG messages (QMDL format) at
+  `GET /diag` on a listener bound to `127.0.0.1` only, so SCAT or QCSuper can read alongside
+  Rayhunter over `adb forward`. The stream is unredacted (IMSI, IMEI, SMS, signalling). The tap is
+  config-file-only, refuses to start without a password, serves at most two clients, and never
+  blocks the capture loop. See [docs/DIAG-TAP.md](docs/DIAG-TAP.md). Daemon change: the device
+  test, including the USB-mode switch, is pending.
+
 ### Fixed
 
 - **Pcap exports no longer show a wrong channel for band 66/71 cells** (T-OR-214, patch 0075,
