@@ -1,0 +1,342 @@
+From c8f5a6a5e4f5eb813e575d5f07974753a87bf9ee Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Sat, 12 Dec 2026 10:38:30 -0500
+Subject: [PATCH] [UPSTREAM] analysis: label an Attach Reject after an attach
+ by IMSI pre-security
+
+T-OR-171, first step. The plain-NAS log 0xB0EC carries security header
+type 0 both for a genuinely unprotected message and for the decrypted
+inner message of a protected one, so nas_reject_identity reported every
+reject's security phase as unknown.
+
+One case is certain without the security-protected log 0xB0EA: an
+Attach Request that identifies the UE by its IMSI (or IMEI) is sent only
+when the UE holds no valid GUTI and so no usable NAS security context.
+If no Security Mode Command follows before the Attach Reject, neither
+side has keys and the reject was necessarily unprotected. The analyzer
+now tracks that (an IMSI/IMEI attach arms it; a Security Mode Command or
+the reject disarms it) and labels such a reject "pre-security". Every
+other reject keeps "security phase unknown": a GUTI attach or a
+TAU/Service Request may be protected with a cached context, and the
+network may then protect its reject without a new Security Mode Command.
+
+The label does not change severity: an unprotected reject is what a
+false base station sends, but also what a real network sends a UE it
+will not serve. Analyzer version 2.
+
+Checked on 57 Orbic RC400L recordings (inactive SIM): all 43 Attach
+Rejects (#8 x30, #15 x7, #13 x5, #11 x1) are labelled pre-security, and
+no warning changes. New tests include the boot retry sequence seen on
+the device (three IMSI attaches rejected #13, #15, #15, then #8).
+---
+ lib/src/analysis/nas_reject.rs | 228 +++++++++++++++++++++++++++++----
+ 1 file changed, 205 insertions(+), 23 deletions(-)
+
+diff --git a/lib/src/analysis/nas_reject.rs b/lib/src/analysis/nas_reject.rs
+index 32f710d..6a030dd 100644
+--- a/lib/src/analysis/nas_reject.rs
++++ b/lib/src/analysis/nas_reject.rs
+@@ -43,13 +43,22 @@
+ //! [`NAMED_CAUSES`]): pycrate-rs decodes any other value as `Other` without the
+ //! number, so such an override is ignored with a warning when the config loads.
+ //!
+-//! **What this does not claim.** Every warning is cause-based: the security
+-//! phase of the reject (sent before or after NAS security was set up) is
+-//! recorded as `unknown`. On this modem the plain-NAS log (0xB0EC) carries a
+-//! security-header type of 0 both for a genuinely unprotected message and for
+-//! the decrypted inner message of an integrity-protected one, so it cannot
+-//! tell them apart; a reliable split needs the security-protected log 0xB0EA
+-//! paired with it (T-OR-171, v2.2.0). Nor does it confirm that an IMSI
++//! **Security phase (T-OR-171, first step).** The plain-NAS log (0xB0EC)
++//! carries a security-header type of 0 both for a genuinely unprotected
++//! message and for the decrypted inner message of an integrity-protected one,
++//! so the header alone cannot tell them apart. One case is certain without it:
++//! when the Attach Request identified the UE by its **IMSI** (or IMEI) -- which
++//! a UE does only when it holds no valid GUTI and so no usable NAS security
++//! context -- and **no Security Mode Command** followed before the Attach
++//! Reject, neither side had keys, so the reject was necessarily unprotected.
++//! Such a reject is labelled `pre-security`. Every other reject keeps phase
++//! `unknown`: an Attach Request with a GUTI, or a TAU/Service Request, may be
++//! integrity-protected with a cached context, and the network may then
++//! protect its reject without a new Security Mode Command. The general split
++//! needs the security-protected log 0xB0EA paired with 0xB0EC (the rest of
++//! T-OR-171). The label does not change severity: an unprotected reject is what
++//! a false base station would send, but also what a real network sends a UE it
++//! cannot or will not serve (this unit's inactive SIM draws one per boot). Nor does it confirm that an IMSI
+ //! re-attach followed. So a genuine but uncommon reject -- an MME restart, a
+ //! GUTI/MME-pool mismatch, an idle-timer implicit detach, a roaming or
+ //! subscription restriction -- is a false positive. The analyzer is off by
+@@ -66,6 +75,7 @@ use pycrate_rs::nas::emm::EMMMessage;
+ use pycrate_rs::nas::generated::emm::emm_attach_reject::EMMCauseEMMCause as AttachRejectCause;
+ use pycrate_rs::nas::generated::emm::emm_service_reject::EMMCauseEMMCause as ServiceRejectCause;
+ use pycrate_rs::nas::generated::emm::emm_tracking_area_update_reject::EMMCauseEMMCause as TauRejectCause;
++use pycrate_rs::nas::mobile_identity::IdentityType;
+ 
+ use super::analyzer::{Analyzer, Event, EventType};
+ use super::information_element::{InformationElement, LteInformationElement};
+@@ -275,6 +285,31 @@ fn parse_severity(value: &str) -> Option<EventType> {
+ pub struct NasRejectAnalyzer {
+     /// Per-cause severity overrides from the config.
+     overrides: BTreeMap<u8, EventType>,
++    /// An Attach Request that identified the UE by its IMSI or IMEI (so with no
++    /// usable NAS security context) was seen, and no Security Mode Command
++    /// since: an Attach Reject now is necessarily unprotected.
++    unprotected_attach: bool,
++}
++
++/// What is known about whether a reject was sent with NAS security in place.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++enum Phase {
++    /// Not determinable from the plain-NAS log (see the module docs).
++    Unknown,
++    /// Certainly unprotected: the attach used a permanent identity and no
++    /// Security Mode Command followed.
++    PreSecurity,
++}
++
++impl Phase {
++    fn describe(self) -> &'static str {
++        match self {
++            Phase::Unknown => "security phase unknown",
++            Phase::PreSecurity => {
++                "pre-security (attach by IMSI/IMEI, no Security Mode Command since)"
++            }
++        }
++    }
+ }
+ 
+ impl NasRejectAnalyzer {
+@@ -299,10 +334,13 @@ impl NasRejectAnalyzer {
+                 }
+             }
+         }
+-        Self { overrides }
++        Self {
++            overrides,
++            ..Self::default()
++        }
+     }
+ 
+-    fn event(&self, reject: &str, cause: Option<u8>) -> Event {
++    fn event(&self, reject: &str, cause: Option<u8>, phase: Phase) -> Event {
+         let (class, default, name) = match cause {
+             Some(n) => cause_catalog(n),
+             None => (
+@@ -323,15 +361,13 @@ impl NasRejectAnalyzer {
+         };
+         // Concise per-event message (for NDJSON and size-limited notification
+         // sinks); the mechanism, severities and caveats are in get_description().
+-        // The reject's security phase is not known on this modem (see the
+-        // module docs), and every message says so.
++        // Every message states the reject's security phase (see the module docs).
++        let phase = phase.describe();
+         let message = match (class, cause) {
+-            (CauseClass::IdentityForcing, Some(10)) => format!(
+-                "{reject} with EMM cause #10 ({name}; forces a re-attach); security phase unknown"
+-            ),
+-            _ => {
+-                format!("{reject} with {kind}EMM cause #{number} ({name}); security phase unknown")
++            (CauseClass::IdentityForcing, Some(10)) => {
++                format!("{reject} with EMM cause #10 ({name}; forces a re-attach); {phase}")
+             }
++            _ => format!("{reject} with {kind}EMM cause #{number} ({name}); {phase}"),
+         };
+         Event {
+             event_type: severity,
+@@ -356,9 +392,11 @@ impl Analyzer for NasRejectAnalyzer {
+              deletion, so it is weaker and more often benign. Downgrade/denial (Low): #3, #6, #7, \
+              #12, #14 and #35 push a UE off LTE or off the network. Every other cause, including \
+              the routine #8, #11, #13 and #15, is recorded without a warning. Severities are \
+-             configurable per cause. Warnings are cause-based: the reject's security phase is \
++             configurable per cause. Warnings are cause-based. An Attach Reject that follows an \
++             Attach Request by IMSI/IMEI with no Security Mode Command in between is labelled \
++             pre-security (it cannot have been protected); every other reject's security phase is \
+              recorded as unknown (this modem's plain-NAS log cannot tell an unprotected reject \
+-             from a decrypted protected one), and an IMSI re-attach is not confirmed. Benign \
++             from a decrypted protected one). An IMSI re-attach is not confirmed. Benign \
+              causes exist (MME restart, GUTI/MME-pool mismatch, idle-timer implicit detach, \
+              roaming or subscription restrictions).",
+         )
+@@ -367,7 +405,9 @@ impl Analyzer for NasRejectAnalyzer {
+     fn get_version(&self) -> u32 {
+         // v1 (T-OR-128): the full LTE cause catalog, every reject recorded,
+         // downgrade/denial causes added, per-cause severity overrides.
+-        1
++        // v2 (T-OR-171, first step): pre-security label for an Attach Reject
++        // after an attach by IMSI/IMEI with no Security Mode Command since.
++        2
+     }
+ 
+     fn analyze_information_element(
+@@ -383,17 +423,42 @@ impl Analyzer for NasRejectAnalyzer {
+             return None;
+         };
+         match emm {
+-            EMMMessage::EMMAttachReject(r) => Some(self.event(
+-                "Attach Reject",
+-                cause_number!(&r.emm_cause.inner, AttachRejectCause),
+-            )),
++            EMMMessage::EMMAttachRequest(req) => {
++                // A permanent identity means the UE holds no valid GUTI, so no
++                // usable NAS security context; a GUTI attach may be protected.
++                self.unprotected_attach = matches!(
++                    req.epsid.inner.identity_type(),
++                    IdentityType::Imsi | IdentityType::Imei
++                );
++                None
++            }
++            EMMMessage::EMMSecurityModeCommand(_) => {
++                self.unprotected_attach = false;
++                None
++            }
++            EMMMessage::EMMAttachReject(r) => {
++                let phase = if self.unprotected_attach {
++                    Phase::PreSecurity
++                } else {
++                    Phase::Unknown
++                };
++                // The reject ends this attach; a retry sends a new request.
++                self.unprotected_attach = false;
++                Some(self.event(
++                    "Attach Reject",
++                    cause_number!(&r.emm_cause.inner, AttachRejectCause),
++                    phase,
++                ))
++            }
+             EMMMessage::EMMTrackingAreaUpdateReject(r) => Some(self.event(
+                 "Tracking Area Update Reject",
+                 cause_number!(&r.emm_cause.inner, TauRejectCause),
++                Phase::Unknown,
+             )),
+             EMMMessage::EMMServiceReject(r) => Some(self.event(
+                 "Service Reject",
+                 cause_number!(&r.emm_cause.inner, ServiceRejectCause),
++                Phase::Unknown,
+             )),
+             _ => None,
+         }
+@@ -674,4 +739,121 @@ mod tests {
+             );
+         }
+     }
++
++    // --- T-OR-171 (first step): pre-security label from the attach sequence ---
++    const ATTACH_REQUEST: u8 = 65;
++    const SECURITY_MODE_COMMAND: u8 = 93;
++    // Synthetic Attach Request bodies (test PLMN 001/01, mandatory IEs only), the
++    // same vectors as the identity_disclosure tests: EPS mobile identity by test
++    // IMSI vs. by a synthetic GUTI.
++    const IMSI_ATTACH: &str = "0208091010103254769802e0e00003010203";
++    const GUTI_ATTACH: &str = "020bf600f1108001011234567802e0e00003010203";
++    // A valid Security Mode Command body (EEA3/EIA3), as in the null_integrity tests.
++    const SMC_BODY: [u8; 6] = [0x33, 0x00, 0x02, 0xf0, 0x70, 0xc1];
++
++    fn sequence(messages: Vec<InformationElement>) -> Vec<(usize, Event)> {
++        let input: Vec<_> = messages
++            .into_iter()
++            .zip(0i64..)
++            .map(|(m, i)| (m, packet_time(i)))
++            .collect();
++        collect_events(&mut NasRejectAnalyzer::new(), &input)
++    }
++
++    fn attach(body_hex: &str) -> InformationElement {
++        emm_message(ATTACH_REQUEST, &crate::analysis::test_util::hex(body_hex))
++    }
++
++    fn reject(cause: u8) -> InformationElement {
++        emm_message(ATTACH_REJECT, &[cause])
++    }
++
++    #[test]
++    fn an_attach_reject_after_an_imsi_attach_is_pre_security() {
++        let events = sequence(vec![attach(IMSI_ATTACH), reject(8)]);
++        assert_eq!(events.len(), 1);
++        assert_eq!(events[0].0, 1);
++        assert!(
++            events[0]
++                .1
++                .message
++                .ends_with("; pre-security (attach by IMSI/IMEI, no Security Mode Command since)"),
++            "{}",
++            events[0].1.message
++        );
++        // The label does not change severity: #8 stays Informational.
++        assert_eq!(events[0].1.event_type, EventType::Informational);
++    }
++
++    #[test]
++    fn a_guti_attach_leaves_the_phase_unknown() {
++        let events = sequence(vec![attach(GUTI_ATTACH), reject(9)]);
++        assert_eq!(events.len(), 1);
++        assert!(events[0].1.message.ends_with("; security phase unknown"));
++        assert_eq!(events[0].1.event_type, EventType::Medium);
++    }
++
++    #[test]
++    fn a_security_mode_command_after_the_attach_leaves_the_phase_unknown() {
++        let events = sequence(vec![
++            attach(IMSI_ATTACH),
++            emm_message(SECURITY_MODE_COMMAND, &SMC_BODY),
++            reject(8),
++        ]);
++        assert_eq!(events.len(), 1);
++        assert!(events[0].1.message.ends_with("; security phase unknown"));
++    }
++
++    #[test]
++    fn a_reject_with_no_attach_seen_is_unknown() {
++        let events = sequence(vec![reject(8)]);
++        assert!(events[0].1.message.ends_with("; security phase unknown"));
++    }
++
++    #[test]
++    fn tau_and_service_rejects_stay_unknown_even_after_an_imsi_attach() {
++        let events = sequence(vec![
++            attach(IMSI_ATTACH),
++            emm_message(TAU_REJECT, &[CAUSE_UE_IDENTITY_CANNOT_BE_DERIVED]),
++            emm_message(SERVICE_REJECT, &[CAUSE_IMPLICITLY_DETACHED]),
++        ]);
++        assert_eq!(events.len(), 2);
++        for (_, e) in &events {
++            assert!(
++                e.message.ends_with("; security phase unknown"),
++                "{}",
++                e.message
++            );
++        }
++    }
++
++    #[test]
++    fn a_reject_consumes_the_attach_so_a_second_reject_is_unknown() {
++        let events = sequence(vec![attach(IMSI_ATTACH), reject(13), reject(15)]);
++        assert_eq!(events.len(), 2);
++        assert!(events[0].1.message.contains("pre-security"));
++        assert!(events[1].1.message.ends_with("; security phase unknown"));
++    }
++
++    #[test]
++    fn the_boot_retry_sequence_is_pre_security_and_benign() {
++        // The 2026-12-09 boot (recording 1796792939): three IMSI attaches rejected
++        // with #13, #15, #15 within 12 s as the modem tries other tracking areas,
++        // then the per-boot #8. Every reject is pre-security and none warns.
++        let events = sequence(vec![
++            attach(IMSI_ATTACH),
++            reject(13),
++            attach(IMSI_ATTACH),
++            reject(15),
++            attach(IMSI_ATTACH),
++            reject(15),
++            attach(IMSI_ATTACH),
++            reject(8),
++        ]);
++        assert_eq!(events.len(), 4);
++        for (_, e) in &events {
++            assert!(e.message.contains("pre-security"), "{}", e.message);
++            assert_eq!(e.event_type, EventType::Informational, "{}", e.message);
++        }
++    }
+ }
+-- 
+2.56.1
+

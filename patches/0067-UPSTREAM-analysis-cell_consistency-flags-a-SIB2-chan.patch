@@ -1,0 +1,404 @@
+From 42966ed5742fea962e06a9fcfae6d375b570e8ab Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Sat, 12 Dec 2026 11:16:12 -0500
+Subject: [PATCH] [UPSTREAM] analysis: cell_consistency flags a SIB2 change
+ without a new value tag
+
+T-OR-134. A cell may change its system information only together with
+systemInfoValueTag in SIB1 (TS 36.331 5.2.1.3); the tag is how a UE
+knows to re-read it. cell_consistency v2 fingerprints the SIB2 decoded
+right after a cell's SIB1, per (ECGI, value tag), and warns Low, once
+per cell, when a different SIB2 arrives under the same tag: a real eNB
+does not do that, a clone or parameter-spoofing transmitter can. A new
+value tag starts a new fingerprint. SIB2s before any SIB1, or during the
+5-minute initial search (when SIB1 and SIB2 may come from different
+cells), are not judged; the per-cell state shares the existing cap.
+
+On a stationary Orbic RC400L's 57-recording corpus (17 SIB2s in the
+72 h recording alone): 0 warnings.
+
+Review round 1 (PR #83): a SIB2 pairs only with the SIB1 decoded just
+before it (within 2 s, at most once; a failed SIB1 clears the pairing),
+nothing is learned during the initial search, a SIB2 never starts the
+grace window, and a baseline older than 3 hours (TS 36.331 5.2.1.3) is
+relearned instead of compared. The description names the SIB2 warning.
+---
+ lib/src/analysis/cell_consistency.rs | 279 +++++++++++++++++++++++++--
+ 1 file changed, 268 insertions(+), 11 deletions(-)
+
+diff --git a/lib/src/analysis/cell_consistency.rs b/lib/src/analysis/cell_consistency.rs
+index e691972..a732d7e 100644
+--- a/lib/src/analysis/cell_consistency.rs
++++ b/lib/src/analysis/cell_consistency.rs
+@@ -49,8 +49,19 @@
+ //! on a second carrier. A timestamp earlier than the first SIB1 (the device
+ //! clock stepped back) restarts the grace window.
+ //!
+-//! Privacy: compares the ECGI and TAC but never puts either in an event; it
+-//! reports only that a mismatch or a new cell occurred.
++//! **SIB2 changed without a new value tag (v2, T-OR-134).** A cell may change
++//! its system information only together with `systemInfoValueTag` in SIB1
++//! (TS 36.331 5.2.1.3): that tag is how a UE knows to re-read it. After the
++//! initial search, the SIB2 the modem decodes right after a cell's SIB1 is
++//! fingerprinted per (ECGI, value tag); a different SIB2 under the same tag is a
++//! specification violation a real eNB does not commit, and that a clone or a
++//! parameter-spoofing transmitter can. It is Low and fires once per cell. A new
++//! value tag starts a new fingerprint. SIB2s before the first SIB1, or during
++//! the initial search (when SIB1 and SIB2 may come from different cells), are
++//! not judged.
++//!
++//! Privacy: compares the ECGI, TAC and SIB2 content but never puts any of them
++//! in an event; it reports only that a mismatch or a new cell occurred.
+ 
+ use std::borrow::Cow;
+ use std::collections::HashMap;
+@@ -58,6 +69,8 @@ use std::collections::HashMap;
+ use chrono::{DateTime, FixedOffset};
+ use telcom_parser::lte_rrc::{
+     BCCH_DL_SCH_MessageType, BCCH_DL_SCH_MessageType_c1, MCC_MNC_Digit, PLMN_Identity,
++    SystemInformation_r8_IEsSib_TypeAndInfo_Entry, SystemInformationBlockType2,
++    SystemInformationCriticalExtensions,
+ };
+ 
+ use super::analyzer::{Analyzer, Event, EventType};
+@@ -75,6 +88,26 @@ const STARTUP_GRACE_SECONDS: i64 = 300;
+ /// New-cell reports per recording before they are summarised and stopped.
+ const MAX_NEW_CELL_REPORTS: u32 = 32;
+ 
++/// A SIB2 is attributed to the SIB1 decoded just before it only within this
++/// time: RRC SystemInformation carries no cell identity, and a cell's SIB2
++/// follows its SIB1 within one SI window (tens to hundreds of ms), so a longer
++/// gap means the SIB1 may belong to another cell.
++const SIB2_PAIRING_MILLIS: i64 = 2000;
++
++/// A learned SIB2 baseline is replaced, not compared, after this long: a UE
++/// treats stored system information as valid for 3 hours (TS 36.331 5.2.1.3),
++/// and the 5-bit value tag can wrap over a long recording.
++const SIB2_BASELINE_SECONDS: i64 = 3 * 3600;
++
++/// A cell's SIB2 under one SIB1 value tag: the tag, a fingerprint of the SIB2
++/// content with the time it was learned (`None` until one is seen after the
++/// initial search), and whether a change was reported.
++struct Sib2State {
++    tag: u8,
++    fingerprint: Option<(u64, DateTime<FixedOffset>)>,
++    reported: bool,
++}
++
+ /// A cell's global identity, as a small `Copy` key (no per-SIB1 heap churn).
+ /// MCC is 3 digits; MNC is 2 or 3, so `mnc_len` keeps `01` distinct from `001`.
+ /// Never logged, so `Debug` exists only for test assertions.
+@@ -116,6 +149,15 @@ impl Ecgi {
+     }
+ }
+ 
++/// A fingerprint of a SIB2's decoded content. Its `Debug` rendering covers every
++/// field; the hash is only compared within one run, never stored or reported.
++fn fingerprint(sib2: &SystemInformationBlockType2) -> u64 {
++    use std::hash::{Hash, Hasher};
++    let mut hasher = std::collections::hash_map::DefaultHasher::new();
++    format!("{sib2:?}").hash(&mut hasher);
++    hasher.finish()
++}
++
+ /// Per-cell state: the first TAC seen, or already reported inconsistent.
+ enum CellState {
+     Seen(u16),
+@@ -131,6 +173,11 @@ pub struct CellConsistencyAnalyzer {
+     first_sib1: Option<DateTime<FixedOffset>>,
+     /// New-cell reports made so far (bounded by `MAX_NEW_CELL_REPORTS`).
+     new_cell_reports: u32,
++    /// The cell whose SIB1 was decoded last and when, until a SIB2 is paired
++    /// with it (each SIB1 pairs with at most one SIB2).
++    last_sib1: Option<(Ecgi, DateTime<FixedOffset>)>,
++    /// SIB2 fingerprints per cell (same cap as `cells`).
++    sib2: HashMap<Ecgi, Sib2State>,
+ }
+ 
+ impl CellConsistencyAnalyzer {
+@@ -167,8 +214,17 @@ impl CellConsistencyAnalyzer {
+         }
+     }
+ 
++    /// Whether `timestamp` is past the initial-search grace window, without
++    /// starting it: before the first SIB1 (or after the clock stepped back
++    /// past it) the search has not ended.
++    fn grace_over(&self, timestamp: DateTime<FixedOffset>) -> bool {
++        matches!(self.first_sib1, Some(first) if timestamp >= first
++            && (timestamp - first).num_seconds() >= STARTUP_GRACE_SECONDS)
++    }
++
+     /// Whether `timestamp` is past the initial-search grace window, starting the
+     /// window at the first SIB1 (and restarting it if the clock steps back).
++    /// Only a SIB1 calls this; a SIB2 reads the window with `grace_over`.
+     fn past_grace(&mut self, timestamp: DateTime<FixedOffset>) -> bool {
+         match self.first_sib1 {
+             Some(first) if timestamp >= first => {
+@@ -191,6 +247,75 @@ impl CellConsistencyAnalyzer {
+         }
+     }
+ 
++    fn sib2_event() -> Event {
++        Event {
++            event_type: EventType::Low,
++            message: "A cell changed its SIB2 radio parameters without changing its SIB1 \
++                      systemInfoValueTag. A real cell bumps the tag whenever its system \
++                      information changes; an unannounced change can be a cloned or spoofing \
++                      transmitter"
++                .to_string(),
++        }
++    }
++
++    /// Track the value tag announced in a cell's SIB1.
++    fn note_value_tag(&mut self, ecgi: Ecgi, tag: u8, timestamp: DateTime<FixedOffset>) {
++        self.last_sib1 = Some((ecgi, timestamp));
++        if let Some(state) = self.sib2.get_mut(&ecgi) {
++            if state.tag != tag {
++                // A new system-information version: a fresh fingerprint.
++                state.tag = tag;
++                state.fingerprint = None;
++            }
++        } else if self.sib2.len() < MAX_TRACKED_CELLS {
++            self.sib2.insert(
++                ecgi,
++                Sib2State {
++                    tag,
++                    fingerprint: None,
++                    reported: false,
++                },
++            );
++        }
++    }
++
++    /// Compare a SIB2 with the fingerprint for the cell whose SIB1 came just
++    /// before it, under that SIB1's value tag. Nothing is learned or judged
++    /// during the initial search, for a SIB2 with no recent SIB1, or for a
++    /// second SIB2 after the same SIB1 (it may be another cell's).
++    fn check_sib2(&mut self, fingerprint: u64, timestamp: DateTime<FixedOffset>) -> Option<Event> {
++        let (ecgi, sib1_time) = self.last_sib1.take()?;
++        if !self.grace_over(timestamp) {
++            return None;
++        }
++        let gap = timestamp
++            .signed_duration_since(sib1_time)
++            .num_milliseconds();
++        if !(0..=SIB2_PAIRING_MILLIS).contains(&gap) {
++            return None;
++        }
++        let state = self.sib2.get_mut(&ecgi)?;
++        match state.fingerprint {
++            Some((seen, learned))
++                if timestamp >= learned
++                    && (timestamp - learned).num_seconds() < SIB2_BASELINE_SECONDS =>
++            {
++                if seen != fingerprint && !state.reported {
++                    state.reported = true;
++                    Some(Self::sib2_event())
++                } else {
++                    None
++                }
++            }
++            // No baseline yet, or an expired one (or the clock stepped back):
++            // learn this one.
++            _ => {
++                state.fingerprint = Some((fingerprint, timestamp));
++                None
++            }
++        }
++    }
++
+     fn saturation_event() -> Event {
+         Event {
+             event_type: EventType::Informational,
+@@ -215,14 +340,17 @@ impl Analyzer for CellConsistencyAnalyzer {
+              identity cloning or tracking-area rotation by a false base station. Corroborative and \
+              Low; fires once per cell. Also records, as Informational, each cell first camped on \
+              more than 5 minutes after the recording's initial cell search (expected when moving; \
+-             a timeline marker on a stationary unit). Off by default pending calibration. Compares \
+-             identifiers but never reports their values.",
++             a timeline marker on a stationary unit). Also flags, as Low and once per cell, a \
++             cell whose SIB2 radio parameters change while its SIB1 systemInfoValueTag does not \
++             (a real cell bumps the tag on every change). Off by default pending calibration. \
++             Compares identifiers but never reports their values.",
+         )
+     }
+ 
+     fn get_version(&self) -> u32 {
+         // v1 (T-OR-132): startup grace window and new-cell-after-search records.
+-        1
++        // v2 (T-OR-134): SIB2 changed without a new systemInfoValueTag.
++        2
+     }
+ 
+     fn analyze_information_element(
+@@ -237,12 +365,31 @@ impl Analyzer for CellConsistencyAnalyzer {
+         let LteInformationElement::BcchDlSch(sch) = lte.as_ref() else {
+             return None;
+         };
+-        let BCCH_DL_SCH_MessageType::C1(BCCH_DL_SCH_MessageType_c1::SystemInformationBlockType1(
+-            sib1,
+-        )) = &sch.message
+-        else {
+-            return None;
++        let sib1 = match &sch.message {
++            BCCH_DL_SCH_MessageType::C1(
++                BCCH_DL_SCH_MessageType_c1::SystemInformationBlockType1(sib1),
++            ) => sib1,
++            BCCH_DL_SCH_MessageType::C1(BCCH_DL_SCH_MessageType_c1::SystemInformation(si)) => {
++                let SystemInformationCriticalExtensions::SystemInformation_r8(r8) =
++                    &si.critical_extensions
++                else {
++                    return None;
++                };
++                let sib2 = r8
++                    .sib_type_and_info
++                    .0
++                    .iter()
++                    .find_map(|entry| match entry {
++                        SystemInformation_r8_IEsSib_TypeAndInfo_Entry::Sib2(sib2) => Some(sib2),
++                        _ => None,
++                    })?;
++                return self.check_sib2(fingerprint(sib2), timestamp);
++            }
++            _ => return None,
+         };
++        // Whatever this SIB1 turns out to be, an earlier SIB1 no longer pairs
++        // with the next SIB2.
++        self.last_sib1 = None;
+         let cari = &sib1.cell_access_related_info;
+         // Fold the big-endian bit strings into integers (ECI 28 bits, TAC 16).
+         // A wrong length is malformed broadcast: skip rather than fold it into
+@@ -252,6 +399,7 @@ impl Analyzer for CellConsistencyAnalyzer {
+             u16::try_from(fold_bits(cari.tracking_area_code.0.iter().map(|b| *b), 16)?).ok()?;
+         let ecgi = Ecgi::new(&cari.plmn_identity_list.0.first()?.plmn_identity, eci)?;
+         let past_grace = self.past_grace(timestamp);
++        self.note_value_tag(ecgi, sib1.system_info_value_tag.0, timestamp);
+ 
+         match self.cells.get(&ecgi) {
+             Some(CellState::Reported) => None,
+@@ -291,7 +439,7 @@ fn fold_bits(bits: impl ExactSizeIterator<Item = bool>, len: usize) -> Option<u3
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+-    use crate::analysis::test_util::{bcch_dl_sch, hex, packet_time};
++    use crate::analysis::test_util::{bcch_dl_sch, hex, packet_time, packet_time_ms};
+ 
+     #[test]
+     fn fold_bits_requires_the_exact_length() {
+@@ -507,4 +655,113 @@ mod tests {
+         assert!(note.message.contains("further new cells are not reported"));
+         assert!(a.report_new_cell().is_none());
+     }
++
++    // --- v2 (T-OR-134): SIB2 changed without a new value tag ---
++
++    /// An analyzer past the initial search: its first SIB1 was at t=0.
++    fn after_search() -> CellConsistencyAnalyzer {
++        CellConsistencyAnalyzer {
++            first_sib1: Some(packet_time(0)),
++            ..Default::default()
++        }
++    }
++
++    /// One SIB1 from `cell` at `t` seconds, then its SIB2 100 ms later.
++    fn pair(
++        a: &mut CellConsistencyAnalyzer,
++        cell: Ecgi,
++        tag: u8,
++        t: i64,
++        fp: u64,
++    ) -> Option<Event> {
++        a.note_value_tag(cell, tag, packet_time(t));
++        a.check_sib2(fp, packet_time_ms(t * 1000 + 100))
++    }
++
++    const T: i64 = STARTUP_GRACE_SECONDS + 10;
++
++    #[test]
++    fn a_sib2_change_under_the_same_value_tag_warns_once_after_the_search() {
++        let mut a = after_search();
++        let cell = synthetic_ecgi(7);
++        assert!(
++            pair(&mut a, cell, 3, T, 0xAAAA).is_none(),
++            "first SIB2 is learned"
++        );
++        assert!(
++            pair(&mut a, cell, 3, T + 1, 0xAAAA).is_none(),
++            "same SIB2 again"
++        );
++        let ev = pair(&mut a, cell, 3, T + 2, 0xBBBB).expect("changed SIB2, same tag");
++        assert_eq!(ev.event_type, EventType::Low);
++        assert!(ev.message.contains("systemInfoValueTag"));
++        assert!(
++            pair(&mut a, cell, 3, T + 3, 0xCCCC).is_none(),
++            "fires once per cell"
++        );
++    }
++
++    #[test]
++    fn a_new_value_tag_starts_a_new_fingerprint() {
++        let mut a = after_search();
++        let cell = synthetic_ecgi(7);
++        assert!(pair(&mut a, cell, 3, T, 0xAAAA).is_none());
++        assert!(
++            pair(&mut a, cell, 4, T + 1, 0xBBBB).is_none(),
++            "announced change"
++        );
++        assert!(pair(&mut a, cell, 4, T + 2, 0xBBBB).is_none());
++    }
++
++    #[test]
++    fn nothing_is_learned_during_the_search_so_a_startup_mix_up_cannot_warn_later() {
++        let mut a = after_search();
++        let cell = synthetic_ecgi(7);
++        // Inside the window: two different SIB2s (one may be another cell's).
++        assert!(pair(&mut a, cell, 3, 10, 0xAAAA).is_none());
++        assert!(pair(&mut a, cell, 3, 20, 0xBBBB).is_none());
++        // After it, the first SIB2 is the baseline: no warning.
++        assert!(pair(&mut a, cell, 3, T, 0xBBBB).is_none());
++        assert!(pair(&mut a, cell, 3, T + 1, 0xBBBB).is_none());
++    }
++
++    #[test]
++    fn a_sib2_never_starts_the_grace_window() {
++        let mut a = CellConsistencyAnalyzer::default();
++        assert!(
++            a.check_sib2(0xAAAA, packet_time(0)).is_none(),
++            "no SIB1 yet"
++        );
++        assert_eq!(a.first_sib1, None);
++        assert!(!a.grace_over(packet_time(1000)));
++    }
++
++    #[test]
++    fn a_sib2_pairs_only_with_a_recent_sib1_and_only_once() {
++        let mut a = after_search();
++        let (c1, c2) = (synthetic_ecgi(1), synthetic_ecgi(2));
++        assert!(pair(&mut a, c1, 0, T, 0xAAAA).is_none());
++        assert!(pair(&mut a, c2, 0, T + 1, 0xBBBB).is_none());
++        // A second SIB2 after c2's SIB1 (it could be c1's) is not judged.
++        assert!(
++            a.check_sib2(0xAAAA, packet_time_ms((T + 1) * 1000 + 300))
++                .is_none()
++        );
++        // A SIB2 long after its SIB1 is not judged either.
++        a.note_value_tag(c2, 0, packet_time(T + 10));
++        assert!(a.check_sib2(0xAAAA, packet_time(T + 20)).is_none());
++        // c2's own content is unchanged.
++        assert!(pair(&mut a, c2, 0, T + 30, 0xBBBB).is_none());
++    }
++
++    #[test]
++    fn an_expired_baseline_is_relearned_not_compared() {
++        let mut a = after_search();
++        let cell = synthetic_ecgi(7);
++        assert!(pair(&mut a, cell, 3, T, 0xAAAA).is_none());
++        let later = T + SIB2_BASELINE_SECONDS + 1;
++        assert!(pair(&mut a, cell, 3, later, 0xBBBB).is_none(), "relearned");
++        let ev = pair(&mut a, cell, 3, later + 1, 0xCCCC);
++        assert!(ev.is_some(), "the new baseline is compared");
++    }
+ }
+-- 
+2.56.1
+

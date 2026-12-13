@@ -17,6 +17,33 @@ target=armv7-unknown-linux-musleabihf
 
 "$root/scripts/apply-patches.sh" "$tree"
 
+# The overlay's release version (workspace.package.version in Cargo.toml) is
+# baked into the daemon and shown beside the web UI logo (T-OR-209). It is read
+# from the `version` key of [workspace.package] only; the release process bumps
+# it before the release candidate is built. An invalid version fails the build
+# here rather than silently leaving the web UI without a version.
+ORX_RELEASE_VERSION="$(awk '
+    /^\[/ { in_pkg = ($0 == "[workspace.package]"); next }
+    in_pkg && /^version[[:space:]]*=/ {
+        sub(/^version[[:space:]]*=[[:space:]]*"/, ""); sub(/".*$/, ""); print; exit
+    }' "$root/Cargo.toml")"
+# The same rule the daemon applies (release_version_from): digits and dots,
+# optionally a -suffix of letters, digits, dots or hyphens, at most 32
+# characters. The daemon would silently drop anything else.
+valid=1
+core=${ORX_RELEASE_VERSION%%-*}
+suffix=
+case $ORX_RELEASE_VERSION in *-*) suffix=${ORX_RELEASE_VERSION#*-} ;; esac
+case $core in '' | *[!0-9.]* | .* | *. | *..*) valid=0 ;; esac
+case $ORX_RELEASE_VERSION in *-*) case $suffix in '' | *[!0-9A-Za-z.-]*) valid=0 ;; esac ;; esac
+[ "${#ORX_RELEASE_VERSION}" -le 32 ] || valid=0
+if [ "$valid" -ne 1 ]; then
+    echo "error: no valid [workspace.package] version in $root/Cargo.toml: '$ORX_RELEASE_VERSION'" >&2
+    exit 4
+fi
+export ORX_RELEASE_VERSION
+echo "release version: $ORX_RELEASE_VERSION"
+
 cd "$tree"
 rustup toolchain install   # honours the upstream rust-toolchain.toml
 rustup target add "$target"
@@ -59,7 +86,7 @@ case "$profile" in
         # shellcheck disable=SC2016
         "$engine" run --rm \
             -v "$tree":/work -v "$tgt":/target -e CARGO_TARGET_DIR=/target \
-            -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -w /work \
+            -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e ORX_RELEASE_VERSION -w /work \
             "$image" \
             bash -lc 'rustup target add armv7-unknown-linux-musleabihf >/dev/null 2>&1; cargo build-daemon-firmware && cargo build-rootshell-firmware && chown -R "$HOST_UID:$HOST_GID" /target'
         out="$tgt/$target/firmware"

@@ -59,3 +59,13 @@
 0056-UPSTREAM-daemon-re-date-the-current-recording-when-t.patch
 0057-LOCAL-dist-keep-the-boot-clock-s-fallback-timestamp-.patch
 0058-UPSTREAM-analysis-derive-the-API-schema-for-Event.patch
+0059-UPSTREAM-analysis-ML1-measurements-carry-RSRQ-RSSI.patch
+0060-UPSTREAM-daemon-show-the-serving-and-neighbour-cells.patch
+0061-UPSTREAM-gsmtap-export-LTE-MAC-DL-UL-transport-block.patch
+0062-UPSTREAM-analysis-label-an-Attach-Reject-after-an-at.patch
+0063-UPSTREAM-analysis-cell_consistency-learns-the-initia.patch
+0064-UPSTREAM-analysis-flag-a-UEInformationRequest-before.patch
+0065-UPSTREAM-daemon-forensic-capture-profile.patch
+0066-UPSTREAM-analysis-record-a-serving-cell-change-to-a-.patch
+0067-UPSTREAM-analysis-cell_consistency-flags-a-SIB2-chan.patch
+0068-LOCAL-web-show-the-installed-version-beside-the-logo.patch

@@ -1,0 +1,328 @@
+From 9ce98869e5af8bed2cbf0415097ffdfc6c46e52c Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Sat, 12 Dec 2026 10:38:31 -0500
+Subject: [PATCH] [UPSTREAM] analysis: flag a UEInformationRequest before AS
+ security
+
+T-OR-136. UEInformationRequest asks the UE for its stored random-access,
+radio-link-failure (measurements and, where available, location) and
+logged-measurement reports; TS 36.331 5.6.5.1 has the network start the
+procedure only after security activation. A false base station that
+cannot activate security can still send it on an unprotected connection.
+
+New analyzer pre_security_ue_info (off by default): an RRC Connection
+Setup starts a connection with security inactive, an RRC Security Mode
+Command marks it activated, a Release ends it, and a UEInformationRequest
+on a connection set up in this recording whose Security Mode Command has
+not been seen is Medium. A recording that starts inside an already
+secured connection cannot raise it. The paging-rate side of T-OR-136 is
+not implemented: one cell's paging varies 3-5x over a day on this unit,
+so a fixed threshold needs per-network calibration first.
+---
+ lib/src/analysis/analyzer.rs             |  11 ++
+ lib/src/analysis/mod.rs                  |   1 +
+ lib/src/analysis/pre_security_ue_info.rs | 223 +++++++++++++++++++++++
+ 3 files changed, 235 insertions(+)
+ create mode 100644 lib/src/analysis/pre_security_ue_info.rs
+
+diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
+index d0d0edf..38959c4 100644
+--- a/lib/src/analysis/analyzer.rs
++++ b/lib/src/analysis/analyzer.rs
+@@ -25,6 +25,7 @@ use super::{
+     no_nas_messages::NoNasMessagesAnalyzer,
+     null_cipher::NullCipherAnalyzer,
+     null_integrity::NullIntegrityAnalyzer,
++    pre_security_ue_info::PreSecurityUeInfoAnalyzer,
+     priority_2g_downgrade::LteSib6And7DowngradeAnalyzer,
+     rat_downgrade::RatDowngradeAnalyzer,
+     rrc_null_integrity::RrcNullIntegrityAnalyzer,
+@@ -53,6 +54,7 @@ pub struct AnalyzerConfig {
+     pub imsi_paging: bool,
+     pub rrc_null_integrity: bool,
+     pub cell_consistency: bool,
++    pub pre_security_ue_info: bool,
+     /// Per-cause severity overrides for `nas_reject_identity` (T-OR-128): EMM
+     /// cause number (as a string key, `"9"`) to `"info"`, `"low"`, `"medium"`
+     /// or `"high"`. Causes not listed keep their catalog default. An entry
+@@ -166,6 +168,9 @@ impl Default for AnalyzerConfig {
+             // Off by default: a cell's identity can legitimately change (network
+             // re-planning, MOCN sharing), so it needs per-network calibration.
+             cell_consistency: false,
++            // Off by default: a non-conformant network can send the request
++            // early, so it needs per-network calibration (T-OR-157).
++            pre_security_ue_info: false,
+             // No overrides: every cause uses its catalog default.
+             nas_reject_cause_severity: std::collections::BTreeMap::new(),
+         }
+@@ -729,6 +734,10 @@ impl Harness {
+             harness.add_analyzer(Box::new(CellConsistencyAnalyzer::default()))
+         }
+ 
++        if analyzer_config.pre_security_ue_info {
++            harness.add_analyzer(Box::new(PreSecurityUeInfoAnalyzer::default()))
++        }
++
+         if analyzer_config.diagnostic_analyzer {
+             harness.add_analyzer(Box::new(DiagnosticAnalyzer {}));
+         }
+@@ -1010,6 +1019,7 @@ mod tests {
+         assert!(!config.imsi_paging);
+         assert!(!config.rrc_null_integrity);
+         assert!(!config.cell_consistency);
++        assert!(!config.pre_security_ue_info);
+         // A config that sets an existing key keeps the rest at their defaults.
+         let config: AnalyzerConfig =
+             serde_json::from_value(json!({ "imsi_requested": true })).unwrap();
+@@ -1022,6 +1032,7 @@ mod tests {
+         assert!(!config.imsi_paging);
+         assert!(!config.rrc_null_integrity);
+         assert!(!config.cell_consistency);
++        assert!(!config.pre_security_ue_info);
+     }
+ 
+     #[test]
+diff --git a/lib/src/analysis/mod.rs b/lib/src/analysis/mod.rs
+index 14152e8..88370b5 100644
+--- a/lib/src/analysis/mod.rs
++++ b/lib/src/analysis/mod.rs
+@@ -14,6 +14,7 @@ pub mod nas_reject;
+ pub mod no_nas_messages;
+ pub mod null_cipher;
+ pub mod null_integrity;
++pub mod pre_security_ue_info;
+ pub mod priority_2g_downgrade;
+ pub mod rat_downgrade;
+ pub mod rrc_null_integrity;
+diff --git a/lib/src/analysis/pre_security_ue_info.rs b/lib/src/analysis/pre_security_ue_info.rs
+new file mode 100644
+index 0000000..391a3dd
+--- /dev/null
++++ b/lib/src/analysis/pre_security_ue_info.rs
+@@ -0,0 +1,223 @@
++//! Flags an RRC `UEInformationRequest` received before access-stratum (AS)
++//! security was activated on the connection (T-OR-136).
++//!
++//! `UEInformationRequest` asks the UE for its stored reports: the random-access
++//! report, the radio-link-failure report (with measurements and, where the UE
++//! has it, location), logged measurements and connection-establishment-failure
++//! reports. TS 36.331 5.6.5.1 has the network start this procedure only after
++//! successful security activation. A false base station that cannot activate
++//! security (it has no keys for the subscriber) can still send one on an
++//! unprotected connection to harvest that information, so a request on a
++//! connection whose RRC `SecurityModeCommand` has not yet been seen is anomalous.
++//!
++//! State is per connection: an RRC Connection Setup (DL-CCCH) starts one with
++//! security inactive, an RRC `SecurityModeCommand` marks security as activated,
++//! and an RRC Connection Release ends it. A request is flagged only on a
++//! connection whose setup this recording saw, so a recording that starts in
++//! the middle of an already secured connection cannot raise a false alert.
++//!
++//! Medium, off by default pending calibration (T-OR-157): a network that sends
++//! the request early is non-conformant but not necessarily hostile. The event
++//! names the request but never the UE's reports (they are on the uplink and are
++//! not read). The paging-rate side of T-OR-136 is not implemented: one cell's
++//! paging varies 3-5x over a day (160-900 records/h on this unit), so a fixed
++//! threshold would need the per-network calibration T-OR-157 provides.
++
++use std::borrow::Cow;
++
++use chrono::{DateTime, FixedOffset};
++use telcom_parser::lte_rrc::{
++    DL_CCCH_MessageType, DL_CCCH_MessageType_c1, DL_DCCH_MessageType, DL_DCCH_MessageType_c1,
++};
++
++use super::analyzer::{Analyzer, Event, EventType};
++use super::information_element::{InformationElement, LteInformationElement};
++
++/// Where the current RRC connection is, as far as this recording has seen.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
++enum Connection {
++    /// No connection setup seen since the last release (or since the start).
++    #[default]
++    Unknown,
++    /// Set up in this recording; no RRC Security Mode Command yet.
++    Unsecured,
++    /// An RRC Security Mode Command was seen on this connection.
++    Secured,
++}
++
++#[derive(Default)]
++pub struct PreSecurityUeInfoAnalyzer {
++    connection: Connection,
++}
++
++impl Analyzer for PreSecurityUeInfoAnalyzer {
++    fn get_name(&self) -> Cow<'_, str> {
++        Cow::from("UE information request before AS security")
++    }
++
++    fn get_description(&self) -> Cow<'_, str> {
++        Cow::from(
++            "Flags an RRC UEInformationRequest on a connection whose RRC Security Mode Command \
++             has not been seen yet. The request asks for the UE's stored random-access, \
++             radio-link-failure (measurements and possibly location) and logged-measurement \
++             reports; TS 36.331 has the network send it only after security activation, so a \
++             false base station that cannot activate security would be the one to send it \
++             early. Only connections set up within the recording are judged. Medium; off by \
++             default pending calibration.",
++        )
++    }
++
++    fn get_version(&self) -> u32 {
++        0
++    }
++
++    fn analyze_information_element(
++        &mut self,
++        ie: &InformationElement,
++        _packet_num: usize,
++        _timestamp: DateTime<FixedOffset>,
++    ) -> Option<Event> {
++        let InformationElement::LTE(lte) = ie else {
++            return None;
++        };
++        match lte.as_ref() {
++            LteInformationElement::DlCcch(msg) => {
++                if let DL_CCCH_MessageType::C1(DL_CCCH_MessageType_c1::RrcConnectionSetup(_)) =
++                    &msg.message
++                {
++                    self.connection = Connection::Unsecured;
++                }
++                None
++            }
++            LteInformationElement::DlDcch(msg) => {
++                let DL_DCCH_MessageType::C1(c1) = &msg.message else {
++                    return None;
++                };
++                match c1 {
++                    DL_DCCH_MessageType_c1::SecurityModeCommand(_) => {
++                        if self.connection == Connection::Unsecured {
++                            self.connection = Connection::Secured;
++                        }
++                        None
++                    }
++                    DL_DCCH_MessageType_c1::RrcConnectionRelease(_) => {
++                        self.connection = Connection::Unknown;
++                        None
++                    }
++                    DL_DCCH_MessageType_c1::UeInformationRequest_r9(_)
++                        if self.connection == Connection::Unsecured =>
++                    {
++                        Some(Event {
++                            event_type: EventType::Medium,
++                            message: "RRC UEInformationRequest received before access-stratum \
++                                      security was activated on this connection (it asks for \
++                                      stored measurement, failure and location reports)"
++                                .to_string(),
++                        })
++                    }
++                    _ => None,
++                }
++            }
++            _ => None,
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::analysis::test_util::{collect_events, dl_dcch, hex, lte_rrc, packet_time};
++    use crate::gsmtap::LteRrcSubtype;
++
++    // Hand-encoded UPER PDUs (TS 36.331); `vectors_decode_as_intended` checks
++    // each against the real decoder.
++    // DL-CCCH RRCConnectionSetup-r8, empty radioResourceConfigDedicated.
++    const SETUP: &str = "600000";
++    // DL-DCCH SecurityModeCommand (eea0/eia2), as in the rrc_null_integrity tests.
++    const SMC: &str = "300020";
++    // DL-DCCH RRCConnectionRelease-r8, releaseCause other.
++    const RELEASE: &str = "2801";
++    // DL-DCCH UEInformationRequest-r9, rach-ReportReq and rlf-ReportReq true.
++    const UE_INFO_REQ: &str = "4818";
++
++    fn ie(name: &str) -> InformationElement {
++        match name {
++            "setup" => lte_rrc(LteRrcSubtype::DlCcch, &hex(SETUP)),
++            "smc" => dl_dcch(&hex(SMC)),
++            "release" => dl_dcch(&hex(RELEASE)),
++            "uir" => dl_dcch(&hex(UE_INFO_REQ)),
++            other => panic!("no vector {other}"),
++        }
++    }
++
++    fn run(names: &[&str]) -> Vec<(usize, Event)> {
++        let input: Vec<_> = names
++            .iter()
++            .zip(0i64..)
++            .map(|(n, i)| (ie(n), packet_time(i)))
++            .collect();
++        collect_events(&mut PreSecurityUeInfoAnalyzer::default(), &input)
++    }
++
++    #[test]
++    fn vectors_decode_as_intended() {
++        let InformationElement::LTE(lte) = ie("setup") else {
++            panic!("setup is LTE")
++        };
++        assert!(matches!(
++            lte.as_ref(),
++            LteInformationElement::DlCcch(m) if matches!(
++                m.message,
++                DL_CCCH_MessageType::C1(DL_CCCH_MessageType_c1::RrcConnectionSetup(_))
++            )
++        ));
++        for (name, want) in [
++            ("smc", "SecurityModeCommand"),
++            ("release", "RrcConnectionRelease"),
++            ("uir", "UeInformationRequest_r9"),
++        ] {
++            let InformationElement::LTE(lte) = ie(name) else {
++                panic!("{name} is LTE")
++            };
++            let LteInformationElement::DlDcch(m) = lte.as_ref() else {
++                panic!("{name} is DL-DCCH")
++            };
++            let decoded = format!("{:?}", m.message);
++            assert!(decoded.contains(want), "{name}: {decoded}");
++        }
++    }
++
++    #[test]
++    fn a_request_before_the_security_mode_command_is_medium() {
++        let events = run(&["setup", "uir"]);
++        assert_eq!(events.len(), 1);
++        assert_eq!(events[0].0, 1);
++        assert_eq!(events[0].1.event_type, EventType::Medium);
++        assert!(
++            events[0]
++                .1
++                .message
++                .contains("before access-stratum security")
++        );
++    }
++
++    #[test]
++    fn a_request_after_the_security_mode_command_is_quiet() {
++        assert!(run(&["setup", "smc", "uir"]).is_empty());
++    }
++
++    #[test]
++    fn a_request_without_a_seen_setup_is_quiet() {
++        // The recording may have started inside an already secured connection.
++        assert!(run(&["uir"]).is_empty());
++        assert!(run(&["setup", "release", "uir"]).is_empty());
++    }
++
++    #[test]
++    fn each_connection_is_judged_on_its_own() {
++        // A secured connection, released, then a new unsecured one.
++        let events = run(&["setup", "smc", "uir", "release", "setup", "uir"]);
++        assert_eq!(events.len(), 1);
++        assert_eq!(events[0].0, 5);
++    }
++}
+-- 
+2.56.1
+

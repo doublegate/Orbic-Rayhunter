@@ -30,6 +30,12 @@ scripts/build.sh firmware         # firmware profile, pq-tls (reproducible, in a
 
 Outputs: `dist/rayhunter-daemon`, `dist/rootshell`, `dist/SHA256SUMS`.
 
+`build.sh` reads this repository's version (`workspace.package.version` in `Cargo.toml`) and passes
+it to the daemon build as `ORX_RELEASE_VERSION`, also into the `firmware` container. The daemon
+reports it as `runtime_metadata.release_version` in `/api/system-stats`, and the web UI shows it as
+`vX.Y.Z` beside the logo (T-OR-209, patch 0068). The release process bumps the version before
+building the release candidate, so the tested build that ships shows its own version.
+
 Profiles come from `upstream/.cargo/config.toml` at the pinned tag:
 
 | Profile | Optimization | Notes |

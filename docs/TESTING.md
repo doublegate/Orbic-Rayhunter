@@ -99,6 +99,7 @@ Run after every install or daemon change (T-OR-023, `orx verify` automates the f
 | 13 | Free-space guard | `df -h /data` above `min_space_to_continue_recording_mb` |
 | 14 | Uninstall/restore | releases that change the install path only: [INSTALL.md](INSTALL.md) step 6 |
 | 15 | Clock jump (T-OR-207) | releases that change recording naming or time handling only; see below |
+| 16 | Release version | from v2.2.0: `/api/system-stats` reports `runtime_metadata.release_version` equal to the version about to be tagged, and the web UI header shows it as `vX.Y.Z` |
 
 ### Clock-jump check (T-OR-207)
 

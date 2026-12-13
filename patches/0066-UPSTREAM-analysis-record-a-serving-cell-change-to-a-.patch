@@ -1,0 +1,361 @@
+From 1bb1fa99f2b7ef90f8675633e19d325180839161 Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Sat, 12 Dec 2026 11:05:31 -0500
+Subject: [PATCH] [UPSTREAM] analysis: record a serving-cell change to a much
+ stronger cell
+
+T-OR-133 ("post-reselection dominance"). Idle reselection moves to a
+cell a few dB of hysteresis better than the serving cell, so consecutive
+serving cells are normally close in power; a false base station is often
+a strong transmitter close by and wins by a wide margin. The new
+analyzer propagation_fingerprint (off by default) keeps a smoothed RSRP
+of the serving cell from the ML1 serving measurements (0xb17f), and when
+the serving cell (EARFCN, PCI) changes averages the new cell's first five
+measurements: 20 dB or more above the previous level is recorded once,
+as Informational (corroborating only: moving next to a real site does
+the same). The first 5 minutes after the first measurement (the boot
+cell search) are not judged; at most 32 records per recording; the
+event gives the dB difference but no cell identity. It is the first
+consumer of Analyzer::report_measurement. "Impossible power" is already
+covered by the parser's reporting-range checks.
+
+On a stationary Orbic RC400L's 57-recording corpus: 0 records.
+---
+ lib/src/analysis/analyzer.rs                |  11 +
+ lib/src/analysis/mod.rs                     |   1 +
+ lib/src/analysis/propagation_fingerprint.rs | 254 ++++++++++++++++++++
+ 3 files changed, 266 insertions(+)
+ create mode 100644 lib/src/analysis/propagation_fingerprint.rs
+
+diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
+index 38959c4..57a1800 100644
+--- a/lib/src/analysis/analyzer.rs
++++ b/lib/src/analysis/analyzer.rs
+@@ -27,6 +27,7 @@ use super::{
+     null_integrity::NullIntegrityAnalyzer,
+     pre_security_ue_info::PreSecurityUeInfoAnalyzer,
+     priority_2g_downgrade::LteSib6And7DowngradeAnalyzer,
++    propagation_fingerprint::PropagationFingerprintAnalyzer,
+     rat_downgrade::RatDowngradeAnalyzer,
+     rrc_null_integrity::RrcNullIntegrityAnalyzer,
+     test_analyzer::TestAnalyzer,
+@@ -55,6 +56,7 @@ pub struct AnalyzerConfig {
+     pub rrc_null_integrity: bool,
+     pub cell_consistency: bool,
+     pub pre_security_ue_info: bool,
++    pub propagation_fingerprint: bool,
+     /// Per-cause severity overrides for `nas_reject_identity` (T-OR-128): EMM
+     /// cause number (as a string key, `"9"`) to `"info"`, `"low"`, `"medium"`
+     /// or `"high"`. Causes not listed keep their catalog default. An entry
+@@ -171,6 +173,9 @@ impl Default for AnalyzerConfig {
+             // Off by default: a non-conformant network can send the request
+             // early, so it needs per-network calibration (T-OR-157).
+             pre_security_ue_info: false,
++            // Off by default: corroborating only; a large power jump is normal
++            // when moving next to a site.
++            propagation_fingerprint: false,
+             // No overrides: every cause uses its catalog default.
+             nas_reject_cause_severity: std::collections::BTreeMap::new(),
+         }
+@@ -738,6 +743,10 @@ impl Harness {
+             harness.add_analyzer(Box::new(PreSecurityUeInfoAnalyzer::default()))
+         }
+ 
++        if analyzer_config.propagation_fingerprint {
++            harness.add_analyzer(Box::new(PropagationFingerprintAnalyzer::default()))
++        }
++
+         if analyzer_config.diagnostic_analyzer {
+             harness.add_analyzer(Box::new(DiagnosticAnalyzer {}));
+         }
+@@ -1020,6 +1029,7 @@ mod tests {
+         assert!(!config.rrc_null_integrity);
+         assert!(!config.cell_consistency);
+         assert!(!config.pre_security_ue_info);
++        assert!(!config.propagation_fingerprint);
+         // A config that sets an existing key keeps the rest at their defaults.
+         let config: AnalyzerConfig =
+             serde_json::from_value(json!({ "imsi_requested": true })).unwrap();
+@@ -1033,6 +1043,7 @@ mod tests {
+         assert!(!config.rrc_null_integrity);
+         assert!(!config.cell_consistency);
+         assert!(!config.pre_security_ue_info);
++        assert!(!config.propagation_fingerprint);
+     }
+ 
+     #[test]
+diff --git a/lib/src/analysis/mod.rs b/lib/src/analysis/mod.rs
+index 88370b5..eb3a158 100644
+--- a/lib/src/analysis/mod.rs
++++ b/lib/src/analysis/mod.rs
+@@ -16,6 +16,7 @@ pub mod null_cipher;
+ pub mod null_integrity;
+ pub mod pre_security_ue_info;
+ pub mod priority_2g_downgrade;
++pub mod propagation_fingerprint;
+ pub mod rat_downgrade;
+ pub mod rrc_null_integrity;
+ pub mod test_analyzer;
+diff --git a/lib/src/analysis/propagation_fingerprint.rs b/lib/src/analysis/propagation_fingerprint.rs
+new file mode 100644
+index 0000000..1e45ccc
+--- /dev/null
++++ b/lib/src/analysis/propagation_fingerprint.rs
+@@ -0,0 +1,254 @@
++//! Records a serving-cell change to a cell much stronger than the one it
++//! replaced (T-OR-133, "post-reselection dominance").
++//!
++//! In idle mode a UE reselects to a cell that is better than its serving cell
++//! by a few dB of hysteresis (`q-Hyst`, SIB3), so consecutive serving cells are
++//! normally within a few dB of each other. A false base station is often a
++//! strong transmitter close to the target and wins the reselection by a wide
++//! margin. This analyzer keeps a smoothed RSRP of the current serving cell
++//! (from the ML1 serving-cell measurements, DIAG `0xb17f`), and when the serving
++//! cell (EARFCN, PCI) changes it averages the new cell's first
++//! `NEW_CELL_SAMPLES` measurements: if that is at least `DOMINANCE_DB` above the
++//! previous cell's smoothed level, the change is recorded once.
++//!
++//! It is corroborating only, so Informational: moving next to a real site,
++//! leaving a building or a coverage change also produces a large jump. Changes
++//! within `STARTUP_GRACE_SECONDS` of the first measurement (the boot cell
++//! search, which on this unit visits weak cells at -20 dB RSRQ) are learned, not
++//! judged. Cells are keyed on (EARFCN, PCI), never PCI alone: this unit's serving
++//! PCI is reused on a second carrier. At most `MAX_REPORTS` per recording. The
++//! event gives the dB difference but never a cell identity.
++//!
++//! "Impossible power" (the other half of T-OR-133) is covered by the reporting-
++//! range checks the measurement parser already applies (`rsrp_in_range`): an
++//! out-of-range RSRP never reaches an analyzer.
++
++use std::borrow::Cow;
++
++use chrono::{DateTime, FixedOffset};
++
++use super::analyzer::{Analyzer, Event, EventType};
++use super::information_element::InformationElement;
++use super::measurement::{Ml1Measurement, rsrp_in_range};
++
++/// Minimum jump (dB) of the new serving cell over the previous one's level.
++const DOMINANCE_DB: f32 = 20.0;
++/// Measurements of a new serving cell averaged before judging the change.
++const NEW_CELL_SAMPLES: u32 = 5;
++/// Boot cell search: changes this soon after the first measurement are learned.
++const STARTUP_GRACE_SECONDS: i64 = 300;
++/// Smoothing weight of a new sample in the serving cell's level.
++const EWMA_WEIGHT: f32 = 0.1;
++/// Reports per recording.
++const MAX_REPORTS: u32 = 32;
++
++type CellKey = (u32, u16);
++
++/// The new serving cell being sampled after a change.
++struct Pending {
++    cell: CellKey,
++    previous_level: f32,
++    judged: bool,
++    samples: u32,
++    sum: f32,
++}
++
++#[derive(Default)]
++pub struct PropagationFingerprintAnalyzer {
++    first_measurement: Option<DateTime<FixedOffset>>,
++    /// The current serving cell and its smoothed RSRP (dBm).
++    serving: Option<(CellKey, f32)>,
++    pending: Option<Pending>,
++    reports: u32,
++}
++
++impl PropagationFingerprintAnalyzer {
++    fn past_grace(&mut self, timestamp: DateTime<FixedOffset>) -> bool {
++        match self.first_measurement {
++            Some(first) if timestamp >= first => {
++                (timestamp - first).num_seconds() >= STARTUP_GRACE_SECONDS
++            }
++            _ => {
++                self.first_measurement = Some(timestamp);
++                false
++            }
++        }
++    }
++
++    fn serving_sample(&mut self, cell: CellKey, rsrp: f32, past_grace: bool) -> Option<Event> {
++        match self.serving {
++            Some((current, level)) if current == cell => {
++                self.serving = Some((cell, level + EWMA_WEIGHT * (rsrp - level)));
++            }
++            previous => {
++                self.serving = Some((cell, rsrp));
++                self.pending = previous.map(|(_, previous_level)| Pending {
++                    cell,
++                    previous_level,
++                    // A change during the boot search is learned, not judged.
++                    judged: !past_grace,
++                    samples: 0,
++                    sum: 0.0,
++                });
++            }
++        }
++        let pending = self
++            .pending
++            .as_mut()
++            .filter(|p| p.cell == cell && !p.judged)?;
++        pending.samples += 1;
++        pending.sum += rsrp;
++        if pending.samples < NEW_CELL_SAMPLES {
++            return None;
++        }
++        pending.judged = true;
++        let jump = pending.sum / pending.samples as f32 - pending.previous_level;
++        if jump < DOMINANCE_DB || self.reports >= MAX_REPORTS {
++            return None;
++        }
++        self.reports += 1;
++        Some(Event {
++            event_type: EventType::Informational,
++            message: format!(
++                "The serving cell changed to one about {jump:.0} dB stronger than the previous \
++                 serving cell's level. Expected when moving close to a site; otherwise it can \
++                 mark a strong nearby transmitter"
++            ),
++        })
++    }
++}
++
++impl Analyzer for PropagationFingerprintAnalyzer {
++    fn get_name(&self) -> Cow<'_, str> {
++        Cow::from("Serving-cell power jump")
++    }
++
++    fn get_description(&self) -> Cow<'_, str> {
++        Cow::from(
++            "Records, as Informational, a serving-cell change (EARFCN, PCI) to a cell whose first \
++             five RSRP measurements average at least 20 dB above the previous serving cell's \
++             recent level. Idle reselection normally moves between cells a few dB apart; a false \
++             base station is often a strong transmitter close by. Moving next to a real site \
++             does the same, so this only corroborates other detectors. Changes in the first 5 \
++             minutes (the boot cell search) are not judged. Off by default.",
++        )
++    }
++
++    fn get_version(&self) -> u32 {
++        0
++    }
++
++    fn analyze_information_element(
++        &mut self,
++        _ie: &InformationElement,
++        _packet_num: usize,
++        _timestamp: DateTime<FixedOffset>,
++    ) -> Option<Event> {
++        None
++    }
++
++    fn report_measurement(
++        &mut self,
++        measurement: &Ml1Measurement,
++        _packet_num: usize,
++        timestamp: DateTime<FixedOffset>,
++    ) -> Option<Event> {
++        let Ml1Measurement::ServingCell(cell) = measurement else {
++            return None;
++        };
++        if !rsrp_in_range(cell.rsrp_dbm) {
++            return None;
++        }
++        let past_grace = self.past_grace(timestamp);
++        self.serving_sample((cell.earfcn, cell.pci), cell.rsrp_dbm, past_grace)
++    }
++}
++
++#[cfg(test)]
++// Synthetic cells only (EARFCN 1001/2002, PCI 101/1): never a real unit's cells.
++mod tests {
++    use super::*;
++    use crate::analysis::measurement::Ml1ServingCell;
++    use crate::analysis::test_util::packet_time;
++
++    fn feed(
++        a: &mut PropagationFingerprintAnalyzer,
++        s: i64,
++        earfcn: u32,
++        pci: u16,
++        rsrp: f32,
++    ) -> Option<Event> {
++        let m = Ml1Measurement::ServingCell(Ml1ServingCell::new(pci, earfcn, rsrp));
++        a.report_measurement(&m, 0, packet_time(s))
++    }
++
++    /// Settle on cell A at `level` for the whole grace window.
++    fn settled(level: f32) -> PropagationFingerprintAnalyzer {
++        let mut a = PropagationFingerprintAnalyzer::default();
++        for s in 0..400 {
++            assert!(feed(&mut a, s, 1001, 101, level).is_none());
++        }
++        a
++    }
++
++    fn switch(a: &mut PropagationFingerprintAnalyzer, start: i64, rsrp: f32) -> Vec<Event> {
++        (0..10)
++            .filter_map(|i| feed(a, start + i, 2002, 101, rsrp))
++            .collect()
++    }
++
++    #[test]
++    fn a_much_stronger_new_cell_is_recorded_once() {
++        let mut a = settled(-108.0);
++        let events = switch(&mut a, 400, -80.0);
++        assert_eq!(events.len(), 1);
++        assert_eq!(events[0].event_type, EventType::Informational);
++        assert!(
++            events[0].message.contains("28 dB stronger"),
++            "{}",
++            events[0].message
++        );
++        // No cell identity in the message.
++        for leaked in ["101", "2002", "1001"] {
++            assert!(!events[0].message.contains(leaked));
++        }
++    }
++
++    #[test]
++    fn an_ordinary_reselection_is_quiet() {
++        let mut a = settled(-108.0);
++        assert!(switch(&mut a, 400, -100.0).is_empty());
++    }
++
++    #[test]
++    fn changes_during_the_boot_search_are_not_judged() {
++        let mut a = PropagationFingerprintAnalyzer::default();
++        for s in 0..10 {
++            feed(&mut a, s, 1001, 101, -120.0);
++        }
++        // 30 dB stronger, but inside the grace window.
++        assert!(switch(&mut a, 10, -90.0).is_empty());
++    }
++
++    #[test]
++    fn the_same_pci_on_another_carrier_is_a_different_cell() {
++        // (2002, 101) after (1001, 101): a change, judged.
++        let mut a = settled(-110.0);
++        assert_eq!(switch(&mut a, 400, -85.0).len(), 1);
++    }
++
++    #[test]
++    fn out_of_range_power_is_ignored() {
++        let mut a = settled(-108.0);
++        assert!(feed(&mut a, 400, 2002, 1, -10.0).is_none());
++        // The out-of-range sample did not change the serving cell.
++        assert_eq!(a.serving.map(|(c, _)| c), Some((1001, 101)));
++    }
++
++    #[test]
++    fn reports_are_capped() {
++        let mut a = settled(-115.0);
++        a.reports = MAX_REPORTS;
++        assert!(switch(&mut a, 400, -80.0).is_empty());
++    }
++}
+-- 
+2.56.1
+
