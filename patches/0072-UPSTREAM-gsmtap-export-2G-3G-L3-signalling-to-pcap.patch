@@ -1,4 +1,4 @@
-From 2ae5149faf7088dbecc4e20c2433b0e4327deec6 Mon Sep 17 00:00:00 2001
+From 5e896d3c7f3244c2e7cc23422e8a153509d1e02c Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 13 Dec 2026 03:26:21 -0500
 Subject: [PATCH] [UPSTREAM] gsmtap: export 2G/3G L3 signalling to pcap
@@ -22,11 +22,32 @@ signalling (upstream #1013). They are now framed as SCAT does:
 Tests use synthetic logs. The RC400L is LTE-only, so its recordings
 contain none of these logs; this matters for other Qualcomm devices and
 for the 2G/3G analyzer that follows.
----
- lib/src/gsmtap/mod.rs    |   2 +
- lib/src/gsmtap/parser.rs | 182 ++++++++++++++++++++++++++++++++++++++-
- 2 files changed, 183 insertions(+), 1 deletion(-)
 
+Review round 1 (PR #85): the WCDMA log body is read to its end as SCAT
+does, and the newer channel numbering (0x80 and up) drops its UARFCN/PSC
+prefix before export; the new GSMTAP variants are checked to serialize.
+---
+ lib/src/diag/diaglog/mod.rs |   5 +-
+ lib/src/gsmtap/mod.rs       |   2 +
+ lib/src/gsmtap/parser.rs    | 228 +++++++++++++++++++++++++++++++++++-
+ 3 files changed, 233 insertions(+), 2 deletions(-)
+
+diff --git a/lib/src/diag/diaglog/mod.rs b/lib/src/diag/diaglog/mod.rs
+index 77666cf..92d3e2e 100644
+--- a/lib/src/diag/diaglog/mod.rs
++++ b/lib/src/diag/diaglog/mod.rs
+@@ -16,7 +16,10 @@ pub enum LogBody {
+         channel_type: u8,
+         radio_bearer: u8,
+         length: u16,
+-        #[deku(count = "length")]
++        // The rest of the log, as SCAT reads it (T-OR-140): with the newer
++        // channel numbering (0x80 and up) it starts with the UARFCN and PSC, so
++        // `length` does not describe it.
++        #[deku(count = "hdr_len.saturating_sub(4)")]
+         msg: Vec<u8>,
+     },
+     #[deku(id = "0x512f")]
 diff --git a/lib/src/gsmtap/mod.rs b/lib/src/gsmtap/mod.rs
 index 1dd49c4..7e9a616 100644
 --- a/lib/src/gsmtap/mod.rs
@@ -41,7 +62,7 @@ index 1dd49c4..7e9a616 100644
  
  #[repr(u8)]
 diff --git a/lib/src/gsmtap/parser.rs b/lib/src/gsmtap/parser.rs
-index 1da28aa..7d9434b 100644
+index 1da28aa..560f59b 100644
 --- a/lib/src/gsmtap/parser.rs
 +++ b/lib/src/gsmtap/parser.rs
 @@ -1,7 +1,10 @@
@@ -56,7 +77,7 @@ index 1da28aa..7d9434b 100644
  
  use log::{debug, warn};
  use thiserror::Error;
-@@ -203,6 +206,29 @@ fn log_to_gsmtap(value: LogBody) -> Result<Option<GsmtapMessage>, GsmtapParserEr
+@@ -203,6 +206,35 @@ fn log_to_gsmtap(value: LogBody) -> Result<Option<GsmtapMessage>, GsmtapParserEr
                  ))
              })
          }
@@ -75,18 +96,24 @@ index 1da28aa..7d9434b 100644
 +        }
 +        LogBody::WcdmaSignallingMessage {
 +            channel_type, msg, ..
-+        } => Ok(wcdma_rrc_subtype(channel_type).map(|(subtype, uplink)| {
-+            let mut header = GsmtapHeader::new(GsmtapType::UmtsRrc(subtype));
-+            header.uplink = uplink;
-+            GsmtapMessage {
-+                header,
-+                payload: msg,
-+            }
-+        })),
++        } => Ok(
++            wcdma_rrc_subtype(channel_type).and_then(|(subtype, uplink)| {
++                // The newer numbering puts the UARFCN and PSC (2 + 2 bytes) before
++                // the RRC message.
++                let payload = if channel_type >= 0x80 {
++                    msg.get(4..).filter(|m| !m.is_empty())?.to_vec()
++                } else {
++                    msg
++                };
++                let mut header = GsmtapHeader::new(GsmtapType::UmtsRrc(subtype));
++                header.uplink = uplink;
++                Some(GsmtapMessage { header, payload })
++            }),
++        ),
          _ => {
              debug!("gsmtap_sink: ignoring unhandled log type: {value:?}");
              Ok(None)
-@@ -210,6 +236,62 @@ fn log_to_gsmtap(value: LogBody) -> Result<Option<GsmtapMessage>, GsmtapParserEr
+@@ -210,6 +242,62 @@ fn log_to_gsmtap(value: LogBody) -> Result<Option<GsmtapMessage>, GsmtapParserEr
      }
  }
  
@@ -149,7 +176,7 @@ index 1da28aa..7d9434b 100644
  #[cfg(test)]
  mod tests {
      use super::*;
-@@ -229,4 +311,102 @@ mod tests {
+@@ -229,4 +317,142 @@ mod tests {
          // This would panic before the fix with "bit size of input is larger than bit requested size"
          assert!(msg.to_bytes().is_ok());
      }
@@ -230,7 +257,8 @@ index 1da28aa..7d9434b 100644
 +                channel_type,
 +                radio_bearer: 0,
 +                length: 1,
-+                msg: vec![0],
++                // Long enough for the newer numbering's UARFCN/PSC prefix.
++                msg: vec![0; 5],
 +            })
 +            .unwrap()
 +            .map(|m| (m.header.gsmtap_type, m.header.uplink))
@@ -250,6 +278,45 @@ index 1da28aa..7d9434b 100644
 +        // Already-decoded system information is not re-exported.
 +        assert_eq!(rrc(0xfe), None);
 +        assert_eq!(rrc(10), None);
++    }
++
++    #[test]
++    fn new_format_wcdma_drops_the_uarfcn_and_psc() {
++        let rrc = |channel_type: u8, msg: Vec<u8>| {
++            log_to_gsmtap(LogBody::WcdmaSignallingMessage {
++                channel_type,
++                radio_bearer: 0,
++                length: 0,
++                msg,
++            })
++            .unwrap()
++            .map(|m| m.payload)
++        };
++        // UARFCN 0x2a76, PSC 0x0101, then the RRC message.
++        assert_eq!(
++            rrc(0x83, vec![0x76, 0x2a, 0x01, 0x01, 0xaa, 0xbb]),
++            Some(vec![0xaa, 0xbb])
++        );
++        // The old numbering has no prefix.
++        assert_eq!(rrc(0x03, vec![0xaa, 0xbb]), Some(vec![0xaa, 0xbb]));
++        // A new-format log too short to carry a message is left out.
++        assert_eq!(rrc(0x83, vec![0x76, 0x2a, 0x01, 0x01]), None);
++    }
++
++    #[test]
++    fn the_new_gsmtap_variants_serialize() {
++        for t in [
++            GsmtapType::Um(UmSubtype::Sdcch8),
++            GsmtapType::Um(UmSubtype::Sdcch8Acch),
++            GsmtapType::Abis,
++            GsmtapType::UmtsRrc(UmtsRrcSubtype::DlDcch),
++        ] {
++            let msg = GsmtapMessage {
++                header: GsmtapHeader::new(t),
++                payload: vec![0x00],
++            };
++            assert!(msg.to_bytes().is_ok(), "{t:?}");
++        }
 +    }
  }
 -- 

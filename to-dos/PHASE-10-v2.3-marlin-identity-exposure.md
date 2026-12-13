@@ -36,13 +36,12 @@ Acceptance: 2G/3G frames appear in PCAP; each heuristic has golden vectors; off-
 calibration; documented. If the device cannot observe 2G/3G, record that and scope to the PCAP
 encapsulation only.
 
-## Status (v2.3.0, 2026-12-13)
+## Notes for v2.3.0
 
-Shipped as untested, off-by-default detectors (owner decision): the unit's SIM is not activated
-and its modem is LTE-only, so the ratio has no live denominator and the 2G/3G checks are tested on
-synthetic messages only. Corpus results: `identity_exposure_ratio` never reaches 10 connections
-per recording; `catcher_score` 0 warnings with every detector on. Weights and thresholds are in
-`docs/DETECTION-HEURISTICS.md` and `docs/CONFIGURATION.md`.
+These detectors are built to ship off by default and untested on a live network (owner decision,
+2026-12-13): the unit's SIM is not activated and its modem is LTE-only. Their thresholds and
+weights are in `docs/DETECTION-HEURISTICS.md` and `docs/CONFIGURATION.md`; the current state of
+the release is in [PROJECT-STATUS.md](../PROJECT-STATUS.md).
 
 ## Verification
 

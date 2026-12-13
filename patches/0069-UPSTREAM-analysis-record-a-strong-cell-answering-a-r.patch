@@ -1,4 +1,4 @@
-From 9483356d750de5df519d36db97e907aa17a81970 Mon Sep 17 00:00:00 2001
+From f82b044740b3ef5ab82deede42fdd2e8b8a96177 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 13 Dec 2026 02:48:31 -0500
 Subject: [PATCH] [UPSTREAM] analysis: record a strong cell answering a random
@@ -29,14 +29,17 @@ out-of-range sentinel; harness dispatch of a RACH log; the analyzer's
 close-range, weak-cell, failed, stale, once-per-cell and cap cases
 (synthetic cells only). On 89 recordings (1.23M messages, 66 RACH
 attempts with TA 3..67 or no response) it records nothing.
+
+Review round 1 (PR #85): an out-of-range serving report clears the cached
+cell, and the 10 s freshness window is compared to the millisecond.
 ---
  daemon/src/live_status.rs               |   3 +
- lib/src/analysis/analyzer.rs            |  37 +++++
- lib/src/analysis/measurement.rs         |  81 +++++++++-
+ lib/src/analysis/analyzer.rs            |  37 ++++
+ lib/src/analysis/measurement.rs         |  81 +++++++-
  lib/src/analysis/mod.rs                 |   1 +
- lib/src/analysis/rach_timing_advance.rs | 202 ++++++++++++++++++++++++
- lib/src/diag/diaglog/mac.rs             |   9 ++
- 6 files changed, 332 insertions(+), 1 deletion(-)
+ lib/src/analysis/rach_timing_advance.rs | 245 ++++++++++++++++++++++++
+ lib/src/diag/diaglog/mac.rs             |   9 +
+ 6 files changed, 375 insertions(+), 1 deletion(-)
  create mode 100644 lib/src/analysis/rach_timing_advance.rs
 
 diff --git a/daemon/src/live_status.rs b/daemon/src/live_status.rs
@@ -282,10 +285,10 @@ index eb3a158..93027f7 100644
  pub mod test_analyzer;
 diff --git a/lib/src/analysis/rach_timing_advance.rs b/lib/src/analysis/rach_timing_advance.rs
 new file mode 100644
-index 0000000..646ae90
+index 0000000..9aa3e51
 --- /dev/null
 +++ b/lib/src/analysis/rach_timing_advance.rs
-@@ -0,0 +1,202 @@
+@@ -0,0 +1,245 @@
 +//! RACH timing-advance outlier (T-OR-135, upstream #756).
 +//!
 +//! The random access response (Msg2) tells the UE how far away the cell is:
@@ -305,7 +308,7 @@ index 0000000..646ae90
 +use std::borrow::Cow;
 +use std::collections::HashSet;
 +
-+use chrono::{DateTime, FixedOffset};
++use chrono::{DateTime, FixedOffset, TimeDelta};
 +
 +use super::analyzer::{Analyzer, Event, EventType};
 +use super::information_element::InformationElement;
@@ -385,15 +388,26 @@ index 0000000..646ae90
 +        timestamp: DateTime<FixedOffset>,
 +    ) -> Option<Event> {
 +        match measurement {
-+            Ml1Measurement::ServingCell(cell) if rsrp_in_range(cell.rsrp_dbm) => {
-+                self.serving = Some(((cell.earfcn, cell.pci), cell.rsrp_dbm, timestamp));
++            Ml1Measurement::ServingCell(cell) => {
++                // The latest report names the serving cell; one whose power is
++                // out of range cannot vouch for its strength, so it clears the
++                // cache rather than leaving an older cell's level in place.
++                self.serving = rsrp_in_range(cell.rsrp_dbm).then_some((
++                    (cell.earfcn, cell.pci),
++                    cell.rsrp_dbm,
++                    timestamp,
++                ));
 +                None
 +            }
 +            Ml1Measurement::RachAttempt(rach) if rach.success => {
 +                let ta = rach.timing_advance.filter(|ta| *ta <= CLOSE_RANGE_TA)?;
 +                let (cell, rsrp, measured) = self.serving?;
-+                let age = timestamp.signed_duration_since(measured).num_seconds();
-+                if !(0..=SERVING_FRESH_SECONDS).contains(&age) || rsrp < STRONG_RSRP_DBM {
++                // Whole durations: DIAG timestamps carry milliseconds.
++                let age = timestamp.signed_duration_since(measured);
++                if age < TimeDelta::zero()
++                    || age > TimeDelta::seconds(SERVING_FRESH_SECONDS)
++                    || rsrp < STRONG_RSRP_DBM
++                {
 +                    return None;
 +                }
 +                if self.reported.len() >= MAX_REPORTS || !self.reported.insert(cell) {
@@ -474,6 +488,38 @@ index 0000000..646ae90
 +        assert!(rach(&mut a, true, Some(0), 100 + SERVING_FRESH_SECONDS + 1).is_none());
 +        // A clock step backwards makes the measurement unusable too.
 +        assert!(rach(&mut a, true, Some(0), 50).is_none());
++    }
++
++    #[test]
++    fn an_out_of_range_serving_report_clears_the_cached_cell() {
++        let mut a = RachTimingAdvanceAnalyzer::default();
++        serving(&mut a, CELL, -60.0, 100);
++        // The next report (another cell) carries an impossible power.
++        serving(&mut a, (2002, 102), 50.0, 101);
++        assert!(rach(&mut a, true, Some(0), 102).is_none());
++    }
++
++    #[test]
++    fn the_freshness_window_is_compared_to_the_millisecond() {
++        use crate::analysis::measurement::{Ml1ServingCell, RachAttempt};
++        use crate::analysis::test_util::packet_time_ms;
++        let mut a = RachTimingAdvanceAnalyzer::default();
++        let m = Ml1Measurement::ServingCell(Ml1ServingCell::new(CELL.1, CELL.0, -60.0));
++        a.report_measurement(&m, 0, packet_time_ms(100_000));
++        let r = Ml1Measurement::RachAttempt(RachAttempt::new(true, Some(0)));
++        // 10.5 s later is stale; 0.5 s before the measurement is in the future.
++        assert!(
++            a.report_measurement(&r, 0, packet_time_ms(110_500))
++                .is_none()
++        );
++        assert!(
++            a.report_measurement(&r, 0, packet_time_ms(99_500))
++                .is_none()
++        );
++        assert!(
++            a.report_measurement(&r, 0, packet_time_ms(110_000))
++                .is_some()
++        );
 +    }
 +
 +    #[test]

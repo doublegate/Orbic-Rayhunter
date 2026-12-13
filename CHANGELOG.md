@@ -11,13 +11,14 @@
 - **Identity-exposure ratio** (T-OR-138, patch 0070, `[UPSTREAM]`; off by default; untested on a
   live network): counts the radio connections in a recording and how many carried an
   identity-exposing message (the LTE part of the Marlin catalog, now shared with the diagnostic
-  analyzer), and warns Low once when at least half of 10 or more connections were exposing. A SIM
+  analyzer), and warns Low once when at least half of the last 10 to 20 connections were exposing. A SIM
   that is not activated is refused on every attach, so such a unit is all-exposing; no recording
   in the corpus reaches 10 connections.
 - **Catcher score** (T-OR-139, patch 0071, `[UPSTREAM]`; off by default; untested on a live
   network): analyzers can now see the other analyzers' events for each message, and the new
   `catcher_score` warns Medium when, within 10 minutes, the other detectors' most severe events
-  (Low 1, Medium 3, High 9) add up to 4 from at least two detectors. With every detector on, the
+  (Low 1, Medium 3, High 9) add up to 4 from at least two detectors. Informational records (the
+  corroborating detectors such as `rach_timing_advance`) weigh 0, so they never reach it. With every detector on, the
   corpus gives 74 single-detector warnings and no score warning.
 - **2G/3G signalling** (T-OR-140, patches 0072-0073, `[UPSTREAM]`; off by default; tested on
   synthetic messages only, as the RC400L is LTE-only): GSM RR, UMTS NAS and WCDMA RRC logs are

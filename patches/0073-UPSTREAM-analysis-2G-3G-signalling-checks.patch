@@ -1,4 +1,4 @@
-From a87462d070e3bebcf758cf7d3b0093e3821c8b72 Mon Sep 17 00:00:00 2001
+From 877afeada6a2462a3d04774f9965c28415db21f5 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 13 Dec 2026 03:30:00 -0500
 Subject: [PATCH] [UPSTREAM] analysis: 2G/3G signalling checks
@@ -30,16 +30,20 @@ reject causes in and out of the set, Type-0 vs ordinary SMS, short,
 truncated and uplink messages, the cap, and an SDCCH/8 GSMTAP frame
 through InformationElement into the analyzer). Not validated on a live
 network, and not observable on an LTE-only modem such as the RC400L's.
+
+Review round 1 (PR #85): only a complete, unsegmented LAPDm UI frame is
+passed on as L3 (no I-frames or segments), and the Type-0 SMS walk is
+bounded by the declared CP and RP-User data lengths.
 ---
  lib/src/analysis/analyzer.rs            |  11 +
- lib/src/analysis/information_element.rs |  47 ++-
- lib/src/analysis/legacy_rat_l3.rs       | 386 ++++++++++++++++++++++++
+ lib/src/analysis/information_element.rs |  70 +++-
+ lib/src/analysis/legacy_rat_l3.rs       | 420 ++++++++++++++++++++++++
  lib/src/analysis/mod.rs                 |   1 +
- 4 files changed, 444 insertions(+), 1 deletion(-)
+ 4 files changed, 501 insertions(+), 1 deletion(-)
  create mode 100644 lib/src/analysis/legacy_rat_l3.rs
 
 diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
-index 38680d6..783fc10 100644
+index c0835d6..85dd209 100644
 --- a/lib/src/analysis/analyzer.rs
 +++ b/lib/src/analysis/analyzer.rs
 @@ -21,6 +21,7 @@ use super::{
@@ -79,7 +83,7 @@ index 38680d6..783fc10 100644
          if analyzer_config.catcher_score {
              harness.add_analyzer(Box::new(CatcherScoreAnalyzer::default()))
          }
-@@ -1102,6 +1111,7 @@ mod tests {
+@@ -1104,6 +1113,7 @@ mod tests {
          assert!(!config.rach_timing_advance);
          assert!(!config.identity_exposure_ratio);
          assert!(!config.catcher_score);
@@ -87,7 +91,7 @@ index 38680d6..783fc10 100644
          // A config that sets an existing key keeps the rest at their defaults.
          let config: AnalyzerConfig =
              serde_json::from_value(json!({ "imsi_requested": true })).unwrap();
-@@ -1119,6 +1129,7 @@ mod tests {
+@@ -1121,6 +1131,7 @@ mod tests {
          assert!(!config.rach_timing_advance);
          assert!(!config.identity_exposure_ratio);
          assert!(!config.catcher_score);
@@ -96,7 +100,7 @@ index 38680d6..783fc10 100644
  
      #[test]
 diff --git a/lib/src/analysis/information_element.rs b/lib/src/analysis/information_element.rs
-index 54089be..11a82bb 100644
+index 54089be..17fc36b 100644
 --- a/lib/src/analysis/information_element.rs
 +++ b/lib/src/analysis/information_element.rs
 @@ -3,7 +3,7 @@
@@ -143,25 +147,55 @@ index 54089be..11a82bb 100644
      // This element of the enum is substantially larger than the others,
      // so we box it to prevent the size of the enum (any variant) from blowing up.
      LTE(Box<LteInformationElement>),
-@@ -97,6 +121,27 @@ impl TryFrom<&GsmtapMessage> for InformationElement {
+@@ -60,6 +84,20 @@ pub enum LteInformationElement {
+     //ScMcchNb(),
+ }
+ 
++/// The L3 message of a LAPDm frame, only if the frame is a complete,
++/// unsegmented UI frame: address 0x01 (SAPI 0), control 0x03 (UI), and a length
++/// octet with the extension bit set, the "more data" bit clear, and a length
++/// equal to the octets that follow. This is the framing the GSMTAP export
++/// writes around a whole L3 message; a frame from another capture that is an
++/// I-frame or a segment of a longer message is not L3 on its own (its octets
++/// could even look like a message header), so it is not passed on.
++fn complete_lapdm_ui(frame: &[u8]) -> Option<&[u8]> {
++    let (&[address, control, length], rest) = frame.split_first_chunk::<3>()?;
++    let declared = usize::from(length >> 2);
++    (address == 0x01 && control == 0x03 && length & 0x03 == 0x01 && declared == rest.len())
++        .then_some(rest)
++}
++
+ impl TryFrom<&GsmtapMessage> for InformationElement {
+     type Error = InformationElementError;
+ 
+@@ -97,6 +135,36 @@ impl TryFrom<&GsmtapMessage> for InformationElement {
                      LteInformationElement::NAS(msg),
                  )))
              }
 +            // 2G/3G signalling (T-OR-140), with the L2 framing the GSMTAP
 +            // export added taken off again.
-+            GsmtapType::Um(UmSubtype::Sdcch8) if gsmtap_msg.payload.len() >= 3 => {
-+                Ok(InformationElement::Legacy(LegacyL3 {
++            GsmtapType::Um(UmSubtype::Sdcch8) => match complete_lapdm_ui(&gsmtap_msg.payload) {
++                Some(message) => Ok(InformationElement::Legacy(LegacyL3 {
 +                    channel: LegacyChannel::GsmDcch,
 +                    uplink: gsmtap_msg.header.uplink,
-+                    message: gsmtap_msg.payload[3..].to_vec(),
-+                }))
-+            }
-+            GsmtapType::Um(UmSubtype::Sdcch8Acch) if gsmtap_msg.payload.len() >= 5 => {
-+                Ok(InformationElement::Legacy(LegacyL3 {
-+                    channel: LegacyChannel::GsmSacch,
-+                    uplink: gsmtap_msg.header.uplink,
-+                    message: gsmtap_msg.payload[5..].to_vec(),
-+                }))
++                    message: message.to_vec(),
++                })),
++                None => Err(InformationElementError::UnsupportedGsmtapType(
++                    gsmtap_msg.header.gsmtap_type,
++                )),
++            },
++            GsmtapType::Um(UmSubtype::Sdcch8Acch) => {
++                // Two octets of SACCH L1 header before the LAPDm frame.
++                match gsmtap_msg.payload.get(2..).and_then(complete_lapdm_ui) {
++                    Some(message) => Ok(InformationElement::Legacy(LegacyL3 {
++                        channel: LegacyChannel::GsmSacch,
++                        uplink: gsmtap_msg.header.uplink,
++                        message: message.to_vec(),
++                    })),
++                    None => Err(InformationElementError::UnsupportedGsmtapType(
++                        gsmtap_msg.header.gsmtap_type,
++                    )),
++                }
 +            }
 +            GsmtapType::Abis => Ok(InformationElement::Legacy(LegacyL3 {
 +                channel: LegacyChannel::Dtap,
@@ -173,10 +207,10 @@ index 54089be..11a82bb 100644
              )),
 diff --git a/lib/src/analysis/legacy_rat_l3.rs b/lib/src/analysis/legacy_rat_l3.rs
 new file mode 100644
-index 0000000..380d70e
+index 0000000..67237e7
 --- /dev/null
 +++ b/lib/src/analysis/legacy_rat_l3.rs
-@@ -0,0 +1,386 @@
+@@ -0,0 +1,420 @@
 +//! 2G/3G signalling checks (T-OR-140), in the style of SnoopSnitch.
 +//!
 +//! False base stations still downgrade phones to GSM, where the network does
@@ -342,23 +376,26 @@ index 0000000..380d70e
 +/// value), RP-User data length (1), then the TPDU: first octet, TP-OA (digit
 +/// count, type, packed digits), TP-PID.
 +fn is_type0_sms(msg: &[u8]) -> bool {
-+    let rp = |i: usize| msg.get(i).copied();
 +    let check = || -> Option<bool> {
++        // CP-User data: the declared length bounds the RP message.
++        let cp_len = usize::from(*msg.get(2)?);
++        let rp = msg.get(3..3 + cp_len)?;
 +        // RP-MTI 0x01: RP-DATA, network to MS.
-+        if rp(3)? & 0x07 != 0x01 {
++        if rp.first()? & 0x07 != 0x01 {
 +            return Some(false);
 +        }
-+        let mut i = 5; // after RP-MR
-+        i += 1 + usize::from(rp(i)?); // RP-Originator address
-+        i += 1 + usize::from(rp(i)?); // RP-Destination address
-+        i += 1; // RP-User data length
-+        let first = rp(i)?;
-+        if first & 0x03 != 0x00 {
++        let mut i = 2; // after RP-MTI and RP-MR
++        i += 1 + usize::from(*rp.get(i)?); // RP-Originator address
++        i += 1 + usize::from(*rp.get(i)?); // RP-Destination address
++        // RP-User data: the declared length bounds the TPDU.
++        let ud_len = usize::from(*rp.get(i)?);
++        let tpdu = rp.get(i + 1..i + 1 + ud_len)?;
++        if tpdu.first()? & 0x03 != 0x00 {
 +            return Some(false); // not an SMS-DELIVER
 +        }
-+        let digits = usize::from(rp(i + 1)?);
-+        let pid_at = i + 3 + digits.div_ceil(2); // first, digit count, type, digits
-+        Some(rp(pid_at)? == 0x40)
++        let digits = usize::from(*tpdu.get(1)?);
++        let pid_at = 3 + digits.div_ceil(2); // first, digit count, type, digits
++        Some(*tpdu.get(pid_at)? == 0x40)
 +    };
 +    check().unwrap_or(false)
 +}
@@ -506,6 +543,37 @@ index 0000000..380d70e
 +    fn a_type0_sms_is_flagged_and_an_ordinary_one_is_not() {
 +        assert_eq!(classify(&cp_data(0x40)), Some(Finding::Type0Sms));
 +        assert_eq!(classify(&cp_data(0x00)), None);
++    }
++
++    #[test]
++    fn declared_lengths_bound_the_sms_walk() {
++        // CP declares no user data: nothing after it is read.
++        let mut no_cp = cp_data(0x40);
++        no_cp[2] = 0;
++        assert_eq!(classify(&no_cp), None);
++        // RP-User data declared shorter than the TP-PID offset.
++        let mut short_ud = cp_data(0x40);
++        let ud_at = 3 + 2 + 4 + 1; // CP header, RP-MTI/MR, RP-OA, RP-DA
++        short_ud[ud_at] = 4;
++        assert_eq!(classify(&short_ud), None);
++    }
++
++    #[test]
++    fn only_a_complete_lapdm_ui_frame_is_passed_on_as_l3() {
++        use crate::gsmtap::{GsmtapHeader, GsmtapMessage, GsmtapType, UmSubtype};
++        let frame = |payload: Vec<u8>| {
++            InformationElement::try_from(&GsmtapMessage {
++                header: GsmtapHeader::new(GsmtapType::Um(UmSubtype::Sdcch8)),
++                payload,
++            })
++        };
++        let l3 = [0x06, 0x35, 0x00];
++        assert!(frame([&[0x01, 0x03, (3 << 2) | 0x01][..], &l3].concat()).is_ok());
++        // An I-frame, a segment ("more data" set), a wrong length: not L3.
++        assert!(frame([&[0x01, 0x00, (3 << 2) | 0x01][..], &l3].concat()).is_err());
++        assert!(frame([&[0x01, 0x03, (3 << 2) | 0x03][..], &l3].concat()).is_err());
++        assert!(frame([&[0x01, 0x03, (4 << 2) | 0x01][..], &l3].concat()).is_err());
++        assert!(frame(vec![0x01, 0x03]).is_err());
 +    }
 +
 +    #[test]

@@ -1,4 +1,4 @@
-From 87ddfdc1f0f6d5cc8db8457410e7c563306195eb Mon Sep 17 00:00:00 2001
+From d5e384c9ee4c2d1cd0e326837b8693b400754bdf Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 13 Dec 2026 03:23:11 -0500
 Subject: [PATCH] [UPSTREAM] analysis: catcher score fusing several detectors
@@ -27,15 +27,21 @@ new run warns again; the cap; and through the harness, the score sees
 the other detectors' events in its own slot. With every detector on,
 the 89-recording corpus gives 74 single-detector Low warnings (the
 inactive SIM's IMSI attaches and missing NAS) and no score warning.
+
+Review round 1 (PR #85): per-detector state is a newest-first monotonic
+list (at most 3 entries), the window ends at a high-water time so
+sub-second DIAG reordering keeps it (a step back of over 60 s resets), an
+ended run re-arms before the new events are added, and the harness builds
+the summary only when some analyzer observes.
 ---
- lib/src/analysis/analyzer.rs      | 108 ++++++++++++++-
- lib/src/analysis/catcher_score.rs | 212 ++++++++++++++++++++++++++++++
+ lib/src/analysis/analyzer.rs      | 110 ++++++++++-
+ lib/src/analysis/catcher_score.rs | 294 ++++++++++++++++++++++++++++++
  lib/src/analysis/mod.rs           |   1 +
- 3 files changed, 319 insertions(+), 2 deletions(-)
+ 3 files changed, 403 insertions(+), 2 deletions(-)
  create mode 100644 lib/src/analysis/catcher_score.rs
 
 diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
-index 6c32af9..38680d6 100644
+index 6c32af9..c0835d6 100644
 --- a/lib/src/analysis/analyzer.rs
 +++ b/lib/src/analysis/analyzer.rs
 @@ -12,6 +12,7 @@ use crate::util::RuntimeMetadata;
@@ -100,7 +106,7 @@ index 6c32af9..38680d6 100644
          if analyzer_config.diagnostic_analyzer {
              harness.add_analyzer(Box::new(DiagnosticAnalyzer {}));
          }
-@@ -966,8 +993,32 @@ impl Harness {
+@@ -966,8 +993,34 @@ impl Harness {
          let packet_num = self.packet_num;
          let mut events = Vec::with_capacity(self.analyzers.len());
          let mut additional = Vec::new();
@@ -114,7 +120,9 @@ index 6c32af9..38680d6 100644
 +        // Second pass (T-OR-139): an analyzer that fuses detectors sees what the
 +        // others raised for this message. External observations carry another
 +        // device's clock, so they are not fused.
-+        if !matches!(input, HeuristicInput::External(_)) {
++        if !matches!(input, HeuristicInput::External(_))
++            && self.analyzers.iter().any(|a| a.observes_events())
++        {
 +            let summary: Vec<(usize, EventType)> = raised_by
 +                .iter()
 +                .enumerate()
@@ -135,7 +143,7 @@ index 6c32af9..38680d6 100644
              for event in &mut raised {
                  event.message.push_str(&packet_str);
              }
-@@ -1050,6 +1101,7 @@ mod tests {
+@@ -1050,6 +1103,7 @@ mod tests {
          assert!(!config.propagation_fingerprint);
          assert!(!config.rach_timing_advance);
          assert!(!config.identity_exposure_ratio);
@@ -143,7 +151,7 @@ index 6c32af9..38680d6 100644
          // A config that sets an existing key keeps the rest at their defaults.
          let config: AnalyzerConfig =
              serde_json::from_value(json!({ "imsi_requested": true })).unwrap();
-@@ -1066,6 +1118,7 @@ mod tests {
+@@ -1066,6 +1120,7 @@ mod tests {
          assert!(!config.propagation_fingerprint);
          assert!(!config.rach_timing_advance);
          assert!(!config.identity_exposure_ratio);
@@ -151,7 +159,7 @@ index 6c32af9..38680d6 100644
      }
  
      #[test]
-@@ -1916,6 +1969,57 @@ mod tests {
+@@ -1916,6 +1971,57 @@ mod tests {
          assert!(row.events.iter().all(|event| event.is_none()));
      }
  
@@ -211,10 +219,10 @@ index 6c32af9..38680d6 100644
          use crate::diag::diaglog::mac;
 diff --git a/lib/src/analysis/catcher_score.rs b/lib/src/analysis/catcher_score.rs
 new file mode 100644
-index 0000000..2b34bbd
+index 0000000..64784ca
 --- /dev/null
 +++ b/lib/src/analysis/catcher_score.rs
-@@ -0,0 +1,212 @@
+@@ -0,0 +1,294 @@
 +//! Catcher score: several detectors firing together (T-OR-139).
 +//!
 +//! Each detector judges one kind of message, and most of them alone are weak
@@ -258,10 +266,41 @@ index 0000000..2b34bbd
 +    }
 +}
 +
++/// A backward step of the message clock larger than this (a clock change, not
++/// the sub-second reordering of DIAG subsystems) starts the window afresh.
++const CLOCK_STEP_BACK_SECONDS: i64 = 60;
++
++/// One detector's events in the window, as a newest-first monotonic list: each
++/// entry is (when, weight) with weights strictly increasing towards older
++/// entries, so the heaviest event still in the window is the oldest entry left.
++/// Weights take three values, so the list never holds more than three entries.
++#[derive(Default)]
++struct Detector {
++    events: Vec<(DateTime<FixedOffset>, u32)>,
++}
++
++impl Detector {
++    fn add(&mut self, when: DateTime<FixedOffset>, weight: u32) {
++        // A newer event at least as heavy supersedes the lighter older ones.
++        self.events.retain(|(_, w)| *w > weight);
++        self.events.push((when, weight));
++    }
++
++    fn expire(&mut self, window_start: DateTime<FixedOffset>) {
++        self.events.retain(|(when, _)| *when > window_start);
++    }
++
++    fn heaviest(&self) -> u32 {
++        self.events.iter().map(|(_, w)| *w).max().unwrap_or(0)
++    }
++}
++
 +#[derive(Default)]
 +pub struct CatcherScoreAnalyzer {
-+    /// Weighted events in the window: (when, detector index, weight).
-+    recent: Vec<(DateTime<FixedOffset>, usize, u32)>,
++    /// Per detector (analyzer index), its events in the window.
++    detectors: Vec<Detector>,
++    /// The latest message time seen; the window ends here.
++    high_water: Option<DateTime<FixedOffset>>,
 +    /// Whether the current run above the threshold has been reported.
 +    alerted: bool,
 +    alerts: u32,
@@ -271,14 +310,16 @@ index 0000000..2b34bbd
 +    /// The score now: each detector's heaviest event in the window, summed,
 +    /// and how many detectors contributed.
 +    fn score(&self) -> (u32, usize) {
-+        let mut best: Vec<(usize, u32)> = Vec::new();
-+        for &(_, detector, w) in &self.recent {
-+            match best.iter_mut().find(|(d, _)| *d == detector) {
-+                Some((_, max)) => *max = (*max).max(w),
-+                None => best.push((detector, w)),
-+            }
-+        }
-+        (best.iter().map(|(_, w)| w).sum(), best.len())
++        self.detectors
++            .iter()
++            .map(Detector::heaviest)
++            .filter(|w| *w > 0)
++            .fold((0, 0), |(sum, n), w| (sum + w, n + 1))
++    }
++
++    fn above_threshold(&self) -> bool {
++        let (score, detectors) = self.score();
++        score >= ALERT_SCORE && detectors >= MIN_DETECTORS
 +    }
 +}
 +
@@ -319,18 +360,37 @@ index 0000000..2b34bbd
 +        events: &[(usize, EventType)],
 +        timestamp: DateTime<FixedOffset>,
 +    ) -> Vec<Event> {
-+        let window_start = timestamp - TimeDelta::seconds(WINDOW_SECONDS);
-+        // Keep the window; a clock step backwards empties it.
-+        self.recent
-+            .retain(|(when, _, _)| *when > window_start && *when <= timestamp);
-+        for &(detector, event_type) in events {
-+            let w = weight(event_type);
-+            if w > 0 {
-+                self.recent.push((timestamp, detector, w));
++        // Advance the window's end; a large step back starts it afresh, a small
++        // one (DIAG subsystems' reordering) keeps the high-water mark.
++        let now = match self.high_water {
++            Some(hw) if timestamp + TimeDelta::seconds(CLOCK_STEP_BACK_SECONDS) < hw => {
++                self.detectors.clear();
++                timestamp
 +            }
++            Some(hw) => hw.max(timestamp),
++            None => timestamp,
++        };
++        self.high_water = Some(now);
++        let window_start = now - TimeDelta::seconds(WINDOW_SECONDS);
++        for detector in &mut self.detectors {
++            detector.expire(window_start);
 +        }
-+        let (score, detectors) = self.score();
-+        if score < ALERT_SCORE || detectors < MIN_DETECTORS {
++        // A run that has ended re-arms the alert before this message's events
++        // are added, so a new run starting on the same message still warns.
++        if !self.above_threshold() {
++            self.alerted = false;
++        }
++        for &(index, event_type) in events {
++            let w = weight(event_type);
++            if w == 0 {
++                continue;
++            }
++            if self.detectors.len() <= index {
++                self.detectors.resize_with(index + 1, Detector::default);
++            }
++            self.detectors[index].add(now, w);
++        }
++        if !self.above_threshold() {
 +            self.alerted = false;
 +            return Vec::new();
 +        }
@@ -339,6 +399,7 @@ index 0000000..2b34bbd
 +        }
 +        self.alerted = true;
 +        self.alerts += 1;
++        let (score, detectors) = self.score();
 +        vec![Event {
 +            event_type: EventType::Medium,
 +            message: format!(
@@ -408,6 +469,35 @@ index 0000000..2b34bbd
 +            &[(1, EventType::Medium), (2, EventType::Low)],
 +        );
 +        assert_eq!(again.len(), 1);
++    }
++
++    #[test]
++    fn a_new_run_on_the_message_that_ends_the_old_one_still_warns() {
++        let mut a = CatcherScoreAnalyzer::default();
++        let both = [(1, EventType::Medium), (2, EventType::Low)];
++        assert_eq!(observe(&mut a, 0, &both).len(), 1);
++        // No empty observation in between: the old run expires on this message.
++        assert_eq!(observe(&mut a, WINDOW_SECONDS + 10, &both).len(), 1);
++    }
++
++    #[test]
++    fn sub_second_reordering_does_not_wipe_the_window() {
++        use crate::analysis::test_util::packet_time_ms;
++        let mut a = CatcherScoreAnalyzer::default();
++        a.observe_events(&[(1, EventType::Medium)], packet_time_ms(10_000));
++        // A message 200 ms older arrives after it, carrying the second detector.
++        let ev = a.observe_events(&[(2, EventType::Low)], packet_time_ms(9_800));
++        assert_eq!(ev.len(), 1);
++    }
++
++    #[test]
++    fn state_stays_bounded_under_a_flood_of_events() {
++        let mut a = CatcherScoreAnalyzer::default();
++        for t in 0..10_000 {
++            let severity = [EventType::Low, EventType::Medium, EventType::High][t % 3];
++            a.observe_events(&[(1, severity)], packet_time(t as i64 / 100));
++        }
++        assert!(a.detectors.iter().all(|d| d.events.len() <= 3));
 +    }
 +
 +    #[test]

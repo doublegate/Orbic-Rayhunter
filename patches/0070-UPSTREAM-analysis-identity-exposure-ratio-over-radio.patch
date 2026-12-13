@@ -1,4 +1,4 @@
-From a210ff1ccd5dfe8b07849fe98aa223fa2c755663 Mon Sep 17 00:00:00 2001
+From 621b47ff3e806de17b39934b84a02907303f2909 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 13 Dec 2026 03:14:51 -0500
 Subject: [PATCH] [UPSTREAM] analysis: identity-exposure ratio over radio
@@ -27,12 +27,15 @@ Request counts and #22 does not, nothing outside a known connection, an
 unreleased connection ends at the next setup. On the 89-recording corpus
 it is silent: no recording reaches 10 connections (at most 9 random
 access attempts per recording).
+
+Review round 1 (PR #85): the ratio covers the last 20 connections, so a
+long benign stretch cannot dilute a later run of exposing ones.
 ---
  lib/src/analysis/analyzer.rs                |  11 +
- lib/src/analysis/diagnostic.rs              | 124 ++++++-----
- lib/src/analysis/identity_exposure_ratio.rs | 222 ++++++++++++++++++++
+ lib/src/analysis/diagnostic.rs              | 124 +++++-----
+ lib/src/analysis/identity_exposure_ratio.rs | 250 ++++++++++++++++++++
  lib/src/analysis/mod.rs                     |   1 +
- 4 files changed, 301 insertions(+), 57 deletions(-)
+ 4 files changed, 329 insertions(+), 57 deletions(-)
  create mode 100644 lib/src/analysis/identity_exposure_ratio.rs
 
 diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
@@ -236,10 +239,10 @@ index 279bfc7..72d3928 100644
  
 diff --git a/lib/src/analysis/identity_exposure_ratio.rs b/lib/src/analysis/identity_exposure_ratio.rs
 new file mode 100644
-index 0000000..49bdb03
+index 0000000..6723919
 --- /dev/null
 +++ b/lib/src/analysis/identity_exposure_ratio.rs
-@@ -0,0 +1,222 @@
+@@ -0,0 +1,250 @@
 +//! Identity-exposure ratio over radio connections (T-OR-138; Marlin, Tucker
 +//! et al., NDSS 2025).
 +//!
@@ -254,9 +257,10 @@ index 0000000..49bdb03
 +//! This analyzer counts the RRC connections set up within the recording
 +//! (RRCConnectionSetup until RRCConnectionRelease, or the next setup) and
 +//! marks a connection exposing when it carries one of the LTE messages of the
-+//! Marlin catalog (`diagnostic::is_identity_exposing_nas`). Once at least
-+//! `MIN_CONNECTIONS` connections have ended and at least `ALERT_PERCENT` of
-+//! them were exposing, it warns Low, once per recording.
++//! Marlin catalog (`diagnostic::is_identity_exposing_nas`). Over the last
++//! `WINDOW_CONNECTIONS` connections, once at least `MIN_CONNECTIONS` have ended
++//! and at least `ALERT_PERCENT` of them were exposing, it warns Low, once per
++//! recording.
 +//!
 +//! **Not validated on a live network.** The thresholds are a first guess from
 +//! the published separation; a per-operator baseline needs an active SIM
@@ -265,6 +269,7 @@ index 0000000..49bdb03
 +//! exposing and this fires; that is why it is off by default.
 +
 +use std::borrow::Cow;
++use std::collections::VecDeque;
 +
 +use chrono::{DateTime, FixedOffset};
 +use telcom_parser::lte_rrc::{
@@ -277,6 +282,9 @@ index 0000000..49bdb03
 +
 +/// Connections that must have ended before the ratio is judged.
 +const MIN_CONNECTIONS: u32 = 10;
++/// The ratio covers the most recent connections only, so a long benign
++/// stretch cannot dilute a later run of exposing connections.
++const WINDOW_CONNECTIONS: usize = 20;
 +/// Share of exposing connections (percent) that warns.
 +const ALERT_PERCENT: u32 = 50;
 +
@@ -285,37 +293,44 @@ index 0000000..49bdb03
 +    /// The open connection, if one was set up in this recording: whether it
 +    /// has carried an identity-exposing message so far.
 +    open: Option<bool>,
-+    connections: u32,
-+    exposing: u32,
++    /// Whether each of the last `WINDOW_CONNECTIONS` connections was exposing.
++    recent: VecDeque<bool>,
 +    reported: bool,
 +}
 +
 +impl IdentityExposureRatioAnalyzer {
-+    /// End the open connection, if any, and judge the ratio.
++    /// End the open connection, if any, and judge the ratio over the window.
 +    fn close(&mut self) -> Option<Event> {
 +        let exposing = self.open.take()?;
-+        self.connections = self.connections.saturating_add(1);
-+        self.exposing = self.exposing.saturating_add(u32::from(exposing));
++        if self.recent.len() == WINDOW_CONNECTIONS {
++            self.recent.pop_front();
++        }
++        self.recent.push_back(exposing);
++        let (connections, exposing) = self.counts();
 +        if self.reported
-+            || self.connections < MIN_CONNECTIONS
-+            || u64::from(self.exposing) * 100
-+                < u64::from(self.connections) * u64::from(ALERT_PERCENT)
++            || connections < MIN_CONNECTIONS
++            || exposing * 100 < connections * ALERT_PERCENT
 +        {
 +            return None;
 +        }
 +        self.reported = true;
-+        let percent = u64::from(self.exposing) * 100 / u64::from(self.connections);
++        let percent = exposing * 100 / connections;
 +        Some(Event {
 +            event_type: EventType::Low,
 +            message: format!(
-+                "{} of the last {} radio connections ({percent}%) carried a message that makes a \
-+                 phone reveal its permanent identity (an identity request, or a reject or detach \
-+                 that forces a new attach by IMSI). Live networks do this on a few percent of \
-+                 connections; a false base station does it on nearly all. A SIM that is not \
-+                 activated is also refused on every attach",
-+                self.exposing, self.connections
++                "{exposing} of the last {connections} radio connections ({percent}%) carried a \
++                 message that makes a phone reveal its permanent identity (an identity request, \
++                 or a reject or detach that forces a new attach by IMSI). Live networks do this \
++                 on a few percent of connections; a false base station does it on nearly all. A \
++                 SIM that is not activated is also refused on every attach"
 +            ),
 +        })
++    }
++
++    /// (connections, exposing) in the window.
++    fn counts(&self) -> (u32, u32) {
++        let exposing = self.recent.iter().filter(|e| **e).count();
++        (self.recent.len() as u32, exposing as u32)
 +    }
 +}
 +
@@ -329,8 +344,8 @@ index 0000000..49bdb03
 +            "Counts the radio connections set up in the recording and how many carried an \
 +             identity-exposing message (an Identity Request, a network Detach, or an Attach, \
 +             Tracking Area Update or Service Reject whose cause forces a re-attach by IMSI; the \
-+             LTE part of the Marlin catalog). Warns Low, once, when at least half of 10 or more \
-+             connections were exposing: live networks expose on a few percent of connections, \
++             LTE part of the Marlin catalog). Warns Low, once, when at least half of the last 10 \
++             to 20 connections were exposing: live networks expose on a few percent of connections, \
 +             a false base station on nearly all. Not validated on a live network; a SIM that is \
 +             not activated is refused on every attach, so it fires there. Off by default.",
 +        )
@@ -432,7 +447,7 @@ index 0000000..49bdb03
 +        for i in 0..20 {
 +            assert!(connection(&mut a, i % 10 == 0).is_none());
 +        }
-+        assert_eq!((a.connections, a.exposing), (20, 2));
++        assert_eq!(a.counts(), (20, 2));
 +    }
 +
 +    #[test]
@@ -445,7 +460,23 @@ index 0000000..49bdb03
 +        // #22 congestion is not in the catalog.
 +        feed(&mut a, emm_message(ATTACH_REJECT, &[22]));
 +        feed(&mut a, dl_dcch(&hex(RELEASE)));
-+        assert_eq!((a.connections, a.exposing), (2, 1));
++        assert_eq!(a.counts(), (2, 1));
++    }
++
++    #[test]
++    fn a_late_run_is_not_diluted_by_a_long_benign_start() {
++        let mut a = IdentityExposureRatioAnalyzer::default();
++        for _ in 0..200 {
++            assert!(connection(&mut a, false).is_none());
++        }
++        // The last 20 connections now include 10 exposing ones: 50%.
++        let events: Vec<_> = (0..10).filter_map(|_| connection(&mut a, true)).collect();
++        assert_eq!(events.len(), 1);
++        assert!(
++            events[0]
++                .message
++                .starts_with("10 of the last 20 radio connections (50%)")
++        );
 +    }
 +
 +    #[test]
@@ -454,12 +485,12 @@ index 0000000..49bdb03
 +        // Before any setup (the recording started mid-connection).
 +        feed(&mut a, emm_message(ATTACH_REJECT, &[3]));
 +        feed(&mut a, dl_dcch(&hex(RELEASE)));
-+        assert_eq!((a.connections, a.exposing), (0, 0));
++        assert_eq!(a.counts(), (0, 0));
 +        // A setup with no release is ended by the next setup.
 +        feed(&mut a, lte_rrc(LteRrcSubtype::DlCcch, &hex(SETUP)));
 +        feed(&mut a, emm_message(ATTACH_REJECT, &[3]));
 +        feed(&mut a, lte_rrc(LteRrcSubtype::DlCcch, &hex(SETUP)));
-+        assert_eq!((a.connections, a.exposing), (1, 1));
++        assert_eq!(a.counts(), (1, 1));
 +    }
 +}
 diff --git a/lib/src/analysis/mod.rs b/lib/src/analysis/mod.rs
