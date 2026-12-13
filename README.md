@@ -22,7 +22,7 @@ submodule, and this project adds a patch series, host tooling, device configurat
 engineering notes and documentation on top. Generic improvements are written to be submitted
 back to EFForg/rayhunter.
 
-> Status: **latest release v2.2.0** (2026-12-13). The reproducible build runs on the real
+> Status: **latest release v2.3.0** (2026-12-13). The reproducible build runs on the real
 > `ORB400L_V1.2.0_BVZRT`; which build is installed right now, and its verification, is recorded only
 > in [PROJECT-STATUS.md](PROJECT-STATUS.md). Release by release:
 > **v1.6.0** security hardening (`orx harden`, [docs/STOCK-HARDENING.md](docs/STOCK-HARDENING.md),
@@ -59,9 +59,11 @@ back to EFForg/rayhunter.
 > **v2.2.0** adds serving/neighbour cell measurements to the system stats and web UI, LTE MAC
 > frames to pcap exports, new off-by-default detectors (pre-security UEInformationRequest,
 > serving-cell power jump, SIB2 changed without a new value tag), an opt-in `forensic` capture
-> profile, and the installed version beside the logo in the web UI. **Next:** the rest of Phase 9
-> (T-OR-135 RACH timing advance and the open parts of T-OR-132/134/136/137/171), then v2.3.0
-> (Phase 10).
+> profile, and the installed version beside the logo in the web UI. **v2.3.0** adds a RACH
+> timing-advance check, the Marlin identity-exposure ratio, a catcher score that fuses the
+> detectors, and 2G/3G signalling export and checks, all off by default and all but the first not
+> yet validated on a live network. **Next:** v2.4.0 (Phase 11, host data platform), and the open
+> parts of Phases 9 and 10 once an active SIM or a lab is available.
 > The `orx` tooling covers doctor, backup, verify, install, uninstall, pull-logs, check, purge,
 > rescue, alert, status, harden and reanalyze. The commands that **write to the device** are gated:
 > `install`, `uninstall` and `harden --apply` on a verified backup, `purge --apply` on a verified

@@ -69,3 +69,8 @@
 0066-UPSTREAM-analysis-record-a-serving-cell-change-to-a-.patch
 0067-UPSTREAM-analysis-cell_consistency-flags-a-SIB2-chan.patch
 0068-LOCAL-web-show-the-installed-version-beside-the-logo.patch
+0069-UPSTREAM-analysis-record-a-strong-cell-answering-a-r.patch
+0070-UPSTREAM-analysis-identity-exposure-ratio-over-radio.patch
+0071-UPSTREAM-analysis-catcher-score-fusing-several-detec.patch
+0072-UPSTREAM-gsmtap-export-2G-3G-L3-signalling-to-pcap.patch
+0073-UPSTREAM-analysis-2G-3G-signalling-checks.patch

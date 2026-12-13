@@ -41,9 +41,10 @@ existing corpus is reproducible.
       dominance). Corroborating-weight only (RF swings from mobility/multipath = high FP alone).
 - [ ] T-OR-134 (SIB2-without-value-tag check done, patch 0067; learned distributions open): SIB/MIB distribution monitor -- learn per-operator SIB1/SIB2 field distributions and
       flag outliers; harden the existing SIB6/7 + incomplete-SIB rules.
-- [ ] T-OR-135: RACH timing-advance outlier (0xB167/0xB168/0xB062 -> `report_measurement`) -- realizes
-      T-OR-117 (upstream #756). Single-sample, corroborating-only; needs active SIM to calibrate.
-      Its DIAG codes are enabled by T-OR-137, which now lands first in Sprint 9.1.
+- [x] T-OR-135 (patch 0069, `rach_timing_advance`, v2.3.0): RACH timing-advance outlier -- realizes
+      T-OR-117's TA part (upstream #756). `0xB062` (default profile) already carries the Msg2 timing
+      advance; single-sample, corroborating-only, off by default. Calibrated without an active SIM:
+      the refused attaches still run random access (66 attempts, TA 3-67, 0 records).
 - [ ] T-OR-136 (UEInformationRequest part done, patch 0064; paging rate and LPP open): paging anomaly + pre-security measurement/UEInformationRequest-solicitation flags.
 
 Acceptance: each heuristic ships golden vectors and is off-by-default pending T-OR-157; documented in

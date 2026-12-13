@@ -18,7 +18,7 @@ these files break them into sprint tasks. Current state is reported only in
 | [PHASE-7-v1.7-v2.0-pipeline-firmware-release.md](PHASE-7-v1.7-v2.0-pipeline-firmware-release.md) | 7 | v1.7.0..v2.0.0 | T-OR-089..T-OR-105, T-OR-170, T-OR-173..T-OR-186, T-OR-192, T-OR-193, T-OR-195..T-OR-201 |
 | [PHASE-8-v2.1-detection-reject-cause.md](PHASE-8-v2.1-detection-reject-cause.md) | 8 | v2.1.0, v2.1.1 | T-OR-126..T-OR-129, T-OR-200..T-OR-211 |
 | [PHASE-9-v2.2-detection-signal-cell-identity.md](PHASE-9-v2.2-detection-signal-cell-identity.md) | 9 | v2.2.0 | T-OR-130..T-OR-137, T-OR-171, T-OR-209, T-OR-212; carried over from Phase 8: T-OR-200..T-OR-205 |
-| [PHASE-10-v2.3-marlin-identity-exposure.md](PHASE-10-v2.3-marlin-identity-exposure.md) | 10 | v2.3.0 | T-OR-138..T-OR-140 |
+| [PHASE-10-v2.3-marlin-identity-exposure.md](PHASE-10-v2.3-marlin-identity-exposure.md) | 10 | v2.3.0 | T-OR-138..T-OR-140, T-OR-213 |
 | [PHASE-11-v2.4-host-platform-interop.md](PHASE-11-v2.4-host-platform-interop.md) | 11 | v2.4.0 | T-OR-141..T-OR-146 |
 | [PHASE-12-v2.5-firmware-tier.md](PHASE-12-v2.5-firmware-tier.md) | 12 | v2.5.0 | T-OR-147..T-OR-154, T-OR-194 |
 | [PHASE-13-v2.6-lab-validation-ml.md](PHASE-13-v2.6-lab-validation-ml.md) | 13 | v2.6.0 | T-OR-155..T-OR-159 |

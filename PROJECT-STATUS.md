@@ -3,8 +3,17 @@
 Single source of truth for the current state of Orbic-Rayhunter. Other files point here instead
 of restating status. Updated at every sprint and phase boundary.
 
-- Last updated: 2026-12-13 (**v2.2.0 released and installed**; tag v2.2.0 on 44ec772, PR #83).
-  - **Build:** the unit runs the v2.2.0 release daemon, which is the tested release candidate
+- Last updated: 2026-12-13 (**v2.3.0 release candidate installed and checked**; PR #85 review
+  clean; release in progress).
+  - **v2.3.0** (PR #85, patches 0069-0073): T-OR-135 RACH timing advance (calibrated on the corpus
+    without an active SIM), T-OR-138 identity-exposure ratio, T-OR-139 catcher score, T-OR-140
+    2G/3G export and checks. All four are off by default; the last three are untested on a live
+    network (owner decision: the SIM is not activated, the modem is LTE-only). Follow-ups: T-OR-213.
+  - **RC:** daemon `925ba9aa643abeda275bfb84d097f4d231acfc3e455173d4dd46715fd3775212` installed
+    2026-12-13 09:30 EST from the verified backup `backups/2026-12-13-pre-v2.3.0-rc-install`; the
+    smoke list passed, including check 16 (header v2.3.0). Evidence:
+    `backups/2026-12-13-v2.3.0-rc/RC-CHECK.md`. No soak.
+  - **Before:** the unit ran the v2.2.0 release daemon, which is the tested release candidate
     (patches 0001-0068; daemon
     sha256 `d0a6688ba4080200aac3f9d9e680a241ecdd9d70fe5a65c66bf34051f67bcd13`), installed 2026-12-13
     00:43 EST from the verified backup `backups/2026-12-13-pre-v2.2.0-rc-install`. Later commits
@@ -232,9 +241,8 @@ write-restore proof (T-OR-147). Phases 8-14 (v2.1.0-v3.0.0) are planned in
 
 ## Prioritized remaining work
 
-1. The rest of Phase 9: T-OR-135 (RACH timing advance) and the open parts of
-   T-OR-132/134/136/137/171 (see `to-dos/PHASE-9-v2.2-detection-signal-cell-identity.md`), then
-   v2.3.0 (Phase 10).
+1. v2.3.0 (PR #85): merge, tag, publish with the tested daemon. Then v2.4.0 (Phase 11), and the
+   open parts of T-OR-132/134/136/137/171 (Phase 9) and of T-OR-138/140 (Phase 10).
 2. Follow-ups T-OR-210 (dash stop race) and T-OR-211 (re-date review follow-ups). T-OR-200 and
    T-OR-201 stay open until someone is at the device; the 2026-12-12 tests did not reproduce a
    reboot (see `to-dos/PHASE-8-v2.1-detection-reject-cause.md`).
