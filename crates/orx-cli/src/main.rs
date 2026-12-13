@@ -56,11 +56,11 @@ USAGE:
                                          Shareable evidence bundle: regenerated report, redacted
                                          config, capture hash; scanned, hash-chained, ssh-signed.
                                          Carries NO capture bytes (identifiers cannot be scrubbed)
+    orx bundle verify --dir <bundle> [--prev <bundle>] [--allowed-signers <f> --identity <id>]
+                                         Re-hash, re-scan, check the chain link and the signature
     orx interop compare --ours <capture> --theirs <capture> [--tolerance <pct>]
                                          Compare GSMTAP message counts per type: our --pcapify vs
                                          SCAT/QCSuper output of the same recording (exit 1 on drift)
-    orx bundle verify --dir <bundle> [--prev <bundle>] [--allowed-signers <f> --identity <id>]
-                                         Re-hash, re-scan, check the chain link and the signature
     orx --version
     orx --help
 

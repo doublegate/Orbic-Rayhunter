@@ -1,4 +1,4 @@
-From 6472c3b41e729b7be91b810ca34df47d413cdd2f Mon Sep 17 00:00:00 2001
+From 1d83abfee3819cfe67de356d2a8c779d61cf0368 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 13 Dec 2026 11:17:50 -0500
 Subject: [PATCH] [UPSTREAM] check: export cell observations (--cells)
@@ -21,17 +21,17 @@ Only the check crate changes; the daemon is untouched. Tests: the
 repeat/change rule (including a clock step back), the bit folding, and
 the JSON shape without absent fields.
 ---
- check/src/cells.rs | 214 +++++++++++++++++++++++++++++++++++++++++++++
- check/src/main.rs  |  56 ++++++++++++
- 2 files changed, 270 insertions(+)
+ check/src/cells.rs | 215 +++++++++++++++++++++++++++++++++++++++++++++
+ check/src/main.rs  |  76 ++++++++++++++++
+ 2 files changed, 291 insertions(+)
  create mode 100644 check/src/cells.rs
 
 diff --git a/check/src/cells.rs b/check/src/cells.rs
 new file mode 100644
-index 0000000..51a9d69
+index 0000000..c718686
 --- /dev/null
 +++ b/check/src/cells.rs
-@@ -0,0 +1,214 @@
+@@ -0,0 +1,215 @@
 +//! Cell-observation export (`--cells`): one JSON line per observed cell, for a
 +//! long-term cell database on the host (T-OR-142).
 +//!
@@ -175,17 +175,18 @@ index 0000000..51a9d69
 +        let eci = fold_bits(cari.cell_identity.0.iter().map(|b| *b), 28)?;
 +        let tac = fold_bits(cari.tracking_area_code.0.iter().map(|b| *b), 16)?;
 +        let plmn = &cari.plmn_identity_list.0.first()?.plmn_identity;
-+        let mcc: String = plmn
-+            .mcc
-+            .as_ref()?
-+            .0
-+            .iter()
-+            .map(|d| d.0.to_string())
-+            .collect();
-+        let mnc: String = plmn.mnc.0.iter().map(|d| d.0.to_string()).collect();
-+        if mcc.len() != 3 || !(2..=3).contains(&mnc.len()) {
++        let mcc_digits = &plmn.mcc.as_ref()?.0;
++        let mnc_digits = &plmn.mnc.0;
++        // An MCC is 3 decimal digits and an MNC 2 or 3; check the digits
++        // themselves, not the length of a joined string.
++        if mcc_digits.len() != 3
++            || !(2..=3).contains(&mnc_digits.len())
++            || mcc_digits.iter().chain(mnc_digits.iter()).any(|d| d.0 > 9)
++        {
 +            return None;
 +        }
++        let mcc: String = mcc_digits.iter().map(|d| d.0.to_string()).collect();
++        let mnc: String = mnc_digits.iter().map(|d| d.0.to_string()).collect();
 +        let plmn = format!("{mcc}-{mnc}");
 +        let key = format!("sib1:{plmn}:{tac}:{eci}");
 +        if !self.due("sib1", key, time) {
@@ -247,7 +248,7 @@ index 0000000..51a9d69
 +    }
 +}
 diff --git a/check/src/main.rs b/check/src/main.rs
-index 6354415..a0d3956 100644
+index 6354415..b0c7469 100644
 --- a/check/src/main.rs
 +++ b/check/src/main.rs
 @@ -19,6 +19,7 @@ use walkdir::WalkDir;
@@ -273,63 +274,83 @@ index 6354415..a0d3956 100644
      #[arg(short, long, help = "Show debug messages")]
      debug: bool,
  }
-@@ -373,6 +382,50 @@ async fn analyze_qmdl(
+@@ -373,6 +382,67 @@ async fn analyze_qmdl(
      }
  }
  
 +/// Append the recording's cell observations to `cells_path` (T-OR-142).
-+async fn export_cells(qmdl_path: &std::path::Path, cells_path: &std::path::Path) {
++/// An unreadable or truncated recording is an error for that recording only;
++/// the caller logs it and goes on with the rest of the archive.
++async fn export_cells(
++    qmdl_path: &std::path::Path,
++    cells_path: &std::path::Path,
++) -> Result<usize, String> {
 +    use tokio::io::AsyncWriteExt;
-+    let qmdl_file = &mut File::open(qmdl_path)
-+        .await
-+        .expect("failed to open qmdl file");
-+    let mut qmdl_reader = QmdlMessageReader::new(qmdl_file)
-+        .await
-+        .expect("failed to open QmdlReader");
-+    let recording = qmdl_path
++    let name = qmdl_path
 +        .file_name()
 +        .and_then(|n| n.to_str())
-+        .map(|n| n.trim_end_matches(".gz").trim_end_matches(".qmdl"))
 +        .unwrap_or("unknown");
++    // A compressed recording would need decompressing first; it is skipped.
++    let Some(recording) = name.strip_suffix(".qmdl") else {
++        return Err(format!(
++            "{name}: only uncompressed .qmdl recordings are exported"
++        ));
++    };
++    let mut qmdl_file = File::open(qmdl_path)
++        .await
++        .map_err(|e| format!("{name}: open: {e}"))?;
++    let mut qmdl_reader = QmdlMessageReader::new(&mut qmdl_file)
++        .await
++        .map_err(|e| format!("{name}: read: {e}"))?;
 +    let mut extractor = cells::CellExtractor::new(recording);
 +    let mut out = String::new();
 +    let mut count = 0usize;
-+    while let Some(maybe_message) = qmdl_reader
-+        .get_next_message()
-+        .await
-+        .expect("failed to get message")
-+    {
-+        let Ok(message) = maybe_message else { continue };
++    loop {
++        let next = match qmdl_reader.get_next_message().await {
++            Ok(Some(m)) => m,
++            Ok(None) => break,
++            // A truncated tail ends the recording; keep what was read.
++            Err(e) => {
++                warn!("{name}: stopped reading at a damaged message: {e}");
++                break;
++            }
++        };
++        let Ok(message) = next else { continue };
 +        if let Some(observation) = extractor.observe(message) {
-+            out.push_str(&serde_json::to_string(&observation).expect("serializable"));
++            let line = serde_json::to_string(&observation)
++                .map_err(|e| format!("{name}: serialize: {e}"))?;
++            out.push_str(&line);
 +            out.push('\n');
 +            count += 1;
 +        }
 +    }
-+    let mut file = tokio::fs::OpenOptions::new()
-+        .create(true)
-+        .append(true)
++    let mut options = tokio::fs::OpenOptions::new();
++    options.create(true).append(true);
++    // The output locates the unit: owner-only when created here.
++    #[cfg(unix)]
++    options.mode(0o600);
++    let mut file = options
 +        .open(cells_path)
 +        .await
-+        .expect("failed to open the cells output file");
++        .map_err(|e| format!("open {}: {e}", cells_path.display()))?;
 +    file.write_all(out.as_bytes())
 +        .await
-+        .expect("failed to write cell observations");
-+    info!(
-+        "{recording}: {count} cell observation(s) -> {}",
-+        cells_path.display()
-+    );
++        .map_err(|e| format!("write {}: {e}", cells_path.display()))?;
++    Ok(count)
 +}
 +
  async fn pcapify(qmdl_path: &PathBuf) {
      let qmdl_file = &mut File::open(&qmdl_path)
          .await
-@@ -474,6 +527,9 @@ async fn main() {
+@@ -474,6 +544,12 @@ async fn main() {
              if args.pcapify {
                  pcapify(&path.to_path_buf()).await;
              }
 +            if let Some(cells_path) = &args.cells {
-+                export_cells(path, cells_path).await;
++                match export_cells(path, cells_path).await {
++                    Ok(n) => info!("{name_str}: {n} cell observation(s)"),
++                    Err(e) => error!("cell export: {e}"),
++                }
 +            }
          } else if name_str.ends_with(".pcap") || name_str.ends_with(".pcapng") {
              // A pcap next to its own QMDL (e.g. one --pcapify wrote) is the same

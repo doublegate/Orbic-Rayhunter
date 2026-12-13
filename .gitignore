@@ -21,6 +21,8 @@
 *.sqlite-*
 *.sqlite3-*
 *.gpx
+# orx map output: exact positions of the track, cells and warnings.
+*.geojson
 *.img
 *.bin
 *.ubi

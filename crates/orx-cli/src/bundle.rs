@@ -150,8 +150,10 @@ fn labelled_number(text: &str, label: &str) -> bool {
         if b.get(j).is_some_and(u8::is_ascii_alphabetic) {
             continue; // a longer word ("pcie", "tacit")
         }
+        // Up to six separators, a backslash included, so a JSON-escaped
+        // `\"tac\": \"7` inside report.json still counts.
         let mut skipped = 0;
-        while skipped < 3 && b.get(j).is_some_and(|c| b":\"'= ([{".contains(c)) {
+        while skipped < 6 && b.get(j).is_some_and(|c| b":\"'= ([{\\".contains(c)) {
             j += 1;
             skipped += 1;
         }
@@ -251,6 +253,12 @@ fn has_coordinate_pair(text: &str) -> bool {
 /// The analyzer report with local paths reduced to file names.
 pub fn sanitize_report(text: &str) -> Result<String, String> {
     let v = json::parse(text)?;
+    // Fail closed if rayhunter-check's report schema drifts.
+    if !matches!(v.get("metadata"), Some(Json::Obj(_)))
+        || v.get("reports").and_then(Json::as_array).is_none()
+    {
+        return Err("unexpected rayhunter-check report shape (no metadata or reports)".into());
+    }
     let obj = |pairs: Vec<(&str, Json)>| {
         Json::Obj(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
     };
@@ -337,7 +345,8 @@ pub fn sanitize_report(text: &str) -> Result<String, String> {
         ("metadata", metadata),
         ("reports", Json::Arr(reports)),
     ])
-    .to_json())
+    .to_json()
+        + "\n")
 }
 
 /// The configuration with every secret-bearing value redacted.
@@ -402,10 +411,22 @@ pub fn redact_config(text: &str) -> String {
             }
             continue;
         }
+        if t.starts_with('#') {
+            continue; // a comment, commented-out settings included
+        }
         let Some((key, value)) = t.split_once('=') else {
-            continue; // comments, blank lines, anything else
+            continue; // blank lines, anything else
         };
         let (key, value) = (key.trim(), value.trim());
+        // A bare key only; a quoted or dotted-quoted key, or anything with a
+        // comment marker in it, is dropped.
+        if key.is_empty()
+            || !key
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
+        {
+            continue;
+        }
         for delim in ["\"\"\"", "'''"] {
             if value.starts_with(delim) && !value[3..].contains(delim) {
                 open = Some(delim);
@@ -497,7 +518,7 @@ pub fn verify_dir(
         .ok_or("manifest has no files")?
         .iter()
         .collect();
-    let mut names = Vec::new();
+    let mut names: Vec<String> = Vec::new();
     for f in &listed {
         let name = f
             .get("name")
@@ -517,7 +538,15 @@ pub fn verify_dir(
         if !hits.is_empty() {
             return Err(format!("{name}: {}", hits.join("; ")));
         }
+        if names.iter().any(|n| n == name) {
+            return Err(format!("{name} is listed twice in the manifest"));
+        }
         names.push(name.to_string());
+    }
+    for required in ["report.json", "capture.txt", "versions.txt"] {
+        if !names.iter().any(|n| n == required) {
+            return Err(format!("the manifest does not list {required}"));
+        }
     }
     // Nothing besides the listed files and the bundle's own metadata.
     for entry in std::fs::read_dir(dir).map_err(|e| format!("read {}: {e}", dir.display()))? {
@@ -649,10 +678,10 @@ fn create(rest: &[String]) -> Result<(), Err2> {
     if out.exists() {
         return Err(Err2::Usage(format!("{} already exists", out.display())));
     }
-    let qmdl = [format!("{rec}.qmdl"), format!("{rec}.qmdl.gz")]
-        .into_iter()
-        .map(|n| Path::new(dir).join(n))
-        .find(|p| p.is_file())
+    // Uncompressed recordings only (what pull-logs writes); rayhunter-check's
+    // cell and report paths read the QMDL as is.
+    let qmdl = Some(Path::new(dir).join(format!("{rec}.qmdl")))
+        .filter(|p| p.is_file())
         .ok_or_else(|| Err2::Fail(format!("no {rec}.qmdl in {dir}")))?;
     let bin = crate::reanalyze::resolve_check_bin(f.value("--check-bin").map(Path::new))?;
     let prev_hash = f
@@ -856,6 +885,9 @@ mod tests {
         assert!(!scan("a", b"8901000000000000001").is_empty());
         assert!(!scan("a", b"SIB1 received CID: 1, TAC: 2").is_empty());
         assert!(!scan("a", b"serving pci 101").is_empty());
+        // JSON-escaped inside report.json (agy, PR #87).
+        assert!(!scan("a", br#"{"message":"saw \"tac\": 7"}"#).is_empty());
+        assert!(!scan("a", br#"{"message":"saw \"pci\": \"101\""}"#).is_empty());
         assert!(!scan("a", b"{\"tac\":7}").is_empty());
         assert!(
             !scan(
@@ -894,6 +926,12 @@ mod tests {
         assert!(!scan("a", &[0xff, 0xfe]).is_empty());
         // A timestamp and a packet number are fine.
         assert!(scan("a", b"2026-12-13T15:00:23.325Z (packet 4511) -112.8 dBm").is_empty());
+    }
+
+    #[test]
+    fn a_report_without_metadata_or_reports_is_refused() {
+        assert!(sanitize_report(r#"{"path":"x"}"#).is_err());
+        assert!(sanitize_report(r#"{"metadata":{},"reports":[]}"#).is_ok());
     }
 
     #[test]
@@ -938,6 +976,10 @@ mod tests {
         assert!(!red.contains("hunter2") && !red.contains("free text") && !red.contains("\"x\""));
         assert!(red.contains("[api_auth]") && red.contains("password = \"REDACTED\""));
         assert!(red.contains("level = 3") && red.contains("profile = \"full\""));
+        // Commented-out settings and odd keys are dropped (agy, PR #87).
+        let red =
+            redact_config("# old_pin = \"x9\"\n# example = \"\"\"\nlevel = 4\n\"q\" = \"y\"\n");
+        assert!(!red.contains("old_pin") && !red.contains("\"q\"") && red.contains("level = 4"));
         let red = redact_config("[api_auth] # https://private.example/topic\n[[x]]\n");
         assert!(
             !red.contains("private.example") && red.contains("[api_auth]") && red.contains("[[x]]")
@@ -990,6 +1032,24 @@ mod tests {
         );
         std::fs::write(b.join("report.json"), "{\"x\":3}").unwrap();
         assert!(verify_dir(&b, None, None).is_err(), "a modified file");
+        // A manifest listing a file twice, or missing a core file, is refused.
+        let m = std::fs::read_to_string(a.join("MANIFEST.json")).unwrap();
+        let dup = m.replacen("\"name\":\"versions.txt\"", "\"name\":\"report.json\"", 1);
+        assert_ne!(dup, m);
+        std::fs::write(a.join("MANIFEST.json"), &dup).unwrap();
+        std::fs::write(
+            a.join("BUNDLE-HASH"),
+            format!("{}\n", sha256_hex(dup.as_bytes())),
+        )
+        .unwrap();
+        assert!(verify_dir(&a, None, None).is_err(), "duplicate / missing");
+        std::fs::write(a.join("MANIFEST.json"), &m).unwrap();
+        std::fs::write(
+            a.join("BUNDLE-HASH"),
+            format!("{}\n", sha256_hex(m.as_bytes())),
+        )
+        .unwrap();
+        assert!(verify_dir(&a, None, None).is_ok());
         std::fs::write(a.join("extra.qmdl"), "x").unwrap();
         assert!(verify_dir(&a, None, None).is_err(), "an unlisted file");
         let _ = std::fs::remove_dir_all(&a);

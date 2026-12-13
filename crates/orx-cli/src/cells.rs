@@ -214,6 +214,16 @@ pub fn summarize(obs: &[Observation]) -> Vec<(String, i64, i64, usize, usize)> {
 /// Cells the recording saw that are new: never seen in an earlier recording,
 /// or (with a track) never seen within `NEAR_KM` of where they are now.
 /// Returns (key, reason).
+/// Whether `o` comes from a recording earlier than `recording`. Recording
+/// names are the start time in Unix seconds, which survives a stale boot clock
+/// (T-OR-207) better than message times do; other names fall back to `start`.
+fn before_recording(o: &Observation, recording: &str, start: i64) -> bool {
+    match (o.recording.parse::<u64>(), recording.parse::<u64>()) {
+        (Ok(a), Ok(b)) => a < b,
+        _ => o.t < start,
+    }
+}
+
 pub fn new_cells(
     obs: &[Observation],
     track: &Track,
@@ -233,7 +243,9 @@ pub fn new_cells(
     for (key, times) in keys {
         let earlier: Vec<i64> = obs
             .iter()
-            .filter(|o| o.recording != recording && o.t < start && o.key() == key)
+            .filter(|o| {
+                o.recording != recording && before_recording(o, recording, start) && o.key() == key
+            })
             .map(|o| o.t)
             .collect();
         if earlier.is_empty() {
@@ -283,12 +295,45 @@ pub fn parse_known_csv(text: &str, mccs: &BTreeSet<u32>) -> (KnownIndex, usize) 
     let mut index = KnownIndex::new();
     let mut bad = 0;
     for line in text.lines() {
+        parse_known_row(line, mccs, &mut index, &mut bad);
+    }
+    (index, bad)
+}
+
+/// Stream an export (the full OpenCelliD file is several GB uncompressed) into
+/// `index`. Returns the rows added and the malformed rows skipped.
+pub fn parse_known_reader(
+    reader: impl std::io::BufRead,
+    mccs: &BTreeSet<u32>,
+    index: &mut KnownIndex,
+) -> Result<(usize, usize), String> {
+    let before = index.len();
+    let mut bad = 0;
+    for line in reader.lines() {
+        let line = line.map_err(|e| format!("read the export: {e}"))?;
+        parse_known_row(&line, mccs, index, &mut bad);
+    }
+    Ok((index.len().saturating_sub(before), bad))
+}
+
+/// Validated known-cell values (finite, in range).
+fn known_ok(lat: f64, lon: f64, range_m: f64) -> bool {
+    lat.is_finite()
+        && lon.is_finite()
+        && range_m.is_finite()
+        && range_m >= 0.0
+        && (-90.0..=90.0).contains(&lat)
+        && (-180.0..=180.0).contains(&lon)
+}
+
+fn parse_known_row(line: &str, mccs: &BTreeSet<u32>, index: &mut KnownIndex, bad: &mut usize) {
+    {
         let f: Vec<&str> = line.split(',').map(str::trim).collect();
         if f.first().is_some_and(|r| r.eq_ignore_ascii_case("radio")) {
-            continue; // header
+            return; // header
         }
         if f.first() != Some(&"LTE") {
-            continue;
+            return;
         }
         let parsed = (|| {
             let mcc: u32 = f.get(1)?.parse().ok()?;
@@ -301,13 +346,7 @@ pub fn parse_known_csv(text: &str, mccs: &BTreeSet<u32>) -> (KnownIndex, usize) 
             let samples: u64 = f.get(9)?.parse().ok()?;
             // f64 parsing accepts NaN and inf: a non-finite or out-of-range
             // value would make every distance check pass.
-            (lat.is_finite()
-                && lon.is_finite()
-                && range_m.is_finite()
-                && range_m >= 0.0
-                && (-90.0..=90.0).contains(&lat)
-                && (-180.0..=180.0).contains(&lon))
-            .then_some(())?;
+            known_ok(lat, lon, range_m).then_some(())?;
             Some((
                 (mcc, mnc, tac, eci),
                 Known {
@@ -323,10 +362,9 @@ pub fn parse_known_csv(text: &str, mccs: &BTreeSet<u32>) -> (KnownIndex, usize) 
                 index.insert(k, v);
             }
             Some(_) => {}
-            None => bad += 1,
+            None => *bad += 1,
         }
     }
-    (index, bad)
 }
 
 fn save_known(db: &Path, index: &KnownIndex) -> Result<(), String> {
@@ -367,7 +405,9 @@ pub fn load_known(db: &Path) -> Result<KnownIndex, String> {
                 },
             ))
         })();
-        let (k, v) = parsed.ok_or_else(|| format!("{} line {}: malformed", p.display(), i + 1))?;
+        let (k, v) = parsed
+            .filter(|(_, v)| known_ok(v.lat, v.lon, v.range_m))
+            .ok_or_else(|| format!("{} line {}: malformed", p.display(), i + 1))?;
         index.insert(k, v);
     }
     Ok(index)
@@ -594,11 +634,18 @@ fn cells_known_import(rest: &[String]) -> Result<(), CmdError> {
             "decompress the export first (gzip -dk <file>)".into(),
         ));
     }
-    let text = std::fs::read_to_string(from).map_err(|e| format!("read {from}: {e}"))?;
-    let (index, bad) = parse_known_csv(&text, &mccs);
+    // Merge into what earlier imports stored (OpenCelliD, then beaconDB, or
+    // one country file after another); a cell seen again takes the new row.
+    let mut index = if known_path(&db).is_file() {
+        load_known(&db)?
+    } else {
+        KnownIndex::new()
+    };
+    let file = std::fs::File::open(from).map_err(|e| format!("read {from}: {e}"))?;
+    let (added, bad) = parse_known_reader(std::io::BufReader::new(file), &mccs, &mut index)?;
     save_known(&db, &index)?;
     println!(
-        "cells known-import: {} LTE cell(s) for MCC {} ({bad} malformed row(s) skipped) -> {}",
+        "cells known-import: {added} new LTE cell(s), {} stored, for MCC {} ({bad} malformed row(s) skipped) -> {}",
         index.len(),
         if mccs.is_empty() {
             "all".to_string()
@@ -788,6 +835,29 @@ LTE,1,1,x,5,0,-30.0,10.0,1000,1,1,0,0,0";
         let (index, bad) = parse_known_csv(csv, &BTreeSet::new());
         assert!(index.is_empty());
         assert_eq!(bad, 4);
+    }
+
+    #[test]
+    fn earlier_means_an_earlier_recording_even_with_a_stale_clock() {
+        // The later recording starts on a stale boot clock (1980) and still
+        // sees cell 1 from the earlier recording as known.
+        let mut a = Observation::synthetic(1_735_689_600, "sib1", "sib1:001-01:7:1");
+        a.recording = "1735689000".into();
+        let mut b = Observation::synthetic(315_532_800, "sib1", "sib1:001-01:7:1");
+        b.recording = "1735700000".into();
+        let rows = new_cells(&[a, b], &Track::default(), "1735700000").unwrap();
+        assert!(rows.is_empty(), "{rows:?}");
+    }
+
+    #[test]
+    fn known_imports_stream_and_merge() {
+        let mut index = KnownIndex::new();
+        let (added, _) = parse_known_reader(CSV.as_bytes(), &BTreeSet::new(), &mut index).unwrap();
+        assert_eq!(added, 3);
+        let more =
+            "LTE,1,1,7,9,0,-30.0,10.0,1000,1,1,0,0,0\nLTE,1,1,7,1,0,-30.0,10.0,1000,1,1,0,0,0";
+        let (added, _) = parse_known_reader(more.as_bytes(), &BTreeSet::new(), &mut index).unwrap();
+        assert_eq!((added, index.len()), (1, 4), "one new, one replaced");
     }
 
     #[test]

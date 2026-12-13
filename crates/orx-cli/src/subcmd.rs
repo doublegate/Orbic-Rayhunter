@@ -89,19 +89,37 @@ pub fn parse_time(s: &str) -> Option<i64> {
             .all(|c| c.is_ascii_digit())
             .then(|| part.parse().ok())?
     };
-    if b.len() < 19 || b[4] != b'-' || b[7] != b'-' || !matches!(b[10], b'T' | b't' | b' ') {
+    if b.len() < 19
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || !matches!(b[10], b'T' | b't' | b' ')
+        || b[13] != b':'
+        || b[16] != b':'
+    {
         return None;
     }
     let (y, mo, d) = (num(0..4)?, num(5..7)?, num(8..10)?);
     let (h, mi, sec) = (num(11..13)?, num(14..16)?, num(17..19)?);
-    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || sec > 60 {
+    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+    let month_days = match mo {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if !(1..=month_days).contains(&d) || h > 23 || mi > 59 || sec > 60 {
         return None;
     }
     let mut i = 19;
     if b.get(i) == Some(&b'.') {
         i += 1;
+        let start = i;
         while b.get(i).is_some_and(u8::is_ascii_digit) {
             i += 1;
+        }
+        if i == start {
+            return None; // a '.' with no digits
         }
     }
     let offset = match b.get(i) {
@@ -109,6 +127,9 @@ pub fn parse_time(s: &str) -> Option<i64> {
         Some(sign @ (b'+' | b'-')) if b.len() == i + 6 && b[i + 3] == b':' => {
             let oh = num(i + 1..i + 3)?;
             let om = num(i + 4..i + 6)?;
+            if oh > 23 || om > 59 {
+                return None;
+            }
             let o = oh * 3600 + om * 60;
             if *sign == b'+' { o } else { -o }
         }
@@ -226,16 +247,15 @@ pub fn write_private(path: &Path, contents: &[u8]) -> Result<(), String> {
 pub fn private_temp_dir(tag: &str) -> Result<std::path::PathBuf, String> {
     for _ in 0..8 {
         let d = std::env::temp_dir().join(format!("orx-{tag}-{}", unique_suffix()));
-        match std::fs::create_dir(&d) {
-            Ok(()) => {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700))
-                        .map_err(|e| format!("chmod {}: {e}", d.display()))?;
-                }
-                return Ok(d);
-            }
+        // Created 0700 in one step: no window with the umask's mode.
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        match builder.create(&d) {
+            Ok(()) => return Ok(d),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(format!("create {}: {e}", d.display())),
         }
@@ -249,7 +269,8 @@ pub fn distance_km(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
     let dp = (lat2 - lat1).to_radians();
     let dl = (lon2 - lon1).to_radians();
     let a = (dp / 2.0).sin().powi(2) + p1.cos() * p2.cos() * (dl / 2.0).sin().powi(2);
-    2.0 * 6371.0 * a.sqrt().asin()
+    // Rounding can push `a` just past 1 for antipodal points; asin would be NaN.
+    2.0 * 6371.0 * a.clamp(0.0, 1.0).sqrt().asin()
 }
 
 #[cfg(test)]
@@ -314,6 +335,10 @@ mod tests {
             "2026-12-13",
             "2026-12-13T25:00:00Z",
             "x026-12-13T00:00:00Z",
+            "2026-02-31T00:00:00Z",
+            "2026-12-13T10-00-00Z",
+            "2026-12-13T10:00:00.Z",
+            "2026-12-13T10:00:00+99:99",
         ] {
             assert_eq!(parse_time(bad), None, "{bad}");
         }

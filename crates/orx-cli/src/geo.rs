@@ -12,7 +12,7 @@
 //! `orx map --out <file.geojson>` writes a GeoJSON FeatureCollection with the
 //! track, the cells seen (each at the mean position of its geotagged
 //! observations) and the non-Informational warnings of the given pulled
-//! archives, each placed at the fix nearest in time (within `MAX_GAP_SECONDS`).
+//! archive (one `--archive` directory), each placed at the fix nearest in time (within `MAX_GAP_SECONDS`).
 //!
 //! Positions are precise location history: the track and maps stay in the
 //! gitignored data directory unless the owner chooses to share them.
@@ -91,8 +91,8 @@ impl Track {
             .into_iter()
             .flatten()
             .filter_map(|j| self.fixes.get(j))
-            .filter(|f| (f.t - t).abs() <= MAX_GAP_SECONDS)
-            .min_by_key(|f| (f.t - t).abs())
+            .filter(|f| f.t.abs_diff(t) <= MAX_GAP_SECONDS.unsigned_abs())
+            .min_by_key(|f| f.t.abs_diff(t))
             .map(|f| (f.lat, f.lon))
     }
 
@@ -138,13 +138,23 @@ impl Track {
 /// The text of the first `<tag ...>` attribute `name="..."` in `s`.
 fn attr(s: &str, name: &str) -> Option<String> {
     let key = format!("{name}=");
-    let i = s.find(&key)? + key.len();
-    let quote = s[i..].chars().next()?;
-    if quote != '"' && quote != '\'' {
-        return None;
+    let b = s.as_bytes();
+    let mut from = 0;
+    while let Some(i) = s[from..].find(&key).map(|i| i + from) {
+        from = i + 1;
+        // A whole attribute name: `flat=` or `ns:lat=` is not `lat=`.
+        if i > 0 && !b[i - 1].is_ascii_whitespace() {
+            continue;
+        }
+        let rest = &s[i + key.len()..];
+        let quote = rest.chars().next()?;
+        if quote != '"' && quote != '\'' {
+            return None;
+        }
+        let rest = &rest[1..];
+        return Some(rest[..rest.find(quote)?].to_string());
     }
-    let rest = &s[i + 1..];
-    Some(rest[..rest.find(quote)?].to_string())
+    None
 }
 
 /// GPX track points (`<trkpt>` and `<wpt>`, each with a `<time>`).
@@ -499,18 +509,6 @@ pub fn cmd_map(args: &[String]) -> ExitCode {
     }
 }
 
-/// Mean position of a cell's geotagged observations, if any.
-pub fn centroid(track: &Track, times: &[i64]) -> Option<(f64, f64)> {
-    let placed: Vec<(f64, f64)> = times.iter().filter_map(|t| track.at(*t)).collect();
-    (!placed.is_empty()).then(|| {
-        let n = placed.len() as f64;
-        (
-            placed.iter().map(|p| p.0).sum::<f64>() / n,
-            placed.iter().map(|p| p.1).sum::<f64>() / n,
-        )
-    })
-}
-
 /// Whether two positions are within `km` of each other.
 pub fn near(a: (f64, f64), b: (f64, f64), km: f64) -> bool {
     distance_km(a.0, a.1, b.0, b.1) <= km
@@ -602,6 +600,12 @@ mod tests {
         let text = map.to_json();
         assert!(text.contains("\"FeatureCollection\"") && text.contains("\"LineString\""));
         assert!(json::parse(&text).is_ok());
+    }
+
+    #[test]
+    fn attributes_match_whole_names_only() {
+        assert_eq!(attr(r#" flat="1" lat="2""#, "lat"), Some("2".to_string()));
+        assert_eq!(attr(r#" flat="1""#, "lat"), None);
     }
 
     #[test]

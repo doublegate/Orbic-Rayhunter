@@ -292,9 +292,11 @@ print(sum(counts))
   # $tmp) against SCAT's pcap. Counts only; no payload is printed.
   if [ "$per_type" -eq 1 ]; then
     rm -f "$tmp/rec.qmdl" "$tmp/rec.pcapng"
-    cp "$q" "$tmp/rec.qmdl"
-    if ! "$check_bin" -q --pcapify -p "$tmp/rec.qmdl" >/dev/null 2>&1 || [ ! -s "$tmp/rec.pcapng" ]; then
+    cp -- "$q" "$tmp/rec.qmdl"
+    if ! "$check_bin" -q --pcapify -p "$tmp/rec.qmdl" >/dev/null 2>"$tmp/pcapify.err" \
+        || [ ! -s "$tmp/rec.pcapng" ]; then
       echo "    per-type: ERROR(rayhunter-check --pcapify)"
+      sed 's/^/      /' "$tmp/pcapify.err" | tail -5
       errors=$(( errors + 1 ))
     else
       # orx interop: 0 within tolerance, 1 divergence, 2 usage, 3 unreadable

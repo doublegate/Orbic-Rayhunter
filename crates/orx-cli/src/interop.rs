@@ -101,11 +101,11 @@ fn gsmtap_in_ip(ip: &[u8]) -> Option<Kind> {
     let g = payload.get(8..)?;
     match *g.first()? {
         // v2: version, header length (32-bit words), type, ..., sub-type at 12.
-        2 if usize::from(*g.get(1)?) * 4 >= 16 => {
+        2 if usize::from(*g.get(1)?) * 4 >= 16 && g.len() >= usize::from(g[1]) * 4 => {
             Some((2, u16::from(*g.get(2)?), u16::from(*g.get(12)?)))
         }
         // v3: version, reserved, header length (u16 words), type (u16), sub-type (u16).
-        3 if usize::from(u16_be(g, 2)?) * 4 >= 8 => {
+        3 if usize::from(u16_be(g, 2)?) * 4 >= 8 && g.len() >= usize::from(u16_be(g, 2)?) * 4 => {
             let (t, sub) = (u16_be(g, 4)?, u16_be(g, 6)?);
             match (t, v3_to_v2(sub)) {
                 (0x0403, Some(v2)) => Some((2, 0x0d, v2)),
@@ -178,7 +178,10 @@ pub fn count(data: &[u8]) -> Result<(Counts, u64), String> {
             }
             let btype = rd(i, le).ok_or("pcapng: truncated block")?;
             let len = rd(i + 4, le).ok_or("pcapng: truncated block")? as usize;
-            if len < 12 || !len.is_multiple_of(4) || i + len > data.len() {
+            if len < 12
+                || !len.is_multiple_of(4)
+                || i.checked_add(len).is_none_or(|e| e > data.len())
+            {
                 return Err(format!("pcapng: bad block length at offset {i}"));
             }
             // A section header is at least 28 bytes (magic, length, byte-order
@@ -229,9 +232,6 @@ pub fn count(data: &[u8]) -> Result<(Counts, u64), String> {
                 data.len() - i
             ));
         }
-        if i == 0 {
-            return Err("pcapng: no complete section header".into());
-        }
         return Ok((counts, other));
     }
     let le = match magic {
@@ -252,7 +252,7 @@ pub fn count(data: &[u8]) -> Result<(Counts, u64), String> {
     while i < data.len() {
         let caplen = rd(i + 8).ok_or("pcap: truncated record header")? as usize;
         let frame = data
-            .get(i + 16..i + 16 + caplen)
+            .get(i + 16..(i + 16).saturating_add(caplen))
             .ok_or("pcap: record overruns the file")?;
         add(linktype, frame);
         i += 16 + caplen;
@@ -333,6 +333,14 @@ pub fn cmd_interop(args: &[String]) -> ExitCode {
             return ExitCode::from(3);
         }
     };
+    // A capture with no GSMTAP at all is a failed decode or the wrong file,
+    // not a comparison; every kind would otherwise read as their gap.
+    for (side, counts, p) in [("ours", &a, ours), ("theirs", &b, theirs)] {
+        if counts.is_empty() {
+            eprintln!("error: {side} ({p}) holds no GSMTAP messages");
+            return ExitCode::from(3);
+        }
+    }
     let rows = compare(&a, &b, tolerance);
     println!(
         "{:<15} {:<12} {:>8} {:>8}",
@@ -506,12 +514,22 @@ mod tests {
     }
 
     #[test]
+    fn a_header_longer_than_the_packet_is_not_gsmtap() {
+        let mut ip = gsmtap_ip(0x0d, 2);
+        ip[29] = 40; // header length 160 bytes, past the end of the packet
+        let (c, other) = count(&pcap(228, &[ip])).unwrap();
+        assert!(c.is_empty());
+        assert_eq!(other, 1);
+    }
+
+    #[test]
     fn gsmtap_v3_lte_rrc_maps_to_its_v2_kind() {
         // SCAT's v3 header: 3, 0, hdr_len (words), type 0x0403, sub 0x0003 (BCCH-DL-SCH).
         let mut ip = gsmtap_ip(0, 0);
         let g = 28;
         ip.truncate(g);
         ip.extend([3, 0, 0, 0x0e, 0x04, 0x03, 0x00, 0x03, 0xaa]);
+        ip.extend([0u8; 56]); // the header length SCAT writes (14 words) and a payload
         let (c, other) = count(&pcap(228, &[ip.clone()])).unwrap();
         assert_eq!((c.get(&(2, 0x0d, 5)), other), (Some(&1), 0));
         // v3 NAS EPS is the v2 LTE NAS kind with the same sub-type.
