@@ -1,0 +1,180 @@
+From e6dfa0327d6d3c8e7c76d997b458d7b98beec128 Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Sat, 12 Dec 2026 18:02:15 -0500
+Subject: [PATCH] [LOCAL] dist: keep the boot clock's fallback timestamp fresh
+
+The stock Orbic boot script (bootmisc.sh) sets the clock from
+/etc/timestamp when the hardware clock is older, and the stock image
+writes that file only on an orderly halt or reboot (save-rtc.sh). After
+a crash or a power cut the clock therefore starts at the last orderly
+shutdown, which on a real unit was three days behind; recordings
+started before network time arrived were named and dated by it.
+
+The supervisor now starts a small loop that writes the current UTC time
+to /etc/timestamp at start and every RH_TIMESTAMP_INTERVAL seconds
+(default 1800), so the fallback is at most one interval old. The
+current time is written as is: a value once pushed into the future (a
+forged network time) is replaced at the next refresh rather than kept
+and restored on every later boot. Only a clock earlier than
+RH_TIMESTAMP_FLOOR (default 2024-01-01, i.e. one reset to 1970 or 1980)
+is refused. The write is atomic (temp file and rename), in the 14-digit
+format the stock scripts use. The loop's sleep is a child that a TERM
+trap kills, so the loop ends with the supervisor (its EXIT trap stops
+it) and never holds the supervisor's output open; it also ends by
+itself if the supervisor disappears. RH_TIMESTAMP_FILE,
+RH_TIMESTAMP_INTERVAL and RH_TIMESTAMP_FLOOR are overridable for tests.
+
+Review round (PR #82): the loop checks the supervisor every
+RH_TIMESTAMP_POLL seconds (default 5), so it ends within seconds of a
+SIGKILLed supervisor; its output goes to /dev/null; the floor comparison
+uses the year only, since a 14-digit stamp can overflow a 32-bit BusyBox
+test; and the EXIT trap tolerates an already-dead loop.
+
+Review round 2 (PR #82): intervals must be positive integers, the last
+sleep covers only the remaining interval, the sleeper PID is cleared after
+each wait, and the timestamp is synced before the atomic rename.
+
+A stop only sets a flag in the loop (and ends its sleep), so a save in
+progress always completes its rename; the supervisor waits for the loop
+after signalling it, so no temp file is left behind.
+
+Review round 3 (PR #82): POSIX date format; intervals with a leading zero
+fall back to the defaults; a malformed floor falls back to 2024; a stop
+that arrives before the sleep is recorded is caught; wait cannot end the
+loop on a non-zero status.
+
+Review round 4 (PR #82): intervals longer than six digits fall back to
+the defaults (shell integer range); the first refresh after start comes
+within two minutes, then every interval.
+---
+ dist/scripts/rayhunter_daemon | 93 ++++++++++++++++++++++++++++++++++-
+ 1 file changed, 92 insertions(+), 1 deletion(-)
+
+diff --git a/dist/scripts/rayhunter_daemon b/dist/scripts/rayhunter_daemon
+index fcf6708..e5b62e2 100644
+--- a/dist/scripts/rayhunter_daemon
++++ b/dist/scripts/rayhunter_daemon
+@@ -15,6 +15,10 @@ set -e
+ : "${RH_STOP_TIMEOUT:=8}"
+ : "${RH_LOG_MAX_BYTES:=10485760}"
+ : "${RH_PANEL:=/sys/class/graphics/fb0/device}"
++: "${RH_TIMESTAMP_FILE:=/etc/timestamp}"
++: "${RH_TIMESTAMP_INTERVAL:=1800}"
++: "${RH_TIMESTAMP_FLOOR:=20240101000000}"
++: "${RH_TIMESTAMP_POLL:=5}"
+ 
+ # start-stop-daemon -b changes to / before it runs the supervisor, so the
+ # supervisor must be started by an absolute path (and via sh, so the script
+@@ -24,6 +28,40 @@ case "$0" in
+ *) self="$(pwd)/$0" ;;
+ esac
+ 
++# T-OR-207: the stock boot script (bootmisc.sh) sets the clock from
++# /etc/timestamp when the hardware clock is older, and the stock image writes
++# that file only on an orderly halt or reboot. After a crash or a power cut the
++# clock therefore starts at the last orderly shutdown, which can be days behind,
++# and recordings started before network time arrives are misnamed. Keep the file
++# fresh while the supervisor runs, so the fallback is at most one interval old.
++# The current time is written as is, so a value pushed into the future (a forged
++# network time, say) is replaced at the next refresh instead of being restored
++# on every later boot; only a clock earlier than RH_TIMESTAMP_FLOOR (one reset to
++# 1970 or 1980) is refused. The write is atomic (temp file + rename), so a crash
++# mid-write never leaves an empty or partial timestamp.
++save_timestamp() {
++    now=$(date -u +%Y%m%d%H%M%S 2>/dev/null) || return 0
++    case $now in
++        [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;;
++        *) return 0 ;;
++    esac
++    floor=$RH_TIMESTAMP_FLOOR
++    case $floor in
++        [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;;
++        *) floor=20240101000000 ;;
++    esac
++    # Compare the years only: a 14-digit stamp does not fit the 32-bit integers
++    # a BusyBox `test` may be built with.
++    [ "${now%??????????}" -ge "${floor%??????????}" ] || return 0
++    if printf '%s\n' "$now" >"$RH_TIMESTAMP_FILE.tmp" 2>/dev/null; then
++        # Flush the data before the rename commits it: on UBIFS a power cut
++        # could otherwise keep the rename but lose the content.
++        sync
++        mv -f "$RH_TIMESTAMP_FILE.tmp" "$RH_TIMESTAMP_FILE" 2>/dev/null || rm -f "$RH_TIMESTAMP_FILE.tmp"
++    fi
++    return 0
++}
++
+ # With stock_ui_takeover the daemon pauses the device's own screen program and resumes
+ # it when it exits. If the daemon dies without running its cleanup (SIGKILL, a crash),
+ # resume it here, so the device's own UI is never left frozen. Harmless when not paused.
+@@ -176,7 +214,7 @@ start)
+     # never be reused to block or misdirect a later start/stop.
+     # Every way out of the supervisor (stop, clean exit, giving up) also resumes
+     # the stock UI; each exit path runs only once the daemon is gone.
+-    trap 'if [ "$(cat "$RH_PIDFILE" 2>/dev/null)" = "$$" ]; then rm -f "$RH_PIDFILE"; fi; resume_stock_ui' EXIT
++    trap 'if [ -n "${keeper:-}" ]; then kill "$keeper" 2>/dev/null || true; wait "$keeper" 2>/dev/null || true; fi; if [ "$(cat "$RH_PIDFILE" 2>/dev/null)" = "$$" ]; then rm -f "$RH_PIDFILE"; fi; resume_stock_ui' EXIT
+     # Wait for the signalled child to exit; KILL it if it outlives the timeout.
+     reap_child() {
+         # Never arm the watchdog for a PID that no longer exists: once reaped,
+@@ -235,6 +273,59 @@ start)
+         kill "$watchdog" 2>/dev/null
+         wait "$watchdog" 2>/dev/null
+     }
++    # T-OR-207: refresh /etc/timestamp now and every RH_TIMESTAMP_INTERVAL
++    # seconds. The loop also ends by itself once this supervisor is gone ($$ is
++    # the supervisor's PID inside the subshell too), so a SIGKILLed supervisor
++    # cannot leave it running.
++    # It waits in RH_TIMESTAMP_POLL-second steps and checks the supervisor at
++    # each, so it ends within seconds of a SIGKILLed supervisor too. Its output
++    # goes to /dev/null so it never holds the caller's output open, and its
++    # sleep is a background child that the TERM trap kills: a foreground sleep
++    # would outlive this subshell's kill.
++    (
++        exec </dev/null >/dev/null 2>&1
++        # Both intervals must be positive integers: 0 would spin the CPU or
++        # rewrite the file on flash in a tight loop.
++        interval=$RH_TIMESTAMP_INTERVAL
++        poll=$RH_TIMESTAMP_POLL
++        # Digits only, and no leading zero: "00" would bypass a zero check, and
++        # "08" is invalid octal in shell arithmetic.
++        # At most six digits: a larger number overflows the shell's integers.
++        case $interval in '' | *[!0-9]* | 0* | ???????*) interval=1800 ;; esac
++        case $poll in '' | *[!0-9]* | 0* | ???????*) poll=5 ;; esac
++        # The first refresh after start comes after at most two minutes: the
++        # clock at start is often the stale boot clock, and network time
++        # usually arrives within that, so a crash soon after still finds a
++        # current stamp.
++        period=$interval
++        [ "$period" -le 120 ] || period=120
++        # A stop only sets a flag (and ends the sleep), so a save in progress
++        # always completes its rename; the loop then exits at its next check.
++        sleeper=
++        stop=0
++        trap 'stop=1; if [ -n "$sleeper" ]; then kill "$sleeper" 2>/dev/null || true; fi' TERM
++        while [ "$stop" -eq 0 ] && kill -0 "$$" 2>/dev/null; do
++            save_timestamp
++            waited=0
++            while [ "$stop" -eq 0 ] && [ "$waited" -lt "$period" ] && kill -0 "$$" 2>/dev/null; do
++                # The last step sleeps only what remains of the period.
++                step=$((period - waited))
++                [ "$step" -le "$poll" ] || step=$poll
++                sleep "$step" &
++                sleeper=$!
++                # A stop that arrived before `sleeper` was set is caught here.
++                if [ "$stop" -ne 0 ]; then
++                    kill "$sleeper" 2>/dev/null || true
++                    break
++                fi
++                wait "$sleeper" || true
++                sleeper=
++                waited=$((waited + step))
++            done
++            period=$interval
++        done
++    ) &
++    keeper=$!
+     fails=0
+     while :; do
+         # The daemon only appends; bound the log across a long crash loop.
+-- 
+2.56.1
+

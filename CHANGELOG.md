@@ -1,5 +1,51 @@
 ## [Unreleased]
 
+## [2.1.1] - 2026-12-12
+
+Recording names and dates survive a stale boot clock. Patches 0055-0058 on upstream v0.13.0.
+Verified on the device with the smoke list and the clock-jump check (no soak for this release):
+a recording started two days behind was re-dated in place when the clock stepped forward, kept its
+original name and start time, kept capturing, and downloaded whole; a second step was only logged.
+
+### Fixed
+
+- **The API docs build compiles again** (T-OR-208, patch 0058, `[UPSTREAM]`). Patch 0051 gave
+  `AdditionalEvent` an OpenAPI schema but not the `Event` it holds, so upstream's generator
+  (`cargo run --bin gen_api --features apidocs`) stopped compiling. `Event` now derives the
+  schema too, and CI checks the generator in the patched tree.
+- **A recording can no longer overwrite an older one** (T-OR-206, patch 0055, `[UPSTREAM]`).
+  - **The bug:** recordings are named after their start time in seconds, and the store opened
+    their files with a truncating create. A repeated name (a boot clock replayed to an earlier
+    time, or two daemon starts in the same second) would wipe the older capture and leave two
+    manifest entries with one name. A stale-clock boot on the unit came within 13 s of an existing
+    name (`ref-docs/orbic-capture-analysis-2026-12-12.md`).
+  - **The fix:** the store now takes the first free name from the start second on, skipping
+    names used in the manifest or held by a file on disk. It also creates the files exclusively, so
+    a clash fails instead of truncating. Names stay numeric for crash recovery, and `start_time`
+    keeps the real time.
+- **A stale boot clock no longer misnames recordings** (T-OR-207).
+  - **The cause:** after a crash or power cut, the stock image starts the clock at its last orderly
+    shutdown (`/etc/timestamp`), which can be days behind.
+  - **Daemon fix (patch 0056, `[UPSTREAM]`):** when the system clock steps by 5 minutes or more
+    while recording (compared with a monotonic clock, so drift never adds up), the current
+    recording is re-dated in place: its start time moves by the step and its files are renamed to
+    match, while capture and analysis keep running on the open files.
+    - Nothing is restarted, so a forged clock step cannot reset detection.
+    - Re-dating happens at most once per run and never for a recording that has raised a
+      warning, so a forged step cannot rewrite evidence either.
+    - The web UI's clock offset does not trigger it.
+    - The manifest entry keeps the original name and start time beside the corrected ones
+      (`original_name`, `original_start_time`; omitted when never re-dated).
+    - The step is measured against the boot-time clock (`CLOCK_BOOTTIME`), so a long suspend is
+      not mistaken for one; corrected times outside 2020-2100 are refused; a recording named from
+      the web UI's corrected clock is not re-dated; and a crash during a re-date is finished at
+      the next start (the manifest is written before the files are renamed). Renames never
+      overwrite (hard link, then unlink), and a re-dated recording's original name stays reserved
+      so a later recording cannot take it.
+  - **Device fix (patch 0057, `[LOCAL]`):** the daemon supervisor rewrites `/etc/timestamp`
+    every 30 minutes (atomically; a clock earlier than 2024 is never written), so a post-crash
+    clock is at most that far behind, and a time once pushed into the future is not kept.
+
 ## [2.1.0] - 2026-12-12
 
 Detection depth I (Phase 8). Four `[UPSTREAM]` analysis patches (0051-0054) on top of v2.0.0, so

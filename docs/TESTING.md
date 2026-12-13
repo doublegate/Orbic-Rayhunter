@@ -98,6 +98,41 @@ Run after every install or daemon change (T-OR-023, `orx verify` automates the f
 | 12 | Hotspot intact | a client joins the AP; `http://192.168.1.1/` loads; USB tethering works |
 | 13 | Free-space guard | `df -h /data` above `min_space_to_continue_recording_mb` |
 | 14 | Uninstall/restore | releases that change the install path only: [INSTALL.md](INSTALL.md) step 6 |
+| 15 | Clock jump (T-OR-207) | releases that change recording naming or time handling only; see below |
+
+### Clock-jump check (T-OR-207)
+
+This check confirms that a recording which crosses a wall-clock step is re-dated in place, on the
+device's own filesystem. It replays what happens after a crash, when the clock starts at the last
+orderly shutdown and later jumps to the real time. Re-dating happens at most once per daemon run, so
+the steps below must be done in this order.
+
+1. **Start from a fresh daemon run.** Restart the daemon (`/etc/init.d/rayhunter_daemon restart`
+   in the root shell), because an earlier clock correction may already have used this run's one
+   re-date. Then **stop recording** (`POST /api/stop-recording`). With no recording, a clock step
+   changes nothing.
+2. **Set the clock back.** In the root shell, run `date -s` to set the clock two days back.
+3. **Start a recording** (`POST /api/start-recording`). Its name and `start_time` now carry the
+   stale time. Wait a minute so it has data.
+4. **Set the clock to the real time.** This forward step is the real-world case. Wait at least 30
+   seconds so a DIAG container is observed after the change (the detector compares consecutive
+   containers, so two changes between the same pair cancel out). `/api/qmdl-manifest` then shows
+   the current entry:
+   - its `start_time` shifted to the real time;
+   - its name changed to match, with `original_name` and `original_start_time` holding the stale
+     values;
+   - its files under `/data/rayhunter/qmdl/` renamed and still growing;
+   - `rayhunter.log` shows "re-dated the current recording" once.
+5. **Make a second step.** Set the clock back an hour, wait 30 seconds, then set the real time
+   again and wait 30 seconds. Each step only logs "keeps its name and start time": at most one
+   re-date per run.
+6. **Download.** `/api/zip/<new name>` downloads, and the archive holds data from before and after
+   the rename.
+7. **End state.** The device shows the correct time, and `/etc/timestamp` holds a current UTC
+   stamp (the supervisor writes it at start and every 30 min).
+
+A recording that has raised a warning, or one started while the web UI's clock offset is set, is
+never re-dated. Leave the clock at the real time when done.
 
 ### On-device privacy check: 0x11EB (T-OR-019)
 

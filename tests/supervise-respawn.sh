@@ -55,6 +55,9 @@ trap 'exit 143' TERM
 log="$work/rayhunter.log"
 count="$work/count"
 pidfile="$work/rayhunter.pid"
+# Every supervisor run refreshes a boot-clock timestamp (T-OR-207); keep it in
+# the work dir so no test ever writes the host's /etc/timestamp.
+export RH_TIMESTAMP_FILE="$work/timestamp"
 
 fail() {
     echo "FAIL: $1" >&2
@@ -514,4 +517,103 @@ wait "$qt" 2>/dev/null || true
 [ "$(cat "$work/panel/bl_gpio")" = 1 ] || fail "panel not lit on resume"
 [ "$(cat "$work/panel/sleep_mode" 2>/dev/null)" = 1 ] || fail "panel not woken on resume"
 
-echo "PASS: supervisor give-up, signal crash, clean exit, capped backoff, healthy reset, stop waits/kills, second stop waits, no stray watchdog, unreadable log, stop during backoff, stop/start/restart entry points, stuck-stop fails closed, start over a live supervisor, stock-UI resume guard"
+# 16. The supervisor writes the boot clock's fallback timestamp (T-OR-207): the
+#     current UTC time as 14 digits, written atomically (no temp file left).
+rm -f "$RH_TIMESTAMP_FILE"
+: >"$count"
+before=$(date -u +%Y%m%d%H%M%S)
+RH_BACKOFF=0 FAKE_CODE=0 FAKE_DELAY=0.5 supervise >/dev/null 2>&1 || fail "clean supervisor run failed"
+after=$(date -u +%Y%m%d%H%M%S)
+stamp=$(cat "$RH_TIMESTAMP_FILE" 2>/dev/null) || fail "no timestamp written"
+case $stamp in
+    [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;;
+    *) fail "timestamp is not 14 digits: '$stamp'" ;;
+esac
+if [ "$stamp" -lt "$before" ] || [ "$stamp" -gt "$after" ]; then
+    fail "timestamp $stamp not within $before..$after"
+fi
+[ ! -e "$RH_TIMESTAMP_FILE.tmp" ] || fail "temp timestamp file left behind"
+
+# 17. A stored timestamp in the future (a clock once pushed forward) is replaced
+#     by the current time, so it cannot be restored on every later boot.
+echo 29991231235959 >"$RH_TIMESTAMP_FILE"
+RH_BACKOFF=0 FAKE_CODE=0 FAKE_DELAY=0.5 supervise >/dev/null 2>&1 || fail "clean supervisor run failed"
+stamp=$(cat "$RH_TIMESTAMP_FILE")
+[ "$stamp" != 29991231235959 ] || fail "a future timestamp was kept"
+[ "$stamp" -le "$(date -u +%Y%m%d%H%M%S)" ] || fail "timestamp $stamp is still in the future"
+
+# 17b. A clock earlier than RH_TIMESTAMP_FLOOR (one reset to 1970 or 1980) is
+#      never written: here the floor is set above the real time to simulate it.
+echo 20261212000000 >"$RH_TIMESTAMP_FILE"
+RH_TIMESTAMP_FLOOR=29990101000000 RH_BACKOFF=0 FAKE_CODE=0 FAKE_DELAY=0.5 supervise >/dev/null 2>&1 \
+    || fail "clean supervisor run failed"
+[ "$(cat "$RH_TIMESTAMP_FILE")" = 20261212000000 ] || fail "an implausibly old clock was written"
+
+# The refresh loop's PID: the supervisor's child still running the init script
+# (the fake daemon's command line names the fake daemon instead).
+keeper_of() {
+    local c
+    for c in $(pgrep -P "$1" 2>/dev/null); do
+        if grep -qa '__supervise' "/proc/$c/cmdline" 2>/dev/null; then
+            echo "$c"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# 18. The refresh is periodic, not only at start: with the supervisor still
+#     running, a deleted timestamp is written again within the interval; after
+#     a stop, it is never written again.
+rm -f "$RH_TIMESTAMP_FILE"
+RH_TIMESTAMP_INTERVAL=1 RH_TIMESTAMP_POLL=1 RH_BACKOFF=0 FAKE_CODE=0 FAKE_DELAY=30 \
+    RH_DAEMON="$fake" RH_CONFIG=/dev/null RH_LOG="$log" RH_PIDFILE="$pidfile" FAKE_COUNT="$count" \
+    sh "$init" __supervise >/dev/null 2>&1 &
+sup=$!
+for _ in $(seq 1 30); do [ -s "$RH_TIMESTAMP_FILE" ] && break; sleep 0.1; done
+[ -s "$RH_TIMESTAMP_FILE" ] || fail "no timestamp written at supervisor start"
+rm -f "$RH_TIMESTAMP_FILE"
+for _ in $(seq 1 40); do [ -s "$RH_TIMESTAMP_FILE" ] && break; sleep 0.1; done
+[ -s "$RH_TIMESTAMP_FILE" ] || fail "the timestamp was not refreshed while the supervisor ran"
+kill -TERM "$sup"
+wait "$sup" 2>/dev/null || true
+rm -f "$RH_TIMESTAMP_FILE"
+sleep 2.5
+[ ! -e "$RH_TIMESTAMP_FILE" ] || fail "the timestamp refresh loop outlived the supervisor"
+
+# 18b. If the refresh loop dies first, the supervisor still exits cleanly: its
+#      EXIT trap still removes the pidfile. Under dash a stop occasionally takes
+#      the full RH_STOP_TIMEOUT (T-OR-210, also in v2.1.0), so the timeout is
+#      short here and the wait allows for it.
+RH_STOP_TIMEOUT=1 RH_TIMESTAMP_INTERVAL=1 RH_TIMESTAMP_POLL=1 RH_BACKOFF=0 FAKE_CODE=0 FAKE_DELAY=30 \
+    RH_DAEMON="$fake" RH_CONFIG=/dev/null RH_LOG="$log" RH_PIDFILE="$pidfile" FAKE_COUNT="$count" \
+    sh "$init" __supervise >/dev/null 2>&1 &
+sup=$!
+for _ in $(seq 1 30); do keeper=$(keeper_of "$sup") && break; sleep 0.1; done
+[ -n "${keeper:-}" ] || fail "no refresh loop found under the supervisor"
+kill -KILL "$keeper"
+sleep 0.3
+kill -TERM "$sup"
+gone_within "$sup" || gone_within "$sup" || fail "supervisor did not exit after its refresh loop died"
+wait "$sup" 2>/dev/null || true
+[ ! -e "$pidfile" ] || fail "pidfile left behind when the refresh loop died first"
+
+# 18c. A SIGKILLed supervisor (its EXIT trap never runs) does not leave the
+#      refresh loop behind for a whole interval: it checks every
+#      RH_TIMESTAMP_POLL seconds.
+RH_TIMESTAMP_INTERVAL=1800 RH_TIMESTAMP_POLL=1 RH_BACKOFF=0 FAKE_CODE=0 FAKE_DELAY=30 \
+    RH_DAEMON="$fake" RH_CONFIG=/dev/null RH_LOG="$log" RH_PIDFILE="$pidfile" FAKE_COUNT="$count" \
+    sh "$init" __supervise >/dev/null 2>&1 &
+sup=$!
+keeper=
+for _ in $(seq 1 30); do keeper=$(keeper_of "$sup") && break; sleep 0.1; done
+[ -n "$keeper" ] || fail "no refresh loop found under the supervisor"
+daemon=$(pgrep -P "$sup" -f fake-daemon | head -n 1)
+kill -KILL "$sup"
+wait "$sup" 2>/dev/null || true
+gone_within "$keeper" || fail "the refresh loop outlived a SIGKILLed supervisor by more than 3 s"
+# The fake daemon is orphaned by the SIGKILL; do not leave it running.
+if [ -n "$daemon" ]; then kill -KILL "$daemon" 2>/dev/null || true; fi
+rm -f "$pidfile"
+
+echo "PASS: supervisor give-up, signal crash, clean exit, capped backoff, healthy reset, stop waits/kills, second stop waits, no stray watchdog, unreadable log, stop during backoff, stop/start/restart entry points, stuck-stop fails closed, start over a live supervisor, stock-UI resume guard, boot-clock timestamp refresh (current time, plausibility floor, periodic, survives a dead loop, ends with a killed supervisor)"

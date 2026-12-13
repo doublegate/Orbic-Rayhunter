@@ -1,0 +1,29 @@
+From 816dcddb1229f08bbfedc6c5ebf266b27e0e62da Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Sat, 12 Dec 2026 19:28:35 -0500
+Subject: [PATCH] [UPSTREAM] analysis: derive the API schema for Event
+
+AdditionalEvent (T-OR-126) derives utoipa::ToSchema under the `apidocs`
+feature and holds an Event, which had no schema derive, so the OpenAPI
+generator (`cargo run --bin gen_api --features apidocs`, the command
+upstream's CI runs) stopped compiling. Event now derives the schema like
+EventType beside it; gen_api builds and writes the document again.
+---
+ lib/src/analysis/analyzer.rs | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
+index dc8f0e2..d0d0edf 100644
+--- a/lib/src/analysis/analyzer.rs
++++ b/lib/src/analysis/analyzer.rs
+@@ -245,6 +245,7 @@ impl<'de> Deserialize<'de> for EventType {
+ /// message being received. They can be used to signifiy an IC detection
+ /// warning, or just to display some relevant information to the user.
+ #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
++#[cfg_attr(feature = "apidocs", derive(utoipa::ToSchema))]
+ pub struct Event {
+     pub event_type: EventType,
+     pub message: String,
+-- 
+2.56.1
+

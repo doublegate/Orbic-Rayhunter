@@ -3,33 +3,30 @@
 Single source of truth for the current state of Orbic-Rayhunter. Other files point here instead
 of restating status. Updated at every sprint and phase boundary.
 
-- Last updated: 2026-12-12 (**v2.1.0 release candidate installed; soak passed**; PR #80
-  merged as 63ef5fc; Phase 8 done).
-  - **Build:** the installed build is the v2.1.0 release candidate (patches 0001-0054 from `main`
-    63ef5fc; daemon sha256 `b30c670ff2fc2fc2555898953bdadc9f4ddb0e2d5d2002e6f2f9516a6441cde3`),
-    installed 2026-12-12 16:36 EST from the verified backup
-    `backups/2026-12-12-pre-v2.1.0-rc-install`.
-  - **Smoke and soak:** the smoke list passed (daemon and boot-hook hashes, recording, `orx check`
-    healthy, :24 closed); soak: a 3 h sampled soak passed (2026-12-12 16:41-19:41 EST; 4 hourly samples: RSS 3.3 MiB, CPU 0.38-0.43%, free RAM 99.4-99.7 MiB, no restart).
-  - **Recordings:** the 17 newest were analysed
-    ([ref-docs/orbic-capture-analysis-2026-12-12.md](ref-docs/orbic-capture-analysis-2026-12-12.md)).
-    The analysis found T-OR-206 (a recording-name collision truncates the older recording) and
-    T-OR-207 (a stale boot clock misnames recordings). Then all 72 recordings were pulled
-    with a verified manifest to `backups/2026-12-12-purge-pull/`, and the 71 completed ones were purged from the unit.
-  - **Known issues:** T-OR-200 and T-OR-201 are unchanged and move to v2.2.0. The 2026-12-12
-    on-device tests did not reproduce a reboot; a modem crash or kernel panic is the lead (see
-    `to-dos/PHASE-8-v2.1-detection-reject-cause.md`).
-  - **History:** earlier states are in [Status history](#status-history) below; full release
-    notes are in [CHANGELOG.md](CHANGELOG.md).
-- Version: 2.1.0 (`Cargo.toml` `workspace.package.version = "2.1.0"`); latest release v2.1.0, released 2026-12-12 (tag v2.1.0, detection depth I, patches 0051-0054); before it v2.0.0 (2026-12-12, security audit, `wpa_sta.conf` 0600, `[UPSTREAM]`-only check).
-- Upstream pin: EFForg/rayhunter v0.13.0 (cd462a1)
-- Target: Orbic RC400L, `ORB400L_V1.2.0_BVZRT`
+- Last updated: 2026-12-12 (**v2.1.1 release candidate installed and checked**; PR #82 final
+  review round clean; release in progress).
+  - **Build:** the installed build is the v2.1.1 release candidate (patches 0001-0058 from PR #82
+    35b98a6; daemon sha256 `3170f0a8e10e1a16851476869d0fb0538060a56743bb61924e80c4d4e1ec3ade`,
+    init script `8c1a6504...`), installed 2026-12-12 23:09 EST from the verified backup
+    `backups/2026-12-13-pre-v2.1.1-rc-install`.
+  - **Checks:** the smoke list passed (hashes, recording, stop/start, download, log clean, reboot
+    persistence, :24 closed afterwards) and so did the clock-jump check: a recording started two
+    days behind was re-dated in place, kept its originals, kept capturing and downloaded whole; a
+    second step only logged; `/etc/timestamp` was current. No soak for this release (owner
+    decision). Evidence: `backups/2026-12-12-v2.1.1-rc/RC-CHECK.md`.
+  - **Review:** four fix rounds, then a final clean round under the owner's stop rule; its
+    non-blocking findings are T-OR-211. A pre-existing dash stop race found on the way is T-OR-210.
+  - **Known issues:** T-OR-200 and T-OR-201 are unchanged (v2.2.0); the hourly reboot watch has seen
+    no unexplained drop.
 
 ## Status history
 
 Dated snapshots of the "Last updated" line, newest first. They record what was true on that date
 and are not updated afterwards.
 
+- **2026-12-12, v2.1.0 released:** tag v2.1.0 (PR #80, release docs PR #81) with the tested daemon
+  `b30c670f...` after a 3 h RC soak (RSS 3.3 MiB, CPU 0.38-0.43%); the capture analysis found
+  T-OR-206/207, and 71 pulled recordings were purged from the unit.
 - **2026-12-12, v2.0.0 released and installed:** tag v2.0.0 (PR #78) with the tested daemon
   `cd53cb97...` after the uninstall/restore rehearsal and a 3 h soak; installed from the release
   asset at 12:28 EST.
@@ -225,13 +222,13 @@ write-restore proof (T-OR-147). Phases 8-14 (v2.1.0-v3.0.0) are planned in
 
 ## Prioritized remaining work
 
-1. v2.1.0 (Phase 8, `feat/v2.1.0-detection-depth-1`, patches 0051-0054, rebased onto `main` after
-   the v2.0.0 squash-merge): review and release. T-OR-200 and T-OR-201 stay open until someone is at
-   the device; the 2026-12-12 tests did not reproduce a reboot, and the timing makes suspend and a
-   stock-UI resume unlikely causes (see
+1. v2.1.1 (PR #82, patches 0055-0058; T-OR-206, T-OR-207, T-OR-208): reviewed and checked on the
+   device; merge, tag, publish with the tested daemon. Follow-ups T-OR-210 (dash stop race) and
+   T-OR-211 (re-date review follow-ups) are open.
+2. v2.2.0 (Phase 9, `feat/v2.2.0-sprint-9.1-ml1-mac`): its patches move to 0059-0067 once v2.1.1
+   merges; then review, an RC with a 3 h soak, and release. T-OR-200 and T-OR-201 stay open until
+   someone is at the device; the 2026-12-12 tests did not reproduce a reboot (see
    `to-dos/PHASE-8-v2.1-detection-reject-cause.md`).
-2. v2.2.0 (Phase 9, `feat/v2.2.0-sprint-9.1-ml1-mac`, patches 0055-0063): rebase onto v2.1.0 once it
-   merges, then review and release.
 3. Leftover Phase 7 items (see [ROADMAP.md](ROADMAP.md)), including install config
    preservation (T-OR-173).
 4. Active-SIM work as soon as a SIM is activated: T-OR-019 (0x11EB), T-OR-061 (true-positive

@@ -22,7 +22,7 @@ submodule, and this project adds a patch series, host tooling, device configurat
 engineering notes and documentation on top. Generic improvements are written to be submitted
 back to EFForg/rayhunter.
 
-> Status: **latest release v2.1.0** (2026-12-12). The reproducible build runs on the real
+> Status: **latest release v2.1.1** (2026-12-12). The reproducible build runs on the real
 > `ORB400L_V1.2.0_BVZRT`; which build is installed right now, and its verification, is recorded only
 > in [PROJECT-STATUS.md](PROJECT-STATUS.md). Release by release:
 > **v1.6.0** security hardening (`orx harden`, [docs/STOCK-HARDENING.md](docs/STOCK-HARDENING.md),
@@ -53,7 +53,9 @@ back to EFForg/rayhunter.
 > Phase 7: the final security audit, the Wi-Fi client config written owner-only, and a check that
 > the upstreamable patches build on their own. **v2.1.0** (detection depth I) lets one detector
 > report several events per message, feeds non-DIAG input (position, Wi-Fi) through the same
-> harness, and classifies every LTE reject cause by its 3GPP meaning. **Next:** v2.2.0 (serving/neighbour cell measurements and LTE MAC capture export; first sprint done
+> harness, and classifies every LTE reject cause by its 3GPP meaning. **v2.1.1** never overwrites a recording
+whose name repeats, re-dates the current recording in place when the clock steps (after a crash
+the boot clock can start days behind), and keeps the boot clock's fallback timestamp current. **Next:** v2.2.0 (serving/neighbour cell measurements and LTE MAC capture export; first sprint done
 > on a branch).
 > The `orx` tooling covers doctor, backup, verify, install, uninstall, pull-logs, check, purge,
 > rescue, alert, status, harden and reanalyze. The commands that **write to the device** are gated:
