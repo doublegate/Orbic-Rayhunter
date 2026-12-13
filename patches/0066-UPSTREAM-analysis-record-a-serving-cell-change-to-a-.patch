@@ -1,4 +1,4 @@
-From c0377590f5f6f50a2a50f3ffc9bb5a6449d79bcb Mon Sep 17 00:00:00 2001
+From 1bb1fa99f2b7ef90f8675633e19d325180839161 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 12 Dec 2026 11:05:31 -0500
 Subject: [PATCH] [UPSTREAM] analysis: record a serving-cell change to a much
@@ -23,8 +23,8 @@ On a stationary Orbic RC400L's 57-recording corpus: 0 records.
 ---
  lib/src/analysis/analyzer.rs                |  11 +
  lib/src/analysis/mod.rs                     |   1 +
- lib/src/analysis/propagation_fingerprint.rs | 253 ++++++++++++++++++++
- 3 files changed, 265 insertions(+)
+ lib/src/analysis/propagation_fingerprint.rs | 254 ++++++++++++++++++++
+ 3 files changed, 266 insertions(+)
  create mode 100644 lib/src/analysis/propagation_fingerprint.rs
 
 diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
@@ -98,10 +98,10 @@ index 88370b5..eb3a158 100644
  pub mod test_analyzer;
 diff --git a/lib/src/analysis/propagation_fingerprint.rs b/lib/src/analysis/propagation_fingerprint.rs
 new file mode 100644
-index 0000000..4050025
+index 0000000..1e45ccc
 --- /dev/null
 +++ b/lib/src/analysis/propagation_fingerprint.rs
-@@ -0,0 +1,253 @@
+@@ -0,0 +1,254 @@
 +//! Records a serving-cell change to a cell much stronger than the one it
 +//! replaced (T-OR-133, "post-reselection dominance").
 +//!
@@ -269,6 +269,7 @@ index 0000000..4050025
 +}
 +
 +#[cfg(test)]
++// Synthetic cells only (EARFCN 1001/2002, PCI 101/1): never a real unit's cells.
 +mod tests {
 +    use super::*;
 +    use crate::analysis::measurement::Ml1ServingCell;
@@ -289,14 +290,14 @@ index 0000000..4050025
 +    fn settled(level: f32) -> PropagationFingerprintAnalyzer {
 +        let mut a = PropagationFingerprintAnalyzer::default();
 +        for s in 0..400 {
-+            assert!(feed(&mut a, s, 66986, 434, level).is_none());
++            assert!(feed(&mut a, s, 1001, 101, level).is_none());
 +        }
 +        a
 +    }
 +
 +    fn switch(a: &mut PropagationFingerprintAnalyzer, start: i64, rsrp: f32) -> Vec<Event> {
 +        (0..10)
-+            .filter_map(|i| feed(a, start + i, 850, 434, rsrp))
++            .filter_map(|i| feed(a, start + i, 2002, 101, rsrp))
 +            .collect()
 +    }
 +
@@ -312,7 +313,7 @@ index 0000000..4050025
 +            events[0].message
 +        );
 +        // No cell identity in the message.
-+        for leaked in ["434", "850", "66986"] {
++        for leaked in ["101", "2002", "1001"] {
 +            assert!(!events[0].message.contains(leaked));
 +        }
 +    }
@@ -327,7 +328,7 @@ index 0000000..4050025
 +    fn changes_during_the_boot_search_are_not_judged() {
 +        let mut a = PropagationFingerprintAnalyzer::default();
 +        for s in 0..10 {
-+            feed(&mut a, s, 66986, 434, -120.0);
++            feed(&mut a, s, 1001, 101, -120.0);
 +        }
 +        // 30 dB stronger, but inside the grace window.
 +        assert!(switch(&mut a, 10, -90.0).is_empty());
@@ -335,7 +336,7 @@ index 0000000..4050025
 +
 +    #[test]
 +    fn the_same_pci_on_another_carrier_is_a_different_cell() {
-+        // (850, 434) after (66986, 434): a change, judged.
++        // (2002, 101) after (1001, 101): a change, judged.
 +        let mut a = settled(-110.0);
 +        assert_eq!(switch(&mut a, 400, -85.0).len(), 1);
 +    }
@@ -343,9 +344,9 @@ index 0000000..4050025
 +    #[test]
 +    fn out_of_range_power_is_ignored() {
 +        let mut a = settled(-108.0);
-+        assert!(feed(&mut a, 400, 850, 1, -10.0).is_none());
++        assert!(feed(&mut a, 400, 2002, 1, -10.0).is_none());
 +        // The out-of-range sample did not change the serving cell.
-+        assert_eq!(a.serving.map(|(c, _)| c), Some((66986, 434)));
++        assert_eq!(a.serving.map(|(c, _)| c), Some((1001, 101)));
 +    }
 +
 +    #[test]

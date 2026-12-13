@@ -1,4 +1,4 @@
-From 938decfbbb6f2962b72ae3365d9cc6071e22f86a Mon Sep 17 00:00:00 2001
+From a4b210dcc864ead76ed4db75b35da46a7c62769c Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Tue, 8 Dec 2026 20:19:11 -0500
 Subject: [PATCH] [UPSTREAM] daemon: show the serving and neighbour cells in
@@ -456,7 +456,7 @@ index 604c10b..2af3c5e 100644
                  <td class="py-1">
 diff --git a/daemon/web/src/lib/systemStats.spec.ts b/daemon/web/src/lib/systemStats.spec.ts
 new file mode 100644
-index 0000000..c62c727
+index 0000000..b85c67b
 --- /dev/null
 +++ b/daemon/web/src/lib/systemStats.spec.ts
 @@ -0,0 +1,41 @@
@@ -490,8 +490,8 @@ index 0000000..c62c727
 +                age_secs: 1,
 +            })
 +        ).toBe('EARFCN 6300: 2 cells, best PCI 131 at -102.1 dBm');
-+        expect(format_neighbor_carrier({ earfcn: 5230, cells: 1, age_secs: 1 })).toBe(
-+            'EARFCN 5230: 1 cell'
++        expect(format_neighbor_carrier({ earfcn: 5000, cells: 1, age_secs: 1 })).toBe(
++            'EARFCN 5000: 1 cell'
 +        );
 +    });
 +

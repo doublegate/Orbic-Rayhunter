@@ -1,4 +1,4 @@
-From 753094c0d593e712c72ec3d6e3752bde5e05c4a0 Mon Sep 17 00:00:00 2001
+From c951d130e3a481d4b854524bcc024ca13475c635 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 12 Dec 2026 20:55:54 -0500
 Subject: [PATCH] [LOCAL] web: show the installed version beside the logo
@@ -29,7 +29,7 @@ before the stats load.
  4 files changed, 124 insertions(+), 4 deletions(-)
 
 diff --git a/daemon/web/src/lib/systemStats.spec.ts b/daemon/web/src/lib/systemStats.spec.ts
-index c62c727..d852090 100644
+index b85c67b..3847e71 100644
 --- a/daemon/web/src/lib/systemStats.spec.ts
 +++ b/daemon/web/src/lib/systemStats.spec.ts
 @@ -1,5 +1,11 @@
