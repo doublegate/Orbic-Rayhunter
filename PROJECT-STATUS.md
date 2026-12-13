@@ -3,14 +3,14 @@
 Single source of truth for the current state of Orbic-Rayhunter. Other files point here instead
 of restating status. Updated at every sprint and phase boundary.
 
-- Last updated: 2026-12-12 (**v2.1.0 release candidate installed and in its soak**; PR #80
+- Last updated: 2026-12-12 (**v2.1.0 release candidate installed; soak passed**; PR #80
   merged as 63ef5fc; Phase 8 done).
   - **Build:** the installed build is the v2.1.0 release candidate (patches 0001-0054 from `main`
     63ef5fc; daemon sha256 `b30c670ff2fc2fc2555898953bdadc9f4ddb0e2d5d2002e6f2f9516a6441cde3`),
     installed 2026-12-12 16:36 EST from the verified backup
     `backups/2026-12-12-pre-v2.1.0-rc-install`.
   - **Smoke and soak:** the smoke list passed (daemon and boot-hook hashes, recording, `orx check`
-    healthy, :24 closed); soak: @@SOAK@@.
+    healthy, :24 closed); soak: a 3 h sampled soak passed (2026-12-12 16:41-19:41 EST; 4 hourly samples: RSS 3.3 MiB, CPU 0.38-0.43%, free RAM 99.4-99.7 MiB, no restart).
   - **Recordings:** the 17 newest were analysed
     ([ref-docs/orbic-capture-analysis-2026-12-12.md](ref-docs/orbic-capture-analysis-2026-12-12.md)).
     The analysis found T-OR-206 (a recording-name collision truncates the older recording) and
@@ -194,7 +194,7 @@ write-restore proof (T-OR-147). Phases 8-14 (v2.1.0-v3.0.0) are planned in
 | CI runs | `ci` run 48233116981 green on `main` at `4e3741e` (PR #74 merge; `docs` and `security` incl. `daemon-audit` also green); the `main` ruleset requires 12 checks since 2026-12-09, when `daemon-audit` was added (see docs/CI.md) | GitHub Actions |
 | Latest release | v2.1.0 (2026-12-12, detection depth I: multi-event reports T-OR-126 0051, non-DIAG harness input T-OR-127 0052, reject-cause classification T-OR-128 0053, LTE-only doc T-OR-129 0054). Before it v2.0.0 (2026-12-12, security audit T-OR-104, `wpa_sta.conf` 0600 T-OR-198, `[UPSTREAM]`-only check T-OR-199) and v1.10.0 (2026-12-12) | `gh release list` |
 | Local devel daemon build | not tracked here: local `dist/` builds change with every build; the installed build's SHA-256 is in the Device firmware row (the 2026-11-22 entry, 16291376 bytes unstripped, `1bad88b8...a091c`, is historical) | `ls -l dist/`, `dist/SHA256SUMS` |
-| Device firmware | `ORB400L_V1.2.0_BVZRT`; **now: the v2.1.0 release candidate** (patches 0001-0054 from `main` 63ef5fc, daemon SHA `b30c670f...`, installed 2026-12-12 16:36 EST; soak in progress, see the header); before it the v2.0.0 release asset (`cd53cb97...`, installed 12:28 EST) | [docs/DEVICE-PROFILE.md](docs/DEVICE-PROFILE.md) |
+| Device firmware | `ORB400L_V1.2.0_BVZRT`; **now: the v2.1.0 release candidate** (patches 0001-0054 from `main` 63ef5fc, daemon SHA `b30c670f...`, installed 2026-12-12 16:36 EST; 3 h soak PASS, see the header); before it the v2.0.0 release asset (`cd53cb97...`, installed 12:28 EST) | [docs/DEVICE-PROFILE.md](docs/DEVICE-PROFILE.md) |
 | Device backup | latest: `backups/2026-12-12-pre-v2.1.0-rc-install/` (verified: `/`, `/data`, `/usrdata`, `/cache` all `ok`); recordings: all 72 pulled to `backups/2026-12-12-purge-pull/` (verified `PULL-MANIFEST.txt`) before the 71 completed ones were purged | `backups/` |
 | Performance baseline | measured on the unit from v1.4.0 (T-OR-069) onward, plus the v1.10.0 display CPU figures; runs, conditions and open cells are in the table there | [docs/PERFORMANCE.md](docs/PERFORMANCE.md) |
 

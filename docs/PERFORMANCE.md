@@ -241,6 +241,28 @@ read it) and, unless `--no-shell`, read the daemon's figures and closed the root
 a `:24` close that cannot be confirmed fails the run. Ctrl-C, SIGTERM and SIGHUP end the run but
 keep the partial sample. Anything else is a FAIL that names the reason.
 
+### v2.1.0 release-candidate soak (2026-12-12): PASS
+
+- **Build:** the v2.1.0 RC, patches 0001-0054 from `main` 63ef5fc (daemon sha256 `b30c670f...`). The
+  daemon changes since v2.0.0 are the detection-depth-I analysis patches 0051-0054.
+- **Install:** from a verified backup at 16:36 EST.
+- **Soak:** `scripts/soak.py --hours 3`, 16:41-19:41 EST, sampler verdict **PASS**.
+- **Conditions:** `ui_level` 6, takeover on, idle LTE, SIM inactive, all 71 completed recordings purged
+  beforehand (`/data` about 196 MiB free at the start). The signal had improved to about -103 dBm
+  after the unit was repositioned, so neighbour logging was low.
+
+| Hour | CPU | RSS | Free RAM | `/data` free | QMDL | Battery |
+|---|---|---|---|---|---|---|
+| 0 | | 3.3 MiB | 99.7 MiB | 196.0 MiB | 0.0 MiB | 100% |
+| 1 | 0.43% | 3.3 MiB | 99.6 MiB | 187.6 MiB | 0.3 MiB | 100% |
+| 2 | 0.41% | 3.3 MiB | 99.5 MiB | 192.0 MiB | 0.6 MiB | 100% |
+| 3 | 0.38% | 3.3 MiB | 99.4 MiB | 190.9 MiB | 0.8 MiB | 100% |
+
+CPU is a third of the v2.0.0 RC soak's (1.22-1.38%), and the QMDL grew 0.8 MiB in 3 h against
+1.1 MiB. Both fit the stronger signal (about -103 dBm against -117 dBm, see
+[ref-docs/orbic-capture-analysis-2026-12-12.md](../ref-docs/orbic-capture-analysis-2026-12-12.md))
+rather than any change in the daemon.
+
 ### v2.0.0 release-candidate soak (2026-12-12): PASS
 
 - **Build:** the v2.0.0 RC, patches 0001-0050 (daemon sha256 `cd53cb97...`). The only daemon change

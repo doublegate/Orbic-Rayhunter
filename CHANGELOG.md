@@ -12,7 +12,7 @@ the series is 0001-0054 on upstream Rayhunter v0.13.0, and the default behaviour
 - **Docs:** upstream's Orbic page no longer claims 5G.
 
 The release candidate (daemon `b30c670f...`) passed the on-device smoke list on
-`ORB400L_V1.2.0_BVZRT` and @@SOAK@@.
+`ORB400L_V1.2.0_BVZRT` and a 3 h sampled soak passed (2026-12-12 16:41-19:41 EST; 4 hourly samples: RSS 3.3 MiB, CPU 0.38-0.43%, free RAM 99.4-99.7 MiB, no restart).
 
 A capture analysis of the 17 newest recordings
 (`ref-docs/orbic-capture-analysis-2026-12-12.md`) found two daemon defects, ticketed for v2.2.0:
