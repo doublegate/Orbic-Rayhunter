@@ -56,6 +56,12 @@ pub struct Track {
 impl Track {
     pub fn from_fixes(mut fixes: Vec<Fix>) -> Self {
         fixes.retain(|f| valid(f.lat, f.lon));
+        // The track stores 7 decimals (about 1 cm); normalize first so a
+        // re-import of the same file adds nothing.
+        for f in &mut fixes {
+            f.lat = (f.lat * 1e7).round() / 1e7;
+            f.lon = (f.lon * 1e7).round() / 1e7;
+        }
         fixes.sort_by(|a, b| {
             a.t.cmp(&b.t)
                 .then(a.lat.total_cmp(&b.lat))
@@ -144,15 +150,22 @@ fn attr(s: &str, name: &str) -> Option<String> {
 pub fn parse_gpx(text: &str) -> Vec<Fix> {
     let mut fixes = Vec::new();
     for tag in ["<trkpt", "<wpt", "<rtept"] {
+        let closing = format!("</{}", &tag[1..]);
         let mut rest = text;
         while let Some(i) = rest.find(tag) {
             let after = &rest[i + tag.len()..];
             let end = after.find('>').unwrap_or(after.len());
             let head = &after[..end];
-            let close = after
-                .find(&format!("</{}", &tag[1..]))
-                .unwrap_or(after.len());
-            let body = &after[..close];
+            rest = &after[end.min(after.len())..];
+            // A self-closing point has no <time> of its own; never borrow the
+            // next point's.
+            if head.trim_end().ends_with('/') {
+                continue;
+            }
+            let Some(close) = after.find(&closing) else {
+                continue;
+            };
+            let body = &after[end.min(close)..close];
             let time = body.find("<time>").and_then(|j| {
                 body[j + 6..]
                     .find("</time>")
@@ -165,7 +178,6 @@ pub fn parse_gpx(text: &str) -> Vec<Fix> {
             ) {
                 fixes.push(Fix { t, lat, lon });
             }
-            rest = &after[end.min(after.len())..];
         }
     }
     fixes
@@ -279,6 +291,23 @@ pub fn cmd_gps(args: &[String]) -> ExitCode {
 /// The non-Informational warnings of one analysis NDJSON: (Unix time,
 /// severity, message).
 pub fn warnings_in(ndjson: &str) -> Vec<(i64, String, String)> {
+    // Both encodings the daemon has shipped (as `archive::severity_rank`):
+    // a bare string ("Medium") and the legacy tagged object
+    // {"type":"QualitativeWarning","severity":"Medium"}.
+    let severity = |e: &Json| -> Option<String> {
+        let et = e.get("event_type")?;
+        if let Some(s) = et.as_str() {
+            return Some(s.to_string());
+        }
+        match et.get("type").and_then(Json::as_str) {
+            Some("QualitativeWarning") => et
+                .get("severity")
+                .and_then(Json::as_str)
+                .map(str::to_string),
+            Some(other) => Some(other.to_string()),
+            None => None,
+        }
+    };
     let mut out = Vec::new();
     for line in ndjson.lines() {
         let Ok(v) = json::parse(line) else { continue };
@@ -305,14 +334,12 @@ pub fn warnings_in(ndjson: &str) -> Vec<(i64, String, String)> {
             }
         }
         for e in events {
-            let (Some(kind), Some(msg)) = (
-                e.get("event_type").and_then(Json::as_str),
-                e.get("message").and_then(Json::as_str),
-            ) else {
+            let (Some(kind), Some(msg)) = (severity(e), e.get("message").and_then(Json::as_str))
+            else {
                 continue;
             };
             if kind != "Informational" {
-                out.push((t, kind.to_string(), msg.to_string()));
+                out.push((t, kind, msg.to_string()));
             }
         }
     }
@@ -345,17 +372,19 @@ pub fn build_map(
         let mut f = BTreeMap::new();
         f.insert("type".into(), Json::Str("Feature".into()));
         let mut g = BTreeMap::new();
-        g.insert("type".into(), Json::Str("LineString".into()));
-        g.insert(
-            "coordinates".into(),
-            Json::Arr(
-                track
-                    .fixes()
-                    .iter()
-                    .map(|x| Json::Arr(vec![Json::Num(x.lon), Json::Num(x.lat)]))
-                    .collect(),
-            ),
-        );
+        let positions: Vec<Json> = track
+            .fixes()
+            .iter()
+            .map(|x| Json::Arr(vec![Json::Num(x.lon), Json::Num(x.lat)]))
+            .collect();
+        // RFC 7946: a LineString needs two positions; one fix is a Point.
+        if positions.len() == 1 {
+            g.insert("type".into(), Json::Str("Point".into()));
+            g.insert("coordinates".into(), positions[0].clone());
+        } else {
+            g.insert("type".into(), Json::Str("LineString".into()));
+            g.insert("coordinates".into(), Json::Arr(positions));
+        }
         f.insert("geometry".into(), Json::Obj(g));
         let mut p = BTreeMap::new();
         p.insert("layer".into(), Json::Str("track".into()));
@@ -572,6 +601,54 @@ mod tests {
         let text = map.to_json();
         assert!(text.contains("\"FeatureCollection\"") && text.contains("\"LineString\""));
         assert!(json::parse(&text).is_ok());
+    }
+
+    #[test]
+    fn a_self_closing_point_never_borrows_a_later_time() {
+        let gpx = r#"<gpx><wpt lat="11.0" lon="-31.0"/>
+            <trkpt lat="10.0" lon="-30.0"><time>2025-01-01T00:00:00Z</time></trkpt></gpx>"#;
+        let fixes = parse_gpx(gpx);
+        assert_eq!(
+            fixes,
+            vec![Fix {
+                t: 1_735_689_600,
+                lat: 10.0,
+                lon: -30.0
+            }]
+        );
+    }
+
+    #[test]
+    fn a_reimport_of_high_precision_points_adds_nothing() {
+        let gpx = r#"<gpx><trkpt lat="10.123456789" lon="-30.987654321"><time>2025-01-01T00:00:00Z</time></trkpt></gpx>"#;
+        let dir = std::env::temp_dir().join(format!("orx-geo-rt-{}", subcmd::unique_suffix()));
+        Track::from_fixes(parse_gpx(gpx)).save(&dir).unwrap();
+        let mut all = Track::load(&dir).unwrap().fixes().to_vec();
+        all.extend(parse_gpx(gpx));
+        assert_eq!(Track::from_fixes(all).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_tagged_warnings_are_read() {
+        let nd = r#"{"packet_timestamp":"2025-01-01T00:01:00Z","events":[{"event_type":{"type":"QualitativeWarning","severity":"Medium"},"message":"m"},{"event_type":{"type":"Informational"},"message":"i"}]}"#;
+        let w = warnings_in(nd);
+        assert_eq!(
+            w,
+            vec![(1_735_689_660, "Medium".to_string(), "m".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_one_fix_track_is_a_point() {
+        let track = Track::from_fixes(vec![Fix {
+            t: 1_735_689_600,
+            lat: 10.0,
+            lon: -30.0,
+        }]);
+        let (map, ..) = build_map(&track, &[], &[]);
+        let text = map.to_json();
+        assert!(text.contains("\"Point\"") && !text.contains("LineString"));
     }
 
     #[test]

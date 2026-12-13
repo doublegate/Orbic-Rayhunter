@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use crate::json::{self, Json};
-use crate::sha256::{Sha256, hex};
+use crate::sha256::hex;
 use crate::subcmd;
 
 pub const FORMAT: &str = "orx-evidence-1";
@@ -50,10 +50,9 @@ pub const VALUE_FLAGS: &[&str] = &[
 
 const CONTENT_FILES: &[&str] = &["report.json", "config.toml", "capture.txt", "versions.txt"];
 
+/// Lowercase hex SHA-256, as `sha256sum` prints it (`hex` hashes its input).
 fn sha256_hex(data: &[u8]) -> String {
-    let mut h = Sha256::new();
-    h.update(data);
-    hex(&h.finish())
+    hex(data)
 }
 
 /// Whether `token` is a 64-character lowercase SHA-256 hex digest.
@@ -537,13 +536,27 @@ pub fn verify_dir(
         if !sig.is_file() {
             return Err("no MANIFEST.json.sig to verify".into());
         }
-        let out = std::process::Command::new("ssh-keygen")
+        // Verify the manifest bytes already checked above, not a re-read of
+        // the file, which could have been swapped in the meantime.
+        let mut child = std::process::Command::new("ssh-keygen")
             .args(["-Y", "verify", "-n", NAMESPACE, "-I", identity, "-f"])
             .arg(allowed)
             .arg("-s")
             .arg(&sig)
-            .stdin(std::fs::File::open(dir.join("MANIFEST.json")).map_err(|e| e.to_string())?)
-            .output()
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("run ssh-keygen: {e}"))?;
+        {
+            use std::io::Write;
+            let mut stdin = child.stdin.take().ok_or("ssh-keygen stdin")?;
+            stdin
+                .write_all(mtext.as_bytes())
+                .map_err(|e| format!("write to ssh-keygen: {e}"))?;
+        }
+        let out = child
+            .wait_with_output()
             .map_err(|e| format!("run ssh-keygen: {e}"))?;
         if !out.status.success() {
             return Err(format!(
@@ -636,10 +649,23 @@ fn create(rest: &[String]) -> Result<(), Err2> {
         .map(|p| read_bundle_hash(Path::new(p)))
         .transpose()?;
 
-    // Regenerate the report from the private capture, outside the bundle.
-    // In a new private directory, so the path cannot be a planted symlink.
+    // Snapshot the capture once into a new private directory (so a concurrent
+    // pull replacing the recording cannot make the report and the hash describe
+    // different captures, and no path can be a planted symlink); analyze and
+    // hash that same snapshot.
+    let capture = std::fs::read(&qmdl).map_err(|e| format!("read {}: {e}", qmdl.display()))?;
+    let qname = qmdl
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("capture.qmdl")
+        .to_string();
     let staging_dir = subcmd::private_temp_dir("bundle")?;
+    let snapshot = staging_dir.join(&qname);
     let staging = staging_dir.join("report.json");
+    if let Err(e) = subcmd::write_private(&snapshot, &capture) {
+        let _ = std::fs::remove_dir_all(&staging_dir);
+        return Err(Err2::Fail(e));
+    }
     let mut cmd = std::process::Command::new(&bin);
     if let Some(c) = f.value("--config") {
         cmd.arg("--config").arg(c);
@@ -647,7 +673,7 @@ fn create(rest: &[String]) -> Result<(), Err2> {
     let status = cmd
         .arg("-q")
         .arg("-p")
-        .arg(&qmdl)
+        .arg(&snapshot)
         .arg("-j")
         .arg(&staging)
         .stdout(std::process::Stdio::null())
@@ -660,11 +686,6 @@ fn create(rest: &[String]) -> Result<(), Err2> {
     }
     let report = sanitize_report(&report.map_err(|e| format!("read the report: {e}"))?)?;
 
-    let capture = std::fs::read(&qmdl).map_err(|e| format!("read {}: {e}", qmdl.display()))?;
-    let qname = qmdl
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("capture");
     let check_version = std::process::Command::new(&bin)
         .arg("--version")
         .output()
@@ -704,7 +725,22 @@ fn create(rest: &[String]) -> Result<(), Err2> {
     let (manifest_text, hash) = assemble(&files, &created, prev_hash.as_deref())
         .map_err(|hits| Err2::Fail(format!("refusing to bundle:\n  {}", hits.join("\n  "))))?;
 
-    subcmd::private_dir(&out)?;
+    // Create the output directory exclusively (mkdir fails on any existing name,
+    // a planted symlink included) and owner-only.
+    if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+    {
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder
+            .create(&out)
+            .map_err(|e| format!("create {}: {e}", out.display()))?;
+    }
     for (name, bytes) in &files {
         subcmd::write_private(&out.join(name), bytes)?;
     }
@@ -786,6 +822,15 @@ mod tests {
             b"format orx-evidence-1\n".to_vec(),
         );
         f
+    }
+
+    #[test]
+    fn hashes_are_plain_sha256() {
+        // FIPS 180-2 test vector: the same digest sha256sum prints.
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
     }
 
     #[test]

@@ -240,14 +240,24 @@ pub fn new_cells(
             out.push((key, "never seen before".to_string()));
             continue;
         }
-        let (Some(here), Some(before)) = (geo::centroid(track, &times), Some(&earlier)) else {
+        // With a track, compare each sighting now with each earlier one (an
+        // average could sit where the cell was never seen).
+        let before: Vec<(f64, f64)> = earlier.iter().filter_map(|t| track.at(*t)).collect();
+        let now: Vec<(f64, f64)> = times.iter().filter_map(|t| track.at(*t)).collect();
+        if before.is_empty() || now.is_empty() {
             continue;
-        };
-        let placed: Vec<(f64, f64)> = before.iter().filter_map(|t| track.at(*t)).collect();
-        if !placed.is_empty() && !placed.iter().any(|p| geo::near(here, *p, NEAR_KM)) {
+        }
+        let away = now
+            .iter()
+            .filter(|p| !before.iter().any(|q| geo::near(**p, *q, NEAR_KM)))
+            .count();
+        if away > 0 {
             out.push((
                 key,
-                format!("seen before, but never within {NEAR_KM} km of here"),
+                format!(
+                    "seen before, but {away} of {} sighting(s) here are more than {NEAR_KM} km from any earlier one",
+                    now.len()
+                ),
             ));
         }
     }
@@ -289,6 +299,15 @@ pub fn parse_known_csv(text: &str, mccs: &BTreeSet<u32>) -> (KnownIndex, usize) 
             let lat: f64 = f.get(7)?.parse().ok()?;
             let range_m: f64 = f.get(8)?.parse().ok()?;
             let samples: u64 = f.get(9)?.parse().ok()?;
+            // f64 parsing accepts NaN and inf: a non-finite or out-of-range
+            // value would make every distance check pass.
+            (lat.is_finite()
+                && lon.is_finite()
+                && range_m.is_finite()
+                && range_m >= 0.0
+                && (-90.0..=90.0).contains(&lat)
+                && (-180.0..=180.0).contains(&lon))
+            .then_some(())?;
             Some((
                 (mcc, mnc, tac, eci),
                 Known {
@@ -379,17 +398,27 @@ pub fn known_check(
         let lookup = (mcc, mnc, o.tac.unwrap_or(0), o.eci.unwrap_or(0));
         let status = match index.get(&lookup) {
             None => "unknown".to_string(),
-            Some(k) => match geo::centroid(track, &times) {
-                Some(here) => {
-                    let d = subcmd::distance_km(here.0, here.1, k.lat, k.lon);
-                    if d > k.range_m / 1000.0 + FAR_SLACK_KM {
-                        format!("far ({d:.1} km from its registered position)")
-                    } else {
-                        "known".to_string()
-                    }
+            Some(k) => {
+                // Each geotagged sighting on its own: an average would hide an
+                // outlier and could land where the cell was never seen.
+                let limit = k.range_m / 1000.0 + FAR_SLACK_KM;
+                let dists: Vec<f64> = times
+                    .iter()
+                    .filter_map(|t| track.at(*t))
+                    .map(|p| subcmd::distance_km(p.0, p.1, k.lat, k.lon))
+                    .collect();
+                let far: Vec<f64> = dists.iter().copied().filter(|d| *d > limit).collect();
+                if far.is_empty() {
+                    "known".to_string()
+                } else {
+                    format!(
+                        "far ({} of {} sighting(s) beyond {limit:.1} km, up to {:.1} km from its registered position)",
+                        far.len(),
+                        dists.len(),
+                        far.iter().copied().fold(0.0, f64::max)
+                    )
                 }
-                None => "known".to_string(),
-            },
+            }
         };
         out.push((key, status));
     }
@@ -465,12 +494,23 @@ fn cells_import(rest: &[String]) -> Result<(), CmdError> {
         .arg(&staging)
         .stdout(std::process::Stdio::null())
         .status();
-    let text = std::fs::read_to_string(&staging).unwrap_or_default();
+    let text = std::fs::read_to_string(&staging);
     let _ = std::fs::remove_dir_all(&staging_dir);
     let status = status.map_err(|e| format!("spawn {}: {e}", bin.display()))?;
     if !status.success() {
         return Err(CmdError::Fail(format!("rayhunter-check failed on {dir}")));
     }
+    // rayhunter-check creates the file for every QMDL it reads, even with no
+    // observations; no file at all means there was no recording to read.
+    let text = match text {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(CmdError::Fail(format!(
+                "no recordings (.qmdl) found in {dir}"
+            )));
+        }
+        Err(e) => return Err(CmdError::Fail(format!("read the checker output: {e}"))),
+    };
     let (added, total) = merge(&db, &text)?;
     println!(
         "cells import: {added} new observation(s), {total} stored ({})",
@@ -732,7 +772,7 @@ mod tests {
         ]);
         let rows = new_cells(&all, &track, "r2").unwrap();
         assert_eq!(rows.len(), 3);
-        assert!(rows[0].1.contains("never within"));
+        assert!(rows[0].1.contains("more than"));
     }
 
     const CSV: &str = "radio,mcc,net,area,cell,unit,lon,lat,range,samples,changeable,created,updated,averageSignal
@@ -741,6 +781,44 @@ LTE,1,1,7,2,0,-30.0,10.9,1000,3,1,0,0,0
 GSM,1,1,7,9,0,-30.0,10.0,1000,1,1,0,0,0
 LTE,999,1,7,5,0,-30.0,10.0,1000,1,1,0,0,0
 LTE,1,1,x,5,0,-30.0,10.0,1000,1,1,0,0,0";
+
+    #[test]
+    fn non_finite_or_out_of_range_known_rows_are_malformed() {
+        let csv = "LTE,1,1,7,1,0,NaN,10.0,1000,1,1,0,0,0\nLTE,1,1,7,2,0,-30.0,inf,1000,1,1,0,0,0\nLTE,1,1,7,3,0,-30.0,95.0,1000,1,1,0,0,0\nLTE,1,1,7,4,0,-30.0,10.0,-5,1,1,0,0,0";
+        let (index, bad) = parse_known_csv(csv, &BTreeSet::new());
+        assert!(index.is_empty());
+        assert_eq!(bad, 4);
+    }
+
+    #[test]
+    fn one_far_sighting_is_not_averaged_away() {
+        let t0 = 1_735_689_600;
+        let (index, _) = parse_known_csv(CSV, &BTreeSet::new());
+        // 100 sightings at the registered position, one 11 km away.
+        let mut obs: Vec<Observation> = (0..100)
+            .map(|i| Observation::synthetic(t0 + i, "sib1", "sib1:001-01:7:1"))
+            .collect();
+        obs.push(Observation::synthetic(t0 + 5000, "sib1", "sib1:001-01:7:1"));
+        let track = Track::from_fixes(vec![
+            geo::Fix {
+                t: t0,
+                lat: 10.0,
+                lon: -30.0,
+            },
+            geo::Fix {
+                t: t0 + 5000,
+                lat: 10.1,
+                lon: -30.0,
+            },
+        ]);
+        let rows: BTreeMap<String, String> =
+            known_check(&obs, &track, &index).into_iter().collect();
+        assert!(
+            rows["sib1:001-01:7:1"].starts_with("far (1 of 101"),
+            "{}",
+            rows["sib1:001-01:7:1"]
+        );
+    }
 
     #[test]
     fn the_known_cell_csv_keeps_lte_rows_of_the_wanted_networks() {

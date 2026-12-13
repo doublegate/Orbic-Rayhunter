@@ -109,6 +109,7 @@ fn gsmtap_in_ip(ip: &[u8]) -> Option<Kind> {
             let (t, sub) = (u16_be(g, 4)?, u16_be(g, 6)?);
             match (t, v3_to_v2(sub)) {
                 (0x0403, Some(v2)) => Some((2, 0x0d, v2)),
+                (0x0404, _) => Some((2, 0x12, sub)),
                 _ => Some((3, t, sub)),
             }
         }
@@ -504,6 +505,12 @@ mod tests {
         ip.extend([3, 0, 0, 0x0e, 0x04, 0x03, 0x00, 0x03, 0xaa]);
         let (c, other) = count(&pcap(228, &[ip.clone()])).unwrap();
         assert_eq!((c.get(&(2, 0x0d, 5)), other), (Some(&1), 0));
+        // v3 NAS EPS is the v2 LTE NAS kind with the same sub-type.
+        let mut nas = ip.clone();
+        nas[g + 5] = 0x04;
+        nas[g + 7] = 0x01;
+        let (c, _) = count(&pcap(228, &[nas])).unwrap();
+        assert_eq!(c.get(&(2, 0x12, 1)), Some(&1));
         ip[g + 7] = 0x77; // an unmapped sub-type keeps its v3 kind
         let (c, _) = count(&pcap(228, &[ip])).unwrap();
         assert_eq!(c.get(&(3, 0x0403, 0x77)), Some(&1));
