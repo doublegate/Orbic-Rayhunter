@@ -532,10 +532,20 @@ esac
 [ "$stamp" -ge "$before" ] && [ "$stamp" -le "$after" ] || fail "timestamp $stamp not within $before..$after"
 [ ! -e "$RH_TIMESTAMP_FILE.tmp" ] || fail "temp timestamp file left behind"
 
-# 17. A stored timestamp later than now is never moved back.
+# 17. A stored timestamp in the future (a clock once pushed forward) is replaced
+#     by the current time, so it cannot be restored on every later boot.
 echo 29991231235959 >"$RH_TIMESTAMP_FILE"
 RH_BACKOFF=0 FAKE_CODE=0 FAKE_DELAY=0.5 supervise >/dev/null 2>&1 || fail "clean supervisor run failed"
-[ "$(cat "$RH_TIMESTAMP_FILE")" = 29991231235959 ] || fail "a later timestamp was moved back"
+stamp=$(cat "$RH_TIMESTAMP_FILE")
+[ "$stamp" != 29991231235959 ] || fail "a future timestamp was kept"
+[ "$stamp" -le "$(date -u +%Y%m%d%H%M%S)" ] || fail "timestamp $stamp is still in the future"
+
+# 17b. A clock earlier than RH_TIMESTAMP_FLOOR (one reset to 1970 or 1980) is
+#      never written: here the floor is set above the real time to simulate it.
+echo 20261212000000 >"$RH_TIMESTAMP_FILE"
+RH_TIMESTAMP_FLOOR=29990101000000 RH_BACKOFF=0 FAKE_CODE=0 FAKE_DELAY=0.5 supervise >/dev/null 2>&1 \
+    || fail "clean supervisor run failed"
+[ "$(cat "$RH_TIMESTAMP_FILE")" = 20261212000000 ] || fail "an implausibly old clock was written"
 
 # 18. The refresh loop ends with the supervisor: with a 1 s interval, the file
 #     is refreshed while the daemon runs and never again once the supervisor
@@ -548,4 +558,4 @@ rm -f "$RH_TIMESTAMP_FILE"
 sleep 2.5
 [ ! -e "$RH_TIMESTAMP_FILE" ] || fail "the timestamp refresh loop outlived the supervisor"
 
-echo "PASS: supervisor give-up, signal crash, clean exit, capped backoff, healthy reset, stop waits/kills, second stop waits, no stray watchdog, unreadable log, stop during backoff, stop/start/restart entry points, stuck-stop fails closed, start over a live supervisor, stock-UI resume guard, boot-clock timestamp refresh"
+echo "PASS: supervisor give-up, signal crash, clean exit, capped backoff, healthy reset, stop waits/kills, second stop waits, no stray watchdog, unreadable log, stop during backoff, stop/start/restart entry points, stuck-stop fails closed, start over a live supervisor, stock-UI resume guard, boot-clock timestamp refresh (current time, plausibility floor)"

@@ -16,14 +16,18 @@
   - **The cause:** after a crash or power cut, the stock image starts the clock at its last orderly
     shutdown (`/etc/timestamp`), which can be days behind.
   - **Daemon fix (patch 0056, `[UPSTREAM]`):** when the system clock steps by 5 minutes or more
-    while recording (compared with a monotonic clock, so drift never adds up), the recording is
-    closed and a correctly named one starts.
-    - This happens at most once per run, never for a recording that has already raised a warning,
-      and only when a new recording can start, so a forged clock cannot restart the analyzers at
-      will or end capture.
+    while recording (compared with a monotonic clock, so drift never adds up), the current
+    recording is re-dated in place: its start time moves by the step and its files are renamed to
+    match, while capture and analysis keep running on the open files.
+    - Nothing is restarted, so a forged clock step cannot reset detection.
+    - Re-dating happens at most once per run and never for a recording that has raised a
+      warning, so a forged step cannot rewrite evidence either.
     - The web UI's clock offset does not trigger it.
+    - The manifest entry keeps the original name and start time beside the corrected ones
+      (`original_name`, `original_start_time`; omitted when never re-dated).
   - **Device fix (patch 0057, `[LOCAL]`):** the daemon supervisor rewrites `/etc/timestamp`
-    every 30 minutes (atomically, forward only), so a post-crash clock is at most that far behind.
+    every 30 minutes (atomically; a clock earlier than 2024 is never written), so a post-crash
+    clock is at most that far behind, and a time once pushed into the future is not kept.
 
 ## [2.1.0] - 2026-12-12
 

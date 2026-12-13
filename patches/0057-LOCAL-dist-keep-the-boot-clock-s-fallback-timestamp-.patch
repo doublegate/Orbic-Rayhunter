@@ -1,4 +1,4 @@
-From 5bc05588d78be15de9cccc1a73417ebfe6080b84 Mon Sep 17 00:00:00 2001
+From dbe8ea20da3b0c9c1de2efa06b59c9fba3983c11 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 12 Dec 2026 18:02:15 -0500
 Subject: [PATCH] [LOCAL] dist: keep the boot clock's fallback timestamp fresh
@@ -12,32 +12,36 @@ started before network time arrived were named and dated by it.
 
 The supervisor now starts a small loop that writes the current UTC time
 to /etc/timestamp at start and every RH_TIMESTAMP_INTERVAL seconds
-(default 1800), so the fallback is at most one interval old. The value
-only moves forward (a later stored value is left alone) and is written
-atomically (temp file and rename), in the same 14-digit format and
-integer comparison the stock scripts use. The loop's sleep is a child
-that a TERM trap kills, so the loop ends with the supervisor (its EXIT
-trap stops it) and never holds the supervisor's output open; it also
-ends by itself if the supervisor disappears. RH_TIMESTAMP_FILE and
-RH_TIMESTAMP_INTERVAL are overridable for tests.
+(default 1800), so the fallback is at most one interval old. The
+current time is written as is: a value once pushed into the future (a
+forged network time) is replaced at the next refresh rather than kept
+and restored on every later boot. Only a clock earlier than
+RH_TIMESTAMP_FLOOR (default 2024-01-01, i.e. one reset to 1970 or 1980)
+is refused. The write is atomic (temp file and rename), in the 14-digit
+format the stock scripts use. The loop's sleep is a child that a TERM
+trap kills, so the loop ends with the supervisor (its EXIT trap stops
+it) and never holds the supervisor's output open; it also ends by
+itself if the supervisor disappears. RH_TIMESTAMP_FILE,
+RH_TIMESTAMP_INTERVAL and RH_TIMESTAMP_FLOOR are overridable for tests.
 ---
  dist/scripts/rayhunter_daemon | 46 ++++++++++++++++++++++++++++++++++-
  1 file changed, 45 insertions(+), 1 deletion(-)
 
 diff --git a/dist/scripts/rayhunter_daemon b/dist/scripts/rayhunter_daemon
-index fcf6708..0a50130 100644
+index fcf6708..eec6c8d 100644
 --- a/dist/scripts/rayhunter_daemon
 +++ b/dist/scripts/rayhunter_daemon
-@@ -15,6 +15,8 @@ set -e
+@@ -15,6 +15,9 @@ set -e
  : "${RH_STOP_TIMEOUT:=8}"
  : "${RH_LOG_MAX_BYTES:=10485760}"
  : "${RH_PANEL:=/sys/class/graphics/fb0/device}"
 +: "${RH_TIMESTAMP_FILE:=/etc/timestamp}"
 +: "${RH_TIMESTAMP_INTERVAL:=1800}"
++: "${RH_TIMESTAMP_FLOOR:=20240101000000}"
  
  # start-stop-daemon -b changes to / before it runs the supervisor, so the
  # supervisor must be started by an absolute path (and via sh, so the script
-@@ -24,6 +26,30 @@ case "$0" in
+@@ -24,6 +27,29 @@ case "$0" in
  *) self="$(pwd)/$0" ;;
  esac
  
@@ -47,18 +51,17 @@ index fcf6708..0a50130 100644
 +# clock therefore starts at the last orderly shutdown, which can be days behind,
 +# and recordings started before network time arrives are misnamed. Keep the file
 +# fresh while the supervisor runs, so the fallback is at most one interval old.
-+# The value only ever moves forward, and the write is atomic (temp file + rename)
-+# so a crash mid-write never leaves an empty or partial timestamp.
++# The current time is written as is, so a value pushed into the future (a forged
++# network time, say) is replaced at the next refresh instead of being restored
++# on every later boot; only a clock earlier than RH_TIMESTAMP_FLOOR (one reset to
++# 1970 or 1980) is refused. The write is atomic (temp file + rename), so a crash
++# mid-write never leaves an empty or partial timestamp.
 +save_timestamp() {
 +    now=$(date -u +%4Y%2m%2d%2H%2M%2S 2>/dev/null) || return 0
 +    case $now in
 +        '' | *[!0-9]*) return 0 ;;
 +    esac
-+    old=$(cat "$RH_TIMESTAMP_FILE" 2>/dev/null) || old=
-+    case $old in
-+        '' | *[!0-9]*) old=0 ;;
-+    esac
-+    [ "$now" -gt "$old" ] || return 0
++    [ "$now" -ge "$RH_TIMESTAMP_FLOOR" ] || return 0
 +    if printf '%s\n' "$now" >"$RH_TIMESTAMP_FILE.tmp" 2>/dev/null; then
 +        mv -f "$RH_TIMESTAMP_FILE.tmp" "$RH_TIMESTAMP_FILE" 2>/dev/null || rm -f "$RH_TIMESTAMP_FILE.tmp"
 +    fi
