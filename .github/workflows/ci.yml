@@ -225,6 +225,13 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build daemon + rootshell (firmware-devel)
         run: scripts/build.sh devel
+      # Upstream's OpenAPI generator (bin gen_api, feature `apidocs`) is not part
+      # of the firmware build, so a patch could break it unnoticed (T-OR-208:
+      # patch 0051 did). Check it in the patched tree, which now has the web
+      # assets the daemon embeds.
+      - name: API docs build (gen_api, apidocs)
+        working-directory: build/rayhunter
+        run: cargo check --locked --bin gen_api --features apidocs
       # The [UPSTREAM]-only tree staged above must also compile, not just apply
       # (docs/PATCH-POLICY.md). The daemon only embeds the built web UI's files,
       # so empty stand-ins replace a second web build; a newly embedded file

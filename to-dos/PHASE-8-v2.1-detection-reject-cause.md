@@ -92,7 +92,7 @@ from the backup's `root.tar`) on 2026-12-12 to narrow them down.
       reboots recur and read the last lines. A daemon wakelock while recording stays cheap insurance,
       not a fix.
 
-## Follow-ups found during the v2.1.0 release (T-OR-206/207 in v2.1.1; T-OR-205 in v2.2.0)
+## Follow-ups found during the v2.1.0 release (T-OR-206..208 in v2.1.1; T-OR-205 in v2.2.0)
 
 - [ ] T-OR-205: `nas_reject_identity` v1 polish from the PR #80 review (log wording and value
       truncation, strict `additional_events: null`, field doc comment, network-initiated Detach
@@ -103,6 +103,10 @@ from the backup's `root.tar`) on 2026-12-12 to narrow them down.
 - [x] T-OR-207 (v2.1.1, patches 0056-0057): after an unclean reboot the boot clock can be days stale (`bootmisc.sh` restores
       `/etc/timestamp`), so recordings are misnamed and misordered. Detect the clock step and keep
       `/etc/timestamp` fresh while running.
+
+- [x] T-OR-208 (v2.1.1, patch 0058): the optional `apidocs` build stopped compiling after patch
+      0051 (`AdditionalEvent` derives a schema, `Event` did not); `Event` derives it and CI now
+      checks `gen_api`.
 
 Evidence for T-OR-206 and T-OR-207: `ref-docs/orbic-capture-analysis-2026-12-12.md`.
 

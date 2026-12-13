@@ -2,6 +2,10 @@
 
 ### Fixed
 
+- **The API docs build compiles again** (T-OR-208, patch 0058, `[UPSTREAM]`). Patch 0051 gave
+  `AdditionalEvent` an OpenAPI schema but not the `Event` it holds, so upstream's generator
+  (`cargo run --bin gen_api --features apidocs`) stopped compiling. `Event` now derives the
+  schema too, and CI checks the generator in the patched tree.
 - **A recording can no longer overwrite an older one** (T-OR-206, patch 0055, `[UPSTREAM]`).
   - **The bug:** recordings are named after their start time in seconds, and the store opened
     their files with a truncating create. A repeated name (a boot clock replayed to an earlier

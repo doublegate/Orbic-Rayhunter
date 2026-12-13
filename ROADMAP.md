@@ -48,7 +48,7 @@ v0.13.0 (`upstream/`, commit cd462a1).
 | v2.0.0 | Stable release | 7 | T-OR-103 .. T-OR-105, T-OR-198, T-OR-199 |
 | v2.1.0 | Detection depth I: reject-cause / bidding-down + structural enablers | 8 | T-OR-126 .. T-OR-129 (released 2026-12-12) |
 | v2.2.0 | Detection depth II: signal / cell-identity / measurement | 9 | T-OR-130 .. T-OR-137, T-OR-171, T-OR-200 .. T-OR-205 |
-| v2.1.1 | Recording-name collision and stale boot clock fixes | 8 | T-OR-206, T-OR-207 |
+| v2.1.1 | Recording-name collision and stale boot clock fixes; API docs build | 8 | T-OR-206, T-OR-207, T-OR-208 |
 | v2.3.0 | Marlin Identity-Exposure engine + scoring + 2G/3G | 10 | T-OR-138 .. T-OR-140 |
 | v2.4.0 | Host data platform & interop | 11 | T-OR-141 .. T-OR-146 |
 | v2.5.0 | Firmware / low-level tier | 12 | T-OR-147 .. T-OR-154, T-OR-194 |
@@ -424,7 +424,7 @@ the long-pending T-OR-058 / T-OR-117 / T-OR-118.
 | T-OR-205 | **`nas_reject_identity` v1 polish** (PR #80 review leftovers): duplicate-key warning wording; truncate rejected values echoed in warning logs; reject `additional_events: null` in the web parser as strictly as other non-arrays; refresh the `nas_reject_cause_severity` field doc comment; RSSI bound in the CHANGELOG/ANALYZERS notes; track network-initiated EMM Detach Requests (same cause IE) alongside the rejects | [UPSTREAM] | planned |
 | T-OR-206 | **A recording-name collision truncates the older recording** (capture analysis 2026-12-12): recordings are named by start time in seconds and `QmdlStore::new_entry` opens them with `File::create`, so a replayed boot clock (T-OR-207) or two daemon starts in the same second would wipe an existing capture and duplicate its manifest entry. Fix: exclusive create (`create_new`) and a fresh name on a clash; regression test | [UPSTREAM] | done (v2.1.1) |
 | T-OR-207 | **A stale boot clock misnames recordings** (capture analysis 2026-12-12): after an unclean reboot the stock `bootmisc.sh` restores `/etc/timestamp` (written only on an orderly halt or reboot), so the clock can start days behind until network time arrives; recordings are named, ordered and expired by that time, and time-window heuristics see a multi-day jump. Fix: detect a clock step (wall vs monotonic) and start a new recording, or rename, once time is sane; refresh `/etc/timestamp` periodically while running | [UPSTREAM]/[LOCAL] | done (v2.1.1) |
-| T-OR-208 | **The optional `apidocs` build no longer compiles** (found while adding the T-OR-207 manifest fields): patch 0051 (T-OR-126) derives `utoipa::ToSchema` for `AdditionalEvent`, which holds an `Event` that has no schema derive, and the daemon's `apidocs` feature does not enable `rayhunter/apidocs`. CI never builds the feature. Fix the derives and add an `apidocs` `cargo check` to CI | [UPSTREAM] | planned |
+| T-OR-208 | **The optional `apidocs` build no longer compiles** (found while adding the T-OR-207 manifest fields): patch 0051 (T-OR-126) derives `utoipa::ToSchema` for `AdditionalEvent`, which holds an `Event` that has no schema derive, and the daemon's `apidocs` feature does not enable `rayhunter/apidocs`. CI never builds the feature. Fix the derives and add an `apidocs` `cargo check` to CI | [UPSTREAM] | done (v2.1.1) |
 
 ## v2.3.0 Marlin Identity-Exposure engine + scoring + 2G/3G
 
