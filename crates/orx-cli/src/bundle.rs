@@ -217,25 +217,39 @@ fn has_digit_list(text: &str) -> bool {
 /// an IMSI or IMEI written in groups. Timestamps (`2026-12-13 15:00:23`) stop
 /// at the `:` long before that.
 fn has_grouped_identifier(text: &str) -> bool {
+    // Whole tokens only: a group is an all-digit token, joined to the next by
+    // one `-` or ` `. A word with digits (`sha256`) or a digest with letters
+    // breaks the chain, and at least two groups are required, since an
+    // unbroken run is the digest-aware token check's job.
     let b = text.as_bytes();
-    let (mut i, mut digits) = (0, 0);
+    let (mut i, mut total, mut groups) = (0, 0, 0);
     while i < b.len() {
-        if b[i].is_ascii_digit() {
-            digits += 1;
-            if digits >= 15 {
-                return true;
-            }
+        if !b[i].is_ascii_alphanumeric() {
+            total = 0;
+            groups = 0;
             i += 1;
-        } else if digits > 0
-            && matches!(b[i], b'-' | b' ')
-            && b.get(i + 1).is_some_and(u8::is_ascii_digit)
-            && b[i - 1].is_ascii_digit()
-        {
-            i += 1;
-        } else {
-            digits = 0;
+            continue;
+        }
+        let start = i;
+        while i < b.len() && b[i].is_ascii_alphanumeric() {
             i += 1;
         }
+        if b[start..i].iter().all(u8::is_ascii_digit) {
+            total += i - start;
+            groups += 1;
+            if total >= 15 && groups >= 2 {
+                return true;
+            }
+            if i < b.len()
+                && matches!(b[i], b'-' | b' ')
+                && b.get(i + 1).is_some_and(u8::is_ascii_alphanumeric)
+            {
+                i += 1; // the separator; the next token continues the chain
+                continue;
+            }
+        }
+        total = 0;
+        groups = 0;
     }
     false
 }
@@ -503,6 +517,11 @@ pub fn assemble(
         return Err(hits);
     }
     let m = manifest(files, created, prev);
+    // The same check verify applies to the manifest.
+    let hits = scan("MANIFEST.json", m.as_bytes());
+    if !hits.is_empty() {
+        return Err(hits);
+    }
     let hash = sha256_hex(m.as_bytes());
     Ok((m, hash))
 }
@@ -915,6 +934,18 @@ mod tests {
     }
 
     #[test]
+    fn real_digests_never_trip_the_scan() {
+        // agy, PR #87: about 1.7% of digests hold 15 decimal digits in a row.
+        for i in 0u32..5000 {
+            let d = sha256_hex(&i.to_le_bytes());
+            let line = format!(
+                "r.qmdl\tsha256 {d}\tsize {i}\n{{\"name\":\"x\",\"sha256\":\"{d}\",\"size\":{i}}}"
+            );
+            assert!(scan("m", line.as_bytes()).is_empty(), "{d}");
+        }
+    }
+
+    #[test]
     fn hashes_are_plain_sha256() {
         // FIPS 180-2 test vector: the same digest sha256sum prints.
         assert_eq!(
@@ -936,6 +967,12 @@ mod tests {
         assert!(!scan("a", b"id 001-01-0123456789").is_empty());
         assert!(!scan("a", b"imei 35-000000-000000-0").is_empty());
         assert!(scan("a", b"2026-12-13 15:00:23 PLMN 310-410").is_empty());
+        // A digest holding a long run of decimal digits is not an identifier.
+        let digest = format!(
+            "sha256 {}",
+            "1234567890123456789012345678901234567890123456789012345678901234"
+        );
+        assert!(scan("a", digest.as_bytes()).is_empty());
         assert!(!scan("a", b"SIB1 received CID: 1, TAC: 2").is_empty());
         assert!(!scan("a", b"serving pci 101").is_empty());
         // JSON-escaped inside report.json (agy, PR #87).
