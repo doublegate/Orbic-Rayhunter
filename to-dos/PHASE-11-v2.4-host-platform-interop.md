@@ -92,7 +92,8 @@ The release ships the tested v2.3.0 daemon unchanged. Current state lives in
       pcap exports; daemon rebuild, device-tested (v2.4.1).
 - [ ] T-OR-215: cell-database extras, live GPS intake endpoint, QCSuper interop run, a lock on
       the `data/` database against concurrent imports, streamed capture hashing and key-value
-      coordinate detection in bundles.
+      coordinate detection in bundles, and the final-round review suggestions on PR #87 (see
+      ROADMAP).
 
 ## Verification
 
