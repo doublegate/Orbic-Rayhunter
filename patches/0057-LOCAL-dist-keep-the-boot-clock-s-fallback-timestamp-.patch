@@ -1,4 +1,4 @@
-From d71864cf7c00431deb08e7a48c75036dc17a57b4 Mon Sep 17 00:00:00 2001
+From e065b67cbc002f83498bbe555fd4376a0e92b605 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 12 Dec 2026 18:02:15 -0500
 Subject: [PATCH] [LOCAL] dist: keep the boot clock's fallback timestamp fresh
@@ -29,12 +29,20 @@ RH_TIMESTAMP_POLL seconds (default 5), so it ends within seconds of a
 SIGKILLed supervisor; its output goes to /dev/null; the floor comparison
 uses the year only, since a 14-digit stamp can overflow a 32-bit BusyBox
 test; and the EXIT trap tolerates an already-dead loop.
+
+Review round 2 (PR #82): intervals must be positive integers, the last
+sleep covers only the remaining interval, the sleeper PID is cleared after
+each wait, and the timestamp is synced before the atomic rename.
+
+A stop only sets a flag in the loop (and ends its sleep), so a save in
+progress always completes its rename; the supervisor waits for the loop
+after signalling it, so no temp file is left behind.
 ---
- dist/scripts/rayhunter_daemon | 59 ++++++++++++++++++++++++++++++++++-
- 1 file changed, 58 insertions(+), 1 deletion(-)
+ dist/scripts/rayhunter_daemon | 73 ++++++++++++++++++++++++++++++++++-
+ 1 file changed, 72 insertions(+), 1 deletion(-)
 
 diff --git a/dist/scripts/rayhunter_daemon b/dist/scripts/rayhunter_daemon
-index fcf6708..6b5ed59 100644
+index fcf6708..65e6476 100644
 --- a/dist/scripts/rayhunter_daemon
 +++ b/dist/scripts/rayhunter_daemon
 @@ -15,6 +15,10 @@ set -e
@@ -48,7 +56,7 @@ index fcf6708..6b5ed59 100644
  
  # start-stop-daemon -b changes to / before it runs the supervisor, so the
  # supervisor must be started by an absolute path (and via sh, so the script
-@@ -24,6 +28,32 @@ case "$0" in
+@@ -24,6 +28,35 @@ case "$0" in
  *) self="$(pwd)/$0" ;;
  esac
  
@@ -73,6 +81,9 @@ index fcf6708..6b5ed59 100644
 +    # a BusyBox `test` may be built with.
 +    [ "${now%??????????}" -ge "${RH_TIMESTAMP_FLOOR%??????????}" ] || return 0
 +    if printf '%s\n' "$now" >"$RH_TIMESTAMP_FILE.tmp" 2>/dev/null; then
++        # Flush the data before the rename commits it: on UBIFS a power cut
++        # could otherwise keep the rename but lose the content.
++        sync
 +        mv -f "$RH_TIMESTAMP_FILE.tmp" "$RH_TIMESTAMP_FILE" 2>/dev/null || rm -f "$RH_TIMESTAMP_FILE.tmp"
 +    fi
 +    return 0
@@ -81,16 +92,16 @@ index fcf6708..6b5ed59 100644
  # With stock_ui_takeover the daemon pauses the device's own screen program and resumes
  # it when it exits. If the daemon dies without running its cleanup (SIGKILL, a crash),
  # resume it here, so the device's own UI is never left frozen. Harmless when not paused.
-@@ -176,7 +206,7 @@ start)
+@@ -176,7 +209,7 @@ start)
      # never be reused to block or misdirect a later start/stop.
      # Every way out of the supervisor (stop, clean exit, giving up) also resumes
      # the stock UI; each exit path runs only once the daemon is gone.
 -    trap 'if [ "$(cat "$RH_PIDFILE" 2>/dev/null)" = "$$" ]; then rm -f "$RH_PIDFILE"; fi; resume_stock_ui' EXIT
-+    trap 'if [ -n "${keeper:-}" ]; then kill "$keeper" 2>/dev/null || true; fi; if [ "$(cat "$RH_PIDFILE" 2>/dev/null)" = "$$" ]; then rm -f "$RH_PIDFILE"; fi; resume_stock_ui' EXIT
++    trap 'if [ -n "${keeper:-}" ]; then kill "$keeper" 2>/dev/null || true; wait "$keeper" 2>/dev/null || true; fi; if [ "$(cat "$RH_PIDFILE" 2>/dev/null)" = "$$" ]; then rm -f "$RH_PIDFILE"; fi; resume_stock_ui' EXIT
      # Wait for the signalled child to exit; KILL it if it outlives the timeout.
      reap_child() {
          # Never arm the watchdog for a PID that no longer exists: once reaped,
-@@ -235,6 +265,33 @@ start)
+@@ -235,6 +268,44 @@ start)
          kill "$watchdog" 2>/dev/null
          wait "$watchdog" 2>/dev/null
      }
@@ -105,18 +116,29 @@ index fcf6708..6b5ed59 100644
 +    # would outlive this subshell's kill.
 +    (
 +        exec </dev/null >/dev/null 2>&1
++        # Both intervals must be positive integers: 0 would spin the CPU or
++        # rewrite the file on flash in a tight loop.
++        interval=$RH_TIMESTAMP_INTERVAL
 +        poll=$RH_TIMESTAMP_POLL
-+        [ "$poll" -le "$RH_TIMESTAMP_INTERVAL" ] || poll=$RH_TIMESTAMP_INTERVAL
++        case $interval in '' | *[!0-9]* | 0) interval=1800 ;; esac
++        case $poll in '' | *[!0-9]* | 0) poll=5 ;; esac
++        # A stop only sets a flag (and ends the sleep), so a save in progress
++        # always completes its rename; the loop then exits at its next check.
 +        sleeper=
-+        trap 'if [ -n "$sleeper" ]; then kill "$sleeper" 2>/dev/null; fi; exit 0' TERM
-+        while kill -0 "$$" 2>/dev/null; do
++        stop=0
++        trap 'stop=1; if [ -n "$sleeper" ]; then kill "$sleeper" 2>/dev/null || true; fi' TERM
++        while [ "$stop" -eq 0 ] && kill -0 "$$" 2>/dev/null; do
 +            save_timestamp
 +            waited=0
-+            while [ "$waited" -lt "$RH_TIMESTAMP_INTERVAL" ] && kill -0 "$$" 2>/dev/null; do
-+                sleep "$poll" &
++            while [ "$stop" -eq 0 ] && [ "$waited" -lt "$interval" ] && kill -0 "$$" 2>/dev/null; do
++                # The last step sleeps only what remains of the interval.
++                step=$((interval - waited))
++                [ "$step" -le "$poll" ] || step=$poll
++                sleep "$step" &
 +                sleeper=$!
 +                wait "$sleeper"
-+                waited=$((waited + poll))
++                sleeper=
++                waited=$((waited + step))
 +            done
 +        done
 +    ) &

@@ -107,20 +107,25 @@ device's own filesystem. It replays what happens after a crash, when the clock s
 orderly shutdown and later jumps to the real time. Re-dating happens at most once per daemon run, so
 the steps below must be done in this order.
 
-1. **Stop recording** (`POST /api/stop-recording`). With no recording, a clock step changes
-   nothing.
+1. **Start from a fresh daemon run.** Restart the daemon (`/etc/init.d/rayhunter_daemon restart`
+   in the root shell), because an earlier clock correction may already have used this run's one
+   re-date. Then **stop recording** (`POST /api/stop-recording`). With no recording, a clock step
+   changes nothing.
 2. **Set the clock back.** In the root shell, run `date -s` to set the clock two days back.
 3. **Start a recording** (`POST /api/start-recording`). Its name and `start_time` now carry the
    stale time. Wait a minute so it has data.
-4. **Set the clock to the real time.** This forward step is the real-world case. After a
-   container or two, `/api/qmdl-manifest` shows the current entry:
+4. **Set the clock to the real time.** This forward step is the real-world case. Wait at least 30
+   seconds so a DIAG container is observed after the change (the detector compares consecutive
+   containers, so two changes between the same pair cancel out). `/api/qmdl-manifest` then shows
+   the current entry:
    - its `start_time` shifted to the real time;
    - its name changed to match, with `original_name` and `original_start_time` holding the stale
      values;
    - its files under `/data/rayhunter/qmdl/` renamed and still growing;
    - `rayhunter.log` shows "re-dated the current recording" once.
-5. **Make a second step.** Set the clock back an hour, then to the real time again. Each step only
-   logs "keeps its name and start time": at most one re-date per run.
+5. **Make a second step.** Set the clock back an hour, wait 30 seconds, then set the real time
+   again and wait 30 seconds. Each step only logs "keeps its name and start time": at most one
+   re-date per run.
 6. **Download.** `/api/zip/<new name>` downloads, and the archive holds data from before and after
    the rename.
 7. **End state.** The device shows the correct time, and `/etc/timestamp` holds a current UTC
