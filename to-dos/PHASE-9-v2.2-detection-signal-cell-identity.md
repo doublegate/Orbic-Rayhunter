@@ -87,6 +87,12 @@ its cause-only alert with phase `unknown`; the `0xB0EA` decoder and the per-mess
 exercised end to end through `rayhunter-check`; the reject-cause alerts are gated/weighted on that
 classification; off-by-default pending T-OR-157; documented in `docs/DETECTION-HEURISTICS.md`.
 
+## Review follow-ups (open)
+
+- [ ] T-OR-212: the non-blocking detector suggestions from the PR #83 review (pending-attach
+      clearing, forward clock step and the grace windows, connection reset on re-establishment,
+      `forensic` codes on the status screens, MAC/cell code paths).
+
 ## Owner requests (v2.2.0)
 
 - [x] T-OR-209 (patch 0068): the web UI header shows the installed version (`vX.Y.Z`) beside the

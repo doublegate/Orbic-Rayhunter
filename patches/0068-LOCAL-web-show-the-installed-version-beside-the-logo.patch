@@ -1,4 +1,4 @@
-From f3c2746c7e65bd4d2ee006d8fa06a233e232d441 Mon Sep 17 00:00:00 2001
+From f6829c6d5d543e566297a57997578c198d06c370 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 12 Dec 2026 20:55:54 -0500
 Subject: [PATCH] [LOCAL] web: show the installed version beside the logo

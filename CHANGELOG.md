@@ -27,7 +27,8 @@
     after reject causes #13 and #15, a boot cell-scan grace window, (EARFCN, PCI) keying,
     `freqBandIndicator-v9e0`, and capture-profile byte shares. It also gives the on-disk idle
     growth: about 0.15 MB/h compressed.
-- **Detection depth II, part 2** (Phase 9, patches 0062-0067; off by default):
+- **Detection depth II, part 2** (Phase 9, patches 0062-0067; off in the code defaults, and
+  `cell_consistency` is on in the Orbic template):
   - **Pre-security reject label** (T-OR-171 first step, 0062): `nas_reject_identity` v2 labels an
     Attach Reject `pre-security` when the Attach Request identified the UE by IMSI/IMEI (no usable
     security context) and no Security Mode Command followed; other rejects stay `security phase
@@ -38,8 +39,10 @@
   - **UEInformationRequest before AS security** (T-OR-136, 0064): new analyzer
     `pre_security_ue_info`, Medium.
   - **SIB2 changed without a new value tag** (T-OR-134, 0067): `cell_consistency` v2 warns Low
-    when a cell's SIB2 changes but its SIB1 `systemInfoValueTag` does not, which TS 36.331 forbids;
-    0 on the corpus.
+    when a cell's SIB2 changes but its SIB1 `systemInfoValueTag` does not, which TS 36.331 forbids.
+    A SIB2 is paired only with the SIB1 decoded within 2 s before it (once), nothing is learned in
+    the initial search, and a baseline older than 3 hours is relearned. 0 warnings over 89
+    recordings (1.23 million messages).
   - **Serving-cell power jump** (T-OR-133, 0066): new analyzer `propagation_fingerprint`
     records, as Informational, a change to a serving cell at least 20 dB stronger than the previous
     one. It is the first consumer of the ML1 measurement interface; 0 records on the corpus.

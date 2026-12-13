@@ -19,13 +19,20 @@ target=armv7-unknown-linux-musleabihf
 
 # The overlay's release version (workspace.package.version in Cargo.toml) is
 # baked into the daemon and shown beside the web UI logo (T-OR-209). It is read
-# from the first `version = "..."` line, which is [workspace.package]; the
-# release process bumps it before the release candidate is built.
-ORX_RELEASE_VERSION="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' "$root/Cargo.toml" | head -n 1)"
-if [ -z "$ORX_RELEASE_VERSION" ]; then
-    echo "error: no version found in $root/Cargo.toml" >&2
-    exit 4
-fi
+# from the `version` key of [workspace.package] only; the release process bumps
+# it before the release candidate is built. An invalid version fails the build
+# here rather than silently leaving the web UI without a version.
+ORX_RELEASE_VERSION="$(awk '
+    /^\[/ { in_pkg = ($0 == "[workspace.package]"); next }
+    in_pkg && /^version[[:space:]]*=/ {
+        sub(/^version[[:space:]]*=[[:space:]]*"/, ""); sub(/".*$/, ""); print; exit
+    }' "$root/Cargo.toml")"
+case $ORX_RELEASE_VERSION in
+    '' | *[!0-9A-Za-z.-]* | .* | *. | -* | *-)
+        echo "error: no valid [workspace.package] version in $root/Cargo.toml: '$ORX_RELEASE_VERSION'" >&2
+        exit 4
+        ;;
+esac
 export ORX_RELEASE_VERSION
 echo "release version: $ORX_RELEASE_VERSION"
 
