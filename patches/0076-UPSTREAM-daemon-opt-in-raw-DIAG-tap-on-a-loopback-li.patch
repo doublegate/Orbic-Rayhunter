@@ -1,4 +1,4 @@
-From 3997d7443f4b5cc5fdfa7b7858870085ff73747c Mon Sep 17 00:00:00 2001
+From dcaeb0f065c4a4d3fe279b30693e2f7d630d410e Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 13 Dec 2026 14:47:46 -0500
 Subject: [PATCH] [UPSTREAM] daemon: opt-in raw DIAG tap on a loopback listener
@@ -38,11 +38,11 @@ finishes every task on shutdown with a stalled reader.
  daemon/src/auth.rs     |   2 +-
  daemon/src/config.rs   |  16 ++
  daemon/src/diag.rs     |  11 +
- daemon/src/diag_tap.rs | 489 +++++++++++++++++++++++++++++++++++++++++
+ daemon/src/diag_tap.rs | 516 +++++++++++++++++++++++++++++++++++++++++
  daemon/src/lib.rs      |   2 +
  daemon/src/main.rs     |  10 +
  daemon/src/server.rs   |   4 +
- 7 files changed, 533 insertions(+), 1 deletion(-)
+ 7 files changed, 560 insertions(+), 1 deletion(-)
  create mode 100644 daemon/src/diag_tap.rs
 
 diff --git a/daemon/src/auth.rs b/daemon/src/auth.rs
@@ -130,10 +130,10 @@ index efb77af..b238f53 100644
                          },
 diff --git a/daemon/src/diag_tap.rs b/daemon/src/diag_tap.rs
 new file mode 100644
-index 0000000..0a2b585
+index 0000000..22b04be
 --- /dev/null
 +++ b/daemon/src/diag_tap.rs
-@@ -0,0 +1,489 @@
+@@ -0,0 +1,516 @@
 +//! Raw DIAG tap (T-OR-141): an opt-in, loopback-only stream of the modem's
 +//! DIAG messages, so a second tool (SCAT, QCSuper, a live Wireshark pipeline)
 +//! can read alongside Rayhunter, which is `/dev/diag`'s only consumer.
@@ -165,7 +165,7 @@ index 0000000..0a2b585
 +
 +use log::{info, warn};
 +use rayhunter::diag::{DataType, MessagesContainer};
-+use tokio::io::{AsyncReadExt, AsyncWriteExt};
++use tokio::io::{AsyncReadExt, AsyncWrite, AsyncWriteExt};
 +use tokio::net::{TcpListener, TcpStream};
 +use tokio::sync::{Semaphore, broadcast};
 +use tokio_util::sync::CancellationToken;
@@ -261,18 +261,39 @@ index 0000000..0a2b585
 +        }
 +    };
 +    info!("raw DIAG tap listening on 127.0.0.1:{port} (loopback only, authenticated)");
++    Some(start_with_listener(
++        task_tracker,
++        listener,
++        username,
++        password,
++        shutdown,
++    ))
++}
++
++/// Serve the tap on an already-bound loopback listener.
++fn start_with_listener(
++    task_tracker: &TaskTracker,
++    listener: TcpListener,
++    username: String,
++    password: String,
++    shutdown: CancellationToken,
++) -> TapSender {
 +    let (tx, _) = broadcast::channel(CHANNEL_CAPACITY);
 +    let serve_tx = tx.clone();
 +    let tracker = task_tracker.clone();
 +    task_tracker.spawn(async move {
 +        serve(listener, serve_tx, username, password, shutdown, tracker).await;
 +    });
-+    Some(tx)
++    tx
 +}
 +
 +/// Write `bytes`, giving up on shutdown or after `WRITE_TIMEOUT`. `false`
 +/// means the client is gone or must be dropped.
-+async fn write_bounded(stream: &mut TcpStream, bytes: &[u8], shutdown: &CancellationToken) -> bool {
++async fn write_bounded<W: AsyncWrite + Unpin>(
++    stream: &mut W,
++    bytes: &[u8],
++    shutdown: &CancellationToken,
++) -> bool {
 +    tokio::select! {
 +        _ = shutdown.cancelled() => false,
 +        r = tokio::time::timeout(WRITE_TIMEOUT, stream.write_all(bytes)) => matches!(r, Ok(Ok(()))),
@@ -412,15 +433,24 @@ index 0000000..0a2b585
 +    // connection never holds a receiver (so no copies are made for it).
 +    let mut rx = tx.subscribe();
 +    info!("raw DIAG tap: client connected");
++    // Watch the socket while streaming: a client that disconnects during a
++    // quiet period (no DIAG traffic) frees its slot at once instead of when
++    // the next write fails. Anything it sends is ignored.
++    let (mut reader, mut writer) = stream.split();
++    let mut probe = [0u8; 64];
 +    let mut lost = 0u64;
 +    loop {
 +        let next = tokio::select! {
 +            _ = shutdown.cancelled() => break,
++            r = reader.read(&mut probe) => match r {
++                Ok(0) | Err(_) => break,
++                Ok(_) => continue,
++            },
 +            next = rx.recv() => next,
 +        };
 +        match next {
 +            Ok(bytes) => {
-+                if !write_bounded(&mut stream, &bytes, &shutdown).await {
++                if !write_bounded(&mut writer, &bytes, &shutdown).await {
 +                    break;
 +                }
 +            }
@@ -556,20 +586,17 @@ index 0000000..0a2b585
 +    async fn a_live_tap_authenticates_caps_clients_frees_slots_and_shuts_down() {
 +        let tracker = TaskTracker::new();
 +        let shutdown = CancellationToken::new();
-+        let port = std::net::TcpListener::bind("127.0.0.1:0")
-+            .unwrap()
-+            .local_addr()
-+            .unwrap()
-+            .port();
-+        let tx = start(
++        // Keep the listener we picked the port with: no window for another
++        // process to take the port in between.
++        let listener = TcpListener::bind(bind_addr(0)).await.unwrap();
++        let port = listener.local_addr().unwrap().port();
++        let tx = start_with_listener(
 +            &tracker,
-+            &DiagTapConfig { port: Some(port) },
-+            &auth(Some("pw")),
-+            8080,
++            listener,
++            "admin".into(),
++            "pw".into(),
 +            shutdown.clone(),
-+        )
-+        .await
-+        .expect("tap starts");
++        );
 +        let good = || Some(basic("admin", "pw"));
 +
 +        // Unauthenticated: 401, and never a subscriber.
@@ -596,11 +623,11 @@ index 0000000..0a2b585
 +            .unwrap();
 +        assert_eq!(got, [1, 2, 3]);
 +
-+        // A disconnect frees its slot for a new client.
++        // A disconnect frees its slot for a new client, with no DIAG traffic
++        // at all (agy/CodeRabbit, PR #89).
 +        drop(b);
 +        let mut freed = false;
 +        for _ in 0..50 {
-+            tx.send(Arc::new(vec![9])).ok(); // the write to the closed peer fails
 +            tokio::time::sleep(Duration::from_millis(20)).await;
 +            let (_d, head_d) = request(port, good()).await;
 +            if head_d.starts_with("HTTP/1.1 200") {

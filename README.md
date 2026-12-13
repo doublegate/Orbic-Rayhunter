@@ -180,8 +180,10 @@ flowchart TD
   IMEI, and with the `full` capture profile your own traffic too. Keep them private. To share what
   a recording showed, use an evidence bundle (`orx bundle`), which carries no capture bytes.
 - **The device can be bricked.**
-  - Every write is preceded by a verified, checksummed backup and can be reversed.
-  - A read-only EDL backup of the flash has been taken. Restoring from one is not proven yet.
+  - Every write this project makes is preceded by a verified, checksummed file-level backup, and
+    the install, configuration and hardening changes can be undone from it.
+  - That does not cover a corrupted flash: a read-only EDL backup of the partitions has been
+    taken, but restoring from one is not proven yet, so there is no proven software unbrick path.
   - Boot images are signature-checked, so firmware-level changes are limited to spare units
     ([docs/BACKUP-AND-RECOVERY.md](docs/BACKUP-AND-RECOVERY.md)).
 - See [ref-docs/legal-and-ethics.md](ref-docs/legal-and-ethics.md). This is not legal advice.

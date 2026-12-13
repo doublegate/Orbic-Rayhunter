@@ -26,7 +26,9 @@ verified recipe.
 
 ## Enable
 
-Edit `/data/rayhunter/config.toml` on the device (back it up first) and restart the daemon:
+First take and verify a full backup ([BACKUP-AND-RECOVERY.md](BACKUP-AND-RECOVERY.md)): this edits
+the device's configuration. Then edit `/data/rayhunter/config.toml` on the device and restart the
+daemon:
 
 ```toml
 [api_auth]
@@ -46,34 +48,41 @@ must not be the web UI's port; the daemon refuses it.
 
 The tap listens on the device's loopback interface, which only `adb forward` reaches from the host.
 The Orbic's normal USB mode (`05c6:f626`, RNDIS + CDC) has no ADB, so you switch composition first.
-Take a verified backup before changing the USB mode ([BACKUP-AND-RECOVERY.md](BACKUP-AND-RECOVERY.md)).
 
-| Composition | PID | Interfaces | Tethering | Entered by |
-|---|---|---|---|---|
-| Normal | `f626` | RNDIS + CDC | yes | normal boot |
-| Mode 9 (planned for the tap) | `f622` | RNDIS + ADB + DIAG + AT | yes | `AT+SER=9,0` (temporary) or `,1` (persistent), via `atfwd_daemon` |
-| Debug | `f601` | ADB + DIAG + AT, **no RNDIS** | **no** | USB vendor request `0xA0` (what `installer orbic-usb` sends; it reboots the device) |
+**Before switching:** have a verified backup that includes `/usrdata/mode.cfg` and
+`/usrdata/mode_tmp.cfg` (record both values), and know how you will reach the device if USB
+networking does not come back (the hotspot's Wi-Fi at `192.168.1.1`, and the `:24` root shell
+opened with `scripts/orbic-open-shell.py`).
 
-Mode 9 is the intended route because it keeps RNDIS (tethering) while adding ADB, and its
-temporary form is written to `/usrdata/mode_tmp.cfg` rather than the persistent `/usrdata/mode.cfg`
-([ref-docs/orbic-rc400l-hardware.md](../ref-docs/orbic-rc400l-hardware.md) section 3). Whether
-the temporary setting survives a reboot, and the exact command sequence on this firmware, are what
-the device test establishes. **Exposure while switched:** ADB gives a root shell, and the AT
-interface accepts `AT+SYSCMD` (root commands without authentication), to anyone with the USB
-cable ([SECURITY-MODEL.md](SECURITY-MODEL.md)). Switch back when you are done.
+| Composition | PID | Interfaces | Tethering | Entered by | Use for the tap? |
+|---|---|---|---|---|---|
+| Normal | `f626` | RNDIS + CDC | yes | normal boot | (no ADB) |
+| Mode 9, temporary | `f622` | RNDIS + ADB + DIAG + AT | yes | `AT+SER=9,0` via `atfwd_daemon` (writes `/usrdata/mode_tmp.cfg`) | **planned route** |
+| Mode 9, persistent | `f622` | as above | yes | `AT+SER=9,1` (writes `/usrdata/mode.cfg`) | **no**: it survives reboots, so ADB stays exposed until you undo it |
+| Debug | `f601` | ADB + DIAG + AT, **no RNDIS** | **no** | USB vendor request `0xA0` (what `installer orbic-usb` sends; it reboots the device) | **no**: it drops tethering, and this path has bricked units (especially from Windows with replaced drivers) |
+
+The research behind the table is
+[ref-docs/orbic-rc400l-hardware.md](../ref-docs/orbic-rc400l-hardware.md) section 3. Whether the
+temporary form really reverts at the next reboot, and the exact AT-port command sequence on this
+firmware, are what the device test establishes.
+
+**Exposure while switched:** ADB gives a root shell, and the AT interface accepts `AT+SYSCMD` (root
+commands without authentication), to anyone with the USB cable ([SECURITY-MODEL.md](SECURITY-MODEL.md)).
+Switch back as soon as you are done.
 
 With ADB available (always name the device: other ADB devices may be attached):
 
 ```sh
 adb -s <serial> forward tcp:43555 tcp:43555
-mkdir -p -m 700 data/diag
+umask 077 && mkdir -p data/diag
 curl -sS -u admin --output data/diag/live.qmdl http://127.0.0.1:43555/diag   # prompts for the password
 ```
 
 ## Use the stream
 
 `GET /diag` answers `200` and then streams the raw DIAG messages exactly as a QMDL file stores them,
-for as long as the client stays connected. The captured file is an ordinary QMDL:
+for as long as the client stays connected. The captured file is an ordinary QMDL, created
+owner-only by the `umask` above:
 
 ```sh
 scat -t qc -d data/diag/live.qmdl -F data/diag/live.pcap                # decode with SCAT
@@ -86,8 +95,13 @@ test.
 
 ## Disable and restore
 
-1. Remove the `[diag_tap]` section (or its `port`) and restart the daemon; check that nothing
-   listens on the port.
-2. Remove the forward: `adb -s <serial> forward --remove tcp:43555`.
-3. Return USB to the normal composition (restore `/usrdata/mode.cfg` from the backup if the
-   persistent form was used) and confirm `lsusb` shows `05c6:f626` again.
+1. Stop any client, then remove the forward: `adb -s <serial> forward --remove tcp:43555`.
+2. Remove the `[diag_tap]` section (or its `port`) from `config.toml` and restart the daemon;
+   check that nothing listens on the port.
+3. Return USB to the normal composition. Restore `/usrdata/mode.cfg` and `/usrdata/mode_tmp.cfg`
+   to the values recorded from the backup (do not guess a mode number: this project's sources
+   disagree on which one is "normal"), then reboot, and confirm `lsusb` shows `05c6:f626` and USB
+   networking works.
+4. If USB networking does not come back: connect over the hotspot's Wi-Fi, open the `:24` shell
+   (`scripts/orbic-open-shell.py`), restore the two files from the backup and reboot. The
+   file-level restore is described in [BACKUP-AND-RECOVERY.md](BACKUP-AND-RECOVERY.md).
