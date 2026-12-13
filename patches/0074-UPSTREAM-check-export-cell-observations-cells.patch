@@ -1,0 +1,339 @@
+From 6472c3b41e729b7be91b810ca34df47d413cdd2f Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Sun, 13 Dec 2026 11:17:50 -0500
+Subject: [PATCH] [UPSTREAM] check: export cell observations (--cells)
+
+A long-term cell database on the host (T-OR-142) needs the cells a
+recording saw, and only the decoder in rayhunter-check can read them out
+of a QMDL. --cells <file> appends one JSON line per observation:
+
+- sib1: a cell's identity from its SIB1 broadcast (PLMN as MCC-MNC,
+  tracking area code, E-UTRAN cell identity);
+- serving: an ML1 serving-cell measurement (PCI, EARFCN, RSRP), only when
+  the RSRP is in the reportable range.
+
+Each kind is written when the cell changes and otherwise at most once a
+minute per cell, so a recording yields a compact series (7 recordings,
+11 MB of QMDL: 1,836 lines). The output identifies cells and so locates
+the unit; the help text says to keep it private.
+
+Only the check crate changes; the daemon is untouched. Tests: the
+repeat/change rule (including a clock step back), the bit folding, and
+the JSON shape without absent fields.
+---
+ check/src/cells.rs | 214 +++++++++++++++++++++++++++++++++++++++++++++
+ check/src/main.rs  |  56 ++++++++++++
+ 2 files changed, 270 insertions(+)
+ create mode 100644 check/src/cells.rs
+
+diff --git a/check/src/cells.rs b/check/src/cells.rs
+new file mode 100644
+index 0000000..51a9d69
+--- /dev/null
++++ b/check/src/cells.rs
+@@ -0,0 +1,214 @@
++//! Cell-observation export (`--cells`): one JSON line per observed cell, for a
++//! long-term cell database on the host (T-OR-142).
++//!
++//! Two kinds of observation come out of a QMDL recording:
++//!
++//! - `sib1`: a cell's identity from its SIB1 broadcast -- PLMN (MCC-MNC),
++//!   tracking area code and E-UTRAN cell identity (ECI);
++//! - `serving`: an ML1 serving-cell measurement -- PCI, EARFCN and RSRP.
++//!
++//! Each kind is emitted when the cell changes, and otherwise at most once per
++//! `REPEAT_SECONDS` per cell, so a long recording yields a compact series.
++//!
++//! **The output identifies cells, which locates the unit.** Keep it in
++//! gitignored storage; never commit or share it unscrubbed.
++
++use std::collections::HashMap;
++
++use chrono::{DateTime, FixedOffset};
++use rayhunter::analysis::information_element::{InformationElement, LteInformationElement};
++use rayhunter::analysis::measurement::Ml1Measurement;
++use rayhunter::diag::Message;
++use rayhunter::gsmtap::parser as gsmtap_parser;
++use rayhunter::telcom_parser::lte_rrc::{BCCH_DL_SCH_MessageType, BCCH_DL_SCH_MessageType_c1};
++use serde::Serialize;
++
++/// A repeat of an unchanged cell is emitted at most this often.
++pub const REPEAT_SECONDS: i64 = 60;
++
++#[derive(Debug, Clone, PartialEq, Serialize)]
++pub struct CellObservation {
++    /// The recording the observation came from (file name without extension).
++    pub recording: String,
++    /// When it was observed (RFC 3339, the modem's timestamp).
++    pub time: String,
++    /// `sib1` or `serving`.
++    pub kind: &'static str,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub plmn: Option<String>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub tac: Option<u32>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub eci: Option<u32>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub pci: Option<u16>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub earfcn: Option<u32>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub rsrp_dbm: Option<f32>,
++}
++
++/// Turns messages into deduplicated observations for one recording.
++pub struct CellExtractor {
++    recording: String,
++    /// Last emission time per cell key.
++    last: HashMap<String, DateTime<FixedOffset>>,
++    /// The last cell key of each kind (a change is always emitted).
++    current: HashMap<&'static str, String>,
++}
++
++/// Fold a big-endian bit string of exactly `len` bits (at most 32).
++fn fold_bits(bits: impl ExactSizeIterator<Item = bool>, len: usize) -> Option<u32> {
++    (bits.len() == len && len <= 32).then(|| bits.fold(0u32, |acc, b| (acc << 1) | u32::from(b)))
++}
++
++impl CellExtractor {
++    pub fn new(recording: &str) -> Self {
++        Self {
++            recording: recording.to_string(),
++            last: HashMap::new(),
++            current: HashMap::new(),
++        }
++    }
++
++    /// Whether an observation of `key` at `time` is due.
++    fn due(&mut self, kind: &'static str, key: String, time: DateTime<FixedOffset>) -> bool {
++        let changed = self.current.get(kind) != Some(&key);
++        let stale = self
++            .last
++            .get(&key)
++            .is_none_or(|prev| time < *prev || (time - *prev).num_seconds() >= REPEAT_SECONDS);
++        if changed || stale {
++            self.current.insert(kind, key.clone());
++            self.last.insert(key, time);
++            true
++        } else {
++            false
++        }
++    }
++
++    fn observation(&self, time: DateTime<FixedOffset>, kind: &'static str) -> CellObservation {
++        CellObservation {
++            recording: self.recording.clone(),
++            time: time.to_rfc3339(),
++            kind,
++            plmn: None,
++            tac: None,
++            eci: None,
++            pci: None,
++            earfcn: None,
++            rsrp_dbm: None,
++        }
++    }
++
++    /// The observation one DIAG message yields, if any.
++    pub fn observe(&mut self, message: Message) -> Option<CellObservation> {
++        if let Message::Log {
++            timestamp, body, ..
++        } = &message
++            && let Some(Ml1Measurement::ServingCell(c)) = Ml1Measurement::from_log_body(body)
++        {
++            let time = timestamp.to_datetime();
++            if !rayhunter::analysis::measurement::rsrp_in_range(c.rsrp_dbm) {
++                return None;
++            }
++            let key = format!("serving:{}:{}", c.earfcn, c.pci);
++            if !self.due("serving", key, time) {
++                return None;
++            }
++            let mut o = self.observation(time, "serving");
++            o.pci = Some(c.pci);
++            o.earfcn = Some(c.earfcn);
++            o.rsrp_dbm = Some(c.rsrp_dbm);
++            return Some(o);
++        }
++        let (timestamp, gsmtap) = gsmtap_parser::parse(message).ok()??;
++        let time = timestamp.to_datetime();
++        let ie = InformationElement::try_from(&gsmtap).ok()?;
++        let InformationElement::LTE(lte) = &ie else {
++            return None;
++        };
++        let LteInformationElement::BcchDlSch(sch) = lte.as_ref() else {
++            return None;
++        };
++        let BCCH_DL_SCH_MessageType::C1(BCCH_DL_SCH_MessageType_c1::SystemInformationBlockType1(
++            sib1,
++        )) = &sch.message
++        else {
++            return None;
++        };
++        let cari = &sib1.cell_access_related_info;
++        let eci = fold_bits(cari.cell_identity.0.iter().map(|b| *b), 28)?;
++        let tac = fold_bits(cari.tracking_area_code.0.iter().map(|b| *b), 16)?;
++        let plmn = &cari.plmn_identity_list.0.first()?.plmn_identity;
++        let mcc: String = plmn
++            .mcc
++            .as_ref()?
++            .0
++            .iter()
++            .map(|d| d.0.to_string())
++            .collect();
++        let mnc: String = plmn.mnc.0.iter().map(|d| d.0.to_string()).collect();
++        if mcc.len() != 3 || !(2..=3).contains(&mnc.len()) {
++            return None;
++        }
++        let plmn = format!("{mcc}-{mnc}");
++        let key = format!("sib1:{plmn}:{tac}:{eci}");
++        if !self.due("sib1", key, time) {
++            return None;
++        }
++        let mut o = self.observation(time, "sib1");
++        o.plmn = Some(plmn);
++        o.tac = Some(tac);
++        o.eci = Some(eci);
++        Some(o)
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn t(s: i64) -> DateTime<FixedOffset> {
++        DateTime::from_timestamp(1_735_689_600 + s, 0)
++            .unwrap()
++            .fixed_offset()
++    }
++
++    #[test]
++    fn an_unchanged_cell_repeats_at_most_once_a_minute_and_a_change_is_immediate() {
++        let mut x = CellExtractor::new("r");
++        assert!(x.due("serving", "a".into(), t(0)));
++        assert!(!x.due("serving", "a".into(), t(30)));
++        assert!(x.due("serving", "b".into(), t(31)), "a change");
++        assert!(x.due("serving", "a".into(), t(32)), "a change back");
++        assert!(!x.due("serving", "a".into(), t(60)));
++        assert!(
++            x.due("serving", "a".into(), t(92)),
++            "a minute since the last a"
++        );
++        // A clock step back emits again rather than going quiet.
++        assert!(x.due("serving", "a".into(), t(10)));
++    }
++
++    #[test]
++    fn fold_bits_requires_the_exact_length() {
++        let bits = |v: &[u8]| v.iter().map(|&b| b == 1).collect::<Vec<bool>>();
++        assert_eq!(fold_bits(bits(&[1, 0, 1]).into_iter(), 3), Some(5));
++        assert_eq!(fold_bits(bits(&[1, 0, 1]).into_iter(), 4), None);
++    }
++
++    #[test]
++    fn observations_serialize_without_absent_fields() {
++        let x = CellExtractor::new("1797000000");
++        let mut o = x.observation(t(0), "serving");
++        o.pci = Some(101);
++        o.earfcn = Some(1001);
++        o.rsrp_dbm = Some(-90.5);
++        let json = serde_json::to_string(&o).unwrap();
++        assert_eq!(
++            json,
++            r#"{"recording":"1797000000","time":"2025-01-01T00:00:00+00:00","kind":"serving","pci":101,"earfcn":1001,"rsrp_dbm":-90.5}"#
++        );
++    }
++}
+diff --git a/check/src/main.rs b/check/src/main.rs
+index 6354415..a0d3956 100644
+--- a/check/src/main.rs
++++ b/check/src/main.rs
+@@ -19,6 +19,7 @@ use walkdir::WalkDir;
+ 
+ use crate::json::IncrementalJsonWriter;
+ 
++mod cells;
+ mod json;
+ 
+ #[derive(Parser, Debug)]
+@@ -47,6 +48,14 @@ struct Args {
+     #[arg(short, long, help = "Only print warnings/errors to stdout")]
+     quiet: bool,
+ 
++    #[arg(
++        long,
++        help = "Also write cell observations (SIB1 identity and serving-cell measurements), one \
++                JSON line each, to this file. The output identifies cells and so locates the \
++                unit: keep it private."
++    )]
++    cells: Option<PathBuf>,
++
+     #[arg(short, long, help = "Show debug messages")]
+     debug: bool,
+ }
+@@ -373,6 +382,50 @@ async fn analyze_qmdl(
+     }
+ }
+ 
++/// Append the recording's cell observations to `cells_path` (T-OR-142).
++async fn export_cells(qmdl_path: &std::path::Path, cells_path: &std::path::Path) {
++    use tokio::io::AsyncWriteExt;
++    let qmdl_file = &mut File::open(qmdl_path)
++        .await
++        .expect("failed to open qmdl file");
++    let mut qmdl_reader = QmdlMessageReader::new(qmdl_file)
++        .await
++        .expect("failed to open QmdlReader");
++    let recording = qmdl_path
++        .file_name()
++        .and_then(|n| n.to_str())
++        .map(|n| n.trim_end_matches(".gz").trim_end_matches(".qmdl"))
++        .unwrap_or("unknown");
++    let mut extractor = cells::CellExtractor::new(recording);
++    let mut out = String::new();
++    let mut count = 0usize;
++    while let Some(maybe_message) = qmdl_reader
++        .get_next_message()
++        .await
++        .expect("failed to get message")
++    {
++        let Ok(message) = maybe_message else { continue };
++        if let Some(observation) = extractor.observe(message) {
++            out.push_str(&serde_json::to_string(&observation).expect("serializable"));
++            out.push('\n');
++            count += 1;
++        }
++    }
++    let mut file = tokio::fs::OpenOptions::new()
++        .create(true)
++        .append(true)
++        .open(cells_path)
++        .await
++        .expect("failed to open the cells output file");
++    file.write_all(out.as_bytes())
++        .await
++        .expect("failed to write cell observations");
++    info!(
++        "{recording}: {count} cell observation(s) -> {}",
++        cells_path.display()
++    );
++}
++
+ async fn pcapify(qmdl_path: &PathBuf) {
+     let qmdl_file = &mut File::open(&qmdl_path)
+         .await
+@@ -474,6 +527,9 @@ async fn main() {
+             if args.pcapify {
+                 pcapify(&path.to_path_buf()).await;
+             }
++            if let Some(cells_path) = &args.cells {
++                export_cells(path, cells_path).await;
++            }
+         } else if name_str.ends_with(".pcap") || name_str.ends_with(".pcapng") {
+             // A pcap next to its own QMDL (e.g. one --pcapify wrote) is the same
+             // recording: analyzing it too would count every event twice. This
+-- 
+2.56.1
+

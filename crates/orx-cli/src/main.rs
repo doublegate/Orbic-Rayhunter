@@ -39,6 +39,18 @@ USAGE:
                                          Deploy our firmware build (dry-run unless --apply)
     orx uninstall --dir <backup> [--ip <addr>] [--apply]
                                          Reverse the install (dry-run unless --apply)
+    orx cells import --dir <pull archive> [--db <dir>] [--check-bin <path>]
+                                         Add a pull's cell observations to the cell database
+    orx cells list [--db <dir>]          Every cell seen: first/last seen, observations, recordings
+    orx cells new --recording <name> [--db <dir>]
+                                         Cells a recording saw that are new (here, with a GPS track)
+    orx cells known-import --from <cell_towers.csv> [--mcc <list> | --all-mccs] [--db <dir>]
+                                         Load an OpenCelliD/beaconDB CSV export (uncompressed)
+    orx cells known-check [--db <dir>]   Observed cells: known, unknown, or far from their position
+    orx gps import --from <gpx|json> [--db <dir>]
+                                         Add a GPX track or Google location history to the track
+    orx map --out <file.geojson> [--archive <pull dir>] [--db <dir>]
+                                         GeoJSON of the track, cells and placed warnings
     orx --version
     orx --help
 
@@ -1309,6 +1321,9 @@ fn take_value(
 
 /// The subcommands `main` dispatches (keep in step with its `match`).
 const COMMANDS: &[&str] = &[
+    "cells",
+    "gps",
+    "map",
     "doctor",
     "backup",
     "verify",
@@ -1367,6 +1382,9 @@ fn value_flags(cmd: &str) -> &'static [&'static str] {
         "install" => &["--ip", "--dir", "--dist", "--daemon", "--config"],
         "uninstall" => &["--ip", "--dir"],
         "doctor" | "rescue" | "check" | "status" => &["--ip"],
+        "cells" => orx_cli::cells::VALUE_FLAGS,
+        "gps" => orx_cli::geo::GPS_FLAGS,
+        "map" => orx_cli::geo::MAP_FLAGS,
         // Not a subcommand: `wants_help` never gets here (it checks COMMANDS).
         _ => &[],
     }
@@ -1404,6 +1422,10 @@ fn main() -> ExitCode {
         }
     }
     match subcommand {
+        // The v2.4.0 host-platform commands parse their own arguments.
+        Some("cells") => orx_cli::cells::cmd_cells(&args[1..]),
+        Some("gps") => orx_cli::geo::cmd_gps(&args[1..]),
+        Some("map") => orx_cli::geo::cmd_map(&args[1..]),
         Some("doctor") => {
             let mut ip: Option<String> = None;
             let mut json = false;
@@ -1742,8 +1764,24 @@ mod tests {
         let to = src.rfind("#[cfg(test)]").unwrap();
         let main_src = &src[from..to];
         let mut seen = std::collections::BTreeSet::new();
+        // Commands that parse their own arguments in the library: their value
+        // flags come from the module's own list, which its parser also uses.
+        for (cmd, flags) in [
+            ("cells", orx_cli::cells::VALUE_FLAGS),
+            ("gps", orx_cli::geo::GPS_FLAGS),
+            ("map", orx_cli::geo::MAP_FLAGS),
+        ] {
+            assert_eq!(value_flags(cmd), flags, "value_flags({cmd:?})");
+            seen.insert(cmd);
+        }
         for arm in main_src.split("\n        Some(").skip(1) {
             let head = &arm[..arm.find("=>").unwrap()];
+            if ["\"cells\"", "\"gps\"", "\"map\""]
+                .iter()
+                .any(|c| head.contains(c))
+            {
+                continue;
+            }
             let cmds: Vec<&str> = COMMANDS
                 .iter()
                 .copied()

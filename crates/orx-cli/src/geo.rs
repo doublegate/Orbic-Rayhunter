@@ -1,0 +1,595 @@
+//! GPS intake and maps (T-OR-144). The RC400L has no GPS, so positions come
+//! from elsewhere -- a phone's location history or a GPX logger -- and are
+//! joined to recordings by time on the host.
+//!
+//! `orx gps import --from <file>` reads GPX (`<trkpt lat lon><time>`), Google
+//! Takeout `Records.json` (`locations[]` with `latitudeE7`/`longitudeE7` and
+//! `timestamp` or `timestampMs`) and the on-device Timeline export
+//! (`semanticSegments[].timelinePath[]` with `point` and `time`). Fixes are
+//! merged into `<db>/gps/track.tsv` (Unix seconds, latitude, longitude),
+//! sorted and de-duplicated.
+//!
+//! `orx map --out <file.geojson>` writes a GeoJSON FeatureCollection with the
+//! track, the cells seen (each at the mean position of its geotagged
+//! observations) and the non-Informational warnings of the given pulled
+//! archives, each placed at the fix nearest in time (within `MAX_GAP_SECONDS`).
+//!
+//! Positions are precise location history: the track and maps stay in the
+//! gitignored data directory unless the owner chooses to share them.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use crate::json::{self, Json};
+use crate::subcmd::{self, distance_km};
+
+/// The value flags of `orx gps import` and `orx map`.
+pub const GPS_FLAGS: &[&str] = &["--from", "--db"];
+pub const MAP_FLAGS: &[&str] = &["--out", "--db", "--archive"];
+
+/// A fix further than this in time from an observation does not place it.
+pub const MAX_GAP_SECONDS: i64 = 600;
+
+/// A position fix: Unix seconds, latitude, longitude.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Fix {
+    pub t: i64,
+    pub lat: f64,
+    pub lon: f64,
+}
+
+fn valid(lat: f64, lon: f64) -> bool {
+    lat.is_finite()
+        && lon.is_finite()
+        && (-90.0..=90.0).contains(&lat)
+        && (-180.0..=180.0).contains(&lon)
+        && !(lat == 0.0 && lon == 0.0)
+}
+
+/// A time-sorted track.
+#[derive(Debug, Default, Clone)]
+pub struct Track {
+    fixes: Vec<Fix>,
+}
+
+impl Track {
+    pub fn from_fixes(mut fixes: Vec<Fix>) -> Self {
+        fixes.retain(|f| valid(f.lat, f.lon));
+        fixes.sort_by(|a, b| {
+            a.t.cmp(&b.t)
+                .then(a.lat.total_cmp(&b.lat))
+                .then(a.lon.total_cmp(&b.lon))
+        });
+        fixes.dedup();
+        Self { fixes }
+    }
+
+    pub fn len(&self) -> usize {
+        self.fixes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.fixes.is_empty()
+    }
+
+    pub fn fixes(&self) -> &[Fix] {
+        &self.fixes
+    }
+
+    /// The position at Unix time `t`: the nearest fix within `MAX_GAP_SECONDS`.
+    pub fn at(&self, t: i64) -> Option<(f64, f64)> {
+        let i = self.fixes.partition_point(|f| f.t < t);
+        [i.checked_sub(1), Some(i)]
+            .into_iter()
+            .flatten()
+            .filter_map(|j| self.fixes.get(j))
+            .filter(|f| (f.t - t).abs() <= MAX_GAP_SECONDS)
+            .min_by_key(|f| (f.t - t).abs())
+            .map(|f| (f.lat, f.lon))
+    }
+
+    fn path(db: &Path) -> PathBuf {
+        db.join("gps").join("track.tsv")
+    }
+
+    /// The stored track, or an empty one.
+    pub fn load(db: &Path) -> Result<Self, String> {
+        let p = Self::path(db);
+        let text = match std::fs::read_to_string(&p) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(format!("read {}: {e}", p.display())),
+        };
+        let mut fixes = Vec::new();
+        for (n, line) in text.lines().enumerate() {
+            let mut parts = line.split('\t');
+            let parsed = (|| {
+                Some(Fix {
+                    t: parts.next()?.parse().ok()?,
+                    lat: parts.next()?.parse().ok()?,
+                    lon: parts.next()?.parse().ok()?,
+                })
+            })();
+            fixes.push(parsed.ok_or_else(|| format!("{} line {}: malformed", p.display(), n + 1))?);
+        }
+        Ok(Self::from_fixes(fixes))
+    }
+
+    pub fn save(&self, db: &Path) -> Result<(), String> {
+        let p = Self::path(db);
+        subcmd::private_dir(p.parent().expect("has a parent"))?;
+        let text: String = self
+            .fixes
+            .iter()
+            .map(|f| format!("{}\t{:.7}\t{:.7}\n", f.t, f.lat, f.lon))
+            .collect();
+        subcmd::write_private(&p, text.as_bytes())
+    }
+}
+
+/// The text of the first `<tag ...>` attribute `name="..."` in `s`.
+fn attr(s: &str, name: &str) -> Option<String> {
+    let key = format!("{name}=");
+    let i = s.find(&key)? + key.len();
+    let quote = s[i..].chars().next()?;
+    if quote != '"' && quote != '\'' {
+        return None;
+    }
+    let rest = &s[i + 1..];
+    Some(rest[..rest.find(quote)?].to_string())
+}
+
+/// GPX track points (`<trkpt>` and `<wpt>`, each with a `<time>`).
+pub fn parse_gpx(text: &str) -> Vec<Fix> {
+    let mut fixes = Vec::new();
+    for tag in ["<trkpt", "<wpt", "<rtept"] {
+        let mut rest = text;
+        while let Some(i) = rest.find(tag) {
+            let after = &rest[i + tag.len()..];
+            let end = after.find('>').unwrap_or(after.len());
+            let head = &after[..end];
+            let close = after
+                .find(&format!("</{}", &tag[1..]))
+                .unwrap_or(after.len());
+            let body = &after[..close];
+            let time = body.find("<time>").and_then(|j| {
+                body[j + 6..]
+                    .find("</time>")
+                    .map(|k| &body[j + 6..j + 6 + k])
+            });
+            if let (Some(lat), Some(lon), Some(t)) = (
+                attr(head, "lat").and_then(|v| v.trim().parse().ok()),
+                attr(head, "lon").and_then(|v| v.trim().parse().ok()),
+                time.and_then(subcmd::parse_time),
+            ) {
+                fixes.push(Fix { t, lat, lon });
+            }
+            rest = &after[end.min(after.len())..];
+        }
+    }
+    fixes
+}
+
+/// `"37.4219983°, -122.084°"` or `"geo:37.4219983,-122.084"`.
+fn parse_point(s: &str) -> Option<(f64, f64)> {
+    let s = s.trim().trim_start_matches("geo:");
+    let mut it = s.split(',').map(|p| p.trim().trim_end_matches('°').trim());
+    Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?))
+}
+
+/// Google location history: Takeout `Records.json` or the on-device Timeline
+/// export.
+pub fn parse_location_history(text: &str) -> Result<Vec<Fix>, String> {
+    let v = json::parse(text)?;
+    let mut fixes = Vec::new();
+    if let Some(locations) = v.get("locations").and_then(Json::as_array) {
+        for l in locations {
+            let lat = l.get("latitudeE7").and_then(Json::as_f64).map(|x| x / 1e7);
+            let lon = l.get("longitudeE7").and_then(Json::as_f64).map(|x| x / 1e7);
+            let t = l
+                .get("timestamp")
+                .and_then(Json::as_str)
+                .and_then(subcmd::parse_time)
+                .or_else(|| {
+                    l.get("timestampMs")
+                        .and_then(Json::as_str)
+                        .and_then(|ms| ms.parse::<i64>().ok())
+                        .map(|ms| ms / 1000)
+                });
+            if let (Some(lat), Some(lon), Some(t)) = (lat, lon, t) {
+                fixes.push(Fix { t, lat, lon });
+            }
+        }
+    }
+    if let Some(segments) = v.get("semanticSegments").and_then(Json::as_array) {
+        for seg in segments {
+            for p in seg
+                .get("timelinePath")
+                .and_then(Json::as_array)
+                .unwrap_or(&[])
+            {
+                let pos = p.get("point").and_then(Json::as_str).and_then(parse_point);
+                let t = p
+                    .get("time")
+                    .and_then(Json::as_str)
+                    .and_then(subcmd::parse_time);
+                if let (Some((lat, lon)), Some(t)) = (pos, t) {
+                    fixes.push(Fix { t, lat, lon });
+                }
+            }
+        }
+    }
+    Ok(fixes)
+}
+
+/// Fixes from a file, by its content.
+pub fn parse_track_file(text: &str) -> Result<Vec<Fix>, String> {
+    if text.contains("<gpx") {
+        Ok(parse_gpx(text))
+    } else if text.trim_start().starts_with('{') {
+        parse_location_history(text)
+    } else {
+        Err("not a GPX file or a Google location-history JSON export".to_string())
+    }
+}
+
+/// `orx gps import --from <file> [--db <dir>]`.
+pub fn cmd_gps(args: &[String]) -> ExitCode {
+    let Some(("import", rest)) = args.split_first().map(|(a, r)| (a.as_str(), r)) else {
+        return crate::subcmd_usage("gps needs a subcommand: import");
+    };
+    let flags = match subcmd::parse(rest, GPS_FLAGS, &[]) {
+        Ok(f) => f,
+        Err(e) => return crate::subcmd_usage(&e),
+    };
+    let Some(from) = flags.value("--from") else {
+        return crate::subcmd_usage("gps import needs --from <file>");
+    };
+    let db = Path::new(flags.value("--db").unwrap_or("data"));
+    let run = || -> Result<(usize, usize), String> {
+        let text = std::fs::read_to_string(from).map_err(|e| format!("read {from}: {e}"))?;
+        let new = parse_track_file(&text)?;
+        if new.is_empty() {
+            return Err(format!("{from}: no timestamped positions found"));
+        }
+        let mut track = Track::load(db)?;
+        let before = track.len();
+        let mut all = track.fixes.clone();
+        all.extend(new);
+        track = Track::from_fixes(all);
+        track.save(db)?;
+        Ok((track.len() - before, track.len()))
+    };
+    match run() {
+        Ok((added, total)) => {
+            println!(
+                "gps import: {added} new fix(es), {total} in the track ({})",
+                db.join("gps/track.tsv").display()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The non-Informational warnings of one analysis NDJSON: (Unix time,
+/// severity, message).
+pub fn warnings_in(ndjson: &str) -> Vec<(i64, String, String)> {
+    let mut out = Vec::new();
+    for line in ndjson.lines() {
+        let Ok(v) = json::parse(line) else { continue };
+        let Some(t) = v
+            .get("packet_timestamp")
+            .and_then(Json::as_str)
+            .and_then(subcmd::parse_time)
+        else {
+            continue;
+        };
+        let mut events: Vec<&Json> = v
+            .get("events")
+            .and_then(Json::as_array)
+            .unwrap_or(&[])
+            .iter()
+            .collect();
+        for a in v
+            .get("additional_events")
+            .and_then(Json::as_array)
+            .unwrap_or(&[])
+        {
+            if let Some(e) = a.get("event") {
+                events.push(e);
+            }
+        }
+        for e in events {
+            let (Some(kind), Some(msg)) = (
+                e.get("event_type").and_then(Json::as_str),
+                e.get("message").and_then(Json::as_str),
+            ) else {
+                continue;
+            };
+            if kind != "Informational" {
+                out.push((t, kind.to_string(), msg.to_string()));
+            }
+        }
+    }
+    out
+}
+
+fn point(lat: f64, lon: f64, props: BTreeMap<String, Json>) -> Json {
+    let mut f = BTreeMap::new();
+    f.insert("type".into(), Json::Str("Feature".into()));
+    let mut g = BTreeMap::new();
+    g.insert("type".into(), Json::Str("Point".into()));
+    g.insert(
+        "coordinates".into(),
+        Json::Arr(vec![Json::Num(lon), Json::Num(lat)]),
+    );
+    f.insert("geometry".into(), Json::Obj(g));
+    f.insert("properties".into(), Json::Obj(props));
+    Json::Obj(f)
+}
+
+/// Build the map: the track, the cells (mean position of their geotagged
+/// observations) and the warnings. Returns the GeoJSON and counts.
+pub fn build_map(
+    track: &Track,
+    cells: &[crate::cells::Observation],
+    warnings: &[(String, i64, String, String)],
+) -> (Json, usize, usize, usize) {
+    let mut features = Vec::new();
+    if !track.is_empty() {
+        let mut f = BTreeMap::new();
+        f.insert("type".into(), Json::Str("Feature".into()));
+        let mut g = BTreeMap::new();
+        g.insert("type".into(), Json::Str("LineString".into()));
+        g.insert(
+            "coordinates".into(),
+            Json::Arr(
+                track
+                    .fixes()
+                    .iter()
+                    .map(|x| Json::Arr(vec![Json::Num(x.lon), Json::Num(x.lat)]))
+                    .collect(),
+            ),
+        );
+        f.insert("geometry".into(), Json::Obj(g));
+        let mut p = BTreeMap::new();
+        p.insert("layer".into(), Json::Str("track".into()));
+        f.insert("properties".into(), Json::Obj(p));
+        features.push(Json::Obj(f));
+    }
+    // Cells: mean of geotagged observations per cell key.
+    let mut sums: BTreeMap<String, (f64, f64, usize, &crate::cells::Observation)> = BTreeMap::new();
+    for o in cells {
+        if let Some((lat, lon)) = track.at(o.t) {
+            let e = sums.entry(o.key()).or_insert((0.0, 0.0, 0, o));
+            e.0 += lat;
+            e.1 += lon;
+            e.2 += 1;
+        }
+    }
+    let n_cells = sums.len();
+    for (key, (slat, slon, n, o)) in &sums {
+        let mut p = BTreeMap::new();
+        p.insert("layer".into(), Json::Str("cell".into()));
+        p.insert("cell".into(), Json::Str(key.clone()));
+        p.insert("kind".into(), Json::Str(o.kind.clone()));
+        p.insert("observations".into(), Json::Num(*n as f64));
+        features.push(point(slat / *n as f64, slon / *n as f64, p));
+    }
+    let mut n_warn = 0;
+    let mut unplaced = 0;
+    for (recording, t, kind, msg) in warnings {
+        match track.at(*t) {
+            Some((lat, lon)) => {
+                let mut p = BTreeMap::new();
+                p.insert("layer".into(), Json::Str("warning".into()));
+                p.insert("severity".into(), Json::Str(kind.clone()));
+                p.insert("message".into(), Json::Str(msg.clone()));
+                p.insert("recording".into(), Json::Str(recording.clone()));
+                p.insert("time".into(), Json::Str(subcmd::format_time(*t)));
+                features.push(point(lat, lon, p));
+                n_warn += 1;
+            }
+            None => unplaced += 1,
+        }
+    }
+    let mut fc = BTreeMap::new();
+    fc.insert("type".into(), Json::Str("FeatureCollection".into()));
+    fc.insert("features".into(), Json::Arr(features));
+    (Json::Obj(fc), n_cells, n_warn, unplaced)
+}
+
+/// `orx map --out <file.geojson> [--db <dir>] [--archive <pull dir>]`.
+pub fn cmd_map(args: &[String]) -> ExitCode {
+    let flags = match subcmd::parse(args, MAP_FLAGS, &[]) {
+        Ok(f) => f,
+        Err(e) => return crate::subcmd_usage(&e),
+    };
+    let Some(out) = flags.value("--out") else {
+        return crate::subcmd_usage("map needs --out <file.geojson>");
+    };
+    let db = Path::new(flags.value("--db").unwrap_or("data"));
+    let run = || -> Result<(usize, usize, usize, usize), String> {
+        let track = Track::load(db)?;
+        if track.is_empty() {
+            return Err(format!(
+                "no GPS track in {} (run `orx gps import` first)",
+                db.display()
+            ));
+        }
+        let cells = crate::cells::load_observations(db)?;
+        let mut warnings = Vec::new();
+        if let Some(dir) = flags.value("--archive") {
+            let mut names: Vec<PathBuf> = std::fs::read_dir(dir)
+                .map_err(|e| format!("read {dir}: {e}"))?
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| {
+                    p.extension().is_some_and(|x| x == "ndjson")
+                        && p.file_stem().is_some_and(|s| s != "cells")
+                })
+                .collect();
+            names.sort();
+            for p in names {
+                let text = std::fs::read_to_string(&p)
+                    .map_err(|e| format!("read {}: {e}", p.display()))?;
+                let rec = p
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_string();
+                warnings.extend(
+                    warnings_in(&text)
+                        .into_iter()
+                        .map(|(t, k, m)| (rec.clone(), t, k, m)),
+                );
+            }
+        }
+        let (map, n_cells, n_warn, unplaced) = build_map(&track, &cells, &warnings);
+        subcmd::write_private(Path::new(out), map.to_json().as_bytes())?;
+        Ok((track.len(), n_cells, n_warn, unplaced))
+    };
+    match run() {
+        Ok((fixes, cells, warns, unplaced)) => {
+            println!(
+                "map: {fixes} track fix(es), {cells} cell(s) and {warns} warning(s) placed \
+                 ({unplaced} warning(s) had no fix within {} min) -> {out}",
+                MAX_GAP_SECONDS / 60
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Mean position of a cell's geotagged observations, if any.
+pub fn centroid(track: &Track, times: &[i64]) -> Option<(f64, f64)> {
+    let placed: Vec<(f64, f64)> = times.iter().filter_map(|t| track.at(*t)).collect();
+    (!placed.is_empty()).then(|| {
+        let n = placed.len() as f64;
+        (
+            placed.iter().map(|p| p.0).sum::<f64>() / n,
+            placed.iter().map(|p| p.1).sum::<f64>() / n,
+        )
+    })
+}
+
+/// Whether two positions are within `km` of each other.
+pub fn near(a: (f64, f64), b: (f64, f64), km: f64) -> bool {
+    distance_km(a.0, a.1, b.0, b.1) <= km
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Synthetic positions only (an ocean grid square), never a real trip.
+    const GPX: &str = r#"<?xml version="1.0"?><gpx version="1.1"><trk><trkseg>
+        <trkpt lat="10.0000" lon="-30.0000"><time>2025-01-01T00:00:00Z</time></trkpt>
+        <trkpt lat='10.0100' lon='-30.0100'><ele>1</ele><time>2025-01-01T00:05:00Z</time></trkpt>
+        <trkpt lat="10.0200" lon="-30.0200"></trkpt>
+        <trkpt lat="999" lon="0"><time>2025-01-01T00:06:00Z</time></trkpt>
+        </trkseg></trk></gpx>"#;
+
+    #[test]
+    fn gpx_points_with_a_time_are_read_and_invalid_ones_dropped() {
+        let t = Track::from_fixes(parse_gpx(GPX));
+        assert_eq!(t.len(), 2);
+        assert_eq!(
+            t.fixes()[0],
+            Fix {
+                t: 1_735_689_600,
+                lat: 10.0,
+                lon: -30.0
+            }
+        );
+    }
+
+    #[test]
+    fn google_location_history_formats_are_read() {
+        let records = r#"{"locations":[
+            {"latitudeE7":100000000,"longitudeE7":-300000000,"timestamp":"2025-01-01T00:00:00Z"},
+            {"latitudeE7":100100000,"longitudeE7":-300100000,"timestampMs":"1735689900000"}]}"#;
+        assert_eq!(parse_track_file(records).unwrap().len(), 2);
+        let timeline = r#"{"semanticSegments":[{"timelinePath":[
+            {"point":"10.0°, -30.0°","time":"2025-01-01T00:00:00.000+00:00"},
+            {"point":"geo:10.01,-30.01","time":"2025-01-01T00:05:00Z"}]}]}"#;
+        assert_eq!(parse_track_file(timeline).unwrap().len(), 2);
+        assert!(parse_track_file("time,lat,lon").is_err());
+    }
+
+    #[test]
+    fn a_position_is_the_nearest_fix_within_ten_minutes() {
+        let t = Track::from_fixes(parse_gpx(GPX));
+        assert_eq!(t.at(1_735_689_600 + 60), Some((10.0, -30.0)));
+        assert_eq!(t.at(1_735_689_600 + 280), Some((10.01, -30.01)));
+        assert_eq!(t.at(1_735_689_600 + 300 + MAX_GAP_SECONDS + 1), None);
+        assert_eq!(t.at(1_735_689_600 - MAX_GAP_SECONDS - 1), None);
+    }
+
+    #[test]
+    fn warnings_are_read_from_analysis_rows_and_informational_skipped() {
+        let nd = r#"{"analyzers":[]}
+{"packet_timestamp":"2025-01-01T00:01:00Z","events":[null,{"event_type":"Medium","message":"m"},{"event_type":"Informational","message":"i"}]}
+{"packet_timestamp":"2025-01-01T00:02:00Z","events":[null],"additional_events":[{"analyzer":0,"event":{"event_type":"Low","message":"l"}}]}"#;
+        let w = warnings_in(nd);
+        assert_eq!(w.len(), 2);
+        assert_eq!(w[0], (1_735_689_660, "Medium".to_string(), "m".to_string()));
+        assert_eq!(w[1].1, "Low");
+    }
+
+    #[test]
+    fn the_map_places_cells_and_warnings_on_the_track() {
+        let track = Track::from_fixes(parse_gpx(GPX));
+        let cells = vec![crate::cells::Observation::synthetic(
+            1_735_689_600 + 30,
+            "serving",
+            "serving:1001:101",
+        )];
+        let warnings = vec![
+            (
+                "r".to_string(),
+                1_735_689_600 + 290,
+                "Medium".to_string(),
+                "m".to_string(),
+            ),
+            (
+                "r".to_string(),
+                1_735_689_600 + 9_999,
+                "Low".to_string(),
+                "far in time".to_string(),
+            ),
+        ];
+        let (map, n_cells, n_warn, unplaced) = build_map(&track, &cells, &warnings);
+        assert_eq!((n_cells, n_warn, unplaced), (1, 1, 1));
+        let text = map.to_json();
+        assert!(text.contains("\"FeatureCollection\"") && text.contains("\"LineString\""));
+        assert!(json::parse(&text).is_ok());
+    }
+
+    #[test]
+    fn the_track_saves_privately_and_loads_back() {
+        let dir = std::env::temp_dir().join(format!("orx-geo-{}", std::process::id()));
+        let t = Track::from_fixes(parse_gpx(GPX));
+        t.save(&dir).unwrap();
+        let back = Track::load(&dir).unwrap();
+        assert_eq!(back.fixes(), t.fixes());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join("gps/track.tsv"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

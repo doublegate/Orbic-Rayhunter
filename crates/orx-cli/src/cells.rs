@@ -1,0 +1,781 @@
+//! Long-term cell-observation database (T-OR-142) and the known-cell
+//! cross-check (T-OR-143).
+//!
+//! `orx cells import --dir <pull archive>` runs the patched `rayhunter-check
+//! --cells` over every recording in a pulled archive and appends the
+//! observations it has not stored yet to `<db>/cells/observations.ndjson`: a
+//! cell's SIB1 identity (PLMN, TAC, ECI) or a serving-cell measurement (PCI,
+//! EARFCN, RSRP), each with its recording and time.
+//!
+//! - `orx cells list` summarises every cell seen: first and last seen, how many
+//!   observations, in how many recordings.
+//! - `orx cells new --recording <name>` lists the cells a recording saw that
+//!   were never seen in an earlier recording -- or, once a GPS track exists
+//!   (`orx gps import`), never seen within `NEAR_KM` of where they are now:
+//!   "this cell is new here".
+//! - `orx cells known-import --from <cell_towers.csv>` loads an OpenCelliD /
+//!   beaconDB CSV export (uncompressed) for the networks in the database, and
+//!   `orx cells known-check` reports each observed cell as known, unknown, or
+//!   known but seen far from its registered position.
+//!
+//! **The database identifies cells, and with a track, places them: it locates
+//! the unit.** It lives in the gitignored data directory and is never shared
+//! as it is.
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use crate::geo::{self, Track};
+use crate::json::{self, Json};
+use crate::subcmd;
+
+/// Every value flag any `orx cells` subcommand takes (each subcommand accepts
+/// a subset; this is what `orx cells ... --help` detection needs).
+pub const VALUE_FLAGS: &[&str] = &[
+    "--dir",
+    "--db",
+    "--check-bin",
+    "--recording",
+    "--from",
+    "--mcc",
+];
+
+/// "Here": an earlier observation of the cell within this distance.
+pub const NEAR_KM: f64 = 5.0;
+/// A known cell seen further than this beyond its registered range is "far".
+pub const FAR_SLACK_KM: f64 = 2.0;
+
+/// One stored observation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Observation {
+    pub recording: String,
+    pub t: i64,
+    pub kind: String,
+    pub plmn: Option<String>,
+    pub tac: Option<u64>,
+    pub eci: Option<u64>,
+    pub pci: Option<u64>,
+    pub earfcn: Option<u64>,
+    pub rsrp_dbm: Option<f64>,
+    /// The line as stored, for de-duplication.
+    line: String,
+}
+
+impl Observation {
+    /// Parse one line of `rayhunter-check --cells` output.
+    pub fn parse(line: &str) -> Result<Self, String> {
+        let v = json::parse(line)?;
+        let s = |k: &str| v.get(k).and_then(Json::as_str).map(str::to_string);
+        let n = |k: &str| v.get(k).and_then(Json::as_u64);
+        let kind = s("kind").ok_or("missing kind")?;
+        if kind != "sib1" && kind != "serving" {
+            return Err(format!("unknown kind {kind}"));
+        }
+        let o = Self {
+            recording: s("recording").ok_or("missing recording")?,
+            t: s("time")
+                .as_deref()
+                .and_then(subcmd::parse_time)
+                .ok_or("missing or bad time")?,
+            kind,
+            plmn: s("plmn"),
+            tac: n("tac"),
+            eci: n("eci"),
+            pci: n("pci"),
+            earfcn: n("earfcn"),
+            rsrp_dbm: v.get("rsrp_dbm").and_then(Json::as_f64),
+            line: line.trim().to_string(),
+        };
+        let complete = match o.kind.as_str() {
+            "sib1" => o.plmn.is_some() && o.tac.is_some() && o.eci.is_some(),
+            _ => o.pci.is_some() && o.earfcn.is_some(),
+        };
+        complete
+            .then_some(o)
+            .ok_or_else(|| "incomplete observation".to_string())
+    }
+
+    /// The cell this observation is of: `sib1:<plmn>:<tac>:<eci>` or
+    /// `serving:<earfcn>:<pci>` (a PCI is reused, so the latter is a weaker key).
+    pub fn key(&self) -> String {
+        match self.kind.as_str() {
+            "sib1" => format!(
+                "sib1:{}:{}:{}",
+                self.plmn.as_deref().unwrap_or("?"),
+                self.tac.unwrap_or(0),
+                self.eci.unwrap_or(0)
+            ),
+            _ => format!(
+                "serving:{}:{}",
+                self.earfcn.unwrap_or(0),
+                self.pci.unwrap_or(0)
+            ),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn synthetic(t: i64, kind: &str, key: &str) -> Self {
+        let parts: Vec<&str> = key.split(':').collect();
+        let mut o = Self {
+            recording: "r".into(),
+            t,
+            kind: kind.into(),
+            plmn: None,
+            tac: None,
+            eci: None,
+            pci: None,
+            earfcn: None,
+            rsrp_dbm: None,
+            line: format!("{t}{key}"),
+        };
+        if kind == "sib1" {
+            o.plmn = Some(parts[1].into());
+            o.tac = parts[2].parse().ok();
+            o.eci = parts[3].parse().ok();
+        } else {
+            o.earfcn = parts[1].parse().ok();
+            o.pci = parts[2].parse().ok();
+        }
+        o
+    }
+}
+
+fn observations_path(db: &Path) -> PathBuf {
+    db.join("cells").join("observations.ndjson")
+}
+
+fn known_path(db: &Path) -> PathBuf {
+    db.join("cells").join("known.tsv")
+}
+
+/// Every stored observation, in time order.
+pub fn load_observations(db: &Path) -> Result<Vec<Observation>, String> {
+    let p = observations_path(db);
+    let text = match std::fs::read_to_string(&p) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("read {}: {e}", p.display())),
+    };
+    let mut out = Vec::new();
+    for (i, line) in text
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| !l.trim().is_empty())
+    {
+        out.push(
+            Observation::parse(line).map_err(|e| format!("{} line {}: {e}", p.display(), i + 1))?,
+        );
+    }
+    out.sort_by(|a, b| a.t.cmp(&b.t).then_with(|| a.line.cmp(&b.line)));
+    Ok(out)
+}
+
+/// Merge `new` lines into the stored observations. Returns (added, total).
+pub fn merge(db: &Path, new_text: &str) -> Result<(usize, usize), String> {
+    let mut stored = load_observations(db)?;
+    let mut seen: HashSet<String> = stored.iter().map(|o| o.line.clone()).collect();
+    let mut added = 0;
+    for (i, line) in new_text
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| !l.trim().is_empty())
+    {
+        let o = Observation::parse(line)
+            .map_err(|e| format!("rayhunter-check output line {}: {e}", i + 1))?;
+        if seen.insert(o.line.clone()) {
+            stored.push(o);
+            added += 1;
+        }
+    }
+    stored.sort_by(|a, b| a.t.cmp(&b.t).then_with(|| a.line.cmp(&b.line)));
+    let p = observations_path(db);
+    subcmd::private_dir(p.parent().expect("has a parent"))?;
+    let text: String = stored.iter().map(|o| format!("{}\n", o.line)).collect();
+    subcmd::write_private(&p, text.as_bytes())?;
+    Ok((added, stored.len()))
+}
+
+/// Per-cell summary: (key, first, last, observations, recordings).
+pub fn summarize(obs: &[Observation]) -> Vec<(String, i64, i64, usize, usize)> {
+    let mut by: BTreeMap<String, (i64, i64, usize, BTreeSet<&str>)> = BTreeMap::new();
+    for o in obs {
+        let e = by.entry(o.key()).or_insert((o.t, o.t, 0, BTreeSet::new()));
+        e.0 = e.0.min(o.t);
+        e.1 = e.1.max(o.t);
+        e.2 += 1;
+        e.3.insert(&o.recording);
+    }
+    by.into_iter()
+        .map(|(k, (a, b, n, r))| (k, a, b, n, r.len()))
+        .collect()
+}
+
+/// Cells the recording saw that are new: never seen in an earlier recording,
+/// or (with a track) never seen within `NEAR_KM` of where they are now.
+/// Returns (key, reason).
+pub fn new_cells(
+    obs: &[Observation],
+    track: &Track,
+    recording: &str,
+) -> Result<Vec<(String, String)>, String> {
+    let mine: Vec<&Observation> = obs.iter().filter(|o| o.recording == recording).collect();
+    let start = mine
+        .iter()
+        .map(|o| o.t)
+        .min()
+        .ok_or_else(|| format!("no observations from recording {recording}"))?;
+    let mut keys: BTreeMap<String, Vec<i64>> = BTreeMap::new();
+    for o in &mine {
+        keys.entry(o.key()).or_default().push(o.t);
+    }
+    let mut out = Vec::new();
+    for (key, times) in keys {
+        let earlier: Vec<i64> = obs
+            .iter()
+            .filter(|o| o.recording != recording && o.t < start && o.key() == key)
+            .map(|o| o.t)
+            .collect();
+        if earlier.is_empty() {
+            out.push((key, "never seen before".to_string()));
+            continue;
+        }
+        let (Some(here), Some(before)) = (geo::centroid(track, &times), Some(&earlier)) else {
+            continue;
+        };
+        let placed: Vec<(f64, f64)> = before.iter().filter_map(|t| track.at(*t)).collect();
+        if !placed.is_empty() && !placed.iter().any(|p| geo::near(here, *p, NEAR_KM)) {
+            out.push((
+                key,
+                format!("seen before, but never within {NEAR_KM} km of here"),
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// A known cell from an OpenCelliD / beaconDB export.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Known {
+    pub lat: f64,
+    pub lon: f64,
+    pub range_m: f64,
+    pub samples: u64,
+}
+
+/// (MCC, MNC, TAC, ECI) -> known cell.
+pub type KnownIndex = BTreeMap<(u32, u32, u64, u64), Known>;
+
+/// Parse an OpenCelliD-format CSV (`radio,mcc,net,area,cell,unit,lon,lat,range,
+/// samples,...`), keeping LTE rows of the given MCCs. Returns the index and the
+/// number of rows skipped as malformed.
+pub fn parse_known_csv(text: &str, mccs: &BTreeSet<u32>) -> (KnownIndex, usize) {
+    let mut index = KnownIndex::new();
+    let mut bad = 0;
+    for line in text.lines() {
+        let f: Vec<&str> = line.split(',').map(str::trim).collect();
+        if f.first().is_some_and(|r| r.eq_ignore_ascii_case("radio")) {
+            continue; // header
+        }
+        if f.first() != Some(&"LTE") {
+            continue;
+        }
+        let parsed = (|| {
+            let mcc: u32 = f.get(1)?.parse().ok()?;
+            let mnc: u32 = f.get(2)?.parse().ok()?;
+            let tac: u64 = f.get(3)?.parse().ok()?;
+            let eci: u64 = f.get(4)?.parse().ok()?;
+            let lon: f64 = f.get(6)?.parse().ok()?;
+            let lat: f64 = f.get(7)?.parse().ok()?;
+            let range_m: f64 = f.get(8)?.parse().ok()?;
+            let samples: u64 = f.get(9)?.parse().ok()?;
+            Some((
+                (mcc, mnc, tac, eci),
+                Known {
+                    lat,
+                    lon,
+                    range_m,
+                    samples,
+                },
+            ))
+        })();
+        match parsed {
+            Some((k, v)) if mccs.is_empty() || mccs.contains(&k.0) => {
+                index.insert(k, v);
+            }
+            Some(_) => {}
+            None => bad += 1,
+        }
+    }
+    (index, bad)
+}
+
+fn save_known(db: &Path, index: &KnownIndex) -> Result<(), String> {
+    let p = known_path(db);
+    subcmd::private_dir(p.parent().expect("has a parent"))?;
+    let text: String = index
+        .iter()
+        .map(|((mcc, mnc, tac, eci), k)| {
+            format!(
+                "{mcc}\t{mnc}\t{tac}\t{eci}\t{:.6}\t{:.6}\t{}\t{}\n",
+                k.lat, k.lon, k.range_m, k.samples
+            )
+        })
+        .collect();
+    subcmd::write_private(&p, text.as_bytes())
+}
+
+pub fn load_known(db: &Path) -> Result<KnownIndex, String> {
+    let p = known_path(db);
+    let text = std::fs::read_to_string(&p)
+        .map_err(|e| format!("read {} (run `orx cells known-import`): {e}", p.display()))?;
+    let mut index = KnownIndex::new();
+    for (i, line) in text.lines().enumerate() {
+        let f: Vec<&str> = line.split('\t').collect();
+        let parsed = (|| {
+            Some((
+                (
+                    f.first()?.parse().ok()?,
+                    f.get(1)?.parse().ok()?,
+                    f.get(2)?.parse().ok()?,
+                    f.get(3)?.parse().ok()?,
+                ),
+                Known {
+                    lat: f.get(4)?.parse().ok()?,
+                    lon: f.get(5)?.parse().ok()?,
+                    range_m: f.get(6)?.parse().ok()?,
+                    samples: f.get(7)?.parse().ok()?,
+                },
+            ))
+        })();
+        let (k, v) = parsed.ok_or_else(|| format!("{} line {}: malformed", p.display(), i + 1))?;
+        index.insert(k, v);
+    }
+    Ok(index)
+}
+
+/// The (MCC, MNC) of a `310-260` PLMN string.
+fn plmn_numbers(plmn: &str) -> Option<(u32, u32)> {
+    let (mcc, mnc) = plmn.split_once('-')?;
+    Some((mcc.parse().ok()?, mnc.parse().ok()?))
+}
+
+/// Cross-check every observed SIB1 cell. Returns (key, status) with status
+/// `known`, `unknown` or `far (<km> km from its registered position)`.
+pub fn known_check(
+    obs: &[Observation],
+    track: &Track,
+    index: &KnownIndex,
+) -> Vec<(String, String)> {
+    let mut cells: BTreeMap<String, (&Observation, Vec<i64>)> = BTreeMap::new();
+    for o in obs.iter().filter(|o| o.kind == "sib1") {
+        cells.entry(o.key()).or_insert((o, Vec::new())).1.push(o.t);
+    }
+    let mut out = Vec::new();
+    for (key, (o, times)) in cells {
+        let Some((mcc, mnc)) = o.plmn.as_deref().and_then(plmn_numbers) else {
+            continue;
+        };
+        let lookup = (mcc, mnc, o.tac.unwrap_or(0), o.eci.unwrap_or(0));
+        let status = match index.get(&lookup) {
+            None => "unknown".to_string(),
+            Some(k) => match geo::centroid(track, &times) {
+                Some(here) => {
+                    let d = subcmd::distance_km(here.0, here.1, k.lat, k.lon);
+                    if d > k.range_m / 1000.0 + FAR_SLACK_KM {
+                        format!("far ({d:.1} km from its registered position)")
+                    } else {
+                        "known".to_string()
+                    }
+                }
+                None => "known".to_string(),
+            },
+        };
+        out.push((key, status));
+    }
+    out
+}
+
+/// `orx cells <import|list|new|known-import|known-check> ...`.
+pub fn cmd_cells(args: &[String]) -> ExitCode {
+    let Some((sub, rest)) = args.split_first() else {
+        return crate::subcmd_usage(
+            "cells needs a subcommand: import, list, new, known-import, known-check",
+        );
+    };
+    let result = match sub.as_str() {
+        "import" => cells_import(rest),
+        "list" => cells_list(rest),
+        "new" => cells_new(rest),
+        "known-import" => cells_known_import(rest),
+        "known-check" => cells_known_check(rest),
+        other => {
+            return crate::subcmd_usage(&format!(
+                "unknown cells subcommand {}",
+                subcmd::short(other)
+            ));
+        }
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(CmdError::Usage(e)) => crate::subcmd_usage(&e),
+        Err(CmdError::Fail(e)) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+enum CmdError {
+    Usage(String),
+    Fail(String),
+}
+
+impl From<String> for CmdError {
+    fn from(e: String) -> Self {
+        CmdError::Fail(e)
+    }
+}
+
+fn flags(rest: &[String], values: &[&str], switches: &[&str]) -> Result<subcmd::Flags, CmdError> {
+    subcmd::parse(rest, values, switches).map_err(CmdError::Usage)
+}
+
+fn db_of(f: &subcmd::Flags) -> PathBuf {
+    PathBuf::from(f.value("--db").unwrap_or("data"))
+}
+
+fn cells_import(rest: &[String]) -> Result<(), CmdError> {
+    let f = flags(rest, &["--dir", "--db", "--check-bin"], &[])?;
+    let dir = f
+        .value("--dir")
+        .ok_or_else(|| CmdError::Usage("cells import needs --dir <pull archive>".into()))?;
+    let db = db_of(&f);
+    let bin = crate::reanalyze::resolve_check_bin(f.value("--check-bin").map(Path::new))?;
+    subcmd::private_dir(&db.join("cells"))?;
+    let staging = db.join("cells").join(".import.ndjson");
+    let _ = std::fs::remove_file(&staging);
+    let status = std::process::Command::new(&bin)
+        .arg("-q")
+        .arg("--path")
+        .arg(dir)
+        .arg("--cells")
+        .arg(&staging)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .map_err(|e| format!("spawn {}: {e}", bin.display()))?;
+    if !status.success() {
+        let _ = std::fs::remove_file(&staging);
+        return Err(CmdError::Fail(format!("rayhunter-check failed on {dir}")));
+    }
+    let text = std::fs::read_to_string(&staging).unwrap_or_default();
+    let _ = std::fs::remove_file(&staging);
+    let (added, total) = merge(&db, &text)?;
+    println!(
+        "cells import: {added} new observation(s), {total} stored ({})",
+        observations_path(&db).display()
+    );
+    Ok(())
+}
+
+fn cells_list(rest: &[String]) -> Result<(), CmdError> {
+    let f = flags(rest, &["--db"], &[])?;
+    let obs = load_observations(&db_of(&f))?;
+    let rows = summarize(&obs);
+    println!("{} cell(s) from {} observation(s)", rows.len(), obs.len());
+    for (key, first, last, n, recs) in rows {
+        println!(
+            "{key}\tfirst {}\tlast {}\t{n} observation(s)\t{recs} recording(s)",
+            subcmd::format_time(first),
+            subcmd::format_time(last)
+        );
+    }
+    Ok(())
+}
+
+fn cells_new(rest: &[String]) -> Result<(), CmdError> {
+    let f = flags(rest, &["--db", "--recording"], &[])?;
+    let rec = f
+        .value("--recording")
+        .ok_or_else(|| CmdError::Usage("cells new needs --recording <name>".into()))?;
+    let db = db_of(&f);
+    let obs = load_observations(&db)?;
+    let track = Track::load(&db)?;
+    let rows = new_cells(&obs, &track, rec)?;
+    println!(
+        "{} new cell(s) in recording {rec}{}",
+        rows.len(),
+        if track.is_empty() {
+            " (no GPS track: \"new\" means never seen before)"
+        } else {
+            ""
+        }
+    );
+    for (key, why) in rows {
+        println!("{key}\t{why}");
+    }
+    Ok(())
+}
+
+fn cells_known_import(rest: &[String]) -> Result<(), CmdError> {
+    let f = flags(rest, &["--db", "--from", "--mcc"], &["--all-mccs"])?;
+    let from = f.value("--from").ok_or_else(|| {
+        CmdError::Usage("cells known-import needs --from <cell_towers.csv>".into())
+    })?;
+    let db = db_of(&f);
+    let mccs: BTreeSet<u32> = if f.has("--all-mccs") {
+        BTreeSet::new()
+    } else if let Some(list) = f.value("--mcc") {
+        list.split(',')
+            .map(|m| {
+                m.trim().parse().map_err(|_| {
+                    CmdError::Usage(format!("--mcc: not a number: {}", subcmd::short(m)))
+                })
+            })
+            .collect::<Result<_, _>>()?
+    } else {
+        let obs = load_observations(&db)?;
+        let set: BTreeSet<u32> = obs
+            .iter()
+            .filter_map(|o| o.plmn.as_deref().and_then(plmn_numbers))
+            .map(|p| p.0)
+            .collect();
+        if set.is_empty() {
+            return Err(CmdError::Usage(
+                "no networks in the database yet: import cells first, or give --mcc / --all-mccs"
+                    .into(),
+            ));
+        }
+        set
+    };
+    if from.ends_with(".gz") {
+        return Err(CmdError::Usage(
+            "decompress the export first (gzip -dk <file>)".into(),
+        ));
+    }
+    let text = std::fs::read_to_string(from).map_err(|e| format!("read {from}: {e}"))?;
+    let (index, bad) = parse_known_csv(&text, &mccs);
+    save_known(&db, &index)?;
+    println!(
+        "cells known-import: {} LTE cell(s) for MCC {} ({bad} malformed row(s) skipped) -> {}",
+        index.len(),
+        if mccs.is_empty() {
+            "all".to_string()
+        } else {
+            mccs.iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        },
+        known_path(&db).display()
+    );
+    Ok(())
+}
+
+fn cells_known_check(rest: &[String]) -> Result<(), CmdError> {
+    let f = flags(rest, &["--db"], &[])?;
+    let db = db_of(&f);
+    let obs = load_observations(&db)?;
+    let index = load_known(&db)?;
+    let track = Track::load(&db)?;
+    let rows = known_check(&obs, &track, &index);
+    let count = |s: &str| rows.iter().filter(|(_, st)| st.starts_with(s)).count();
+    println!(
+        "{} cell(s): {} known, {} unknown, {} far from their registered position{}",
+        rows.len(),
+        count("known"),
+        count("unknown"),
+        count("far"),
+        if track.is_empty() {
+            " (no GPS track: distances not checked)"
+        } else {
+            ""
+        }
+    );
+    println!(
+        "An unknown cell is common (crowd-sourced coverage has gaps); it is a lead, not a finding."
+    );
+    for (key, status) in rows.iter().filter(|(_, s)| s != "known") {
+        println!("{key}\t{status}");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Synthetic cells and positions only.
+    fn line(rec: &str, time: &str, rest: &str) -> String {
+        format!(r#"{{"recording":"{rec}","time":"{time}",{rest}}}"#)
+    }
+
+    fn db() -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "orx-cells-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn observations_parse_and_reject_incomplete_lines() {
+        let o = Observation::parse(&line(
+            "r1",
+            "2025-01-01T00:00:00+00:00",
+            r#""kind":"sib1","plmn":"001-01","tac":7,"eci":4097"#,
+        ))
+        .unwrap();
+        assert_eq!(o.key(), "sib1:001-01:7:4097");
+        let s = Observation::parse(&line(
+            "r1",
+            "2025-01-01T00:00:00Z",
+            r#""kind":"serving","pci":101,"earfcn":1001,"rsrp_dbm":-90.5"#,
+        ))
+        .unwrap();
+        assert_eq!(s.key(), "serving:1001:101");
+        assert!(
+            Observation::parse(&line(
+                "r1",
+                "2025-01-01T00:00:00Z",
+                r#""kind":"sib1","plmn":"001-01""#
+            ))
+            .is_err()
+        );
+        assert!(
+            Observation::parse(&line(
+                "r1",
+                "nope",
+                r#""kind":"serving","pci":1,"earfcn":2"#
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn imports_merge_without_duplicates_and_persist_privately() {
+        let d = db();
+        let a = line(
+            "r1",
+            "2025-01-01T00:00:00Z",
+            r#""kind":"serving","pci":101,"earfcn":1001"#,
+        );
+        let b = line(
+            "r2",
+            "2025-01-02T00:00:00Z",
+            r#""kind":"serving","pci":102,"earfcn":1001"#,
+        );
+        assert_eq!(merge(&d, &format!("{a}\n{b}\n")).unwrap(), (2, 2));
+        assert_eq!(
+            merge(&d, &format!("{b}\n{a}\n")).unwrap(),
+            (0, 2),
+            "a re-import adds nothing"
+        );
+        assert_eq!(load_observations(&d).unwrap().len(), 2);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(observations_path(&d))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_cell_is_new_when_never_seen_or_never_seen_near_here() {
+        let t0 = 1_735_689_600;
+        let obs = vec![
+            Observation::synthetic(t0, "sib1", "sib1:001-01:7:1"),
+            Observation::synthetic(t0, "sib1", "sib1:001-01:7:2"),
+        ];
+        let mut later: Vec<Observation> = ["sib1:001-01:7:1", "sib1:001-01:7:2", "sib1:001-01:7:3"]
+            .iter()
+            .map(|k| {
+                let mut o = Observation::synthetic(t0 + 86_400, "sib1", k);
+                o.recording = "r2".into();
+                o
+            })
+            .collect();
+        let mut all = obs.clone();
+        all.append(&mut later);
+        // Without a track: only cell 3 is new.
+        let rows = new_cells(&all, &Track::default(), "r2").unwrap();
+        assert_eq!(
+            rows,
+            vec![(
+                "sib1:001-01:7:3".to_string(),
+                "never seen before".to_string()
+            )]
+        );
+        // With a track that puts day 1 and day 2 50 km apart, cells 1 and 2 are
+        // "new here" too.
+        let track = Track::from_fixes(vec![
+            geo::Fix {
+                t: t0,
+                lat: 10.0,
+                lon: -30.0,
+            },
+            geo::Fix {
+                t: t0 + 86_400,
+                lat: 10.45,
+                lon: -30.0,
+            },
+        ]);
+        let rows = new_cells(&all, &track, "r2").unwrap();
+        assert_eq!(rows.len(), 3);
+        assert!(rows[0].1.contains("never within"));
+    }
+
+    const CSV: &str = "radio,mcc,net,area,cell,unit,lon,lat,range,samples,changeable,created,updated,averageSignal
+LTE,1,1,7,1,0,-30.0,10.0,1000,12,1,0,0,0
+LTE,1,1,7,2,0,-30.0,10.9,1000,3,1,0,0,0
+GSM,1,1,7,9,0,-30.0,10.0,1000,1,1,0,0,0
+LTE,999,1,7,5,0,-30.0,10.0,1000,1,1,0,0,0
+LTE,1,1,x,5,0,-30.0,10.0,1000,1,1,0,0,0";
+
+    #[test]
+    fn the_known_cell_csv_keeps_lte_rows_of_the_wanted_networks() {
+        let mccs: BTreeSet<u32> = [1].into();
+        let (index, bad) = parse_known_csv(CSV, &mccs);
+        assert_eq!(index.len(), 2);
+        assert_eq!(bad, 1);
+        assert!(index.contains_key(&(1, 1, 7, 1)));
+    }
+
+    #[test]
+    fn observed_cells_are_known_unknown_or_far() {
+        let t0 = 1_735_689_600;
+        let (index, _) = parse_known_csv(CSV, &BTreeSet::new());
+        let obs = vec![
+            Observation::synthetic(t0, "sib1", "sib1:001-01:7:1"),
+            Observation::synthetic(t0, "sib1", "sib1:001-01:7:2"),
+            Observation::synthetic(t0, "sib1", "sib1:001-01:7:3"),
+        ];
+        let track = Track::from_fixes(vec![geo::Fix {
+            t: t0,
+            lat: 10.0,
+            lon: -30.0,
+        }]);
+        let rows: BTreeMap<String, String> =
+            known_check(&obs, &track, &index).into_iter().collect();
+        assert_eq!(rows["sib1:001-01:7:1"], "known");
+        assert!(
+            rows["sib1:001-01:7:2"].starts_with("far"),
+            "registered 100 km away"
+        );
+        assert_eq!(rows["sib1:001-01:7:3"], "unknown");
+        // Without a track, a registered cell is simply known.
+        let rows: BTreeMap<String, String> = known_check(&obs, &Track::default(), &index)
+            .into_iter()
+            .collect();
+        assert_eq!(rows["sib1:001-01:7:2"], "known");
+    }
+}
