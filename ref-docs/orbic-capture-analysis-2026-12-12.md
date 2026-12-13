@@ -7,8 +7,10 @@ They span 2026-12-12 00:51 to about 16:15 EST (when they were pulled): the T-OR-
 (T-OR-201), the v2.0.0 release-candidate run and soak, the v2.0.0 install, and the unplug test.
 
 - **Size:** 132,983 messages.
-- **Analysers:** `rayhunter-check` built from the v2.1.0 series (patches 0001-0054), with every
-  detector on; then from the v2.2.0 series on top (0055-0063), with its detectors on as well.
+- **Analysers:** `rayhunter-check` built from the v2.1.0 series (patches 0001-0054 as merged in
+  `main` 63ef5fc), with every detector on; then from the v2.2.0 series on top (0055-0063 of branch
+  `feat/v2.2.0-sprint-9.1-ml1-mac` at 126556f, applied with three-way merges), with its detectors
+  on as well.
 - **Device state:** `ORB400L_V1.2.0_BVZRT`, with the SIM inactive (every attach is rejected with
   EMM #8).
 - **Copies:** the captures are in `backups/2026-12-12-recordings-new/` (gitignored) and in

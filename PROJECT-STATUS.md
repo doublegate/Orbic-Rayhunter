@@ -14,8 +14,8 @@ of restating status. Updated at every sprint and phase boundary.
   - **Recordings:** the 17 newest were analysed
     ([ref-docs/orbic-capture-analysis-2026-12-12.md](ref-docs/orbic-capture-analysis-2026-12-12.md)).
     The analysis found T-OR-206 (a recording-name collision truncates the older recording) and
-    T-OR-207 (a stale boot clock misnames recordings). Then all 71 completed recordings were pulled
-    with a verified manifest to `backups/2026-12-12-purge-pull/` and purged from the unit.
+    T-OR-207 (a stale boot clock misnames recordings). Then all 72 recordings were pulled
+    with a verified manifest to `backups/2026-12-12-purge-pull/`, and the 71 completed ones were purged from the unit.
   - **Known issues:** T-OR-200 and T-OR-201 are unchanged and move to v2.2.0. The 2026-12-12
     on-device tests did not reproduce a reboot; a modem crash or kernel panic is the lead (see
     `to-dos/PHASE-8-v2.1-detection-reject-cause.md`).
