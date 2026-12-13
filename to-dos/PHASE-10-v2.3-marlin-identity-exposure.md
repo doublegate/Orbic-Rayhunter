@@ -46,7 +46,8 @@ the release is in [PROJECT-STATUS.md](../PROJECT-STATUS.md).
 ## Review follow-ups (open)
 
 - [ ] T-OR-213: the non-blocking detector suggestions from the PR #85 review (setup retries in the
-      ratio, 24.007 header edge cases, a cached observer flag).
+      ratio, 24.007 header edge cases, a cached observer flag, per-detector catcher-score weights so
+      the corroborating Informational detectors count).
 
 ## Verification
 

@@ -1,5 +1,14 @@
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-13
+
+RACH timing advance, the Marlin identity-exposure ratio, a catcher score that fuses the detectors,
+and 2G/3G signalling export and checks. Patches 0069-0073 on top of v2.2.0 (0001-0068) and
+upstream v0.13.0. Every new detector is off by default, and all but the RACH check ship untested on
+a live network (owner decision: the unit's SIM is not activated and its modem is LTE-only).
+Verified on the device with the smoke list: the web UI header shows v2.3.0 and the API reports
+`release_version` 2.3.0. Follow-ups: T-OR-213.
+
 ### Added
 
 - **RACH timing advance** (T-OR-135, patch 0069, `[UPSTREAM]`; off by default): the LTE MAC RACH
