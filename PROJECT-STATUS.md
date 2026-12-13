@@ -10,8 +10,8 @@ of restating status. Updated at every sprint and phase boundary.
     candidate, installed 2026-12-12 23:09 EST from the verified backup
     `backups/2026-12-13-pre-v2.1.1-rc-install`. Tag v2.1.1 (PR #82, 03b55b0) was published with it.
   - **v2.2.0:** `feat/v2.2.0-sprint-9.1-ml1-mac` is rebased onto v2.1.1; its patches are now
-    0059-0068 (68 in all; 62 `[UPSTREAM]`). Next: PR, review, an RC with the smoke list and a 3 h
-    soak, then release.
+    0059-0068 (68 in all; 62 `[UPSTREAM]`). Next: PR #83 review, an RC with the smoke list (no
+    soak for this release, owner decision), then release.
   - **Known issues:** T-OR-200 and T-OR-201 are unchanged; the hourly reboot watch has seen no
     unexplained drop. T-OR-210 (dash stop race) and T-OR-211 (re-date review follow-ups) are open.
 
@@ -223,7 +223,8 @@ write-restore proof (T-OR-147). Phases 8-14 (v2.1.0-v3.0.0) are planned in
 ## Prioritized remaining work
 
 1. v2.2.0 (Phase 9, `feat/v2.2.0-sprint-9.1-ml1-mac`, patches 0059-0068): PR, review, an RC with
-   the smoke list (including the release-version check) and a 3 h soak, then release.
+   the smoke list (including the release-version check), then release; no soak for this release
+   (owner decision).
 2. Follow-ups T-OR-210 (dash stop race) and T-OR-211 (re-date review follow-ups). T-OR-200 and
    T-OR-201 stay open until someone is at the device; the 2026-12-12 tests did not reproduce a
    reboot (see `to-dos/PHASE-8-v2.1-detection-reject-cause.md`).
