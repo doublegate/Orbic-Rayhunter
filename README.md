@@ -69,8 +69,10 @@ for false alarms, but not yet against a real attacker, which needs a shielded te
 
 ### On the host: the `orx` tool
 
-- Detect the device, back it up, install, verify and uninstall. Every command that writes to the
-  device is gated on a verified backup.
+- Detect the device, back it up, install, verify and uninstall. Commands that write to the device
+  are gated: `install`, `uninstall` and `harden --apply` on a verified full backup, `alert set
+  --apply` on a snapshot of the config it changes, and `purge --apply` on a verified local copy of
+  the recordings unless you pass `--force`.
 - Pull recordings incrementally and re-analyze them with newer detectors.
 - A long-term cell database, a known-cell cross-check against OpenCelliD and beaconDB exports, and
   GPS track import with GeoJSON maps of cells and warnings.
@@ -119,7 +121,7 @@ Build details are in [docs/BUILD.md](docs/BUILD.md), and the host gate (format, 
 |---|---|
 | Device | `doctor`, `check`, `status`, `rescue` (read-only); `backup`, `verify`; `install`, `uninstall` (backup-gated, dry-run unless `--apply`) |
 | Hardening and alerts | `harden` (assess; `--apply` is backup-gated); `alert status`, `alert test`, `alert set` |
-| Recordings | `pull-logs`, `reanalyze`, `purge` (`--apply` needs a verified pull) |
+| Recordings | `pull-logs`, `reanalyze`, `purge` (`--apply` needs a verified pull; `--force` deletes without one) |
 | Data platform | `cells`, `gps`, `map`, `bundle`, `interop` ([docs/CELL-DATABASE.md](docs/CELL-DATABASE.md)) |
 
 Run `orx --help` for every option. The API password is read from `ORX_API_PASSWORD_FILE` or
@@ -180,8 +182,9 @@ flowchart TD
   IMEI, and with the `full` capture profile your own traffic too. Keep them private. To share what
   a recording showed, use an evidence bundle (`orx bundle`), which carries no capture bytes.
 - **The device can be bricked.**
-  - Every write this project makes is preceded by a verified, checksummed file-level backup, and
-    the install, configuration and hardening changes can be undone from it.
+  - Install, uninstall and hardening writes require a verified, checksummed file-level backup and
+    can be undone from it; `alert set` snapshots the config it changes; `purge` deletes recordings
+    for good, so keep a verified pull (it requires one unless you pass `--force`).
   - That does not cover a corrupted flash: a read-only EDL backup of the partitions has been
     taken, but restoring from one is not proven yet, so there is no proven software unbrick path.
   - Boot images are signature-checked, so firmware-level changes are limited to spare units
