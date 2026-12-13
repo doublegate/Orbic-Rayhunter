@@ -1,4 +1,4 @@
-From e8cbaea996c583e2f1a8bc5fda3ecb7c3596e0ea Mon Sep 17 00:00:00 2001
+From c0377590f5f6f50a2a50f3ffc9bb5a6449d79bcb Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 12 Dec 2026 11:05:31 -0500
 Subject: [PATCH] [UPSTREAM] analysis: record a serving-cell change to a much
@@ -28,7 +28,7 @@ On a stationary Orbic RC400L's 57-recording corpus: 0 records.
  create mode 100644 lib/src/analysis/propagation_fingerprint.rs
 
 diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
-index 33072f9..5cdc807 100644
+index 38959c4..57a1800 100644
 --- a/lib/src/analysis/analyzer.rs
 +++ b/lib/src/analysis/analyzer.rs
 @@ -27,6 +27,7 @@ use super::{
@@ -57,7 +57,7 @@ index 33072f9..5cdc807 100644
              // No overrides: every cause uses its catalog default.
              nas_reject_cause_severity: std::collections::BTreeMap::new(),
          }
-@@ -737,6 +742,10 @@ impl Harness {
+@@ -738,6 +743,10 @@ impl Harness {
              harness.add_analyzer(Box::new(PreSecurityUeInfoAnalyzer::default()))
          }
  
@@ -68,7 +68,7 @@ index 33072f9..5cdc807 100644
          if analyzer_config.diagnostic_analyzer {
              harness.add_analyzer(Box::new(DiagnosticAnalyzer {}));
          }
-@@ -1019,6 +1028,7 @@ mod tests {
+@@ -1020,6 +1029,7 @@ mod tests {
          assert!(!config.rrc_null_integrity);
          assert!(!config.cell_consistency);
          assert!(!config.pre_security_ue_info);
@@ -76,7 +76,7 @@ index 33072f9..5cdc807 100644
          // A config that sets an existing key keeps the rest at their defaults.
          let config: AnalyzerConfig =
              serde_json::from_value(json!({ "imsi_requested": true })).unwrap();
-@@ -1032,6 +1042,7 @@ mod tests {
+@@ -1033,6 +1043,7 @@ mod tests {
          assert!(!config.rrc_null_integrity);
          assert!(!config.cell_consistency);
          assert!(!config.pre_security_ue_info);

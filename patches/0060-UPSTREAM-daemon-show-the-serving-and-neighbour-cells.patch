@@ -1,4 +1,4 @@
-From 8f38d15fe68b2eab2bcf7794131a24406d6d84a1 Mon Sep 17 00:00:00 2001
+From 938decfbbb6f2962b72ae3365d9cc6071e22f86a Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Tue, 8 Dec 2026 20:19:11 -0500
 Subject: [PATCH] [UPSTREAM] daemon: show the serving and neighbour cells in
@@ -39,7 +39,7 @@ vitest for the web formatters.
  create mode 100644 daemon/web/src/lib/systemStats.spec.ts
 
 diff --git a/daemon/src/diag.rs b/daemon/src/diag.rs
-index e640ce0..7e31d6d 100644
+index c5881bc..efb77af 100644
 --- a/daemon/src/diag.rs
 +++ b/daemon/src/diag.rs
 @@ -25,6 +25,7 @@ use rayhunter::DeviceMetadata;
@@ -50,7 +50,7 @@ index e640ce0..7e31d6d 100644
  use rayhunter::diag::{DataType, Message, MessagesContainer};
  use rayhunter::diag_device::DiagDevice;
  use rayhunter::qmdl::QmdlWriter;
-@@ -468,17 +469,22 @@ impl DiagTask {
+@@ -563,17 +564,22 @@ impl DiagTask {
                  debug!("done!");
              }
  

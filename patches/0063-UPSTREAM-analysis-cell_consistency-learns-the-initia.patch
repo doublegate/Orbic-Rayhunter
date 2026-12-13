@@ -1,4 +1,4 @@
-From 97b48a0d51b27091e16112975dab67204d0e0104 Mon Sep 17 00:00:00 2001
+From 966477c8aa7de64055f32b040f659c452c08e77a Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 12 Dec 2026 10:38:30 -0500
 Subject: [PATCH] [UPSTREAM] analysis: cell_consistency learns the initial cell

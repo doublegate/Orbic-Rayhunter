@@ -2,19 +2,19 @@
 
 ### Added
 
-- **The web UI shows the installed version** (T-OR-209, patch 0064, `[LOCAL]`): `vX.Y.Z` beside the
+- **The web UI shows the installed version** (T-OR-209, patch 0068, `[LOCAL]`): `vX.Y.Z` beside the
   Rayhunter logo in the header. `scripts/build.sh` bakes the overlay version into the daemon
   (`ORX_RELEASE_VERSION`), which reports it as `runtime_metadata.release_version` in
   `/api/system-stats`; the header falls back to upstream's version when the field is absent.
 
-- **Detection depth II, part 1** (Phase 9 Sprint 9.1, patches 0055-0057):
-  - **Serving and neighbour cells in the system stats** (T-OR-130, 0055-0056): ML1 measurements
+- **Detection depth II, part 1** (Phase 9 Sprint 9.1, patches 0059-0061):
+  - **Serving and neighbour cells in the system stats** (T-OR-130, 0059-0060): ML1 measurements
     now carry RSRQ and RSSI as well as RSRP, with 3GPP reporting-range checks; the daemon keeps
     the latest serving cell (PCI, EARFCN, RSRP/RSRQ/RSSI) and the latest neighbour report per
     carrier (cell count and strongest cell), serves them as an optional `cell` object in
     `GET /api/system-stats` (with each report's age), and the web UI's System Information panel
     shows them. Upstream's `fix-81-2` parser was already in v0.12.0+, so nothing was adopted.
-  - **LTE MAC transport blocks in pcap exports** (T-OR-131, 0057): MAC DL/UL logs
+  - **LTE MAC transport blocks in pcap exports** (T-OR-131, 0061): MAC DL/UL logs
     (`0xb063`/`0xb064`) become framed MAC-LTE GSMTAP frames in `rayhunter-check --pcapify` and the
     daemon's pcap download, one per logged transport block (MAC header only, as with SCAT).
     Analysis is unchanged: reports over the 52 unit recordings are byte-identical.
@@ -27,23 +27,23 @@
     after reject causes #13 and #15, a boot cell-scan grace window, (EARFCN, PCI) keying,
     `freqBandIndicator-v9e0`, and capture-profile byte shares. It also gives the on-disk idle
     growth: about 0.15 MB/h compressed.
-- **Detection depth II, part 2** (Phase 9, patches 0058-0063; off by default):
-  - **Pre-security reject label** (T-OR-171 first step, 0058): `nas_reject_identity` v2 labels an
+- **Detection depth II, part 2** (Phase 9, patches 0062-0067; off by default):
+  - **Pre-security reject label** (T-OR-171 first step, 0062): `nas_reject_identity` v2 labels an
     Attach Reject `pre-security` when the Attach Request identified the UE by IMSI/IMEI (no usable
     security context) and no Security Mode Command followed; other rejects stay `security phase
     unknown`. Severity is unchanged. All 43 rejects in the 57-recording corpus are pre-security.
-  - **Initial-search grace window and new-cell records** (T-OR-132, 0059): `cell_consistency` v1
+  - **Initial-search grace window and new-cell records** (T-OR-132, 0063): `cell_consistency` v1
     learns the first 5 minutes after the recording's first SIB1, then records each new cell once
     as Informational (at most 32). The corpus has 11, from reselections and re-scans.
-  - **UEInformationRequest before AS security** (T-OR-136, 0060): new analyzer
+  - **UEInformationRequest before AS security** (T-OR-136, 0064): new analyzer
     `pre_security_ue_info`, Medium.
-  - **SIB2 changed without a new value tag** (T-OR-134, 0063): `cell_consistency` v2 warns Low
+  - **SIB2 changed without a new value tag** (T-OR-134, 0067): `cell_consistency` v2 warns Low
     when a cell's SIB2 changes but its SIB1 `systemInfoValueTag` does not, which TS 36.331 forbids;
     0 on the corpus.
-  - **Serving-cell power jump** (T-OR-133, 0062): new analyzer `propagation_fingerprint`
+  - **Serving-cell power jump** (T-OR-133, 0066): new analyzer `propagation_fingerprint`
     records, as Informational, a change to a serving cell at least 20 dB stronger than the previous
     one. It is the first consumer of the ML1 measurement interface; 0 records on the corpus.
-  - **`forensic` capture profile** (T-OR-137, 0061): `full` plus the security-protected NAS, RRC
+  - **`forensic` capture profile** (T-OR-137, 0065): `full` plus the security-protected NAS, RRC
     MIB / serving-cell info and RACH codes. Opt-in; whether the modem emits each code is still to
     be confirmed on the device.
 

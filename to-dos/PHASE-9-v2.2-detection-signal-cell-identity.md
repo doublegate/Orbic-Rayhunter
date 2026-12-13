@@ -8,7 +8,7 @@ Parse-only; the one device-touching item (T-OR-137) is config-only. Tickets T-OR
 
 ## Sprint 9.1: Capture profiles + measurement / MAC parsing (v2.2.0, part 1)
 
-- [ ] T-OR-137 (`forensic` profile done, patch 0061; on-device confirmation open): detector-targeted DIAG capture profiles (forensic/rach/measurement) enabling
+- [ ] T-OR-137 (`forensic` profile done, patch 0065; on-device confirmation open): detector-targeted DIAG capture profiles (forensic/rach/measurement) enabling
       0xB0C1/0xB0C2/0xB0EA/0xB0EB/0xB061/**0xB062**/0xB167/0xB168, plugging into the existing
       `capture_profile` config + configurable `DiagDevice` log set (T-OR-067, patch 0024). Config-only
       (low-risk). **Gated on the read-only diagchar-contention check T-OR-099 (v1.9.0, Phase 7).**
@@ -19,11 +19,11 @@ Parse-only; the one device-touching item (T-OR-137) is config-only. Tickets T-OR
 - [x] T-OR-130: adopt/rebase upstream `fix-81-2` -- serving + neighbour RSRP/RSRQ/PCI/EARFCN via ML1
       0xB17F/0xB180, modularizing `lib/diag`. Feeds the `Ml1Measurement`/`report_measurement` trait
       already landed by T-OR-058 (patch 0018, done), extending it to serving + neighbour cells.
-      **Done (patches 0055, 0056):** `fix-81-2` was already in upstream (v0.12.0+); RSRQ/RSSI
+      **Done (patches 0059, 0060):** `fix-81-2` was already in upstream (v0.12.0+); RSRQ/RSSI
       and reporting-range checks added (the neighbour and container count bounds shipped earlier
       in patch 0048, T-OR-197), and the latest serving/neighbour cells shown in `/api/system-stats` and the web System Information panel.
 - [x] T-OR-131: adopt upstream `fix-457` -- LTE MAC DL/UL parsing into GSMTAP/PCAP (foxhunting data).
-      **Done (patch 0057):** transport blocks decoded per SCAT's layouts and exported as framed
+      **Done (patch 0061):** transport blocks decoded per SCAT's layouts and exported as framed
       MAC-LTE in `--pcapify` and the daemon's pcap download; the analyzer path is unchanged.
 
 Acceptance: the T-OR-137 capture profiles enable 0xB0C1/0xB0C2/0xB0EA/0xB0EB/0xB061/0xB062/0xB167/
@@ -37,14 +37,14 @@ existing corpus is reproducible.
 
 - [ ] T-OR-132: cell-identity consistency monitor (ECGI/PCI/EARFCN/TAC churn; TAC-change-while-
       stationary using GPS when available) -- realizes T-OR-118. Corroborating-weight; per-region tuning.
-- [x] T-OR-133 (patch 0062, `propagation_fingerprint`): anomalous-propagation / RSRP fingerprint (impossible power; post-reselection
+- [x] T-OR-133 (patch 0066, `propagation_fingerprint`): anomalous-propagation / RSRP fingerprint (impossible power; post-reselection
       dominance). Corroborating-weight only (RF swings from mobility/multipath = high FP alone).
-- [ ] T-OR-134 (SIB2-without-value-tag check done, patch 0063; learned distributions open): SIB/MIB distribution monitor -- learn per-operator SIB1/SIB2 field distributions and
+- [ ] T-OR-134 (SIB2-without-value-tag check done, patch 0067; learned distributions open): SIB/MIB distribution monitor -- learn per-operator SIB1/SIB2 field distributions and
       flag outliers; harden the existing SIB6/7 + incomplete-SIB rules.
 - [ ] T-OR-135: RACH timing-advance outlier (0xB167/0xB168/0xB062 -> `report_measurement`) -- realizes
       T-OR-117 (upstream #756). Single-sample, corroborating-only; needs active SIM to calibrate.
       Its DIAG codes are enabled by T-OR-137, which now lands first in Sprint 9.1.
-- [ ] T-OR-136 (UEInformationRequest part done, patch 0060; paging rate and LPP open): paging anomaly + pre-security measurement/UEInformationRequest-solicitation flags.
+- [ ] T-OR-136 (UEInformationRequest part done, patch 0064; paging rate and LPP open): paging anomaly + pre-security measurement/UEInformationRequest-solicitation flags.
 
 Acceptance: each heuristic ships golden vectors and is off-by-default pending T-OR-157; documented in
 `docs/DETECTION-HEURISTICS.md` with its FP risk and the data it consumes; 0 new warnings on the
@@ -89,7 +89,7 @@ classification; off-by-default pending T-OR-157; documented in `docs/DETECTION-H
 
 ## Owner requests (v2.2.0)
 
-- [x] T-OR-209 (patch 0064): the web UI header shows the installed version (`vX.Y.Z`) beside the
+- [x] T-OR-209 (patch 0068): the web UI header shows the installed version (`vX.Y.Z`) beside the
       logo; `scripts/build.sh` bakes it in, the release process bumps it before the RC build.
 
 ## Carried over from Phase 8 (tracked in its plan)
@@ -112,10 +112,10 @@ recordings). Each point is also noted on its ROADMAP row.
 
 - [x] Re-check the corpus with the Sprint 9.1 checker: 0 parse errors, 0 skips, 0 malformed MAC
       frames, all ML1 records V5, neighbour reports 1-3 cells.
-- [x] T-OR-171: try the sequence rule first (done, patch 0058: by IMSI/IMEI attach only; all 43 corpus rejects labelled pre-security) ("no SMC since the attach this recording saw" =
+- [x] T-OR-171: try the sequence rule first (done, patch 0062: by IMSI/IMEI attach only; all 43 corpus rejects labelled pre-security) ("no SMC since the attach this recording saw" =
       pre-security). It covers every corpus reject without `0xB0EA`.
 - [ ] T-OR-128/136: add the boot #13/#15/#15 retry burst across TAs as a benign synthetic vector.
-- [x] T-OR-132: grace window over the first-attach/cell-search phase (done, patch 0059: 5 min, ECGI key) (minutes); key cells on
+- [x] T-OR-132: grace window over the first-attach/cell-search phase (done, patch 0063: 5 min, ECGI key) (minutes); key cells on
       (EARFCN, PCI) or the ECGI (the serving PCI is reused on a second carrier).
 - [ ] T-OR-132/134: read `freqBandIndicator-v9e0` / `multiBandInfoList-v9e0` (the band-66 cell
       signals 64).

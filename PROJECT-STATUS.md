@@ -3,27 +3,27 @@
 Single source of truth for the current state of Orbic-Rayhunter. Other files point here instead
 of restating status. Updated at every sprint and phase boundary.
 
-- Last updated: 2026-12-12 (**v2.1.1 release candidate installed and checked**; PR #82 final
-  review round clean; release in progress).
-  - **Build:** the installed build is the v2.1.1 release candidate (patches 0001-0058 from PR #82
-    35b98a6; daemon sha256 `3170f0a8e10e1a16851476869d0fb0538060a56743bb61924e80c4d4e1ec3ade`,
-    init script `8c1a6504...`), installed 2026-12-12 23:09 EST from the verified backup
-    `backups/2026-12-13-pre-v2.1.1-rc-install`.
-  - **Checks:** the smoke list passed (hashes, recording, stop/start, download, log clean, reboot
-    persistence, :24 closed afterwards) and so did the clock-jump check: a recording started two
-    days behind was re-dated in place, kept its originals, kept capturing and downloaded whole; a
-    second step only logged; `/etc/timestamp` was current. No soak for this release (owner
-    decision). Evidence: `backups/2026-12-12-v2.1.1-rc/RC-CHECK.md`.
-  - **Review:** four fix rounds, then a final clean round under the owner's stop rule; its
-    non-blocking findings are T-OR-211. A pre-existing dash stop race found on the way is T-OR-210.
-  - **Known issues:** T-OR-200 and T-OR-201 are unchanged (v2.2.0); the hourly reboot watch has seen
-    no unexplained drop.
+- Last updated: 2026-12-12 (**v2.1.1 released and installed**; v2.2.0 rebased onto it, version
+  2.2.0 set before its release candidate).
+  - **Build:** the unit runs the v2.1.1 release daemon (sha256
+    `3170f0a8e10e1a16851476869d0fb0538060a56743bb61924e80c4d4e1ec3ade`), which is the tested release
+    candidate, installed 2026-12-12 23:09 EST from the verified backup
+    `backups/2026-12-13-pre-v2.1.1-rc-install`. Tag v2.1.1 (PR #82, 03b55b0) was published with it.
+  - **v2.2.0:** `feat/v2.2.0-sprint-9.1-ml1-mac` is rebased onto v2.1.1; its patches are now
+    0059-0068 (68 in all; 62 `[UPSTREAM]`). Next: PR, review, an RC with the smoke list and a 3 h
+    soak, then release.
+  - **Known issues:** T-OR-200 and T-OR-201 are unchanged; the hourly reboot watch has seen no
+    unexplained drop. T-OR-210 (dash stop race) and T-OR-211 (re-date review follow-ups) are open.
 
 ## Status history
 
 Dated snapshots of the "Last updated" line, newest first. They record what was true on that date
 and are not updated afterwards.
 
+- **2026-12-12, v2.1.1 released:** tag v2.1.1 (PR #82, 03b55b0) with the tested daemon `3170f0a8...`.
+  The RC passed the smoke list and the on-device clock-jump check (a recording started two days
+  behind was re-dated in place); no soak (owner decision). Four review fix rounds, then a final
+  clean round under the owner's stop rule.
 - **2026-12-12, v2.1.0 released:** tag v2.1.0 (PR #80, release docs PR #81) with the tested daemon
   `b30c670f...` after a 3 h RC soak (RSS 3.3 MiB, CPU 0.38-0.43%); the capture analysis found
   T-OR-206/207, and 71 pulled recordings were purged from the unit.
@@ -159,7 +159,7 @@ write-restore proof (T-OR-147). Phases 8-14 (v2.1.0-v3.0.0) are planned in
 | 6 | v1.4.0..v1.6.0 | Performance, UI/UX, security | v1.4.0 (perf profiling + supervision), v1.5.0 (UI/UX: `orx status`, framebuffer probe, charge-boot display; + early security: bind_address, config 0600), and **v1.6.0 (security hardening: `orx harden`, STOCK-HARDENING.md, threat-model review, LTE-MAC skip fix) released 2026-11-28**; T-OR-081/085 carried forward | [to-dos/PHASE-6-v1.4-v1.6-performance-hardening.md](to-dos/PHASE-6-v1.4-v1.6-performance-hardening.md) |
 | 7 | v1.7.0..v2.0.0 | API auth, host pipeline, firmware RE, soak, release | **v1.7.0 released + installed** (API auth, T-OR-081); **v1.8.0 released** (host data pipeline, T-OR-089/090/093; scrub/bundle T-OR-091/092 deferred to T-OR-145); **v1.9.0 released + installed** (firmware RE tier first pass, T-OR-094/095/096/097/099/170, plus the display menu fix T-OR-172); v1.10.0 merged to `main` (PR #66 with #67: display modes, web theme, detector defaults, stock-UI takeover, review backlog; merged to `main`; its release build added T-OR-196/197; **v1.10.0 released + installed** 2026-12-12 after a 72 h soak); **v2.0.0 released + installed** 2026-12-12 (T-OR-104 audit, T-OR-198 `wpa_sta.conf` 0600, T-OR-199, RC rehearsal T-OR-103, release T-OR-105); **Phase 7 closed** | [to-dos/PHASE-7-v1.7-v2.0-pipeline-firmware-release.md](to-dos/PHASE-7-v1.7-v2.0-pipeline-firmware-release.md) |
 | 8 | v2.1.0 | Detection depth I: multi-event reports, non-DIAG harness input, reject-cause classification | **in review** (PR #80, `feat/v2.1.0-detection-depth-1`, T-OR-126..129, patches 0051-0054 on v2.0.0) | [to-dos/PHASE-8-v2.1-detection-reject-cause.md](to-dos/PHASE-8-v2.1-detection-reject-cause.md) |
-| 9 | v2.2.0 | Detection depth II: signal, cell identity, measurement | **Sprint 9.1 done, and T-OR-133 and first steps of T-OR-132/134/136/137/171 (patches 0058-0063), on a branch** (`feat/v2.2.0-sprint-9.1-ml1-mac`, T-OR-130/131: ML1 serving/neighbour measurements, LTE MAC pcap export; patches 0055-0057, stacked on v2.1.0); T-OR-137 gated on T-OR-148; Sprints 9.2/9.3 open | [to-dos/PHASE-9-v2.2-detection-signal-cell-identity.md](to-dos/PHASE-9-v2.2-detection-signal-cell-identity.md) |
+| 9 | v2.2.0 | Detection depth II: signal, cell identity, measurement | **Sprint 9.1 done, and T-OR-133 and first steps of T-OR-132/134/136/137/171 (patches 0062-0067), on a branch** (`feat/v2.2.0-sprint-9.1-ml1-mac`, T-OR-130/131: ML1 serving/neighbour measurements, LTE MAC pcap export; patches 0059-0061, stacked on v2.1.0); T-OR-137 gated on T-OR-148; Sprints 9.2/9.3 open | [to-dos/PHASE-9-v2.2-detection-signal-cell-identity.md](to-dos/PHASE-9-v2.2-detection-signal-cell-identity.md) |
 | 10-14 | v2.3.0..v3.0.0 | Advanced detection, host platform, firmware tier, lab+ML, fleet/UX | **planned** (research-backed arc; T-OR-126..169 plus T-OR-171 in Phase 9; T-OR-170, minted with them, belongs to Phase 7): reject-cause/Marlin detection, signal/cell-identity, host data platform, firmware tier (the v2.5.0 high-risk tier is gated on the T-OR-147 write-restore proof on a spare unit and carries only the net-new scope beyond the v1.9.0 low/medium firmware rather than re-doing it), shielded lab + true-positive calibration + ML, fleet + power-user UX, v3.0.0 | [to-dos/](to-dos/) PHASE-8..14 |
 
 ## Capability matrix
@@ -222,13 +222,11 @@ write-restore proof (T-OR-147). Phases 8-14 (v2.1.0-v3.0.0) are planned in
 
 ## Prioritized remaining work
 
-1. v2.1.1 (PR #82, patches 0055-0058; T-OR-206, T-OR-207, T-OR-208): reviewed and checked on the
-   device; merge, tag, publish with the tested daemon. Follow-ups T-OR-210 (dash stop race) and
-   T-OR-211 (re-date review follow-ups) are open.
-2. v2.2.0 (Phase 9, `feat/v2.2.0-sprint-9.1-ml1-mac`): its patches move to 0059-0067 once v2.1.1
-   merges; then review, an RC with a 3 h soak, and release. T-OR-200 and T-OR-201 stay open until
-   someone is at the device; the 2026-12-12 tests did not reproduce a reboot (see
-   `to-dos/PHASE-8-v2.1-detection-reject-cause.md`).
+1. v2.2.0 (Phase 9, `feat/v2.2.0-sprint-9.1-ml1-mac`, patches 0059-0068): PR, review, an RC with
+   the smoke list (including the release-version check) and a 3 h soak, then release.
+2. Follow-ups T-OR-210 (dash stop race) and T-OR-211 (re-date review follow-ups). T-OR-200 and
+   T-OR-201 stay open until someone is at the device; the 2026-12-12 tests did not reproduce a
+   reboot (see `to-dos/PHASE-8-v2.1-detection-reject-cause.md`).
 3. Leftover Phase 7 items (see [ROADMAP.md](ROADMAP.md)), including install config
    preservation (T-OR-173).
 4. Active-SIM work as soon as a SIM is activated: T-OR-019 (0x11EB), T-OR-061 (true-positive

@@ -1,4 +1,4 @@
-From af7410e72e758e7f134d7538fa87d4010a4d6a3f Mon Sep 17 00:00:00 2001
+From cce348baf9f6ab972d81d24cacdb36ba409ada38 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 12 Dec 2026 10:38:31 -0500
 Subject: [PATCH] [UPSTREAM] daemon: forensic capture profile

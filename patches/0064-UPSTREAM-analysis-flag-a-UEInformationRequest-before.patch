@@ -1,4 +1,4 @@
-From f5c7a6135bef5adb40dfbd35ab4c1b172eea673e Mon Sep 17 00:00:00 2001
+From 2c6f4748a3760f6a2270d31dfec7ac67692d9306 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 12 Dec 2026 10:38:31 -0500
 Subject: [PATCH] [UPSTREAM] analysis: flag a UEInformationRequest before AS
@@ -26,7 +26,7 @@ so a fixed threshold needs per-network calibration first.
  create mode 100644 lib/src/analysis/pre_security_ue_info.rs
 
 diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
-index dc8f0e2..33072f9 100644
+index d0d0edf..38959c4 100644
 --- a/lib/src/analysis/analyzer.rs
 +++ b/lib/src/analysis/analyzer.rs
 @@ -25,6 +25,7 @@ use super::{
@@ -55,7 +55,7 @@ index dc8f0e2..33072f9 100644
              // No overrides: every cause uses its catalog default.
              nas_reject_cause_severity: std::collections::BTreeMap::new(),
          }
-@@ -728,6 +733,10 @@ impl Harness {
+@@ -729,6 +734,10 @@ impl Harness {
              harness.add_analyzer(Box::new(CellConsistencyAnalyzer::default()))
          }
  
@@ -66,7 +66,7 @@ index dc8f0e2..33072f9 100644
          if analyzer_config.diagnostic_analyzer {
              harness.add_analyzer(Box::new(DiagnosticAnalyzer {}));
          }
-@@ -1009,6 +1018,7 @@ mod tests {
+@@ -1010,6 +1019,7 @@ mod tests {
          assert!(!config.imsi_paging);
          assert!(!config.rrc_null_integrity);
          assert!(!config.cell_consistency);
@@ -74,7 +74,7 @@ index dc8f0e2..33072f9 100644
          // A config that sets an existing key keeps the rest at their defaults.
          let config: AnalyzerConfig =
              serde_json::from_value(json!({ "imsi_requested": true })).unwrap();
-@@ -1021,6 +1031,7 @@ mod tests {
+@@ -1022,6 +1032,7 @@ mod tests {
          assert!(!config.imsi_paging);
          assert!(!config.rrc_null_integrity);
          assert!(!config.cell_consistency);
