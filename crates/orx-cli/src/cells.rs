@@ -453,8 +453,10 @@ fn cells_import(rest: &[String]) -> Result<(), CmdError> {
     let db = db_of(&f);
     let bin = crate::reanalyze::resolve_check_bin(f.value("--check-bin").map(Path::new))?;
     subcmd::private_dir(&db.join("cells"))?;
-    let staging = db.join("cells").join(".import.ndjson");
-    let _ = std::fs::remove_file(&staging);
+    // rayhunter-check writes into a new private directory, so its output path
+    // cannot be a planted symlink.
+    let staging_dir = subcmd::private_temp_dir("cells")?;
+    let staging = staging_dir.join("import.ndjson");
     let status = std::process::Command::new(&bin)
         .arg("-q")
         .arg("--path")
@@ -462,14 +464,13 @@ fn cells_import(rest: &[String]) -> Result<(), CmdError> {
         .arg("--cells")
         .arg(&staging)
         .stdout(std::process::Stdio::null())
-        .status()
-        .map_err(|e| format!("spawn {}: {e}", bin.display()))?;
+        .status();
+    let text = std::fs::read_to_string(&staging).unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&staging_dir);
+    let status = status.map_err(|e| format!("spawn {}: {e}", bin.display()))?;
     if !status.success() {
-        let _ = std::fs::remove_file(&staging);
         return Err(CmdError::Fail(format!("rayhunter-check failed on {dir}")));
     }
-    let text = std::fs::read_to_string(&staging).unwrap_or_default();
-    let _ = std::fs::remove_file(&staging);
     let (added, total) = merge(&db, &text)?;
     println!(
         "cells import: {added} new observation(s), {total} stored ({})",

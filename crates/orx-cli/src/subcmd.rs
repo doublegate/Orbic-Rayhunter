@@ -150,31 +150,82 @@ pub fn private_dir(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Write `contents` to `path` owner-only (0600), atomically: a temporary file in
-/// the same directory, then a rename.
+/// A name no other call in this process (or, with the pid and the clock, any
+/// other process) uses.
+pub fn unique_suffix() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    format!(
+        "{}-{nanos}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// Write `contents` to `path` owner-only (0600), atomically: a new temporary
+/// file in the same directory, then a rename. The temporary file is created
+/// with `create_new` (O_CREAT|O_EXCL), so it is never an existing file or a
+/// planted symlink; its name is unique, and a collision retries.
 pub fn write_private(path: &Path, contents: &[u8]) -> Result<(), String> {
     let dir = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let tmp = dir.join(format!(
-        ".{}.tmp",
-        path.file_name().and_then(|n| n.to_str()).unwrap_or("out")
-    ));
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
+    let base = path.file_name().and_then(|n| n.to_str()).unwrap_or("out");
+    for _ in 0..8 {
+        let tmp = dir.join(format!(".{base}.{}.tmp", unique_suffix()));
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = match opts.open(&tmp) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("create {}: {e}", tmp.display())),
+        };
+        if let Err(e) = f.write_all(contents).and_then(|()| f.sync_all()) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("write {}: {e}", tmp.display()));
+        }
+        return std::fs::rename(&tmp, path).map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("rename to {}: {e}", path.display())
+        });
     }
-    let mut f = opts
-        .open(&tmp)
-        .map_err(|e| format!("create {}: {e}", tmp.display()))?;
-    f.write_all(contents)
-        .and_then(|()| f.sync_all())
-        .map_err(|e| format!("write {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("rename to {}: {e}", path.display()))
+    Err(format!(
+        "could not create a temporary file beside {}",
+        path.display()
+    ))
+}
+
+/// A new private (0700) directory under the system temporary directory, for a
+/// file another program writes. `create_dir` fails if the name exists, so the
+/// directory cannot be pre-planted. The caller removes it.
+pub fn private_temp_dir(tag: &str) -> Result<std::path::PathBuf, String> {
+    for _ in 0..8 {
+        let d = std::env::temp_dir().join(format!("orx-{tag}-{}", unique_suffix()));
+        match std::fs::create_dir(&d) {
+            Ok(()) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o700))
+                        .map_err(|e| format!("chmod {}: {e}", d.display()))?;
+                }
+                return Ok(d);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("create {}: {e}", d.display())),
+        }
+    }
+    Err("could not create a private temporary directory".to_string())
 }
 
 /// Great-circle distance in kilometres (haversine).

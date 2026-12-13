@@ -51,6 +51,13 @@ USAGE:
                                          Add a GPX track or Google location history to the track
     orx map --out <file.geojson> [--archive <pull dir>] [--db <dir>]
                                          GeoJSON of the track, cells and placed warnings
+    orx bundle create --dir <pull archive> --recording <name> --out <dir> [--config <toml>]
+                      [--prev <bundle>] [--sign-key <ssh key>] [--check-bin <path>]
+                                         Shareable evidence bundle: regenerated report, redacted
+                                         config, capture hash; scanned, hash-chained, ssh-signed.
+                                         Carries NO capture bytes (identifiers cannot be scrubbed)
+    orx bundle verify --dir <bundle> [--prev <bundle>] [--allowed-signers <f> --identity <id>]
+                                         Re-hash, re-scan, check the chain link and the signature
     orx --version
     orx --help
 
@@ -1321,6 +1328,7 @@ fn take_value(
 
 /// The subcommands `main` dispatches (keep in step with its `match`).
 const COMMANDS: &[&str] = &[
+    "bundle",
     "cells",
     "gps",
     "map",
@@ -1382,6 +1390,7 @@ fn value_flags(cmd: &str) -> &'static [&'static str] {
         "install" => &["--ip", "--dir", "--dist", "--daemon", "--config"],
         "uninstall" => &["--ip", "--dir"],
         "doctor" | "rescue" | "check" | "status" => &["--ip"],
+        "bundle" => orx_cli::bundle::VALUE_FLAGS,
         "cells" => orx_cli::cells::VALUE_FLAGS,
         "gps" => orx_cli::geo::GPS_FLAGS,
         "map" => orx_cli::geo::MAP_FLAGS,
@@ -1423,6 +1432,7 @@ fn main() -> ExitCode {
     }
     match subcommand {
         // The v2.4.0 host-platform commands parse their own arguments.
+        Some("bundle") => orx_cli::bundle::cmd_bundle(&args[1..]),
         Some("cells") => orx_cli::cells::cmd_cells(&args[1..]),
         Some("gps") => orx_cli::geo::cmd_gps(&args[1..]),
         Some("map") => orx_cli::geo::cmd_map(&args[1..]),
@@ -1767,6 +1777,7 @@ mod tests {
         // Commands that parse their own arguments in the library: their value
         // flags come from the module's own list, which its parser also uses.
         for (cmd, flags) in [
+            ("bundle", orx_cli::bundle::VALUE_FLAGS),
             ("cells", orx_cli::cells::VALUE_FLAGS),
             ("gps", orx_cli::geo::GPS_FLAGS),
             ("map", orx_cli::geo::MAP_FLAGS),
@@ -1776,7 +1787,7 @@ mod tests {
         }
         for arm in main_src.split("\n        Some(").skip(1) {
             let head = &arm[..arm.find("=>").unwrap()];
-            if ["\"cells\"", "\"gps\"", "\"map\""]
+            if ["\"bundle\"", "\"cells\"", "\"gps\"", "\"map\""]
                 .iter()
                 .any(|c| head.contains(c))
             {
