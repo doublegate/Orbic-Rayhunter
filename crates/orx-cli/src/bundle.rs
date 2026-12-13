@@ -418,15 +418,8 @@ pub fn redact_config(text: &str) -> String {
             continue; // blank lines, anything else
         };
         let (key, value) = (key.trim(), value.trim());
-        // A bare key only; a quoted or dotted-quoted key, or anything with a
-        // comment marker in it, is dropped.
-        if key.is_empty()
-            || !key
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
-        {
-            continue;
-        }
+        // Track a multiline value first, whatever happens to the key, so its
+        // body is never parsed as top-level keys.
         for delim in ["\"\"\"", "'''"] {
             if value.starts_with(delim) && !value[3..].contains(delim) {
                 open = Some(delim);
@@ -434,6 +427,15 @@ pub fn redact_config(text: &str) -> String {
         }
         if open.is_none() && value.starts_with('[') && !value.contains(']') {
             open = Some("]");
+        }
+        // A bare key only; a quoted or dotted-quoted key, or anything with a
+        // comment marker in it, is dropped.
+        if key.is_empty()
+            || !key
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_-.".contains(&c))
+        {
+            continue; // its value, multiline or not, is skipped with it
         }
         if secretish(key) {
             out.push(format!("{key} = \"REDACTED\""));
@@ -980,6 +982,9 @@ mod tests {
         let red =
             redact_config("# old_pin = \"x9\"\n# example = \"\"\"\nlevel = 4\n\"q\" = \"y\"\n");
         assert!(!red.contains("old_pin") && !red.contains("\"q\"") && red.contains("level = 4"));
+        // A rejected key opening a multiline string must not expose its body.
+        let red = redact_config("\"q\" = \"\"\"\npin = 1234\n\"\"\"\nlevel = 5\n");
+        assert!(!red.contains("1234") && red.contains("level = 5"), "{red}");
         let red = redact_config("[api_auth] # https://private.example/topic\n[[x]]\n");
         assert!(
             !red.contains("private.example") && red.contains("[api_auth]") && red.contains("[[x]]")
