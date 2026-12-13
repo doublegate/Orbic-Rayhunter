@@ -1,20 +1,19 @@
-# Host data pipeline (v1.8.0)
+# Host data pipeline (v1.8.0, extended in v2.4.0)
 
 The host-side `orx` tool pulls recordings off the device and turns them into a local, re-analyzable,
 archivable corpus. Everything here runs on the host over USB/Wi-Fi; none of it changes the device or
-the daemon. Tickets T-OR-089, T-OR-090, T-OR-093 (Phase 7).
-
-> **Identifier scrubbing / share bundles (`orx scrub`/`orx bundle`, T-OR-091/092) are NOT in v1.8.0.**
-> Byte-matching removal of IMSI/IMEI/TMSI from captures cannot be *guaranteed* (identifiers are packed
-> at arbitrary bit offsets in NAS/RRC), so a correct, safe sanitizer for public sharing needs the
-> NAS/RRC decoder. That work is deferred to a dedicated follow-up aligned with **T-OR-145 (v2.4.0)**.
+the daemon. Tickets T-OR-089, T-OR-090, T-OR-093 (Phase 7); v2.4.0 adds the cell database, GPS
+intake and maps, evidence bundles and per-type cross-decode (T-OR-142..146), specified in
+[CELL-DATABASE.md](CELL-DATABASE.md).
 
 ```text
 device :8080 ──orx pull-logs──▶ archive/            (QMDL + ndjson + archive-index.json)
                                    │
                         orx reanalyze (patched rayhunter-check)
                                    │
-                        scripts/scat-crosscheck.sh (regression check)
+                        scripts/scat-crosscheck.sh --per-type (regression check)
+                                   │
+            orx cells import / gps import / map / bundle create   (v2.4.0)
 ```
 
 ## `orx pull-logs --to <dir>` + the archive index (T-OR-089)
@@ -46,13 +45,14 @@ cargo build --release -p rayhunter-check --manifest-path build/rayhunter/Cargo.t
 `orx reanalyze` finds it at `build/rayhunter/target/release/rayhunter-check` or `dist/rayhunter-check`,
 or pass `--check-bin <path>`. It never runs a bare `./rayhunter-check` from the current directory.
 
-## Identifier scrubbing and share bundles -- deferred (T-OR-091/092)
+## Sharing: evidence bundles, not scrubbed captures (T-OR-091/092 -> T-OR-145)
 
-`orx scrub` / `orx bundle` (removing IMSI/IMEI/TMSI from a capture and packaging a sanitized share
-bundle for EFF submission) are **not shipped in v1.8.0**. A byte-matching scrubber cannot *guarantee*
-removal of cellular identifiers -- NAS/RRC messages pack them with ASN.1 UPER at arbitrary bit
-offsets -- so a correct, safe tool for public sharing requires the NAS/RRC decoder. That work is a
-dedicated follow-up aligned with **T-OR-145 (v2.4.0)**. Until then, do not share raw captures.
+A byte-matching scrubber cannot *guarantee* removal of cellular identifiers: NAS/RRC messages pack
+them with ASN.1 UPER at arbitrary bit offsets. So no `orx scrub` exists, and raw captures are never
+shared. v2.4.0 shares what a recording showed instead: `orx bundle create` writes a signed,
+hash-chained bundle with the regenerated analyzer report (allowlisted fields), a redacted config and
+the capture's hash, and **no capture bytes**; every file is scanned for identifiers before it is
+hashed. See [CELL-DATABASE.md](CELL-DATABASE.md#evidence-bundles-t-or-145).
 
 ## `scripts/scat-crosscheck.sh <qmdl-or-dir>` (T-OR-093)
 
@@ -64,3 +64,18 @@ auto-detects SCAT, `rayhunter-check`, and a pcap counter (`tshark`/`capinfos`) a
 It never falls back to `$PATH` for `rayhunter-check`. Exit 1 covers either a divergence or a
 per-recording tool error (SCAT or the pcap counter failing on a file); the two are reported
 separately, so a tool error is never presented as a divergence.
+
+**Use `--per-type` (v2.4.0, T-OR-146).** Since v2.2.0 the capture profiles record ML1 measurement
+logs, which our parser counts as messages but which never become GSMTAP, so the total comparison
+diverges by design (about 90%). `--per-type` writes our `--pcapify` pcapng for each recording and
+runs `orx interop compare` against SCAT's pcap, comparing counts per GSMTAP type and sub-type; that
+comparison then decides the verdict and the totals are shown as context. SCAT writes GSMTAP v3 for
+cells whose EARFCN exceeds v2's 14-bit field; orx maps those back to v2 kinds. A kind only we produce
+(SCAT 2.1 has no LTE MAC export) is reported, not failed. First run, SCAT 2.1.2 on 7 real
+recordings: every LTE RRC and NAS kind matched exactly.
+
+```sh
+python3 -m venv build/scat-venv && build/scat-venv/bin/pip install signalcat
+cargo build -p orx-cli
+scripts/scat-crosscheck.sh <pull dir> --scat build/scat-venv/bin/scat --per-type
+```

@@ -29,7 +29,7 @@ Tickets T-OR-141..146 ([ROADMAP.md](../ROADMAP.md)). See
       a raw capture: it stays in gitignored storage and is scrubbed before any share. Documented in
       [docs/SECURITY-MODEL.md](../docs/SECURITY-MODEL.md). This is the only device-writing/daemon item
       in the phase.
-- [ ] T-OR-146: finalize SCAT/QCSuper cross-decode interop (extends T-OR-093) -- import their
+- [x] T-OR-146: finalize SCAT/QCSuper cross-decode interop (extends T-OR-093) -- import their
       GSMTAP/PCAP output and compare message counts with our parser as a regression check.
 
 Acceptance: a concurrent SCAT/QCSuper session captures alongside Rayhunter; cross-decode counts
@@ -40,14 +40,14 @@ restore returns the stock composition.
 
 ## Sprint 11.2: Cell-observation platform (v2.4.0, part 2)
 
-- [ ] T-OR-142: long-term cell-observation DB (ECGI/PCI/EARFCN/TAC/RSRP/time/location), the substrate
+- [x] T-OR-142: long-term cell-observation DB (ECGI/PCI/EARFCN/TAC/RSRP/time/location), the substrate
       for the consistency, RSRP-fingerprint and known-cell features; schema in `docs/CELL-DATABASE.md`.
-- [ ] T-OR-143: known-cell cross-check vs OpenCelliD / beaconDB (Mozilla Location Service retired
+- [x] T-OR-143: known-cell cross-check vs OpenCelliD / beaconDB (Mozilla Location Service retired
       2024) -- down-weight well-established cells, surface unknown ones; offline DB import, coverage-gap
       caveats documented.
-- [ ] T-OR-144: GPS intake (companion phone / USB-GPS over the headless API, GPSD-style; the RC400L
+- [x] T-OR-144: GPS intake (companion phone / USB-GPS over the headless API, GPSD-style; the RC400L
       has no GPS) + geotagged war-driving map + per-recording metadata (upstream #971/#1047/#1133).
-- [ ] T-OR-145: signed / hash-chained reproducible evidence bundles, extending the v1.8.0 `orx scrub`
+- [x] T-OR-145: signed / hash-chained reproducible evidence bundles, extending the v1.8.0 `orx scrub`
       (T-OR-091/092). **A shareable bundle is SCRUBBED first -- signing is not scrubbing.** The bundle
       contains the **scrubbed** QMDL/PCAP + analyzer output + config/version; the scrub report proves
       no original identifier survives; the hash chain + signature then attest that scrubbed artifact.
@@ -65,6 +65,34 @@ cross-check flags an injected unknown cell; evidence bundles verify end-to-end (
 report proves no raw identifier survives); the cell-observation DB and identifier-bearing working
 state live in the gitignored `data/`/`archive/` tree (NOT `backups/`, which holds immutable recovery
 images); any bundled config is secret-redacted.
+
+## Notes for v2.4.0
+
+v2.4.0 shipped the host half of this phase while the device was away (owner decision, 2026-12-13).
+The release ships the tested v2.3.0 daemon unchanged. Current state lives in
+[PROJECT-STATUS.md](../PROJECT-STATUS.md); the spec is [docs/CELL-DATABASE.md](../docs/CELL-DATABASE.md).
+
+- T-OR-141 (the raw-DIAG tap) is a daemon change and moved to v2.4.1, to be tested on the device
+  together with T-OR-214.
+- T-OR-145 departs from the plan above: the bundle carries **no capture bytes**, not a scrubbed
+  QMDL/PCAP. Removing bit-packed identifiers cannot be guaranteed, so instead of a scrub report the
+  bundle holds the regenerated report (allowlisted fields), a redacted config and the capture's hash,
+  and every file is scanned for identifier, cell-value, coordinate and path patterns before it is
+  hashed and signed. T-OR-091 is superseded by this; T-OR-092 is delivered by it.
+- T-OR-144 shipped as an offline import (GPX, Google location history) plus GeoJSON maps; the live
+  companion endpoint and per-recording metadata are T-OR-215, with the T-OR-142 extras (neighbours,
+  RSRQ, band, SIB fingerprint).
+- T-OR-146 acceptance: SCAT 2.1.2 matched every LTE RRC and NAS kind exactly on 7 real recordings,
+  after mapping SCAT's GSMTAP v3 output; the run exposed T-OR-214 (EARFCNs above 16383 truncated in
+  our GSMTAP export). A QCSuper run is part of T-OR-215.
+
+## Follow-ups
+
+- [ ] T-OR-214: write GSMTAP v3 (or otherwise keep the full EARFCN) for cells above EARFCN 16383 in
+      pcap exports; daemon rebuild, device-tested (v2.4.1).
+- [ ] T-OR-215: cell-database extras, live GPS intake endpoint, QCSuper interop run, a lock on
+      the `data/` database against concurrent imports, streamed capture hashing and key-value
+      coordinate detection in bundles.
 
 ## Verification
 
