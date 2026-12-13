@@ -3,7 +3,7 @@
 This file is dated and immutable; corrections go in a new dated file.
 
 **Scope:** the 17 recordings on the unit that the 2026-12-08 and 2026-12-10 analyses did not cover.
-They span 2026-12-12 00:51 to 16:2x EST: the T-OR-200 investigation, the four unexplained reboots
+They span 2026-12-12 00:51 to about 16:15 EST (when they were pulled): the T-OR-200 investigation, the four unexplained reboots
 (T-OR-201), the v2.0.0 release-candidate run and soak, the v2.0.0 install, and the unplug test.
 
 - **Size:** 132,983 messages.
@@ -67,8 +67,8 @@ The Informational records were:
      `[UPSTREAM]` candidate, ticketed as **T-OR-206**.
 3. **The signal decides the storage rate and the cell churn.**
    - **Release-candidate soak (08:38-12:29):** RSRP -116 to -118 dBm, RSRQ -15 to -17. That is the
-     weakest of any soak so far, and below the ~-107 dBm knee found on 2026-12-12 (when the modem
-     starts logging neighbour cells heavily).
+     weakest of any soak so far, and below the ~-107 dBm knee found in the 72 h re-soak analysis earlier on 2026-12-12
+     (`docs/PERFORMANCE.md`; below it the modem logs neighbour cells heavily).
    - **What the weak signal produced:** raw DIAG grew at 0.86 MB/h, 2.7x the 72 h re-soak average
      of 0.315 MB/h. Neighbour logs (0xB180) ran at 2,000-3,900/h. `cell_consistency` recorded 17
      reselections in about 8 hours, against 11 in the whole 52-recording corpus.

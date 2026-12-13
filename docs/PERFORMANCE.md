@@ -258,8 +258,9 @@ keep the partial sample. Anything else is a FAIL that names the reason.
 | 2 | 0.41% | 3.3 MiB | 99.5 MiB | 192.0 MiB | 0.6 MiB | 100% |
 | 3 | 0.38% | 3.3 MiB | 99.4 MiB | 190.9 MiB | 0.8 MiB | 100% |
 
-CPU is a third of the v2.0.0 RC soak's (1.22-1.38%), and the QMDL grew 0.8 MiB in 3 h against
-1.1 MiB. Both fit the stronger signal (about -103 dBm against -117 dBm, see
+CPU is a third of the v2.0.0 RC soak's (1.22-1.38%), and the stored (gzip-compressed) QMDL grew
+0.8 MiB in 3 h against 1.1 MiB. The 0.86 MB/h quoted above for that v2.0.0 run is the raw,
+uncompressed DIAG rate over its weak-signal window, so the two figures measure different things. Both fit the stronger signal (about -103 dBm against -117 dBm, see
 [ref-docs/orbic-capture-analysis-2026-12-12.md](../ref-docs/orbic-capture-analysis-2026-12-12.md))
 rather than any change in the daemon.
 

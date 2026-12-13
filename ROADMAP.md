@@ -47,7 +47,7 @@ v0.13.0 (`upstream/`, commit cd462a1).
 | v1.10.0 | Upstream sync and 72 h soak; display modes and stock-UI takeover; review backlog; daemon review leftovers and dependency advisories (re-soaked) | 7 | T-OR-100 .. T-OR-102, T-OR-176 .. T-OR-186, T-OR-193, T-OR-195 .. T-OR-197 |
 | v2.0.0 | Stable release | 7 | T-OR-103 .. T-OR-105, T-OR-198, T-OR-199 |
 | v2.1.0 | Detection depth I: reject-cause / bidding-down + structural enablers | 8 | T-OR-126 .. T-OR-129 (released 2026-12-12) |
-| v2.2.0 | Detection depth II: signal / cell-identity / measurement | 9 | T-OR-130 .. T-OR-137, T-OR-171, T-OR-200, T-OR-201, T-OR-206, T-OR-207 |
+| v2.2.0 | Detection depth II: signal / cell-identity / measurement | 9 | T-OR-130 .. T-OR-137, T-OR-171, T-OR-200 .. T-OR-207 |
 | v2.3.0 | Marlin Identity-Exposure engine + scoring + 2G/3G | 10 | T-OR-138 .. T-OR-140 |
 | v2.4.0 | Host data platform & interop | 11 | T-OR-141 .. T-OR-146 |
 | v2.5.0 | Firmware / low-level tier | 12 | T-OR-147 .. T-OR-154, T-OR-194 |
