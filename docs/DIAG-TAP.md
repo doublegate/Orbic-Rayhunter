@@ -22,7 +22,7 @@ verified recipe.
 | Fails closed | The daemon refuses to start the tap unless `[api_auth]` has a password (blank or whitespace counts as none) and logs why |
 | Authenticated | Every request must send HTTP Basic credentials matching `[api_auth]` (the web UI's constant-time check) |
 | Loopback only | Its own listener on `127.0.0.1`, whatever `bind_address` says. The device serves one address on USB and Wi-Fi, so any other bind would reach Wi-Fi clients |
-| Bounded | At most 2 clients; a third gets `503`. A slow client loses data instead of stalling the capture loop; with no client nothing is copied |
+| Bounded | At most 2 clients; a third gets `503`. A client subscribes only after authenticating. Every read and write has a timeout and ends on shutdown, so a slow client loses data and is dropped rather than stalling the capture loop, shutdown or a config reload; with no client nothing is copied |
 
 ## Enable
 
@@ -37,8 +37,10 @@ password = "<a long random password>"
 port = 43555
 ```
 
-`orx install` replaces `config.toml` unless you pass your edited copy with `--config`, so keep the
-section in the config you install from.
+`orx install` replaces `config.toml` unless you pass your edited copy with `--config`. Keep that
+copy, which now holds the password, in an untracked owner-only file (for example under the
+gitignored `data/`, mode `0600`), never in the tracked `device/config/config.orbic.toml`. The port
+must not be the web UI's port; the daemon refuses it.
 
 ## Reach it over USB (pending device test)
 
@@ -64,7 +66,8 @@ With ADB available (always name the device: other ADB devices may be attached):
 
 ```sh
 adb -s <serial> forward tcp:43555 tcp:43555
-curl -sS -u admin --output live.qmdl http://127.0.0.1:43555/diag    # curl prompts for the password
+mkdir -p -m 700 data/diag
+curl -sS -u admin --output data/diag/live.qmdl http://127.0.0.1:43555/diag   # prompts for the password
 ```
 
 ## Use the stream
@@ -73,8 +76,8 @@ curl -sS -u admin --output live.qmdl http://127.0.0.1:43555/diag    # curl promp
 for as long as the client stays connected. The captured file is an ordinary QMDL:
 
 ```sh
-scat -t qc -d live.qmdl -F live.pcap                      # decode with SCAT
-build/rayhunter/target/release/rayhunter-check -p live.qmdl -P   # or with our parser (+ pcap)
+scat -t qc -d data/diag/live.qmdl -F data/diag/live.pcap                # decode with SCAT
+build/rayhunter/target/release/rayhunter-check -p data/diag/live.qmdl -P  # or with our parser (+ pcap)
 ```
 
 The stream begins wherever the modem is when you connect, so the first message may be cut;

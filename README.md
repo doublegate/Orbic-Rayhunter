@@ -211,7 +211,7 @@ flowchart TD
 | `patches/` | `series` plus `NNNN-*.patch` files tagged `[UPSTREAM]` or `[LOCAL]` |
 | `crates/orx-cli/` | the `orx` host tool |
 | `device/` | on-device configuration templates |
-| `scripts/` | patch staging and builds, read-only device helpers, analysis and calibration tools |
+| `scripts/` | patch staging and builds; device helpers (most read-only; `orbic-open-shell.py` and `orbic-ota-block.py --apply` change the device); analysis and calibration tools |
 | `docs/`, `ref-docs/`, `to-dos/` | specification, research corpus, phase plans |
 | `re/` | reverse-engineering notes (never firmware binaries) |
 | `assets/`, `docs/images/` | artwork, icons and diagrams |
