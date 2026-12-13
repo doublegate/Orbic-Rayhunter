@@ -1,5 +1,30 @@
 ## [Unreleased]
 
+### Fixed
+
+- **A recording can no longer overwrite an older one** (T-OR-206, patch 0055, `[UPSTREAM]`).
+  - **The bug:** recordings are named after their start time in seconds, and the store opened
+    their files with a truncating create. A repeated name (a boot clock replayed to an earlier
+    time, or two daemon starts in the same second) would wipe the older capture and leave two
+    manifest entries with one name. A stale-clock boot on the unit came within 13 s of an existing
+    name (`ref-docs/orbic-capture-analysis-2026-12-12.md`).
+  - **The fix:** the store now takes the first free name from the start second on, skipping
+    names used in the manifest or held by a file on disk. It also creates the files exclusively, so
+    a clash fails instead of truncating. Names stay numeric for crash recovery, and `start_time`
+    keeps the real time.
+- **A stale boot clock no longer misnames recordings** (T-OR-207).
+  - **The cause:** after a crash or power cut, the stock image starts the clock at its last orderly
+    shutdown (`/etc/timestamp`), which can be days behind.
+  - **Daemon fix (patch 0056, `[UPSTREAM]`):** when the system clock steps by 5 minutes or more
+    while recording (compared with a monotonic clock, so drift never adds up), the recording is
+    closed and a correctly named one starts.
+    - This happens at most once per run, never for a recording that has already raised a warning,
+      and only when a new recording can start, so a forged clock cannot restart the analyzers at
+      will or end capture.
+    - The web UI's clock offset does not trigger it.
+  - **Device fix (patch 0057, `[LOCAL]`):** the daemon supervisor rewrites `/etc/timestamp`
+    every 30 minutes (atomically, forward only), so a post-crash clock is at most that far behind.
+
 ## [2.1.0] - 2026-12-12
 
 Detection depth I (Phase 8). Four `[UPSTREAM]` analysis patches (0051-0054) on top of v2.0.0, so

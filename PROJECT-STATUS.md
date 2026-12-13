@@ -225,18 +225,20 @@ write-restore proof (T-OR-147). Phases 8-14 (v2.1.0-v3.0.0) are planned in
 
 ## Prioritized remaining work
 
-1. v2.1.0 (Phase 8, `feat/v2.1.0-detection-depth-1`, patches 0051-0054, rebased onto `main` after
-   the v2.0.0 squash-merge): review and release. T-OR-200 and T-OR-201 stay open until someone is at
-   the device; the 2026-12-12 tests did not reproduce a reboot, and the timing makes suspend and a
-   stock-UI resume unlikely causes (see
+1. v2.1.0: finish the release (soak, PR #81, tag, tested-daemon swap, publish, install). T-OR-200
+   and T-OR-201 stay open until someone is at the device; the 2026-12-12 tests did not reproduce a
+   reboot, and the timing makes suspend and a stock-UI resume unlikely causes (see
    `to-dos/PHASE-8-v2.1-detection-reject-cause.md`).
-2. v2.2.0 (Phase 9, `feat/v2.2.0-sprint-9.1-ml1-mac`, patches 0055-0063): rebase onto v2.1.0 once it
-   merges, then review and release.
-3. Leftover Phase 7 items (see [ROADMAP.md](ROADMAP.md)), including install config
+2. v2.1.1 (`fix/v2.1.1-recording-names`, patches 0055-0057): T-OR-206 (a recording-name
+   collision truncates the older recording) and T-OR-207 (a stale boot clock misnames recordings).
+   Review, then an RC on the device with a soak, then release.
+3. v2.2.0 (Phase 9, `feat/v2.2.0-sprint-9.1-ml1-mac`, rebased onto `main` after v2.1.0): its
+   patches move to 0058-0066 once v2.1.1 merges; then review and release.
+4. Leftover Phase 7 items (see [ROADMAP.md](ROADMAP.md)), including install config
    preservation (T-OR-173).
-4. Active-SIM work as soon as a SIM is activated: T-OR-019 (0x11EB), T-OR-061 (true-positive
+5. Active-SIM work as soon as a SIM is activated: T-OR-019 (0x11EB), T-OR-061 (true-positive
    calibration), T-OR-150 (OTA suppression under an active SIM).
-5. The T-OR-147 EDL write-restore proof on a spare unit, which gates the v2.5.0 firmware tier.
+6. The T-OR-147 EDL write-restore proof on a spare unit, which gates the v2.5.0 firmware tier.
 
 ## Next steps
 

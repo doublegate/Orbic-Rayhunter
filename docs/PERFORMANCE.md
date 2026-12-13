@@ -54,6 +54,8 @@ it after a crash. Knobs (environment variables read by the init script, defaults
 | `RH_STOP_TIMEOUT` | `8` | on stop, seconds to wait for the daemon after TERM before sending KILL |
 | `RH_LOG_MAX_BYTES` | `10485760` (10 MiB) | before each (re)start, a larger `rayhunter.log` is rotated to `.1`, bounding the log across a crash loop |
 | `RH_PIDFILE` | `/tmp/rayhunter.pid` | records the **supervisor's** PID, not the daemon's |
+| `RH_TIMESTAMP_FILE` | `/etc/timestamp` | the boot clock's fallback time (T-OR-207, patch 0057); the stock `bootmisc.sh` restores it when the hardware clock is older |
+| `RH_TIMESTAMP_INTERVAL` | `1800` | seconds between refreshes of that file while the supervisor runs; it is written at start, atomically, and only ever moved forward |
 
 A clean exit (0) or a stop ends supervision. `stop` waits (up to `RH_STOP_TIMEOUT` + 2 s, 10 s with
 the default 8, with or without the stock-UI takeover; patch 0046) for the supervisor, which exits

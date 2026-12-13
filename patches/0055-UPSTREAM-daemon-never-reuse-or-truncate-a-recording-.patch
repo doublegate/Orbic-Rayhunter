@@ -1,0 +1,208 @@
+From 281ca404bfb5da5e159d0819d6411c230f295516 Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Sat, 12 Dec 2026 16:55:42 -0500
+Subject: [PATCH] [UPSTREAM] daemon: never reuse or truncate a recording name
+
+A recording is named after its start time in seconds, and
+QmdlStore::new_entry opened its files with File::create, which truncates
+an existing file. Two ways repeat a name: a boot clock replayed to an
+earlier time (after an unclean reboot the stock image restores the time
+of the last orderly shutdown, days behind), and two daemon starts in the
+same second. Either silently wiped the older capture and left two
+manifest entries with one name. On a real unit a stale-clock boot came
+within 13 s of an existing recording's name.
+
+new_entry now takes the first free name from the start second on --
+skipping names a manifest entry uses or a file on disk holds (qmdl,
+qmdl.gz, ndjson, gps) -- and creates the three files with create_new
+(O_CREAT|O_EXCL), so an unexpected clash fails instead of truncating.
+Names stay numeric because crash recovery parses them; start_time keeps
+the real time, so a bumped name is at most a few seconds off it.
+
+new_entry_at(gps_mode, now) takes the start time explicitly; tests use
+it to replay a time: a replayed start keeps the older capture intact
+and gets name+1 (then +2), and a name held only by a file on disk is
+skipped too.
+---
+ daemon/src/qmdl_store.rs | 136 +++++++++++++++++++++++++++++++++++----
+ 1 file changed, 124 insertions(+), 12 deletions(-)
+
+diff --git a/daemon/src/qmdl_store.rs b/daemon/src/qmdl_store.rs
+index 08aa2f2..c46c7d4 100644
+--- a/daemon/src/qmdl_store.rs
++++ b/daemon/src/qmdl_store.rs
+@@ -14,6 +14,17 @@ use tokio::{
+     io::AsyncWriteExt,
+ };
+ 
++/// Create a file that must not exist yet (`O_CREAT | O_EXCL`): a recording file
++/// is never opened over an existing one, which `File::create` would truncate.
++async fn create_new(path: &Path) -> Result<File, RecordingStoreError> {
++    OpenOptions::new()
++        .write(true)
++        .create_new(true)
++        .open(path)
++        .await
++        .map_err(RecordingStoreError::CreateFileError)
++}
++
+ #[derive(Debug, Error)]
+ pub enum RecordingStoreError {
+     #[error("Can't close an entry when there's no current entry")]
+@@ -221,8 +232,7 @@ fn analysis_line_has_warning(line: &str) -> bool {
+ }
+ 
+ impl ManifestEntry {
+-    fn new(gps_mode: GpsMode) -> Self {
+-        let now = rayhunter::clock::get_adjusted_now();
++    fn new_at(gps_mode: GpsMode, now: DateTime<Local>) -> Self {
+         let metadata = RuntimeMetadata::new();
+         ManifestEntry {
+             name: format!("{}", now.timestamp()),
+@@ -404,24 +414,66 @@ impl RecordingStore {
+     pub async fn new_entry(
+         &mut self,
+         gps_mode: GpsMode,
++    ) -> Result<(File, File), RecordingStoreError> {
++        self.new_entry_at(gps_mode, rayhunter::clock::get_adjusted_now())
++            .await
++    }
++
++    /// The first entry name, counting up from `start` seconds, that no manifest
++    /// entry uses and no recording file on disk holds (compressed or not).
++    async fn free_entry_name(&self, start: i64) -> Result<String, RecordingStoreError> {
++        // An hour of consecutive taken seconds cannot happen in practice (one
++        // recording per daemon start); bound the search anyway.
++        for candidate in start..start.saturating_add(3600) {
++            let name = candidate.to_string();
++            if self.manifest.entries.iter().any(|e| e.name == name) {
++                continue;
++            }
++            let mut on_disk = false;
++            for kind in FileKind::ALL {
++                for compressed in [true, false] {
++                    let path = kind.get_filepath(&name, &self.path, compressed);
++                    if try_exists(&path)
++                        .await
++                        .map_err(RecordingStoreError::CreateFileError)?
++                    {
++                        on_disk = true;
++                    }
++                }
++            }
++            if !on_disk {
++                return Ok(name);
++            }
++        }
++        Err(RecordingStoreError::CreateFileError(io::Error::new(
++            ErrorKind::AlreadyExists,
++            format!("no free recording name within an hour of {start}"),
++        )))
++    }
++
++    /// [`Self::new_entry`] with the start time given (tests replay a time).
++    pub(crate) async fn new_entry_at(
++        &mut self,
++        gps_mode: GpsMode,
++        now: DateTime<Local>,
+     ) -> Result<(File, File), RecordingStoreError> {
+         // if we've already got an entry open, close it
+         if self.current_entry.is_some() {
+             self.close_current_entry().await?;
+         }
+-        let new_entry = ManifestEntry::new(gps_mode);
++        let mut new_entry = ManifestEntry::new_at(gps_mode, now);
++        // T-OR-206: the name is the start time in seconds, which a replayed
++        // boot clock or a same-second restart can repeat. Take the first free
++        // name from that second on (names stay numeric: recovery parses them),
++        // and create the files exclusively so a clash can never truncate an
++        // existing capture. `start_time` keeps the real time.
++        new_entry.name = self.free_entry_name(now.timestamp()).await?;
+         let qmdl_filepath = new_entry.get_filepath(FileKind::Qmdl, &self.path);
+-        let qmdl_file = File::create(&qmdl_filepath)
+-            .await
+-            .map_err(RecordingStoreError::CreateFileError)?;
++        let qmdl_file = create_new(&qmdl_filepath).await?;
+         let analysis_filepath = new_entry.get_filepath(FileKind::Analysis, &self.path);
+-        let analysis_file = File::create(&analysis_filepath)
+-            .await
+-            .map_err(RecordingStoreError::CreateFileError)?;
++        let analysis_file = create_new(&analysis_filepath).await?;
+         let gps_filepath = new_entry.get_filepath(FileKind::Gps, &self.path);
+-        File::create(&gps_filepath)
+-            .await
+-            .map_err(RecordingStoreError::CreateFileError)?;
++        create_new(&gps_filepath).await?;
+         self.manifest.entries.push(new_entry);
+         self.current_entry = Some(self.manifest.entries.len() - 1);
+         self.write_manifest().await?;
+@@ -929,6 +981,66 @@ mod tests {
+         Builder::new().prefix("qmdl_store_test").tempdir().unwrap()
+     }
+ 
++    // T-OR-206: a recording is named after its start time in seconds, so a
++    // boot clock replayed to an earlier time (T-OR-207), or two starts in the
++    // same second, can produce a name that already exists. The older capture
++    // must survive and the new entry must get a distinct name.
++    #[tokio::test]
++    async fn a_replayed_start_time_never_truncates_an_existing_recording() {
++        let dir = make_temp_dir();
++        let mut store = RecordingStore::create(dir.path()).await.unwrap();
++        let t = rayhunter::clock::get_adjusted_now();
++        let (mut qmdl, _) = store.new_entry_at(GpsMode::Disabled, t).await.unwrap();
++        qmdl.write_all(b"older capture").await.unwrap();
++        qmdl.flush().await.unwrap();
++        store.close_current_entry().await.unwrap();
++        let first = store.manifest.entries[0].clone();
++
++        // The same start time again (a replayed clock, or a same-second restart).
++        let _ = store.new_entry_at(GpsMode::Disabled, t).await.unwrap();
++        let second = &store.manifest.entries[1];
++        assert_ne!(second.name, first.name, "names must be unique");
++        assert_eq!(
++            second.name,
++            (t.timestamp() + 1).to_string(),
++            "bumped by one second"
++        );
++        assert_eq!(second.start_time, t, "start_time keeps the real time");
++        let older = std::fs::read(first.get_filepath(FileKind::Qmdl, dir.path())).unwrap();
++        assert_eq!(older, b"older capture", "the older recording was truncated");
++
++        // A third start in the same second skips both taken names.
++        let _ = store.new_entry_at(GpsMode::Disabled, t).await.unwrap();
++        assert_eq!(
++            store.manifest.entries[2].name,
++            (t.timestamp() + 2).to_string()
++        );
++        let names: std::collections::HashSet<_> = store
++            .manifest
++            .entries
++            .iter()
++            .map(|e| e.name.clone())
++            .collect();
++        assert_eq!(names.len(), 3);
++    }
++
++    #[tokio::test]
++    async fn a_new_recording_skips_a_name_taken_only_on_disk() {
++        // A file left by a crash, or by a manifest that lost its entry, also
++        // holds a name: it must not be truncated either.
++        let dir = make_temp_dir();
++        let mut store = RecordingStore::create(dir.path()).await.unwrap();
++        let t = rayhunter::clock::get_adjusted_now();
++        let orphan = FileKind::Analysis.get_filepath(&t.timestamp().to_string(), dir.path(), true);
++        std::fs::write(&orphan, b"orphan").unwrap();
++        let _ = store.new_entry_at(GpsMode::Disabled, t).await.unwrap();
++        assert_eq!(
++            store.manifest.entries[0].name,
++            (t.timestamp() + 1).to_string()
++        );
++        assert_eq!(std::fs::read(&orphan).unwrap(), b"orphan");
++    }
++
+     #[tokio::test]
+     async fn test_load_from_empty_dir() {
+         let dir = make_temp_dir();
+-- 
+2.56.1
+

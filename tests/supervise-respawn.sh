@@ -55,6 +55,9 @@ trap 'exit 143' TERM
 log="$work/rayhunter.log"
 count="$work/count"
 pidfile="$work/rayhunter.pid"
+# Every supervisor run refreshes a boot-clock timestamp (T-OR-207); keep it in
+# the work dir so no test ever writes the host's /etc/timestamp.
+export RH_TIMESTAMP_FILE="$work/timestamp"
 
 fail() {
     echo "FAIL: $1" >&2
@@ -514,4 +517,35 @@ wait "$qt" 2>/dev/null || true
 [ "$(cat "$work/panel/bl_gpio")" = 1 ] || fail "panel not lit on resume"
 [ "$(cat "$work/panel/sleep_mode" 2>/dev/null)" = 1 ] || fail "panel not woken on resume"
 
-echo "PASS: supervisor give-up, signal crash, clean exit, capped backoff, healthy reset, stop waits/kills, second stop waits, no stray watchdog, unreadable log, stop during backoff, stop/start/restart entry points, stuck-stop fails closed, start over a live supervisor, stock-UI resume guard"
+# 16. The supervisor writes the boot clock's fallback timestamp (T-OR-207): the
+#     current UTC time as 14 digits, written atomically (no temp file left).
+rm -f "$RH_TIMESTAMP_FILE"
+: >"$count"
+before=$(date -u +%Y%m%d%H%M%S)
+RH_BACKOFF=0 FAKE_CODE=0 FAKE_DELAY=0.5 supervise >/dev/null 2>&1 || fail "clean supervisor run failed"
+after=$(date -u +%Y%m%d%H%M%S)
+stamp=$(cat "$RH_TIMESTAMP_FILE" 2>/dev/null) || fail "no timestamp written"
+case $stamp in
+    [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;;
+    *) fail "timestamp is not 14 digits: '$stamp'" ;;
+esac
+[ "$stamp" -ge "$before" ] && [ "$stamp" -le "$after" ] || fail "timestamp $stamp not within $before..$after"
+[ ! -e "$RH_TIMESTAMP_FILE.tmp" ] || fail "temp timestamp file left behind"
+
+# 17. A stored timestamp later than now is never moved back.
+echo 29991231235959 >"$RH_TIMESTAMP_FILE"
+RH_BACKOFF=0 FAKE_CODE=0 FAKE_DELAY=0.5 supervise >/dev/null 2>&1 || fail "clean supervisor run failed"
+[ "$(cat "$RH_TIMESTAMP_FILE")" = 29991231235959 ] || fail "a later timestamp was moved back"
+
+# 18. The refresh loop ends with the supervisor: with a 1 s interval, the file
+#     is refreshed while the daemon runs and never again once the supervisor
+#     has exited.
+rm -f "$RH_TIMESTAMP_FILE"
+RH_TIMESTAMP_INTERVAL=1 RH_BACKOFF=0 FAKE_CODE=0 FAKE_DELAY=2.5 supervise >/dev/null 2>&1 \
+    || fail "clean supervisor run failed"
+[ -s "$RH_TIMESTAMP_FILE" ] || fail "no timestamp written during the run"
+rm -f "$RH_TIMESTAMP_FILE"
+sleep 2.5
+[ ! -e "$RH_TIMESTAMP_FILE" ] || fail "the timestamp refresh loop outlived the supervisor"
+
+echo "PASS: supervisor give-up, signal crash, clean exit, capped backoff, healthy reset, stop waits/kills, second stop waits, no stray watchdog, unreadable log, stop during backoff, stop/start/restart entry points, stuck-stop fails closed, start over a live supervisor, stock-UI resume guard, boot-clock timestamp refresh"
