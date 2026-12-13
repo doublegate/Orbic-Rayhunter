@@ -56,6 +56,9 @@ USAGE:
                                          Shareable evidence bundle: regenerated report, redacted
                                          config, capture hash; scanned, hash-chained, ssh-signed.
                                          Carries NO capture bytes (identifiers cannot be scrubbed)
+    orx interop compare --ours <capture> --theirs <capture> [--tolerance <pct>]
+                                         Compare GSMTAP message counts per type: our --pcapify vs
+                                         SCAT/QCSuper output of the same recording (exit 1 on drift)
     orx bundle verify --dir <bundle> [--prev <bundle>] [--allowed-signers <f> --identity <id>]
                                          Re-hash, re-scan, check the chain link and the signature
     orx --version
@@ -1330,6 +1333,7 @@ fn take_value(
 const COMMANDS: &[&str] = &[
     "bundle",
     "cells",
+    "interop",
     "gps",
     "map",
     "doctor",
@@ -1392,6 +1396,7 @@ fn value_flags(cmd: &str) -> &'static [&'static str] {
         "doctor" | "rescue" | "check" | "status" => &["--ip"],
         "bundle" => orx_cli::bundle::VALUE_FLAGS,
         "cells" => orx_cli::cells::VALUE_FLAGS,
+        "interop" => orx_cli::interop::VALUE_FLAGS,
         "gps" => orx_cli::geo::GPS_FLAGS,
         "map" => orx_cli::geo::MAP_FLAGS,
         // Not a subcommand: `wants_help` never gets here (it checks COMMANDS).
@@ -1434,6 +1439,7 @@ fn main() -> ExitCode {
         // The v2.4.0 host-platform commands parse their own arguments.
         Some("bundle") => orx_cli::bundle::cmd_bundle(&args[1..]),
         Some("cells") => orx_cli::cells::cmd_cells(&args[1..]),
+        Some("interop") => orx_cli::interop::cmd_interop(&args[1..]),
         Some("gps") => orx_cli::geo::cmd_gps(&args[1..]),
         Some("map") => orx_cli::geo::cmd_map(&args[1..]),
         Some("doctor") => {
@@ -1779,6 +1785,7 @@ mod tests {
         for (cmd, flags) in [
             ("bundle", orx_cli::bundle::VALUE_FLAGS),
             ("cells", orx_cli::cells::VALUE_FLAGS),
+            ("interop", orx_cli::interop::VALUE_FLAGS),
             ("gps", orx_cli::geo::GPS_FLAGS),
             ("map", orx_cli::geo::MAP_FLAGS),
         ] {
@@ -1787,9 +1794,15 @@ mod tests {
         }
         for arm in main_src.split("\n        Some(").skip(1) {
             let head = &arm[..arm.find("=>").unwrap()];
-            if ["\"bundle\"", "\"cells\"", "\"gps\"", "\"map\""]
-                .iter()
-                .any(|c| head.contains(c))
+            if [
+                "\"bundle\"",
+                "\"cells\"",
+                "\"interop\"",
+                "\"gps\"",
+                "\"map\"",
+            ]
+            .iter()
+            .any(|c| head.contains(c))
             {
                 continue;
             }

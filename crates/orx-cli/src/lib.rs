@@ -13,6 +13,7 @@ pub mod check;
 pub mod geo;
 pub mod harden;
 pub mod install;
+pub mod interop;
 pub mod json;
 pub mod probe;
 pub mod pull;

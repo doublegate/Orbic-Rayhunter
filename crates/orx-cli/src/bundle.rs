@@ -108,30 +108,51 @@ pub fn scan(name: &str, bytes: &[u8]) -> Vec<String> {
     hits
 }
 
-/// Labels that, followed by a number, give a cell's identity or radio channel.
+/// Labels (lowercase) that, followed by a number, give a cell's identity or
+/// radio channel, including the 3GPP ASN.1 field names.
 const CELL_LABELS: &[&str] = &[
-    "CID", "TAC", "ECI", "ECGI", "PCI", "EARFCN", "LAC", "ARFCN", "UARFCN", "PSC", "cid", "tac",
-    "eci", "ecgi", "pci", "earfcn", "lac", "arfcn", "cell_id", "cell id", "Cell ID",
+    "cid",
+    "tac",
+    "eci",
+    "ecgi",
+    "pci",
+    "earfcn",
+    "lac",
+    "arfcn",
+    "uarfcn",
+    "psc",
+    "cellid",
+    "cell_id",
+    "cell id",
+    "cellidentity",
+    "physcellid",
+    "trackingareacode",
 ];
 
-/// Whether `label`, as a whole word, is followed (after up to three of `:"= `)
-/// by a digit: `PCI 101`, `"tac":7`, `CID: 1`. The bare word in prose
-/// ("ECGI/PCI churn") does not count.
+/// Whether `label` (lowercase) appears case-insensitively at a word start --
+/// the text start, after a non-alphanumeric byte, after `_` (`serving_pci`) or
+/// at a camelCase boundary (`servingPci`) -- and is followed, directly or after
+/// up to three of `:"'= ([{`, by a digit: `PCI 101`, `"tac":7`, `physCellId(5)`.
+/// The bare word in prose ("ECGI/PCI churn") does not count.
 fn labelled_number(text: &str, label: &str) -> bool {
-    let b = text.as_bytes();
-    let word = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
+    let orig = text.as_bytes();
+    let lower = text.to_ascii_lowercase();
+    let b = lower.as_bytes();
     let mut from = 0;
-    while let Some(i) = text[from..].find(label).map(|i| i + from) {
-        from = i + label.len();
-        if i > 0 && word(b[i - 1]) {
+    while let Some(i) = lower[from..].find(label).map(|i| i + from) {
+        from = i + 1;
+        let starts_word = i == 0
+            || !orig[i - 1].is_ascii_alphanumeric()
+            || (orig[i - 1].is_ascii_lowercase() && orig[i].is_ascii_uppercase());
+        if !starts_word {
             continue;
         }
-        let mut j = from;
-        if b.get(j).is_some_and(|&c| word(c)) {
-            continue;
+        let mut j = i + label.len();
+        if b.get(j).is_some_and(u8::is_ascii_alphabetic) {
+            continue; // a longer word ("pcie", "tacit")
         }
         let mut skipped = 0;
-        while skipped < 3 && b.get(j).is_some_and(|c| b":\"= ".contains(c)) {
+        while skipped < 3 && b.get(j).is_some_and(|c| b":\"'= ([{".contains(c)) {
             j += 1;
             skipped += 1;
         }
@@ -142,10 +163,21 @@ fn labelled_number(text: &str, label: &str) -> bool {
     false
 }
 
-/// Ten or more single digits in a comma-separated list (`[3, 1, 0, 2, ...]`):
-/// how a parsed identity's digits look in Rust debug output.
+/// Ten or more single digits in a list -- separated by commas and/or
+/// whitespace, including escaped `\n`/`\r`/`\t` -- as a parsed identity's
+/// digits look in Rust debug output (`[3, 1, 0, 2, ...]`).
 fn has_digit_list(text: &str) -> bool {
     let b = text.as_bytes();
+    // Skip a separator run; true if one was present.
+    let skip_sep = |mut j: usize| -> usize {
+        loop {
+            match b.get(j) {
+                Some(b' ' | b'\t' | b'\n' | b'\r' | b',') => j += 1,
+                Some(b'\\') if matches!(b.get(j + 1), Some(b'n' | b'r' | b't')) => j += 2,
+                _ => return j,
+            }
+        }
+    };
     let (mut i, mut run) = (0, 0);
     while i < b.len() {
         if !b[i].is_ascii_digit() {
@@ -165,18 +197,10 @@ fn has_digit_list(text: &str) -> bool {
         if run >= 10 {
             return true;
         }
-        // A list continues only through `,` (with optional spaces).
-        let mut j = i;
-        while b.get(j) == Some(&b' ') {
-            j += 1;
-        }
-        if b.get(j) != Some(&b',') {
+        let j = skip_sep(i);
+        if j == i {
             run = 0;
             continue;
-        }
-        j += 1;
-        while b.get(j) == Some(&b' ') {
-            j += 1;
         }
         i = j;
     }
@@ -227,27 +251,94 @@ fn has_coordinate_pair(text: &str) -> bool {
 
 /// The analyzer report with local paths reduced to file names.
 pub fn sanitize_report(text: &str) -> Result<String, String> {
-    let mut v = json::parse(text)?;
-    let base = |p: &str| {
-        Path::new(p)
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("")
-            .to_string()
+    let v = json::parse(text)?;
+    let obj = |pairs: Vec<(&str, Json)>| {
+        Json::Obj(pairs.into_iter().map(|(k, v)| (k.to_string(), v)).collect())
     };
-    if let Some(p) = v.get("path").and_then(Json::as_str).map(base) {
-        v.set("path", Json::Str(p))?;
-    }
-    if let Json::Obj(map) = &mut v
-        && let Some(Json::Arr(reports)) = map.get_mut("reports")
-    {
-        for r in reports {
-            if let Some(p) = r.get("file_path").and_then(Json::as_str).map(base) {
-                r.set("file_path", Json::Str(p))?;
-            }
-        }
-    }
-    Ok(v.to_json())
+    let base = |j: Option<&Json>| {
+        Json::Str(
+            j.and_then(Json::as_str)
+                .and_then(|p| Path::new(p).file_name())
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_string(),
+        )
+    };
+    let num = |j: Option<&Json>| j.and_then(Json::as_f64).map_or(Json::Null, Json::Num);
+    let string = |j: Option<&Json>| Json::Str(j.and_then(Json::as_str).unwrap_or("").to_string());
+    // A {name: count} map, keeping numeric values only.
+    let counts = |j: Option<&Json>| match j {
+        Some(Json::Obj(m)) => Json::Obj(
+            m.iter()
+                .filter_map(|(k, v)| v.as_f64().map(|n| (k.clone(), Json::Num(n))))
+                .collect(),
+        ),
+        _ => Json::Obj(BTreeMap::new()),
+    };
+    let list = |j: Option<&Json>| j.and_then(Json::as_array).unwrap_or(&[]).to_vec();
+
+    let meta = v.get("metadata");
+    let analyzers = list(meta.and_then(|m| m.get("analyzers")))
+        .iter()
+        .map(|a| {
+            obj(vec![
+                ("name", string(a.get("name"))),
+                ("description", string(a.get("description"))),
+                ("version", num(a.get("version"))),
+            ])
+        })
+        .collect();
+    let metadata = obj(vec![
+        ("analyzers", Json::Arr(analyzers)),
+        (
+            "report_version",
+            num(meta.and_then(|m| m.get("report_version"))),
+        ),
+        (
+            "rayhunter_version",
+            string(
+                meta.and_then(|m| m.get("rayhunter"))
+                    .and_then(|r| r.get("rayhunter_version")),
+            ),
+        ),
+    ]);
+    let reports = list(v.get("reports"))
+        .iter()
+        .map(|r| {
+            let events = list(r.get("events"))
+                .iter()
+                .map(|e| {
+                    let ev = e.get("event");
+                    obj(vec![
+                        ("timestamp", string(e.get("timestamp"))),
+                        ("analyzer", string(e.get("analyzer"))),
+                        (
+                            "event",
+                            obj(vec![
+                                ("event_type", string(ev.and_then(|x| x.get("event_type")))),
+                                ("message", string(ev.and_then(|x| x.get("message")))),
+                            ]),
+                        ),
+                    ])
+                })
+                .collect();
+            obj(vec![
+                ("file_path", base(r.get("file_path"))),
+                ("total_messages", num(r.get("total_messages"))),
+                ("warnings", num(r.get("warnings"))),
+                ("skipped", num(r.get("skipped"))),
+                ("skipped_reasons", counts(r.get("skipped_reasons"))),
+                ("identity_exposure", counts(r.get("identity_exposure"))),
+                ("events", Json::Arr(events)),
+            ])
+        })
+        .collect();
+    Ok(obj(vec![
+        ("path", base(v.get("path"))),
+        ("metadata", metadata),
+        ("reports", Json::Arr(reports)),
+    ])
+    .to_json())
 }
 
 /// The configuration with every secret-bearing value redacted.
@@ -690,11 +781,54 @@ mod tests {
             .is_empty()
         );
         assert!(scan("a", b"PLMN: 001-01, causes [2, 3, 6]").is_empty());
+        for leak in [
+            &b"physCellId(101)"[..],
+            b"servingCellPci=7",
+            b"serving_pci: 7",
+            b"trackingAreaCode [12]",
+            b"EARFCN=1001",
+            b"0\n0\n1\n0\n1\n0\n1\n2\n3\n4",
+            b"0 0 1 0 1 0 1 2 3 4",
+        ] {
+            assert!(
+                !scan("a", leak).is_empty(),
+                "{}",
+                String::from_utf8_lossy(leak)
+            );
+        }
+        assert!(scan("a", b"Attach (contact 5), tacit 3, pcie 2").is_empty());
         assert!(!scan("a", b"at 10.0000, -30.0000").is_empty());
         assert!(!scan("a", b"\"path\":\"/home/someone/x.qmdl\"").is_empty());
         assert!(!scan("a", &[0xff, 0xfe]).is_empty());
         // A timestamp and a packet number are fine.
         assert!(scan("a", b"2026-12-13T15:00:23.325Z (packet 4511) -112.8 dBm").is_empty());
+    }
+
+    #[test]
+    fn the_report_keeps_allowlisted_fields_only() {
+        let r = r#"{"path":"/x/r.qmdl","extra":"001010123456789","metadata":{"rayhunter":{"rayhunter_version":"0.13.0","system_os":"Linux host"},"report_version":2,"analyzers":[{"name":"n","description":"d","version":1,"secret":"s"}]},"reports":[{"file_path":"/x/r.qmdl","total_messages":5,"warnings":1,"skipped":0,"skipped_reasons":{"E":2,"bad":"v"},"identity_exposure":{"IMSI paging":0},"cells":[1],"events":[{"timestamp":"t","analyzer":"a","raw":"z","event":{"event_type":"Low","message":"m","imsi":"1"}}]}]}"#;
+        let s = sanitize_report(r).unwrap();
+        for dropped in [
+            "extra",
+            "001010123456789",
+            "system_os",
+            "secret",
+            "cells",
+            "raw",
+            "imsi",
+            "\"bad\"",
+        ] {
+            assert!(!s.contains(dropped), "{dropped} survived");
+        }
+        for kept in [
+            "\"r.qmdl\"",
+            "0.13.0",
+            "\"message\":\"m\"",
+            "\"E\":2",
+            "IMSI paging",
+        ] {
+            assert!(s.contains(kept), "{kept} lost");
+        }
     }
 
     #[test]

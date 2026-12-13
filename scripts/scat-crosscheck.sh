@@ -12,6 +12,15 @@
 #                        build/rayhunter/target/release/rayhunter-check, then
 #                        dist/rayhunter-check; never an unpatched one from $PATH)
 #   --tolerance <pct>    max allowed count divergence, percent (default: 5)
+#   --per-type           compare per GSMTAP type/sub-type instead (T-OR-146): our
+#                        --pcapify output vs SCAT's pcap via `orx interop compare`.
+#                        This is the meaningful check since v2.2.0: the total
+#                        below counts every DIAG message, including the ML1
+#                        measurement logs the capture profiles record, which never
+#                        become GSMTAP -- so the totals then diverge by design and
+#                        are shown for context only.
+#   --orx <path>         orx binary for --per-type (default: target/release/orx,
+#                        then target/debug/orx)
 #
 # Exit: 0 all within tolerance (or SKIP), 1 a divergence or a per-recording tool
 # error (counted and reported separately), 2 usage error.
@@ -31,6 +40,8 @@ target=""
 scat_cmd=""
 check_bin=""
 tolerance=5
+per_type=0
+orx_bin=""
 
 need_arg() { [ "$2" -ge 2 ] || { echo "error: $1 needs a value" >&2; exit 2; }; }
 while [ $# -gt 0 ]; do
@@ -38,6 +49,8 @@ while [ $# -gt 0 ]; do
     --scat) need_arg "$1" "$#"; scat_cmd="$2"; shift 2 ;;
     --check-bin) need_arg "$1" "$#"; check_bin="$2"; shift 2 ;;
     --tolerance) need_arg "$1" "$#"; tolerance="$2"; shift 2 ;;
+    --per-type) per_type=1; shift ;;
+    --orx) need_arg "$1" "$#"; orx_bin="$2"; shift 2 ;;
     -*) echo "unknown option: $1" >&2; exit 2 ;;
     *)
       # One target only: a second positional is a mistake, not an override.
@@ -50,7 +63,7 @@ while [ $# -gt 0 ]; do
 done
 
 if [ -z "$target" ]; then
-  echo "usage: scripts/scat-crosscheck.sh <qmdl-or-dir> [--scat <cmd>] [--check-bin <path>] [--tolerance <pct>]" >&2
+  echo "usage: scripts/scat-crosscheck.sh <qmdl-or-dir> [--scat <cmd>] [--check-bin <path>] [--tolerance <pct>] [--per-type [--orx <path>]]" >&2
   exit 2
 fi
 # --tolerance must be a non-negative integer; otherwise the integer comparison of
@@ -98,6 +111,26 @@ elif [ -x "$root/build/rayhunter/target/release/rayhunter-check" ]; then
   check_bin="$root/build/rayhunter/target/release/rayhunter-check"
 elif [ -x "$root/dist/rayhunter-check" ]; then
   check_bin="$root/dist/rayhunter-check"
+fi
+
+# The orx binary for --per-type: explicit, or the workspace build. Never $PATH.
+if [ "$per_type" -eq 1 ]; then
+  if [ -n "$orx_bin" ]; then
+    if [ ! -f "$orx_bin" ] || [ ! -x "$orx_bin" ]; then
+      echo "error: --orx '$orx_bin' is not an executable file" >&2
+      exit 2
+    fi
+  elif [ -x "$root/target/release/orx" ]; then
+    orx_bin="$root/target/release/orx"
+  elif [ -x "$root/target/debug/orx" ]; then
+    orx_bin="$root/target/debug/orx"
+  else
+    echo "error: --per-type needs orx (cargo build -p orx-cli) or --orx <path>" >&2
+    exit 2
+  fi
+elif [ -n "$orx_bin" ]; then
+  echo "error: --orx is only used with --per-type" >&2
+  exit 2
 fi
 
 # Count the packets in a pcap. Prints the count and returns 0, or returns
@@ -241,12 +274,32 @@ print(sum(counts))
   fi
 
   verdict="ok"
+  if [ "$per_type" -eq 1 ]; then
+    # Context only: the per-type comparison below decides.
+    verdict="(totals)"
   # Flag only a meaningful divergence (ignore 1-2 msg noise on tiny captures).
-  if [ "$delta" -gt 2 ] && [ $(( delta * 100 )) -gt $(( tolerance * max )) ]; then
+  elif [ "$delta" -gt 2 ] && [ $(( delta * 100 )) -gt $(( tolerance * max )) ]; then
     verdict="MISMATCH"
     mismatches=$(( mismatches + 1 ))
   fi
   printf '%-32s %12s %12s %7s%% %s\n' "$name" "$our" "$scat" "$pct" "$verdict"
+
+  # Per GSMTAP type: our pcapng (written beside a private copy of the QMDL in
+  # $tmp) against SCAT's pcap. Counts only; no payload is printed.
+  if [ "$per_type" -eq 1 ]; then
+    rm -f "$tmp/rec.qmdl" "$tmp/rec.pcapng"
+    cp "$q" "$tmp/rec.qmdl"
+    if ! "$check_bin" -q --pcapify -p "$tmp/rec.qmdl" >/dev/null 2>&1 || [ ! -s "$tmp/rec.pcapng" ]; then
+      echo "    per-type: ERROR(rayhunter-check --pcapify)"
+      errors=$(( errors + 1 ))
+    elif "$orx_bin" interop compare --ours "$tmp/rec.pcapng" --theirs "$pcap" \
+        --tolerance "$tolerance" > "$tmp/types.txt" 2>&1; then
+      sed 's/^/    /' "$tmp/types.txt"
+    else
+      sed 's/^/    /' "$tmp/types.txt"
+      mismatches=$(( mismatches + 1 ))
+    fi
+  fi
 done
 
 # Tool errors and divergences are different findings: an error means the
