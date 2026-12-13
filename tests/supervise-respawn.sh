@@ -529,7 +529,9 @@ case $stamp in
     [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;;
     *) fail "timestamp is not 14 digits: '$stamp'" ;;
 esac
-[ "$stamp" -ge "$before" ] && [ "$stamp" -le "$after" ] || fail "timestamp $stamp not within $before..$after"
+if [ "$stamp" -lt "$before" ] || [ "$stamp" -gt "$after" ]; then
+    fail "timestamp $stamp not within $before..$after"
+fi
 [ ! -e "$RH_TIMESTAMP_FILE.tmp" ] || fail "temp timestamp file left behind"
 
 # 17. A stored timestamp in the future (a clock once pushed forward) is replaced
@@ -547,15 +549,66 @@ RH_TIMESTAMP_FLOOR=29990101000000 RH_BACKOFF=0 FAKE_CODE=0 FAKE_DELAY=0.5 superv
     || fail "clean supervisor run failed"
 [ "$(cat "$RH_TIMESTAMP_FILE")" = 20261212000000 ] || fail "an implausibly old clock was written"
 
-# 18. The refresh loop ends with the supervisor: with a 1 s interval, the file
-#     is refreshed while the daemon runs and never again once the supervisor
-#     has exited.
+# The refresh loop's PID: the supervisor's child still running the init script
+# (the fake daemon's command line names the fake daemon instead).
+keeper_of() {
+    local c
+    for c in $(pgrep -P "$1" 2>/dev/null); do
+        if grep -qa '__supervise' "/proc/$c/cmdline" 2>/dev/null; then
+            echo "$c"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# 18. The refresh is periodic, not only at start: with the supervisor still
+#     running, a deleted timestamp is written again within the interval; after
+#     a stop, it is never written again.
 rm -f "$RH_TIMESTAMP_FILE"
-RH_TIMESTAMP_INTERVAL=1 RH_BACKOFF=0 FAKE_CODE=0 FAKE_DELAY=2.5 supervise >/dev/null 2>&1 \
-    || fail "clean supervisor run failed"
-[ -s "$RH_TIMESTAMP_FILE" ] || fail "no timestamp written during the run"
+RH_TIMESTAMP_INTERVAL=1 RH_TIMESTAMP_POLL=1 RH_BACKOFF=0 FAKE_CODE=0 FAKE_DELAY=30 \
+    RH_DAEMON="$fake" RH_CONFIG=/dev/null RH_LOG="$log" RH_PIDFILE="$pidfile" FAKE_COUNT="$count" \
+    sh "$init" __supervise >/dev/null 2>&1 &
+sup=$!
+for _ in $(seq 1 30); do [ -s "$RH_TIMESTAMP_FILE" ] && break; sleep 0.1; done
+[ -s "$RH_TIMESTAMP_FILE" ] || fail "no timestamp written at supervisor start"
+rm -f "$RH_TIMESTAMP_FILE"
+for _ in $(seq 1 40); do [ -s "$RH_TIMESTAMP_FILE" ] && break; sleep 0.1; done
+[ -s "$RH_TIMESTAMP_FILE" ] || fail "the timestamp was not refreshed while the supervisor ran"
+kill -TERM "$sup"
+wait "$sup" 2>/dev/null || true
 rm -f "$RH_TIMESTAMP_FILE"
 sleep 2.5
 [ ! -e "$RH_TIMESTAMP_FILE" ] || fail "the timestamp refresh loop outlived the supervisor"
 
-echo "PASS: supervisor give-up, signal crash, clean exit, capped backoff, healthy reset, stop waits/kills, second stop waits, no stray watchdog, unreadable log, stop during backoff, stop/start/restart entry points, stuck-stop fails closed, start over a live supervisor, stock-UI resume guard, boot-clock timestamp refresh (current time, plausibility floor)"
+# 18b. If the refresh loop dies first, the supervisor still exits cleanly: its
+#      EXIT trap still removes the pidfile.
+RH_TIMESTAMP_INTERVAL=1 RH_TIMESTAMP_POLL=1 RH_BACKOFF=0 FAKE_CODE=0 FAKE_DELAY=30 \
+    RH_DAEMON="$fake" RH_CONFIG=/dev/null RH_LOG="$log" RH_PIDFILE="$pidfile" FAKE_COUNT="$count" \
+    sh "$init" __supervise >/dev/null 2>&1 &
+sup=$!
+for _ in $(seq 1 30); do keeper=$(keeper_of "$sup") && break; sleep 0.1; done
+[ -n "${keeper:-}" ] || fail "no refresh loop found under the supervisor"
+kill -KILL "$keeper"
+sleep 0.3
+kill -TERM "$sup"
+gone_within "$sup" || fail "supervisor did not exit after its refresh loop died"
+wait "$sup" 2>/dev/null || true
+[ ! -e "$pidfile" ] || fail "pidfile left behind when the refresh loop died first"
+
+# 18c. A SIGKILLed supervisor (its EXIT trap never runs) does not leave the
+#      refresh loop behind for a whole interval: it checks every
+#      RH_TIMESTAMP_POLL seconds.
+RH_TIMESTAMP_INTERVAL=1800 RH_TIMESTAMP_POLL=1 RH_BACKOFF=0 FAKE_CODE=0 FAKE_DELAY=30 \
+    RH_DAEMON="$fake" RH_CONFIG=/dev/null RH_LOG="$log" RH_PIDFILE="$pidfile" FAKE_COUNT="$count" \
+    sh "$init" __supervise >/dev/null 2>&1 &
+sup=$!
+keeper=
+for _ in $(seq 1 30); do keeper=$(keeper_of "$sup") && break; sleep 0.1; done
+[ -n "$keeper" ] || fail "no refresh loop found under the supervisor"
+kill -KILL "$sup"
+wait "$sup" 2>/dev/null || true
+gone_within "$keeper" || fail "the refresh loop outlived a SIGKILLed supervisor by more than 3 s"
+rm -f "$pidfile"
+
+echo "PASS: supervisor give-up, signal crash, clean exit, capped backoff, healthy reset, stop waits/kills, second stop waits, no stray watchdog, unreadable log, stop during backoff, stop/start/restart entry points, stuck-stop fails closed, start over a live supervisor, stock-UI resume guard, boot-clock timestamp refresh (current time, plausibility floor, periodic, survives a dead loop, ends with a killed supervisor)"

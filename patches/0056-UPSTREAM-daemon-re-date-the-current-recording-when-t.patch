@@ -1,4 +1,4 @@
-From 55b28146cdb8a0735d33e9db06db636d0b379e5b Mon Sep 17 00:00:00 2001
+From f51158b254c7919887e06e59f818ca5c640e7896 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 12 Dec 2026 17:43:44 -0500
 Subject: [PATCH] [UPSTREAM] daemon: re-date the current recording when the
@@ -50,21 +50,31 @@ original_name and original_start_time beside the corrected values (both
 omitted when a recording was never re-dated, so older manifests and
 readers are unaffected), and a recording flagged as having warned is never
 re-dated.
+
+Review round (PR #82): the detector reads CLOCK_BOOTTIME, which keeps
+counting through suspend, so a long suspend is not mistaken for a forward
+step; all clock arithmetic is checked, and a corrected start outside
+2020..now+1 day is refused rather than applied; the detector is anchored
+when a recording starts, so a correction before the first DIAG container
+is still seen; and a recording is not re-dated while the web UI clock
+offset is set (it was dated by the corrected clock, so a raw catch-up
+would correct it twice).
 ---
- daemon/src/clock_step.rs | 144 +++++++++++++++++++++++++++++++++++++++
- daemon/src/diag.rs       |  67 ++++++++++++++++++
+ daemon/src/clock_step.rs | 202 +++++++++++++++++++++++++++++++++++++++
+ daemon/src/diag.rs       |  93 ++++++++++++++++++
  daemon/src/lib.rs        |   1 +
  daemon/src/main.rs       |   1 +
- daemon/src/qmdl_store.rs | 139 +++++++++++++++++++++++++++++++++++++
- 5 files changed, 352 insertions(+)
+ daemon/src/qmdl_store.rs | 180 ++++++++++++++++++++++++++++++++++
+ lib/src/clock.rs         |   2 +-
+ 6 files changed, 478 insertions(+), 1 deletion(-)
  create mode 100644 daemon/src/clock_step.rs
 
 diff --git a/daemon/src/clock_step.rs b/daemon/src/clock_step.rs
 new file mode 100644
-index 0000000..b4a0aae
+index 0000000..ff7b29a
 --- /dev/null
 +++ b/daemon/src/clock_step.rs
-@@ -0,0 +1,144 @@
+@@ -0,0 +1,202 @@
 +//! Detects a step of the wall clock while the daemon runs (T-OR-207).
 +//!
 +//! A recording is named and dated by the wall clock when it starts. After an
@@ -77,11 +87,12 @@ index 0000000..b4a0aae
 +//! and analysis are never restarted, so a forged step cannot reset detection.
 +//!
 +//! The detector compares how far the wall clock moved with how far a
-+//! monotonic clock moved between two consecutive observations. Observations
++//! boot-time clock (`CLOCK_BOOTTIME`, which counts suspend) moved between two
++//! consecutive observations. Observations
 +//! come with every DIAG container (seconds apart), so a step shows up as one
 +//! large mismatch, while gradual drift and NTP slewing never accumulate.
 +
-+use std::time::Instant;
++use std::time::Duration;
 +
 +use chrono::{DateTime, Local, TimeDelta};
 +
@@ -89,8 +100,31 @@ index 0000000..b4a0aae
 +/// drift: far beyond any slew, far below the days-long jumps seen on the unit.
 +pub const STEP_THRESHOLD: TimeDelta = TimeDelta::minutes(5);
 +
++/// Time since boot, counting time spent in suspend (`CLOCK_BOOTTIME`). A plain
++/// monotonic clock (`std::time::Instant`) stops during suspend while the wall
++/// clock runs on, so a suspend longer than the threshold would look like a
++/// forward step; the boot-time clock keeps pace with the wall clock across it.
++pub fn boot_clock() -> Duration {
++    #[cfg(target_os = "linux")]
++    {
++        let mut ts = libc::timespec {
++            tv_sec: 0,
++            tv_nsec: 0,
++        };
++        // SAFETY: `ts` is a valid, writable timespec owned by this frame, and
++        // CLOCK_BOOTTIME is a clock id every Linux kernel since 2.6.39 knows.
++        let rc = unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut ts) };
++        if rc == 0 && ts.tv_sec >= 0 && (0..1_000_000_000).contains(&ts.tv_nsec) {
++            return Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32);
++        }
++    }
++    // Elsewhere (or if the call failed): a process-local monotonic clock.
++    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
++    START.get_or_init(std::time::Instant::now).elapsed()
++}
++
 +pub struct ClockStepDetector {
-+    last: Option<(DateTime<Local>, Instant)>,
++    last: Option<(DateTime<Local>, Duration)>,
 +    threshold: TimeDelta,
 +}
 +
@@ -108,17 +142,19 @@ index 0000000..b4a0aae
 +        }
 +    }
 +
-+    /// Record one (wall, monotonic) reading. Returns the size of the step if
++    /// Record one (wall, boot-time) reading. Returns the size of the step if
 +    /// the wall clock moved by at least the threshold more (or less) than the
-+    /// monotonic clock since the previous reading.
-+    pub fn observe(&mut self, wall: DateTime<Local>, mono: Instant) -> Option<TimeDelta> {
-+        let previous = self.last.replace((wall, mono));
-+        let (prev_wall, prev_mono) = previous?;
-+        // A monotonic clock never goes back; saturate rather than panic if a
-+        // caller passes readings out of order.
-+        let mono_elapsed = TimeDelta::from_std(mono.saturating_duration_since(prev_mono))
-+            .unwrap_or(TimeDelta::MAX);
-+        let step = (wall - prev_wall) - mono_elapsed;
++    /// boot-time clock since the previous reading. Arithmetic is checked: the
++    /// wall clock can be set to anything, and a reading that cannot be compared
++    /// re-anchors the detector instead of panicking.
++    pub fn observe(&mut self, wall: DateTime<Local>, boot: Duration) -> Option<TimeDelta> {
++        let previous = self.last.replace((wall, boot));
++        let (prev_wall, prev_boot) = previous?;
++        // The boot-time clock never goes back; saturate if readings arrive out
++        // of order.
++        let elapsed = TimeDelta::from_std(boot.saturating_sub(prev_boot)).ok()?;
++        let wall_moved = wall.signed_duration_since(prev_wall);
++        let step = wall_moved.checked_sub(&elapsed)?;
 +        (step.abs() >= self.threshold).then_some(step)
 +    }
 +}
@@ -126,28 +162,27 @@ index 0000000..b4a0aae
 +#[cfg(test)]
 +mod tests {
 +    use super::*;
-+    use std::time::Duration;
 +
-+    fn start() -> (DateTime<Local>, Instant) {
-+        (Local::now(), Instant::now())
++    fn start() -> (DateTime<Local>, Duration) {
++        (Local::now(), Duration::from_secs(1000))
 +    }
 +
 +    #[test]
 +    fn the_first_reading_is_never_a_step() {
-+        let (wall, mono) = start();
-+        assert_eq!(ClockStepDetector::default().observe(wall, mono), None);
++        let (wall, boot) = start();
++        assert_eq!(ClockStepDetector::default().observe(wall, boot), None);
 +    }
 +
 +    #[test]
 +    fn a_clock_that_keeps_pace_is_not_a_step() {
-+        let (wall, mono) = start();
++        let (wall, boot) = start();
 +        let mut d = ClockStepDetector::default();
-+        d.observe(wall, mono);
++        d.observe(wall, boot);
 +        for s in [1, 10, 60, 3600] {
 +            assert_eq!(
 +                d.observe(
 +                    wall + TimeDelta::seconds(s),
-+                    mono + Duration::from_secs(s as u64)
++                    boot + Duration::from_secs(s as u64)
 +                ),
 +                None
 +            );
@@ -158,17 +193,17 @@ index 0000000..b4a0aae
 +    fn a_forward_jump_of_days_is_a_step_reported_once() {
 +        // The unit's case: the clock started at the last orderly shutdown and
 +        // jumped about three days forward when network time arrived.
-+        let (wall, mono) = start();
++        let (wall, boot) = start();
 +        let mut d = ClockStepDetector::default();
-+        d.observe(wall, mono);
++        d.observe(wall, boot);
 +        let jumped = wall + TimeDelta::days(3) + TimeDelta::seconds(5);
-+        let step = d.observe(jumped, mono + Duration::from_secs(5));
++        let step = d.observe(jumped, boot + Duration::from_secs(5));
 +        assert_eq!(step, Some(TimeDelta::days(3)));
 +        // Afterwards the clock keeps pace again: no second report.
 +        assert_eq!(
 +            d.observe(
 +                jumped + TimeDelta::seconds(5),
-+                mono + Duration::from_secs(10)
++                boot + Duration::from_secs(10)
 +            ),
 +            None
 +        );
@@ -176,10 +211,10 @@ index 0000000..b4a0aae
 +
 +    #[test]
 +    fn a_backward_step_is_reported_with_its_sign() {
-+        let (wall, mono) = start();
++        let (wall, boot) = start();
 +        let mut d = ClockStepDetector::default();
-+        d.observe(wall, mono);
-+        let step = d.observe(wall - TimeDelta::hours(2), mono + Duration::from_secs(1));
++        d.observe(wall, boot);
++        let step = d.observe(wall - TimeDelta::hours(2), boot + Duration::from_secs(1));
 +        assert_eq!(step, Some(-(TimeDelta::hours(2) + TimeDelta::seconds(1))));
 +    }
 +
@@ -187,33 +222,66 @@ index 0000000..b4a0aae
 +    fn drift_below_the_threshold_never_accumulates_into_a_step() {
 +        // One second of extra wall time per observation, ten thousand times:
 +        // far more than the threshold in total, but never a step.
-+        let (mut wall, mut mono) = start();
++        let (mut wall, mut boot) = start();
 +        let mut d = ClockStepDetector::default();
-+        d.observe(wall, mono);
++        d.observe(wall, boot);
 +        for _ in 0..10_000 {
 +            wall += TimeDelta::seconds(2);
-+            mono += Duration::from_secs(1);
-+            assert_eq!(d.observe(wall, mono), None);
++            boot += Duration::from_secs(1);
++            assert_eq!(d.observe(wall, boot), None);
 +        }
 +    }
 +
 +    #[test]
 +    fn a_step_just_under_the_threshold_is_not_reported() {
-+        let (wall, mono) = start();
++        let (wall, boot) = start();
 +        let mut d = ClockStepDetector::default();
-+        d.observe(wall, mono);
++        d.observe(wall, boot);
 +        let under = STEP_THRESHOLD - TimeDelta::seconds(1);
-+        assert_eq!(d.observe(wall + under, mono), None);
++        assert_eq!(d.observe(wall + under, boot), None);
 +        let mut d = ClockStepDetector::default();
-+        d.observe(wall, mono);
-+        assert_eq!(d.observe(wall + STEP_THRESHOLD, mono), Some(STEP_THRESHOLD));
++        d.observe(wall, boot);
++        assert_eq!(d.observe(wall + STEP_THRESHOLD, boot), Some(STEP_THRESHOLD));
++    }
++
++    #[test]
++    fn extreme_readings_never_panic() {
++        // A forged or corrupt wall clock at chrono's limits re-anchors the
++        // detector rather than overflowing.
++        let mut d = ClockStepDetector::default();
++        let (wall, boot) = start();
++        d.observe(DateTime::<Local>::MIN_UTC.into(), boot);
++        let _ = d.observe(wall, Duration::from_secs(u64::MAX / 4));
++        let _ = d.observe(DateTime::<Local>::MAX_UTC.into(), Duration::from_secs(1));
++        let _ = d.observe(wall, Duration::ZERO);
++    }
++
++    #[test]
++    fn a_suspend_counted_by_the_boot_clock_is_not_a_step() {
++        // Two hours asleep: the wall clock and the boot-time clock both move
++        // by two hours, so nothing is reported.
++        let (wall, boot) = start();
++        let mut d = ClockStepDetector::default();
++        d.observe(wall, boot);
++        let slept = TimeDelta::hours(2);
++        assert_eq!(
++            d.observe(wall + slept, boot + slept.to_std().unwrap()),
++            None
++        );
++    }
++
++    #[test]
++    fn the_boot_clock_advances() {
++        let a = boot_clock();
++        std::thread::sleep(Duration::from_millis(5));
++        assert!(boot_clock() > a);
 +    }
 +}
 diff --git a/daemon/src/diag.rs b/daemon/src/diag.rs
-index e640ce0..9edefb8 100644
+index e640ce0..684ab82 100644
 --- a/daemon/src/diag.rs
 +++ b/daemon/src/diag.rs
-@@ -77,6 +77,20 @@ pub struct DiagTask {
+@@ -77,6 +77,29 @@ pub struct DiagTask {
      bytes_since_space_check: usize,
      low_space_warned: bool,
      latest_packet_timestamp: Option<i64>,
@@ -229,12 +297,21 @@ index e640ce0..9edefb8 100644
 +/// run -- the real case, a stale boot clock corrected by network time, happens
 +/// once per boot -- and never for a recording that has raised a warning, whose
 +/// metadata is evidence and stays as captured.
-+fn may_redate(already_redated: bool, max_type_seen: EventType, flagged: bool) -> bool {
-+    !already_redated && max_type_seen == EventType::Informational && !flagged
++///
++/// Nor while the web UI's clock offset is set: the recording was then dated by
++/// the corrected (adjusted) clock, and shifting it by a raw-clock catch-up
++/// would apply the correction twice.
++fn may_redate(
++    already_redated: bool,
++    max_type_seen: EventType,
++    flagged: bool,
++    offset_set: bool,
++) -> bool {
++    !already_redated && max_type_seen == EventType::Informational && !flagged && !offset_set
  }
  
  enum DiagState {
-@@ -179,6 +193,8 @@ impl DiagTask {
+@@ -179,6 +202,8 @@ impl DiagTask {
              bytes_since_space_check: 0,
              low_space_warned: false,
              latest_packet_timestamp: None,
@@ -243,7 +320,19 @@ index e640ce0..9edefb8 100644
          }
      }
  
-@@ -387,6 +403,42 @@ impl DiagTask {
+@@ -206,6 +231,11 @@ impl DiagTask {
+         }
+ 
+         let (qmdl_gz_file, analysis_file) = qmdl_store.new_entry(self.gps_mode).await?;
++        // Anchor the clock-step detector at the moment the recording is named
++        // (T-OR-207): a correction that lands before the first DIAG container
++        // is then still seen as a step.
++        self.clock_steps
++            .observe(chrono::Local::now(), crate::clock_step::boot_clock());
+ 
+         // For fixed-mode sessions, write the configured coordinates to the storage
+         // immediately so the per-session GPS is stored durably and isn't affected
+@@ -387,6 +417,48 @@ impl DiagTask {
              debug!("skipping non-userspace diag messages...");
              return;
          }
@@ -257,13 +346,19 @@ index e640ce0..9edefb8 100644
 +        // not the web UI's offset.
 +        if let Some(step) = self
 +            .clock_steps
-+            .observe(chrono::Local::now(), std::time::Instant::now())
++            .observe(chrono::Local::now(), crate::clock_step::boot_clock())
 +            && matches!(self.state, DiagState::Recording { .. })
 +        {
 +            let flagged = qmdl_store
 +                .get_current_entry()
 +                .is_some_and(|(_, entry)| entry.flagged);
-+            if !may_redate(self.clock_step_redated, self.max_type_seen, flagged) {
++            let offset_set = rayhunter::clock::get_offset() != TimeDelta::zero();
++            if !may_redate(
++                self.clock_step_redated,
++                self.max_type_seen,
++                flagged,
++                offset_set,
++            ) {
 +                warn!(
 +                    "system clock stepped by {} s; the current recording keeps its name and start \
 +                     time (already re-dated once this run, or it has raised a warning)",
@@ -286,23 +381,29 @@ index e640ce0..9edefb8 100644
          // keep track of how many bytes were written to the QMDL file so we can read
          // a valid block of data from it in the HTTP server
          if let DiagState::Recording {
-@@ -879,6 +931,21 @@ pub async fn get_analysis_report(
+@@ -879,6 +951,27 @@ pub async fn get_analysis_report(
  mod tests {
      use super::*;
  
 +    #[test]
 +    fn a_recording_is_redated_at_most_once_per_run() {
-+        assert!(may_redate(false, EventType::Informational, false));
-+        assert!(!may_redate(true, EventType::Informational, false));
++        assert!(may_redate(false, EventType::Informational, false, false));
++        assert!(!may_redate(true, EventType::Informational, false, false));
 +    }
 +
 +    #[test]
 +    fn a_recording_that_has_warned_is_never_redated() {
 +        for warned in [EventType::Low, EventType::Medium, EventType::High] {
-+            assert!(!may_redate(false, warned, false), "{warned:?}");
++            assert!(!may_redate(false, warned, false, false), "{warned:?}");
 +        }
 +        // The persisted flag counts too (a warning seen by the analysis).
-+        assert!(!may_redate(false, EventType::Informational, true));
++        assert!(!may_redate(false, EventType::Informational, true, false));
++    }
++
++    #[test]
++    fn a_recording_dated_by_the_web_ui_offset_is_not_redated() {
++        // A raw-clock catch-up after a manual correction would shift it twice.
++        assert!(!may_redate(false, EventType::Informational, false, true));
 +    }
 +
      #[test]
@@ -332,10 +433,25 @@ index af0bde3..4a5e264 100644
  mod crypto_provider;
  mod diag;
 diff --git a/daemon/src/qmdl_store.rs b/daemon/src/qmdl_store.rs
-index c46c7d4..1fa3f1a 100644
+index c46c7d4..6ee65cb 100644
 --- a/daemon/src/qmdl_store.rs
 +++ b/daemon/src/qmdl_store.rs
-@@ -145,6 +145,16 @@ pub struct ManifestEntry {
+@@ -14,6 +14,14 @@ use tokio::{
+     io::AsyncWriteExt,
+ };
+ 
++/// Whether a corrected start time is plausible: from 2020 on, and no more than
++/// a day ahead of the clock that is now (believed) correct.
++fn plausible_start(t: DateTime<Local>) -> bool {
++    let floor = DateTime::from_timestamp(1_577_836_800, 0) // 2020-01-01T00:00:00Z
++        .map(|d| d.with_timezone(&Local));
++    floor.is_some_and(|floor| t >= floor) && t <= Local::now() + TimeDelta::days(1)
++}
++
+ /// Create a file that must not exist yet (`O_CREAT | O_EXCL`): a recording file
+ /// is never opened over an existing one, which `File::create` would truncate.
+ async fn create_new(path: &Path) -> Result<File, RecordingStoreError> {
+@@ -145,6 +153,16 @@ pub struct ManifestEntry {
      /// confirmed warning-free at prune time.
      #[serde(default = "flagged_default")]
      pub flagged: bool,
@@ -352,7 +468,7 @@ index c46c7d4..1fa3f1a 100644
  }
  
  /// Missing `flagged` means "unknown" -> protect (fail closed). See the field.
-@@ -247,6 +257,8 @@ impl ManifestEntry {
+@@ -247,6 +265,8 @@ impl ManifestEntry {
              gps_mode: Some(gps_mode),
              compressed: true,
              flagged: false,
@@ -361,7 +477,7 @@ index c46c7d4..1fa3f1a 100644
          }
      }
  
-@@ -379,6 +391,8 @@ impl RecordingStore {
+@@ -379,6 +399,8 @@ impl RecordingStore {
                  // Recovered from disk after a crash: the analysis result is not
                  // reloaded here, so conservatively protect it from retention.
                  flagged: true,
@@ -370,7 +486,7 @@ index c46c7d4..1fa3f1a 100644
              });
          }
  
-@@ -451,6 +465,52 @@ impl RecordingStore {
+@@ -451,6 +473,66 @@ impl RecordingStore {
          )))
      }
  
@@ -389,7 +505,21 @@ index c46c7d4..1fa3f1a 100644
 +            .current_entry
 +            .ok_or(RecordingStoreError::NoCurrentEntry)?;
 +        let old = self.manifest.entries[idx].clone();
-+        let new_start = old.start_time + step;
++        // The step can be forged: refuse a corrected time that overflows or lands
++        // outside a plausible window, rather than rename a recording to it.
++        let new_start = old
++            .start_time
++            .checked_add_signed(step)
++            .filter(|t| plausible_start(*t))
++            .ok_or_else(|| {
++                RecordingStoreError::CreateFileError(io::Error::new(
++                    ErrorKind::InvalidInput,
++                    format!(
++                        "a clock step of {} s gives an implausible start time",
++                        step.num_seconds()
++                    ),
++                ))
++            })?;
 +        let new_name = self.free_entry_name(new_start.timestamp()).await?;
 +        let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
 +        for kind in FileKind::ALL {
@@ -423,7 +553,7 @@ index c46c7d4..1fa3f1a 100644
      /// [`Self::new_entry`] with the start time given (tests replay a time).
      pub(crate) async fn new_entry_at(
          &mut self,
-@@ -1024,6 +1084,85 @@ mod tests {
+@@ -1024,6 +1106,104 @@ mod tests {
          assert_eq!(names.len(), 3);
      }
  
@@ -495,6 +625,25 @@ index c46c7d4..1fa3f1a 100644
 +    }
 +
 +    #[tokio::test]
++    async fn an_implausible_or_overflowing_step_is_refused() {
++        let dir = make_temp_dir();
++        let mut store = RecordingStore::create(dir.path()).await.unwrap();
++        let now = rayhunter::clock::get_adjusted_now();
++        let _ = store.new_entry_at(GpsMode::Disabled, now).await.unwrap();
++        let before = store.manifest.entries[0].clone();
++        for step in [
++            TimeDelta::days(365 * 30),
++            -TimeDelta::days(365 * 30),
++            TimeDelta::MAX,
++        ] {
++            assert!(store.redate_current_entry(step).await.is_err(), "{step}");
++        }
++        // Nothing moved.
++        assert_eq!(store.manifest.entries[0], before);
++        assert!(before.get_filepath(FileKind::Qmdl, dir.path()).exists());
++    }
++
++    #[tokio::test]
 +    async fn redating_without_a_current_recording_is_an_error() {
 +        let dir = make_temp_dir();
 +        let mut store = RecordingStore::create(dir.path()).await.unwrap();
@@ -509,6 +658,19 @@ index c46c7d4..1fa3f1a 100644
      #[tokio::test]
      async fn a_new_recording_skips_a_name_taken_only_on_disk() {
          // A file left by a crash, or by a manifest that lost its entry, also
+diff --git a/lib/src/clock.rs b/lib/src/clock.rs
+index b905d9d..723b92a 100644
+--- a/lib/src/clock.rs
++++ b/lib/src/clock.rs
+@@ -10,7 +10,7 @@ use std::sync::RwLock;
+ static CLOCK_OFFSET: RwLock<TimeDelta> = RwLock::new(TimeDelta::zero());
+ 
+ /// Get the current clock offset.
+-fn get_offset() -> TimeDelta {
++pub fn get_offset() -> TimeDelta {
+     *CLOCK_OFFSET.read().unwrap()
+ }
+ 
 -- 
 2.56.1
 

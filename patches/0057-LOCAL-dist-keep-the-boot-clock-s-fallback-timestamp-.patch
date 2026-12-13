@@ -1,4 +1,4 @@
-From dbe8ea20da3b0c9c1de2efa06b59c9fba3983c11 Mon Sep 17 00:00:00 2001
+From d71864cf7c00431deb08e7a48c75036dc17a57b4 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 12 Dec 2026 18:02:15 -0500
 Subject: [PATCH] [LOCAL] dist: keep the boot clock's fallback timestamp fresh
@@ -23,25 +23,32 @@ trap kills, so the loop ends with the supervisor (its EXIT trap stops
 it) and never holds the supervisor's output open; it also ends by
 itself if the supervisor disappears. RH_TIMESTAMP_FILE,
 RH_TIMESTAMP_INTERVAL and RH_TIMESTAMP_FLOOR are overridable for tests.
+
+Review round (PR #82): the loop checks the supervisor every
+RH_TIMESTAMP_POLL seconds (default 5), so it ends within seconds of a
+SIGKILLed supervisor; its output goes to /dev/null; the floor comparison
+uses the year only, since a 14-digit stamp can overflow a 32-bit BusyBox
+test; and the EXIT trap tolerates an already-dead loop.
 ---
- dist/scripts/rayhunter_daemon | 46 ++++++++++++++++++++++++++++++++++-
- 1 file changed, 45 insertions(+), 1 deletion(-)
+ dist/scripts/rayhunter_daemon | 59 ++++++++++++++++++++++++++++++++++-
+ 1 file changed, 58 insertions(+), 1 deletion(-)
 
 diff --git a/dist/scripts/rayhunter_daemon b/dist/scripts/rayhunter_daemon
-index fcf6708..eec6c8d 100644
+index fcf6708..6b5ed59 100644
 --- a/dist/scripts/rayhunter_daemon
 +++ b/dist/scripts/rayhunter_daemon
-@@ -15,6 +15,9 @@ set -e
+@@ -15,6 +15,10 @@ set -e
  : "${RH_STOP_TIMEOUT:=8}"
  : "${RH_LOG_MAX_BYTES:=10485760}"
  : "${RH_PANEL:=/sys/class/graphics/fb0/device}"
 +: "${RH_TIMESTAMP_FILE:=/etc/timestamp}"
 +: "${RH_TIMESTAMP_INTERVAL:=1800}"
 +: "${RH_TIMESTAMP_FLOOR:=20240101000000}"
++: "${RH_TIMESTAMP_POLL:=5}"
  
  # start-stop-daemon -b changes to / before it runs the supervisor, so the
  # supervisor must be started by an absolute path (and via sh, so the script
-@@ -24,6 +27,29 @@ case "$0" in
+@@ -24,6 +28,32 @@ case "$0" in
  *) self="$(pwd)/$0" ;;
  esac
  
@@ -59,9 +66,12 @@ index fcf6708..eec6c8d 100644
 +save_timestamp() {
 +    now=$(date -u +%4Y%2m%2d%2H%2M%2S 2>/dev/null) || return 0
 +    case $now in
-+        '' | *[!0-9]*) return 0 ;;
++        [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;;
++        *) return 0 ;;
 +    esac
-+    [ "$now" -ge "$RH_TIMESTAMP_FLOOR" ] || return 0
++    # Compare the years only: a 14-digit stamp does not fit the 32-bit integers
++    # a BusyBox `test` may be built with.
++    [ "${now%??????????}" -ge "${RH_TIMESTAMP_FLOOR%??????????}" ] || return 0
 +    if printf '%s\n' "$now" >"$RH_TIMESTAMP_FILE.tmp" 2>/dev/null; then
 +        mv -f "$RH_TIMESTAMP_FILE.tmp" "$RH_TIMESTAMP_FILE" 2>/dev/null || rm -f "$RH_TIMESTAMP_FILE.tmp"
 +    fi
@@ -71,16 +81,16 @@ index fcf6708..eec6c8d 100644
  # With stock_ui_takeover the daemon pauses the device's own screen program and resumes
  # it when it exits. If the daemon dies without running its cleanup (SIGKILL, a crash),
  # resume it here, so the device's own UI is never left frozen. Harmless when not paused.
-@@ -176,7 +202,7 @@ start)
+@@ -176,7 +206,7 @@ start)
      # never be reused to block or misdirect a later start/stop.
      # Every way out of the supervisor (stop, clean exit, giving up) also resumes
      # the stock UI; each exit path runs only once the daemon is gone.
 -    trap 'if [ "$(cat "$RH_PIDFILE" 2>/dev/null)" = "$$" ]; then rm -f "$RH_PIDFILE"; fi; resume_stock_ui' EXIT
-+    trap 'if [ -n "${keeper:-}" ]; then kill "$keeper" 2>/dev/null; fi; if [ "$(cat "$RH_PIDFILE" 2>/dev/null)" = "$$" ]; then rm -f "$RH_PIDFILE"; fi; resume_stock_ui' EXIT
++    trap 'if [ -n "${keeper:-}" ]; then kill "$keeper" 2>/dev/null || true; fi; if [ "$(cat "$RH_PIDFILE" 2>/dev/null)" = "$$" ]; then rm -f "$RH_PIDFILE"; fi; resume_stock_ui' EXIT
      # Wait for the signalled child to exit; KILL it if it outlives the timeout.
      reap_child() {
          # Never arm the watchdog for a PID that no longer exists: once reaped,
-@@ -235,6 +261,24 @@ start)
+@@ -235,6 +265,33 @@ start)
          kill "$watchdog" 2>/dev/null
          wait "$watchdog" 2>/dev/null
      }
@@ -88,17 +98,26 @@ index fcf6708..eec6c8d 100644
 +    # seconds. The loop also ends by itself once this supervisor is gone ($$ is
 +    # the supervisor's PID inside the subshell too), so a SIGKILLed supervisor
 +    # cannot leave it running.
-+    # The sleep is a background child that the TERM trap kills: a plain
-+    # foreground sleep would outlive this subshell's kill, hold the supervisor's
-+    # output open for a full interval and leave a stray process behind.
++    # It waits in RH_TIMESTAMP_POLL-second steps and checks the supervisor at
++    # each, so it ends within seconds of a SIGKILLed supervisor too. Its output
++    # goes to /dev/null so it never holds the caller's output open, and its
++    # sleep is a background child that the TERM trap kills: a foreground sleep
++    # would outlive this subshell's kill.
 +    (
++        exec </dev/null >/dev/null 2>&1
++        poll=$RH_TIMESTAMP_POLL
++        [ "$poll" -le "$RH_TIMESTAMP_INTERVAL" ] || poll=$RH_TIMESTAMP_INTERVAL
 +        sleeper=
 +        trap 'if [ -n "$sleeper" ]; then kill "$sleeper" 2>/dev/null; fi; exit 0' TERM
 +        while kill -0 "$$" 2>/dev/null; do
 +            save_timestamp
-+            sleep "$RH_TIMESTAMP_INTERVAL" &
-+            sleeper=$!
-+            wait "$sleeper"
++            waited=0
++            while [ "$waited" -lt "$RH_TIMESTAMP_INTERVAL" ] && kill -0 "$$" 2>/dev/null; do
++                sleep "$poll" &
++                sleeper=$!
++                wait "$sleeper"
++                waited=$((waited + poll))
++            done
 +        done
 +    ) &
 +    keeper=$!
