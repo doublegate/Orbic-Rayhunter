@@ -1,0 +1,128 @@
+From 8c8b6270d2feebdb60e5c2a7e6e2d37ae9060f37 Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Sun, 13 Dec 2026 14:36:04 -0500
+Subject: [PATCH] [UPSTREAM] gsmtap: keep EARFCNs above 16383 out of the 14-bit
+ ARFCN
+
+GSMTAP v2's ARFCN field is 14 bits, and the RRC export masked the
+EARFCN into it, so a band 66 or 71 cell (EARFCN above 16383) appeared
+in pcap exports with a wrong, smaller channel (66486 & 0x3FFF = 952).
+
+GsmtapHeader::set_arfcn writes a channel that fits, and otherwise
+leaves the field 0 (as SCAT does in v2) and keeps the value in a new
+skipped field, wide_arfcn. The pcapng writer adds it as a packet
+comment, {"earfcn":N}, beside the GPS comment. GSMTAP v3 (which SCAT
+uses for these cells) was not chosen: Wireshark 5.0 does not dissect
+its payload, so those messages would lose their RRC decode.
+
+Checked on a real recording: the 53 band-66 RRC messages carry the
+comment, read ARFCN 0 and still decode as LTE RRC. Detection is
+unchanged (analyzers read the EARFCN from ML1, not the pcap).
+---
+ lib/src/gsmtap/mod.rs    | 19 +++++++++++++++++++
+ lib/src/gsmtap/parser.rs | 11 +++++++++--
+ lib/src/pcap.rs          |  9 +++++++++
+ 3 files changed, 37 insertions(+), 2 deletions(-)
+
+diff --git a/lib/src/gsmtap/mod.rs b/lib/src/gsmtap/mod.rs
+index 7e9a616..47e0d82 100644
+--- a/lib/src/gsmtap/mod.rs
++++ b/lib/src/gsmtap/mod.rs
+@@ -271,6 +271,11 @@ pub struct GsmtapHeader {
+     pub subslot: u8,
+     #[deku(assert_eq = "0")]
+     pub reserved: u8,
++    /// A channel number too wide for `arfcn`'s 14 bits (EARFCNs above 16383,
++    /// such as LTE band 66 or 71). `arfcn` is then 0, as SCAT writes it, and
++    /// the pcap writer carries this value in a packet comment instead (T-OR-214).
++    #[deku(skip)]
++    pub wide_arfcn: Option<u32>,
+ }
+ 
+ impl GsmtapHeader {
+@@ -291,6 +296,20 @@ impl GsmtapHeader {
+             antenna_number: 0,
+             subslot: 0,
+             reserved: 0,
++            wide_arfcn: None,
++        }
++    }
++
++    /// Set the channel number. One that fits GSMTAP v2's 14-bit field is
++    /// written there; a wider one would be truncated to a wrong, smaller
++    /// channel, so the field is left 0 and the value kept in `wide_arfcn`.
++    pub fn set_arfcn(&mut self, arfcn: u32) {
++        if arfcn <= 0x3FFF {
++            self.arfcn = arfcn as u16;
++            self.wide_arfcn = None;
++        } else {
++            self.arfcn = 0;
++            self.wide_arfcn = Some(arfcn);
+         }
+     }
+ }
+diff --git a/lib/src/gsmtap/parser.rs b/lib/src/gsmtap/parser.rs
+index 6070974..f36507b 100644
+--- a/lib/src/gsmtap/parser.rs
++++ b/lib/src/gsmtap/parser.rs
+@@ -171,7 +171,7 @@ fn log_to_gsmtap(value: LogBody) -> Result<Option<GsmtapMessage>, GsmtapParserEr
+                 }
+             };
+             let mut header = GsmtapHeader::new(gsmtap_type);
+-            header.arfcn = (packet.get_earfcn() as u16) & 0x3FFF;
++            header.set_arfcn(packet.get_earfcn());
+             header.frame_number = packet.get_sfn();
+             header.subslot = packet.get_subfn();
+             Ok(Some(GsmtapMessage {
+@@ -319,13 +319,20 @@ mod tests {
+         let mut header = GsmtapHeader::new(GsmtapType::LteRrc(LteRrcSubtype::DlDcch));
+         // EARFCN 54540 (band 46) exceeds 14-bit max of 16383
+         let large_earfcn: u32 = 54540;
+-        header.arfcn = (large_earfcn as u16) & 0x3FFF;
++        header.set_arfcn(large_earfcn);
++        // Not truncated to a wrong channel (54540 & 0x3FFF = 5004): the v2 field
++        // reads 0 and the full value is kept for the pcap comment (T-OR-214).
++        assert_eq!(header.arfcn, 0);
++        assert_eq!(header.wide_arfcn, Some(54540));
+         let msg = GsmtapMessage {
+             header,
+             payload: vec![0x00],
+         };
+         // This would panic before the fix with "bit size of input is larger than bit requested size"
+         assert!(msg.to_bytes().is_ok());
++        let mut narrow = GsmtapHeader::new(GsmtapType::LteRrc(LteRrcSubtype::DlDcch));
++        narrow.set_arfcn(16383);
++        assert_eq!((narrow.arfcn, narrow.wide_arfcn), (16383, None));
+     }
+ 
+     // --- 2G/3G L3 (T-OR-140); synthetic logs ---
+diff --git a/lib/src/pcap.rs b/lib/src/pcap.rs
+index 4a523b8..294f024 100644
+--- a/lib/src/pcap.rs
++++ b/lib/src/pcap.rs
+@@ -125,6 +125,7 @@ where
+         let duration = std::time::Duration::from_nanos(duration.as_micros() as u64);
+ 
+         let msg_bytes = msg.to_bytes()?;
++        let wide_arfcn = msg.header.wide_arfcn;
+         let ip_header = IpHeader {
+             version_and_ihl: 0x45,
+             dscp: 0,
+@@ -150,6 +151,14 @@ where
+         data.extend(&msg_bytes);
+ 
+         let mut options = vec![];
++        // A channel too wide for GSMTAP v2 (T-OR-214): the header's ARFCN reads
++        // 0 and the real EARFCN is in this comment, so Wireshark shows it and
++        // still dissects the packet (it does not dissect GSMTAP v3 payloads).
++        if let Some(e) = wide_arfcn {
++            options.push(EnhancedPacketOption::Comment(Cow::Owned(format!(
++                "{{\"earfcn\":{e}}}"
++            ))));
++        }
+         if let Some(p) = gps {
+             let comment = serde_json::to_string(p).expect("GpsPoint serialization cannot fail");
+             options.push(EnhancedPacketOption::Comment(Cow::Owned(comment)));
+-- 
+2.56.1
+

@@ -1,5 +1,13 @@
 ## [Unreleased]
 
+### Fixed
+
+- **Pcap exports no longer show a wrong channel for band 66/71 cells** (T-OR-214, patch 0075,
+  `[UPSTREAM]`): an EARFCN above 16383 does not fit GSMTAP v2's 14-bit ARFCN field and was
+  truncated to a wrong, smaller number. The field now reads 0 (as SCAT writes it) and the real
+  EARFCN is in a pcapng packet comment, `{"earfcn":N}`, which Wireshark shows on the frame; the
+  packets still decode as LTE RRC. Detection was never affected. Daemon change: device test pending.
+
 ## [2.4.0] - 2026-12-13
 
 The host data platform (Phase 11, host half): a long-term cell database, a known-cell cross-check,
