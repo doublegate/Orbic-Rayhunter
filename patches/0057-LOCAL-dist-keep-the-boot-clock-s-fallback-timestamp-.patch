@@ -1,4 +1,4 @@
-From e065b67cbc002f83498bbe555fd4376a0e92b605 Mon Sep 17 00:00:00 2001
+From e9e5df4496b26d43b343935a8ac7de68a369cc0e Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 12 Dec 2026 18:02:15 -0500
 Subject: [PATCH] [LOCAL] dist: keep the boot clock's fallback timestamp fresh
@@ -37,12 +37,17 @@ each wait, and the timestamp is synced before the atomic rename.
 A stop only sets a flag in the loop (and ends its sleep), so a save in
 progress always completes its rename; the supervisor waits for the loop
 after signalling it, so no temp file is left behind.
+
+Review round 3 (PR #82): POSIX date format; intervals with a leading zero
+fall back to the defaults; a malformed floor falls back to 2024; a stop
+that arrives before the sleep is recorded is caught; wait cannot end the
+loop on a non-zero status.
 ---
- dist/scripts/rayhunter_daemon | 73 ++++++++++++++++++++++++++++++++++-
- 1 file changed, 72 insertions(+), 1 deletion(-)
+ dist/scripts/rayhunter_daemon | 85 ++++++++++++++++++++++++++++++++++-
+ 1 file changed, 84 insertions(+), 1 deletion(-)
 
 diff --git a/dist/scripts/rayhunter_daemon b/dist/scripts/rayhunter_daemon
-index fcf6708..65e6476 100644
+index fcf6708..1361713 100644
 --- a/dist/scripts/rayhunter_daemon
 +++ b/dist/scripts/rayhunter_daemon
 @@ -15,6 +15,10 @@ set -e
@@ -56,7 +61,7 @@ index fcf6708..65e6476 100644
  
  # start-stop-daemon -b changes to / before it runs the supervisor, so the
  # supervisor must be started by an absolute path (and via sh, so the script
-@@ -24,6 +28,35 @@ case "$0" in
+@@ -24,6 +28,40 @@ case "$0" in
  *) self="$(pwd)/$0" ;;
  esac
  
@@ -72,14 +77,19 @@ index fcf6708..65e6476 100644
 +# 1970 or 1980) is refused. The write is atomic (temp file + rename), so a crash
 +# mid-write never leaves an empty or partial timestamp.
 +save_timestamp() {
-+    now=$(date -u +%4Y%2m%2d%2H%2M%2S 2>/dev/null) || return 0
++    now=$(date -u +%Y%m%d%H%M%S 2>/dev/null) || return 0
 +    case $now in
 +        [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;;
 +        *) return 0 ;;
 +    esac
++    floor=$RH_TIMESTAMP_FLOOR
++    case $floor in
++        [0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;;
++        *) floor=20240101000000 ;;
++    esac
 +    # Compare the years only: a 14-digit stamp does not fit the 32-bit integers
 +    # a BusyBox `test` may be built with.
-+    [ "${now%??????????}" -ge "${RH_TIMESTAMP_FLOOR%??????????}" ] || return 0
++    [ "${now%??????????}" -ge "${floor%??????????}" ] || return 0
 +    if printf '%s\n' "$now" >"$RH_TIMESTAMP_FILE.tmp" 2>/dev/null; then
 +        # Flush the data before the rename commits it: on UBIFS a power cut
 +        # could otherwise keep the rename but lose the content.
@@ -92,7 +102,7 @@ index fcf6708..65e6476 100644
  # With stock_ui_takeover the daemon pauses the device's own screen program and resumes
  # it when it exits. If the daemon dies without running its cleanup (SIGKILL, a crash),
  # resume it here, so the device's own UI is never left frozen. Harmless when not paused.
-@@ -176,7 +209,7 @@ start)
+@@ -176,7 +214,7 @@ start)
      # never be reused to block or misdirect a later start/stop.
      # Every way out of the supervisor (stop, clean exit, giving up) also resumes
      # the stock UI; each exit path runs only once the daemon is gone.
@@ -101,7 +111,7 @@ index fcf6708..65e6476 100644
      # Wait for the signalled child to exit; KILL it if it outlives the timeout.
      reap_child() {
          # Never arm the watchdog for a PID that no longer exists: once reaped,
-@@ -235,6 +268,44 @@ start)
+@@ -235,6 +273,51 @@ start)
          kill "$watchdog" 2>/dev/null
          wait "$watchdog" 2>/dev/null
      }
@@ -120,8 +130,10 @@ index fcf6708..65e6476 100644
 +        # rewrite the file on flash in a tight loop.
 +        interval=$RH_TIMESTAMP_INTERVAL
 +        poll=$RH_TIMESTAMP_POLL
-+        case $interval in '' | *[!0-9]* | 0) interval=1800 ;; esac
-+        case $poll in '' | *[!0-9]* | 0) poll=5 ;; esac
++        # Digits only, and no leading zero: "00" would bypass a zero check, and
++        # "08" is invalid octal in shell arithmetic.
++        case $interval in '' | *[!0-9]* | 0*) interval=1800 ;; esac
++        case $poll in '' | *[!0-9]* | 0*) poll=5 ;; esac
 +        # A stop only sets a flag (and ends the sleep), so a save in progress
 +        # always completes its rename; the loop then exits at its next check.
 +        sleeper=
@@ -136,7 +148,12 @@ index fcf6708..65e6476 100644
 +                [ "$step" -le "$poll" ] || step=$poll
 +                sleep "$step" &
 +                sleeper=$!
-+                wait "$sleeper"
++                # A stop that arrived before `sleeper` was set is caught here.
++                if [ "$stop" -ne 0 ]; then
++                    kill "$sleeper" 2>/dev/null || true
++                    break
++                fi
++                wait "$sleeper" || true
 +                sleeper=
 +                waited=$((waited + step))
 +            done

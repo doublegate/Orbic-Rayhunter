@@ -1,4 +1,4 @@
-From 03201e4a54a3b0807f9b411ec04012a850c6cc5c Mon Sep 17 00:00:00 2001
+From 3a401435d946ec5e88237ffc02413a00332e7001 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 12 Dec 2026 17:43:44 -0500
 Subject: [PATCH] [UPSTREAM] daemon: re-date the current recording when the
@@ -68,14 +68,21 @@ start must fall in 2020..2100 (a fixed window: the stepped clock cannot
 vouch for itself). The once-per-run budget is spent only on a re-date that
 succeeded, the web UI offset is captured when the recording is named, and
 the detector is anchored before the recording files are created.
+
+Review round 3 (PR #82): renames never overwrite (hard link, then unlink;
+open handles follow the inode); a name held as an entry's original_name is
+reserved for new recordings, and recovery never takes files from a name
+another entry uses or acts on an I/O error as "absent"; the start reads the
+clock once and names the recording with new_entry_at(that instant), so the
+anchor and the name cannot straddle a step.
 ---
- daemon/src/clock_step.rs | 201 ++++++++++++++++++++++++++++
- daemon/src/diag.rs       | 110 ++++++++++++++++
+ daemon/src/clock_step.rs | 201 ++++++++++++++++++++++
+ daemon/src/diag.rs       | 118 ++++++++++++-
  daemon/src/lib.rs        |   1 +
  daemon/src/main.rs       |   1 +
- daemon/src/qmdl_store.rs | 277 ++++++++++++++++++++++++++++++++++++++-
+ daemon/src/qmdl_store.rs | 355 ++++++++++++++++++++++++++++++++++++++-
  lib/src/clock.rs         |   2 +-
- 6 files changed, 589 insertions(+), 3 deletions(-)
+ 6 files changed, 673 insertions(+), 5 deletions(-)
  create mode 100644 daemon/src/clock_step.rs
 
 diff --git a/daemon/src/clock_step.rs b/daemon/src/clock_step.rs
@@ -286,7 +293,7 @@ index 0000000..8b49b5a
 +    }
 +}
 diff --git a/daemon/src/diag.rs b/daemon/src/diag.rs
-index e640ce0..4bc8a40 100644
+index e640ce0..c5881bc 100644
 --- a/daemon/src/diag.rs
 +++ b/daemon/src/diag.rs
 @@ -77,6 +77,32 @@ pub struct DiagTask {
@@ -332,21 +339,29 @@ index e640ce0..4bc8a40 100644
          }
      }
  
-@@ -205,6 +234,13 @@ impl DiagTask {
+@@ -205,7 +234,20 @@ impl DiagTask {
              DiskSpaceCheck::Failed => {}
          }
  
+-        let (qmdl_gz_file, analysis_file) = qmdl_store.new_entry(self.gps_mode).await?;
 +        // Anchor the clock-step detector just before the recording is named
 +        // (T-OR-207), so a correction during the file creation, or before the
 +        // first DIAG container, is still seen as a step; and note whether the
 +        // name is taken from a clock the web UI corrected.
++        // Read the clock once: the anchor, the offset note and the name all come
++        // from the same instant, so a step cannot fall between them.
++        let raw_now = chrono::Local::now();
++        let offset = rayhunter::clock::get_offset();
 +        self.clock_steps
-+            .observe(chrono::Local::now(), crate::clock_step::boot_clock());
-+        self.started_with_clock_offset = rayhunter::clock::get_offset() != TimeDelta::zero();
-         let (qmdl_gz_file, analysis_file) = qmdl_store.new_entry(self.gps_mode).await?;
++            .observe(raw_now, crate::clock_step::boot_clock());
++        self.started_with_clock_offset = offset != TimeDelta::zero();
++        let (qmdl_gz_file, analysis_file) = qmdl_store
++            .new_entry_at(self.gps_mode, raw_now + offset)
++            .await?;
  
          // For fixed-mode sessions, write the configured coordinates to the storage
-@@ -387,6 +423,59 @@ impl DiagTask {
+         // immediately so the per-session GPS is stored durably and isn't affected
+@@ -387,6 +429,59 @@ impl DiagTask {
              debug!("skipping non-userspace diag messages...");
              return;
          }
@@ -406,7 +421,7 @@ index e640ce0..4bc8a40 100644
          // keep track of how many bytes were written to the QMDL file so we can read
          // a valid block of data from it in the HTTP server
          if let DiagState::Recording {
-@@ -879,6 +968,27 @@ pub async fn get_analysis_report(
+@@ -879,6 +974,27 @@ pub async fn get_analysis_report(
  mod tests {
      use super::*;
  
@@ -458,10 +473,10 @@ index af0bde3..4a5e264 100644
  mod crypto_provider;
  mod diag;
 diff --git a/daemon/src/qmdl_store.rs b/daemon/src/qmdl_store.rs
-index c46c7d4..12e525b 100644
+index 647ad26..60a8ee6 100644
 --- a/daemon/src/qmdl_store.rs
 +++ b/daemon/src/qmdl_store.rs
-@@ -14,6 +14,17 @@ use tokio::{
+@@ -14,6 +14,30 @@ use tokio::{
      io::AsyncWriteExt,
  };
  
@@ -476,10 +491,23 @@ index c46c7d4..12e525b 100644
 +    (FLOOR..CEILING).contains(&t.timestamp())
 +}
 +
++/// Rename `from` to `to` without ever replacing an existing `to`: a hard link
++/// (which fails if `to` exists) and then removing `from`. Open handles follow
++/// the inode, so a recording being written keeps writing into it.
++async fn rename_no_overwrite(from: &Path, to: &Path) -> io::Result<()> {
++    fs::hard_link(from, to).await?;
++    if let Err(e) = fs::remove_file(from).await {
++        // Undo the link so the file is not left under both names.
++        let _ = fs::remove_file(to).await;
++        return Err(e);
++    }
++    Ok(())
++}
++
  /// Create a file that must not exist yet (`O_CREAT | O_EXCL`): a recording file
  /// is never opened over an existing one, which `File::create` would truncate.
  async fn create_new(path: &Path) -> Result<File, RecordingStoreError> {
-@@ -145,6 +156,16 @@ pub struct ManifestEntry {
+@@ -145,6 +169,16 @@ pub struct ManifestEntry {
      /// confirmed warning-free at prune time.
      #[serde(default = "flagged_default")]
      pub flagged: bool,
@@ -496,7 +524,7 @@ index c46c7d4..12e525b 100644
  }
  
  /// Missing `flagged` means "unknown" -> protect (fail closed). See the field.
-@@ -247,6 +268,8 @@ impl ManifestEntry {
+@@ -247,6 +281,8 @@ impl ManifestEntry {
              gps_mode: Some(gps_mode),
              compressed: true,
              flagged: false,
@@ -505,7 +533,7 @@ index c46c7d4..12e525b 100644
          }
      }
  
-@@ -280,11 +303,13 @@ impl RecordingStore {
+@@ -280,11 +316,13 @@ impl RecordingStore {
      {
          let path: PathBuf = path.as_ref().to_path_buf();
          let manifest = RecordingStore::read_manifest(&path).await?;
@@ -521,7 +549,7 @@ index c46c7d4..12e525b 100644
      }
  
      // Creates a new RecordingStore at the given path. This involves creating a dir
-@@ -379,6 +404,8 @@ impl RecordingStore {
+@@ -379,6 +417,8 @@ impl RecordingStore {
                  // Recovered from disk after a crash: the analysis result is not
                  // reloaded here, so conservatively protect it from retention.
                  flagged: true,
@@ -530,7 +558,34 @@ index c46c7d4..12e525b 100644
              });
          }
  
-@@ -451,6 +478,117 @@ impl RecordingStore {
+@@ -411,6 +451,10 @@ impl RecordingStore {
+     // Closes the current entry (if needed), creates a new entry based on the
+     // current time, and updates the manifest. Returns a tuple of the entry's
+     // newly created QMDL file and analysis file.
++    // The daemon's own capture uses `new_entry_at` with the instant it also
++    // anchors the clock-step detector to (T-OR-207); this stays the public
++    // entry point that dates a recording by the adjusted clock now.
++    #[cfg_attr(not(test), allow(dead_code))]
+     pub async fn new_entry(
+         &mut self,
+         gps_mode: GpsMode,
+@@ -426,7 +470,14 @@ impl RecordingStore {
+         // recording per daemon start); bound the search anyway.
+         for candidate in start..start.saturating_add(3600) {
+             let name = candidate.to_string();
+-            if self.manifest.entries.iter().any(|e| e.name == name) {
++            // A name some entry still holds as its pre-re-date `original_name`
++            // is reserved too: startup recovery may still move files from it.
++            if self
++                .manifest
++                .entries
++                .iter()
++                .any(|e| e.name == name || e.original_name.as_deref() == Some(name.as_str()))
++            {
+                 continue;
+             }
+             let mut on_disk = false;
+@@ -451,6 +502,124 @@ impl RecordingStore {
          )))
      }
  
@@ -600,9 +655,9 @@ index c46c7d4..12e525b 100644
 +        // Phase 2: move the files.
 +        let mut moved: Vec<&(PathBuf, PathBuf)> = Vec::new();
 +        for pair in &renames {
-+            if let Err(e) = fs::rename(&pair.0, &pair.1).await {
++            if let Err(e) = rename_no_overwrite(&pair.0, &pair.1).await {
 +                for (done_from, done_to) in moved.iter().rev().map(|p| (&p.0, &p.1)) {
-+                    if let Err(undo) = fs::rename(done_to, done_from).await {
++                    if let Err(undo) = rename_no_overwrite(done_to, done_from).await {
 +                        warn!("could not undo renaming {done_from:?}: {undo}");
 +                    }
 +                }
@@ -627,10 +682,17 @@ index c46c7d4..12e525b 100644
 +            let Some(original) = entry.original_name.as_deref() else {
 +                continue;
 +            };
++            // A name another entry now uses holds that entry's files, never
++            // this one's: leave it alone.
++            if self.manifest.entries.iter().any(|e| e.name == original) {
++                continue;
++            }
 +            for kind in FileKind::ALL {
 +                let to = kind.get_filepath(&entry.name, &self.path, entry.compressed);
 +                let from = kind.get_filepath(original, &self.path, entry.compressed);
-+                if !matches!(try_exists(&to).await, Ok(true))
++                // Only when the target is known to be absent: an I/O error is
++                // not "absent".
++                if matches!(try_exists(&to).await, Ok(false))
 +                    && matches!(try_exists(&from).await, Ok(true))
 +                {
 +                    pending.push((from, to));
@@ -638,7 +700,7 @@ index c46c7d4..12e525b 100644
 +            }
 +        }
 +        for (from, to) in pending {
-+            match fs::rename(&from, &to).await {
++            match rename_no_overwrite(&from, &to).await {
 +                Ok(()) => info!("finished an interrupted re-date: {from:?} -> {to:?}"),
 +                Err(e) => warn!("could not finish an interrupted re-date of {from:?}: {e}"),
 +            }
@@ -648,7 +710,7 @@ index c46c7d4..12e525b 100644
      /// [`Self::new_entry`] with the start time given (tests replay a time).
      pub(crate) async fn new_entry_at(
          &mut self,
-@@ -1024,6 +1162,141 @@ mod tests {
+@@ -1051,6 +1220,186 @@ mod tests {
          assert_eq!(names.len(), 3);
      }
  
@@ -773,6 +835,51 @@ index c46c7d4..12e525b 100644
 +            let old = kind.get_filepath(&old_name, dir.path(), entry.compressed);
 +            assert!(!old.exists(), "{kind} left at the original name");
 +        }
++    }
++
++    #[tokio::test]
++    async fn a_redated_recordings_original_name_is_never_reused_or_stolen() {
++        let dir = make_temp_dir();
++        let mut store = RecordingStore::create(dir.path()).await.unwrap();
++        let stale = rayhunter::clock::get_adjusted_now() - TimeDelta::days(3);
++        let _ = store.new_entry_at(GpsMode::Disabled, stale).await.unwrap();
++        store
++            .redate_current_entry(TimeDelta::days(3))
++            .await
++            .unwrap();
++        store.close_current_entry().await.unwrap();
++        let original = store.manifest.entries[0].original_name.clone().unwrap();
++        // Another stale-clock start at the same second skips the reserved name.
++        let (mut b, _) = store.new_entry_at(GpsMode::Disabled, stale).await.unwrap();
++        assert_ne!(store.manifest.entries[1].name, original);
++        b.write_all(b"second").await.unwrap();
++        b.flush().await.unwrap();
++        store.close_current_entry().await.unwrap();
++        // Even if an entry did hold that name, recovery leaves its files alone.
++        store.manifest.entries[1].name = original.clone();
++        let b_path = FileKind::Qmdl.get_filepath(&original, dir.path(), true);
++        std::fs::write(&b_path, b"second").unwrap();
++        let a_target = store.manifest.entries[0].get_filepath(FileKind::Qmdl, dir.path());
++        std::fs::remove_file(&a_target).unwrap();
++        store.finish_interrupted_redates().await;
++        assert_eq!(std::fs::read(&b_path).unwrap(), b"second");
++        assert!(!a_target.exists());
++    }
++
++    #[tokio::test]
++    async fn a_rename_never_overwrites_an_existing_file() {
++        let dir = make_temp_dir();
++        let a = dir.path().join("a");
++        let b = dir.path().join("b");
++        std::fs::write(&a, b"a").unwrap();
++        std::fs::write(&b, b"b").unwrap();
++        assert!(rename_no_overwrite(&a, &b).await.is_err());
++        assert_eq!(std::fs::read(&a).unwrap(), b"a");
++        assert_eq!(std::fs::read(&b).unwrap(), b"b");
++        std::fs::remove_file(&b).unwrap();
++        rename_no_overwrite(&a, &b).await.unwrap();
++        assert!(!a.exists());
++        assert_eq!(std::fs::read(&b).unwrap(), b"a");
 +    }
 +
 +    #[tokio::test]

@@ -245,6 +245,9 @@ jobs:
             daemon/web/build/favicon.png
           printf '' | gzip > daemon/web/build/index.html.gz
           cargo check --locked -p rayhunter -p rayhunter-daemon -p rayhunter-check --all-targets
+          # The OpenAPI generator too, so a [LOCAL] patch cannot mask a broken
+          # [UPSTREAM] schema derive (T-OR-208).
+          cargo check --locked --bin gen_api --features apidocs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: orbic-rayhunter-devel

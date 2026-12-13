@@ -32,7 +32,9 @@
     - The step is measured against the boot-time clock (`CLOCK_BOOTTIME`), so a long suspend is
       not mistaken for one; corrected times outside 2020-2100 are refused; a recording named from
       the web UI's corrected clock is not re-dated; and a crash during a re-date is finished at
-      the next start (the manifest is written before the files are renamed).
+      the next start (the manifest is written before the files are renamed). Renames never
+      overwrite (hard link, then unlink), and a re-dated recording's original name stays reserved
+      so a later recording cannot take it.
   - **Device fix (patch 0057, `[LOCAL]`):** the daemon supervisor rewrites `/etc/timestamp`
     every 30 minutes (atomically; a clock earlier than 2024 is never written), so a post-crash
     clock is at most that far behind, and a time once pushed into the future is not kept.

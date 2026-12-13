@@ -1,4 +1,4 @@
-From 281ca404bfb5da5e159d0819d6411c230f295516 Mon Sep 17 00:00:00 2001
+From a73c8ca69511d9448e06542bd7d24138400d384f Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 12 Dec 2026 16:55:42 -0500
 Subject: [PATCH] [UPSTREAM] daemon: never reuse or truncate a recording name
@@ -23,12 +23,15 @@ new_entry_at(gps_mode, now) takes the start time explicitly; tests use
 it to replay a time: a replayed start keeps the older capture intact
 and gets name+1 (then +2), and a name held only by a file on disk is
 skipped too.
+
+Review round 3 (PR #82): a failure part-way through creating a
+recording removes the files it created, so no empty orphan keeps the name.
 ---
- daemon/src/qmdl_store.rs | 136 +++++++++++++++++++++++++++++++++++----
- 1 file changed, 124 insertions(+), 12 deletions(-)
+ daemon/src/qmdl_store.rs | 165 ++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 152 insertions(+), 13 deletions(-)
 
 diff --git a/daemon/src/qmdl_store.rs b/daemon/src/qmdl_store.rs
-index 08aa2f2..c46c7d4 100644
+index 08aa2f2..647ad26 100644
 --- a/daemon/src/qmdl_store.rs
 +++ b/daemon/src/qmdl_store.rs
 @@ -14,6 +14,17 @@ use tokio::{
@@ -59,7 +62,7 @@ index 08aa2f2..c46c7d4 100644
          let metadata = RuntimeMetadata::new();
          ManifestEntry {
              name: format!("{}", now.timestamp()),
-@@ -404,24 +414,66 @@ impl RecordingStore {
+@@ -404,27 +414,96 @@ impl RecordingStore {
      pub async fn new_entry(
          &mut self,
          gps_mode: GpsMode,
@@ -122,21 +125,52 @@ index 08aa2f2..c46c7d4 100644
 -        let qmdl_file = File::create(&qmdl_filepath)
 -            .await
 -            .map_err(RecordingStoreError::CreateFileError)?;
-+        let qmdl_file = create_new(&qmdl_filepath).await?;
          let analysis_filepath = new_entry.get_filepath(FileKind::Analysis, &self.path);
 -        let analysis_file = File::create(&analysis_filepath)
 -            .await
 -            .map_err(RecordingStoreError::CreateFileError)?;
-+        let analysis_file = create_new(&analysis_filepath).await?;
          let gps_filepath = new_entry.get_filepath(FileKind::Gps, &self.path);
 -        File::create(&gps_filepath)
 -            .await
 -            .map_err(RecordingStoreError::CreateFileError)?;
-+        create_new(&gps_filepath).await?;
++        // A failure part-way removes the files this call created (and only
++        // those: create_new guarantees they did not exist before), so a failed
++        // start leaves no empty orphan holding the name.
++        let mut created: Vec<&Path> = Vec::new();
++        let result = async {
++            let qmdl_file = create_new(&qmdl_filepath).await?;
++            created.push(&qmdl_filepath);
++            let analysis_file = create_new(&analysis_filepath).await?;
++            created.push(&analysis_filepath);
++            create_new(&gps_filepath).await?;
++            created.push(&gps_filepath);
++            Ok::<_, RecordingStoreError>((qmdl_file, analysis_file))
++        }
++        .await;
++        let (qmdl_file, analysis_file) = match result {
++            Ok(files) => files,
++            Err(e) => {
++                for path in created {
++                    let _ = fs::remove_file(path).await;
++                }
++                return Err(e);
++            }
++        };
          self.manifest.entries.push(new_entry);
          self.current_entry = Some(self.manifest.entries.len() - 1);
-         self.write_manifest().await?;
-@@ -929,6 +981,66 @@ mod tests {
+-        self.write_manifest().await?;
++        if let Err(e) = self.write_manifest().await {
++            self.manifest.entries.pop();
++            self.current_entry = None;
++            for path in [&qmdl_filepath, &analysis_filepath, &gps_filepath] {
++                let _ = fs::remove_file(path).await;
++            }
++            return Err(e);
++        }
+         Ok((qmdl_file, analysis_file))
+     }
+ 
+@@ -929,6 +1008,66 @@ mod tests {
          Builder::new().prefix("qmdl_store_test").tempdir().unwrap()
      }
  
