@@ -1,4 +1,4 @@
-From 3db29c7c07218685f4116e1ba413219dc3e1b0f0 Mon Sep 17 00:00:00 2001
+From fb179a22510993ee782014accf53d30e11ec6ad2 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 12 Dec 2026 11:16:12 -0500
 Subject: [PATCH] [UPSTREAM] analysis: cell_consistency flags a SIB2 change
@@ -27,7 +27,7 @@ relearned instead of compared. The description names the SIB2 warning.
  1 file changed, 268 insertions(+), 11 deletions(-)
 
 diff --git a/lib/src/analysis/cell_consistency.rs b/lib/src/analysis/cell_consistency.rs
-index e691972..9d0427d 100644
+index e691972..a732d7e 100644
 --- a/lib/src/analysis/cell_consistency.rs
 +++ b/lib/src/analysis/cell_consistency.rs
 @@ -49,8 +49,19 @@
@@ -218,8 +218,8 @@ index e691972..9d0427d 100644
 -             identifiers but never reports their values.",
 +             a timeline marker on a stationary unit). Also flags, as Low and once per cell, a \
 +             cell whose SIB2 radio parameters change while its SIB1 systemInfoValueTag does not \
-+             (a real cell bumps the tag on every change). Off in the code defaults; on in the \
-+             Orbic template. Compares identifiers but never reports their values.",
++             (a real cell bumps the tag on every change). Off by default pending calibration. \
++             Compares identifiers but never reports their values.",
          )
      }
  

@@ -27,12 +27,20 @@ ORX_RELEASE_VERSION="$(awk '
     in_pkg && /^version[[:space:]]*=/ {
         sub(/^version[[:space:]]*=[[:space:]]*"/, ""); sub(/".*$/, ""); print; exit
     }' "$root/Cargo.toml")"
-case $ORX_RELEASE_VERSION in
-    '' | *[!0-9A-Za-z.-]* | .* | *. | -* | *-)
-        echo "error: no valid [workspace.package] version in $root/Cargo.toml: '$ORX_RELEASE_VERSION'" >&2
-        exit 4
-        ;;
-esac
+# The same rule the daemon applies (release_version_from): digits and dots,
+# optionally a -suffix of letters, digits, dots or hyphens, at most 32
+# characters. The daemon would silently drop anything else.
+valid=1
+core=${ORX_RELEASE_VERSION%%-*}
+suffix=
+case $ORX_RELEASE_VERSION in *-*) suffix=${ORX_RELEASE_VERSION#*-} ;; esac
+case $core in '' | *[!0-9.]* | .* | *. | *..*) valid=0 ;; esac
+case $ORX_RELEASE_VERSION in *-*) case $suffix in '' | *[!0-9A-Za-z.-]*) valid=0 ;; esac ;; esac
+[ "${#ORX_RELEASE_VERSION}" -le 32 ] || valid=0
+if [ "$valid" -ne 1 ]; then
+    echo "error: no valid [workspace.package] version in $root/Cargo.toml: '$ORX_RELEASE_VERSION'" >&2
+    exit 4
+fi
 export ORX_RELEASE_VERSION
 echo "release version: $ORX_RELEASE_VERSION"
 
