@@ -3,7 +3,12 @@
 Single source of truth for the current state of Orbic-Rayhunter. Other files point here instead
 of restating status. Updated at every sprint and phase boundary.
 
-- Last updated: 2026-12-13 (**v2.4.0 in review**, host-only; the device runs the v2.3.0 release).
+- Last updated: 2026-12-13 (**v2.4.0 released**, host-only; tag v2.4.0 on 13d8ef6, PR #87; the
+  device runs the v2.3.0 release daemon, which is also the daemon v2.4.0 ships).
+  - **Release:** <https://github.com/doublegate/Orbic-Rayhunter/releases/tag/v2.4.0>. Assets: orx
+    2.4.0 (new build), and the tested v2.3.0 daemon (`925ba9aa...`) and `rootshell`, both
+    byte-identical to v2.3.0. Review: agy (final round: no blocking issues), Codex and CodeRabbit;
+    every finding fixed or ticketed (T-OR-214, T-OR-215).
   - **v2.4.0** (host data platform, Phase 11 host half; patch 0074, check crate only): T-OR-142
     cell database, T-OR-143 known-cell cross-check, T-OR-144 GPS import and maps (offline), T-OR-145
     capture-free signed evidence bundles (delivers T-OR-092, supersedes T-OR-091), T-OR-146
