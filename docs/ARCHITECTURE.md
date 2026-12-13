@@ -80,6 +80,10 @@ the device lean and the heavy work host-side:
   serves them in `/api/system-stats` (`cell`) and the web System Information panel. The DIAG
   parsers bound every device-supplied count before deku reserves memory for it (patch 0048,
   T-OR-197, in v1.10.0).
+- **Installed version** (T-OR-209, patch 0068, `[LOCAL]`): `scripts/build.sh` passes the overlay
+  version (`[workspace.package]` in `Cargo.toml`) to the daemon build as `ORX_RELEASE_VERSION`; the
+  daemon reports it as `runtime_metadata.release_version` in `/api/system-stats`, and the web UI
+  header shows it as `vX.Y.Z` beside the logo (upstream's version when the field is absent).
 - **MAC transport-block export** (T-OR-131, patch 0061): LTE MAC DL/UL logs (`0xb063`/`0xb064`)
   become framed MAC-LTE GSMTAP frames in pcap exports (`gsmtap::parser::parse_all`); the
   analyzer path (`parse`) still drops MAC frames, so analysis is unchanged.

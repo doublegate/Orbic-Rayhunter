@@ -54,9 +54,12 @@ back to EFForg/rayhunter.
 > the upstreamable patches build on their own. **v2.1.0** (detection depth I) lets one detector
 > report several events per message, feeds non-DIAG input (position, Wi-Fi) through the same
 > harness, and classifies every LTE reject cause by its 3GPP meaning. **v2.1.1** never overwrites a recording
-whose name repeats, re-dates the current recording in place when the clock steps (after a crash
-the boot clock can start days behind), and keeps the boot clock's fallback timestamp current. **Next:** v2.2.0 (serving/neighbour cell measurements and LTE MAC capture export; first sprint done
-> on a branch).
+> whose name repeats, re-dates the current recording in place when the clock steps (after a crash
+> the boot clock can start days behind), and keeps the boot clock's fallback timestamp current.
+> **Next:** v2.2.0 (in review, PR #83): serving/neighbour cell measurements in the system stats and
+> web UI, LTE MAC frames in pcap exports, new off-by-default detectors (pre-security
+> UEInformationRequest, serving-cell power jump, SIB2 changed without a new value tag), an opt-in
+> `forensic` capture profile, and the installed version shown beside the logo in the web UI.
 > The `orx` tooling covers doctor, backup, verify, install, uninstall, pull-logs, check, purge,
 > rescue, alert, status, harden and reanalyze. The commands that **write to the device** are gated:
 > `install`, `uninstall` and `harden --apply` on a verified backup, `purge --apply` on a verified
