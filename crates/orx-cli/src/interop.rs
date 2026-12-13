@@ -216,6 +216,15 @@ pub fn count(data: &[u8]) -> Result<(Counts, u64), String> {
             }
             i += len;
         }
+        if i != data.len() {
+            return Err(format!(
+                "pcapng: {} trailing byte(s) after the last block",
+                data.len() - i
+            ));
+        }
+        if i == 0 {
+            return Err("pcapng: no complete section header".into());
+        }
         return Ok((counts, other));
     }
     let le = match magic {
@@ -444,6 +453,11 @@ mod tests {
         let mut bad = pcap(228, &[gsmtap_ip(1, 1)]);
         bad.truncate(bad.len() - 3);
         assert!(count(&bad).is_err(), "a record past the end of the file");
+        // Truncated pcapng (Codex, PR #87): magic only, or a partial block at the end.
+        assert!(count(&[0x0a, 0x0d, 0x0d, 0x0a]).is_err());
+        let mut ng = pcapng(228, &[gsmtap_ip(0x0d, 2)]);
+        ng.extend([6, 0, 0, 0, 0x20]);
+        assert!(count(&ng).is_err());
     }
 
     #[test]

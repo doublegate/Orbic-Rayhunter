@@ -361,22 +361,58 @@ pub fn redact_config(text: &str) -> String {
         .iter()
         .any(|w| k.contains(w))
     };
-    text.lines()
-        .map(|line| {
-            let trimmed = line.trim_start();
-            if trimmed.starts_with('#') || trimmed.starts_with('[') {
-                return line.to_string();
+    // A plain value: a boolean, a number, or a short identifier-like string.
+    let plain = |v: &str| {
+        v == "true"
+            || v == "false"
+            || (!v.is_empty()
+                && v.bytes()
+                    .all(|c| c.is_ascii_digit() || b"-+._".contains(&c)))
+            || (v.len() >= 2
+                && v.len() <= 34
+                && v.starts_with('"')
+                && v.ends_with('"')
+                && v[1..v.len() - 1]
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c)))
+    };
+    let mut out = Vec::new();
+    // Inside a multiline string (triple quotes) or a multiline array: its lines
+    // are dropped.
+    let mut open: Option<&str> = None;
+    for line in text.lines() {
+        let t = line.trim();
+        if let Some(close) = open {
+            if t.contains(close) {
+                open = None;
             }
-            match line.split_once('=') {
-                Some((key, _)) if secretish(key.trim()) => {
-                    format!("{} = \"REDACTED\"", key.trim_end())
-                }
-                _ => line.to_string(),
+            continue;
+        }
+        if t.starts_with('[') && !t.contains('=') {
+            out.push(t.to_string()); // a table header
+            continue;
+        }
+        let Some((key, value)) = t.split_once('=') else {
+            continue; // comments, blank lines, anything else
+        };
+        let (key, value) = (key.trim(), value.trim());
+        for delim in ["\"\"\"", "'''"] {
+            if value.starts_with(delim) && !value[3..].contains(delim) {
+                open = Some(delim);
             }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-        + "\n"
+        }
+        if open.is_none() && value.starts_with('[') && !value.contains(']') {
+            open = Some("]");
+        }
+        if secretish(key) {
+            out.push(format!("{key} = \"REDACTED\""));
+        } else if open.is_none() && plain(value) {
+            out.push(format!("{key} = {value}"));
+        }
+        // Anything else (a long or free-form string, an inline table or
+        // array, a multiline value) is left out rather than risked.
+    }
+    out.join("\n") + "\n"
 }
 
 /// Canonical manifest JSON for the given files.
@@ -840,6 +876,12 @@ mod tests {
         let red = redact_config(c);
         assert!(red.contains("ntfy_url = \"REDACTED\"") && red.contains("password = \"REDACTED\""));
         assert!(red.contains("imsi_requested = true") && !red.contains("example.invalid"));
+        // A multiline secret leaves no line behind (Codex, PR #87).
+        let c = "[api_auth]\npassword = \"\"\"\nhunter2-line\nmore\"\"\"\nnote = '''\nfree text\n'''\nlevel = 3\nprofile = \"full\"\nlist = [\n \"x\",\n]\n";
+        let red = redact_config(c);
+        assert!(!red.contains("hunter2") && !red.contains("free text") && !red.contains("\"x\""));
+        assert!(red.contains("[api_auth]") && red.contains("password = \"REDACTED\""));
+        assert!(red.contains("level = 3") && red.contains("profile = \"full\""));
     }
 
     #[test]
