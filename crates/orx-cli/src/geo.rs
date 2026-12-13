@@ -55,13 +55,14 @@ pub struct Track {
 
 impl Track {
     pub fn from_fixes(mut fixes: Vec<Fix>) -> Self {
-        fixes.retain(|f| valid(f.lat, f.lon));
-        // The track stores 7 decimals (about 1 cm); normalize first so a
-        // re-import of the same file adds nothing.
+        // The track stores 7 decimals (about 1 cm); normalize first, then
+        // validate the stored value, so a re-import adds nothing and a point that
+        // rounds to 0,0 is dropped here as it would be on load.
         for f in &mut fixes {
             f.lat = (f.lat * 1e7).round() / 1e7;
             f.lon = (f.lon * 1e7).round() / 1e7;
         }
+        fixes.retain(|f| valid(f.lat, f.lon));
         fixes.sort_by(|a, b| {
             a.t.cmp(&b.t)
                 .then(a.lat.total_cmp(&b.lat))
@@ -626,6 +627,15 @@ mod tests {
         let mut all = Track::load(&dir).unwrap().fixes().to_vec();
         all.extend(parse_gpx(gpx));
         assert_eq!(Track::from_fixes(all).len(), 1);
+        let tiny = Fix {
+            t: 1,
+            lat: 0.00000001,
+            lon: 0.00000001,
+        };
+        assert!(
+            Track::from_fixes(vec![tiny]).is_empty(),
+            "rounds to 0,0, dropped"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

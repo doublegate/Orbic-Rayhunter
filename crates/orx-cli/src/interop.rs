@@ -181,6 +181,11 @@ pub fn count(data: &[u8]) -> Result<(Counts, u64), String> {
             if len < 12 || !len.is_multiple_of(4) || i + len > data.len() {
                 return Err(format!("pcapng: bad block length at offset {i}"));
             }
+            // A section header is at least 28 bytes (magic, length, byte-order
+            // magic, version, section length, trailing length).
+            if btype_raw == [0x0a, 0x0d, 0x0d, 0x0a] && len < 28 {
+                return Err(format!("pcapng: short section header at offset {i}"));
+            }
             let body = &data[i + 8..i + len - 4];
             match btype {
                 // Interface description: link type in the low 16 bits.
@@ -460,6 +465,10 @@ mod tests {
         assert!(count(&bad).is_err(), "a record past the end of the file");
         // Truncated pcapng (Codex, PR #87): magic only, or a partial block at the end.
         assert!(count(&[0x0a, 0x0d, 0x0d, 0x0a]).is_err());
+        // A 24-byte "section header" is too short to be one.
+        let mut short = vec![0x0a, 0x0d, 0x0d, 0x0a, 24, 0, 0, 0, 0x4d, 0x3c, 0x2b, 0x1a];
+        short.extend([1, 0, 0, 0, 0, 0, 0, 0, 24, 0, 0, 0]);
+        assert!(count(&short).is_err());
         let mut ng = pcapng(228, &[gsmtap_ip(0x0d, 2)]);
         ng.extend([6, 0, 0, 0, 0x20]);
         assert!(count(&ng).is_err());

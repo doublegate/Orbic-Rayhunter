@@ -388,7 +388,18 @@ pub fn redact_config(text: &str) -> String {
             continue;
         }
         if t.starts_with('[') && !t.contains('=') {
-            out.push(t.to_string()); // a table header
+            // A table header, without any inline comment; anything that is not
+            // a plain dotted name is dropped.
+            let name = t.split('#').next().unwrap_or("").trim();
+            let inner = name.trim_start_matches('[').trim_end_matches(']');
+            if name.ends_with(']')
+                && !inner.is_empty()
+                && inner
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
+            {
+                out.push(name.to_string());
+            }
             continue;
         }
         let Some((key, value)) = t.split_once('=') else {
@@ -927,6 +938,10 @@ mod tests {
         assert!(!red.contains("hunter2") && !red.contains("free text") && !red.contains("\"x\""));
         assert!(red.contains("[api_auth]") && red.contains("password = \"REDACTED\""));
         assert!(red.contains("level = 3") && red.contains("profile = \"full\""));
+        let red = redact_config("[api_auth] # https://private.example/topic\n[[x]]\n");
+        assert!(
+            !red.contains("private.example") && red.contains("[api_auth]") && red.contains("[[x]]")
+        );
     }
 
     #[test]

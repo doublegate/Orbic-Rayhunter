@@ -49,8 +49,10 @@ Everything new writes under the gitignored `data/` tree, owner-only. Follow-ups:
   only. It counts every DIAG message, including the ML1 measurement logs recorded since v2.2.0 that
   never become GSMTAP, so the totals now diverge by design (about 90%).
 - `orx` writes its new private files through a temporary file created with `O_EXCL` under a unique
-  name, and lets `rayhunter-check` write into a new `0700` temporary directory, so neither can follow
-  a planted symlink.
+  name, lets `rayhunter-check` write into a new `0700` temporary directory, refuses a symlink as a
+  database directory, and creates a bundle's output directory exclusively. A planted file or
+  symlink at those names is refused. Swapping an ancestor directory after the check needs write
+  access to the user's own directories and is outside this threat model.
 
 ### Known issues
 
