@@ -283,7 +283,7 @@ pub fn cmd_gps(args: &[String]) -> ExitCode {
         all.extend(new);
         track = Track::from_fixes(all);
         track.save(db)?;
-        Ok((track.len() - before, track.len()))
+        Ok((track.len().saturating_sub(before), track.len()))
     };
     match run() {
         Ok((added, total)) => {
@@ -470,7 +470,8 @@ pub fn cmd_map(args: &[String]) -> ExitCode {
                 .map_err(|e| format!("read {dir}: {e}"))?
                 .filter_map(|e| e.ok().map(|e| e.path()))
                 .filter(|p| {
-                    p.extension().is_some_and(|x| x == "ndjson")
+                    p.is_file()
+                        && p.extension().is_some_and(|x| x == "ndjson")
                         && p.file_stem().is_some_and(|s| s != "cells")
                 })
                 .collect();

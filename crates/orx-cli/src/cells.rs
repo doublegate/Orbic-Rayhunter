@@ -230,11 +230,16 @@ pub fn new_cells(
     recording: &str,
 ) -> Result<Vec<(String, String)>, String> {
     let mine: Vec<&Observation> = obs.iter().filter(|o| o.recording == recording).collect();
-    let start = mine
-        .iter()
-        .map(|o| o.t)
-        .min()
-        .ok_or_else(|| format!("no observations from recording {recording}"))?;
+    let start = mine.iter().map(|o| o.t).min().ok_or_else(|| {
+        format!(
+            "no observations from recording {}",
+            if recording.bytes().all(|c| c.is_ascii_digit()) && recording.len() <= 12 {
+                recording.to_string()
+            } else {
+                subcmd::short(recording)
+            }
+        )
+    })?;
     let mut keys: BTreeMap<String, Vec<i64>> = BTreeMap::new();
     for o in &mine {
         keys.entry(o.key()).or_default().push(o.t);
@@ -448,7 +453,9 @@ pub fn known_check(
                     .map(|p| subcmd::distance_km(p.0, p.1, k.lat, k.lon))
                     .collect();
                 let far: Vec<f64> = dists.iter().copied().filter(|d| *d > limit).collect();
-                if far.is_empty() {
+                if dists.is_empty() && !track.is_empty() {
+                    "known (position not checked: no GPS fix near its sightings)".to_string()
+                } else if far.is_empty() {
                     "known".to_string()
                 } else {
                     format!(
@@ -648,6 +655,11 @@ fn cells_known_import(rest: &[String]) -> Result<(), CmdError> {
     };
     let file = std::fs::File::open(from).map_err(|e| format!("read {from}: {e}"))?;
     let (added, bad) = parse_known_reader(std::io::BufReader::new(file), &mccs, &mut index)?;
+    if added == 0 && index.is_empty() {
+        return Err(CmdError::Fail(format!(
+            "{from}: no LTE rows for the selected networks ({bad} malformed); wrong file or --mcc?"
+        )));
+    }
     save_known(&db, &index)?;
     println!(
         "cells known-import: {added} new LTE cell(s), {} stored, for MCC {} ({bad} malformed row(s) skipped) -> {}",

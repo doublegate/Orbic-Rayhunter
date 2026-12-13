@@ -191,7 +191,17 @@ pub fn private_dir(dir: &Path) -> Result<(), String> {
             ));
         }
     }
-    std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    if std::fs::symlink_metadata(dir).is_err() {
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        builder
+            .create(dir)
+            .map_err(|e| format!("create {}: {e}", dir.display()))?;
+    }
     // create_dir_all accepts a symlink to a directory; chmod and the writes
     // that follow would then land in the link's target. Refuse it.
     let meta =

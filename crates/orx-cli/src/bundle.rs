@@ -217,39 +217,44 @@ fn has_digit_list(text: &str) -> bool {
 /// an IMSI or IMEI written in groups. Timestamps (`2026-12-13 15:00:23`) stop
 /// at the `:` long before that.
 fn has_grouped_identifier(text: &str) -> bool {
-    // Whole tokens only: a group is an all-digit token, joined to the next by
-    // one `-` or ` `. A word with digits (`sha256`) or a digest with letters
-    // breaks the chain, and at least two groups are required, since an
-    // unbroken run is the digest-aware token check's job.
-    let b = text.as_bytes();
-    let (mut i, mut total, mut groups) = (0, 0, 0);
+    // Blank out real SHA-256 digests first (a digest can hold 15 decimal
+    // digits in a row), with a byte that breaks any chain; then count digit
+    // runs joined by single `-` or ` `, inside mixed tokens too
+    // (`imsi310260-123456789`). At least one separator is required: an
+    // unbroken run is the token check's job.
+    let mut b = text.as_bytes().to_vec();
+    let mut k = 0;
+    while k < b.len() {
+        if b[k].is_ascii_alphanumeric() {
+            let start = k;
+            while k < b.len() && b[k].is_ascii_alphanumeric() {
+                k += 1;
+            }
+            if std::str::from_utf8(&b[start..k]).is_ok_and(is_digest) {
+                b[start..k].fill(b'_');
+            }
+        } else {
+            k += 1;
+        }
+    }
+    let (mut i, mut digits, mut seps) = (0, 0, 0);
     while i < b.len() {
-        if !b[i].is_ascii_alphanumeric() {
-            total = 0;
-            groups = 0;
-            i += 1;
-            continue;
-        }
-        let start = i;
-        while i < b.len() && b[i].is_ascii_alphanumeric() {
-            i += 1;
-        }
-        if b[start..i].iter().all(u8::is_ascii_digit) {
-            total += i - start;
-            groups += 1;
-            if total >= 15 && groups >= 2 {
+        if b[i].is_ascii_digit() {
+            digits += 1;
+            if digits >= 15 && seps > 0 {
                 return true;
             }
-            if i < b.len()
-                && matches!(b[i], b'-' | b' ')
-                && b.get(i + 1).is_some_and(u8::is_ascii_alphanumeric)
-            {
-                i += 1; // the separator; the next token continues the chain
-                continue;
-            }
+        } else if digits > 0
+            && matches!(b[i], b'-' | b' ')
+            && b.get(i + 1).is_some_and(u8::is_ascii_digit)
+            && b[i - 1].is_ascii_digit()
+        {
+            seps += 1;
+        } else {
+            digits = 0;
+            seps = 0;
         }
-        total = 0;
-        groups = 0;
+        i += 1;
     }
     false
 }
@@ -329,6 +334,24 @@ pub fn sanitize_report(text: &str) -> Result<String, String> {
         _ => Json::Obj(BTreeMap::new()),
     };
     let list = |j: Option<&Json>| j.and_then(Json::as_array).unwrap_or(&[]).to_vec();
+    // Both encodings the daemon has shipped: "Medium", or the legacy
+    // {"type":"QualitativeWarning","severity":"Medium"} / {"type":"Informational"}.
+    let severity = |j: Option<&Json>| {
+        let s = match j {
+            Some(Json::Str(s)) => s.clone(),
+            Some(o) => match o.get("type").and_then(Json::as_str) {
+                Some("QualitativeWarning") => o
+                    .get("severity")
+                    .and_then(Json::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                Some(t) => t.to_string(),
+                None => String::new(),
+            },
+            None => String::new(),
+        };
+        Json::Str(s)
+    };
 
     let meta = v.get("metadata");
     let analyzers = list(meta.and_then(|m| m.get("analyzers")))
@@ -368,7 +391,7 @@ pub fn sanitize_report(text: &str) -> Result<String, String> {
                         (
                             "event",
                             obj(vec![
-                                ("event_type", string(ev.and_then(|x| x.get("event_type")))),
+                                ("event_type", severity(ev.and_then(|x| x.get("event_type")))),
                                 ("message", string(ev.and_then(|x| x.get("message")))),
                             ]),
                         ),
@@ -473,8 +496,12 @@ pub fn redact_config(text: &str) -> String {
         }
         if secretish(key) {
             out.push(format!("{key} = \"REDACTED\""));
-        } else if open.is_none() && plain(value) {
-            out.push(format!("{key} = {value}"));
+        } else if open.is_none() {
+            // `true # note` is still `true`; the comment is never copied.
+            let bare = value.split('#').next().unwrap_or("").trim();
+            if plain(bare) {
+                out.push(format!("{key} = {bare}"));
+            }
         }
         // Anything else (a long or free-form string, an inline table or
         // array, a multiline value) is left out rather than risked.
@@ -551,6 +578,18 @@ pub fn verify_dir(
     prev: Option<&Path>,
     signers: Option<(&Path, &str)>,
 ) -> Result<(String, bool), String> {
+    // An untrusted bundle: refuse anything but regular files before reading
+    // any (a symlink would be followed, a FIFO would block).
+    for entry in std::fs::read_dir(dir).map_err(|e| format!("read {}: {e}", dir.display()))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        if !kind.is_file() {
+            return Err(format!(
+                "{} is not a regular file",
+                subcmd::short(&entry.file_name().to_string_lossy())
+            ));
+        }
+    }
     let mtext = std::fs::read_to_string(dir.join("MANIFEST.json"))
         .map_err(|e| format!("read MANIFEST.json: {e}"))?;
     let m = json::parse(&mtext)?;
@@ -966,6 +1005,8 @@ mod tests {
         assert!(!scan("a", b"8901000000000000001").is_empty());
         assert!(!scan("a", b"id 001-01-0123456789").is_empty());
         assert!(!scan("a", b"imei 35-000000-000000-0").is_empty());
+        assert!(!scan("a", b"IMEI35-000000-000000-0").is_empty());
+        assert!(!scan("a", b"imsi001010-123456789").is_empty());
         assert!(scan("a", b"2026-12-13 15:00:23 PLMN 310-410").is_empty());
         // A digest holding a long run of decimal digits is not an identifier.
         let digest = format!(
@@ -1065,6 +1106,11 @@ mod tests {
         let red = redact_config(c);
         assert!(!red.contains("hunter2") && !red.contains("free text") && !red.contains("\"x\""));
         assert!(red.contains("[api_auth]") && red.contains("password = \"REDACTED\""));
+        let commented = redact_config("[analyzers]\nimsi_requested = true # on since v1.2\n");
+        assert!(
+            commented.contains("imsi_requested = true") && !commented.contains("v1.2"),
+            "{commented}"
+        );
         assert!(red.contains("on3 = true") && !red.contains("full"));
         // Commented-out settings and odd keys are dropped (agy, PR #87).
         let red =
@@ -1146,6 +1192,15 @@ mod tests {
         )
         .unwrap();
         assert!(verify_dir(&a, None, None).is_ok());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(a.join("report.json"), a.join("link")).unwrap();
+            assert!(
+                verify_dir(&a, None, None).is_err(),
+                "a symlink in the bundle"
+            );
+            std::fs::remove_file(a.join("link")).unwrap();
+        }
         std::fs::write(a.join("extra.qmdl"), "x").unwrap();
         assert!(verify_dir(&a, None, None).is_err(), "an unlisted file");
         let _ = std::fs::remove_dir_all(&a);
