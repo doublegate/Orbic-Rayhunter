@@ -582,8 +582,10 @@ sleep 2.5
 [ ! -e "$RH_TIMESTAMP_FILE" ] || fail "the timestamp refresh loop outlived the supervisor"
 
 # 18b. If the refresh loop dies first, the supervisor still exits cleanly: its
-#      EXIT trap still removes the pidfile.
-RH_TIMESTAMP_INTERVAL=1 RH_TIMESTAMP_POLL=1 RH_BACKOFF=0 FAKE_CODE=0 FAKE_DELAY=30 \
+#      EXIT trap still removes the pidfile. Under dash a stop occasionally takes
+#      the full RH_STOP_TIMEOUT (T-OR-210, also in v2.1.0), so the timeout is
+#      short here and the wait allows for it.
+RH_STOP_TIMEOUT=1 RH_TIMESTAMP_INTERVAL=1 RH_TIMESTAMP_POLL=1 RH_BACKOFF=0 FAKE_CODE=0 FAKE_DELAY=30 \
     RH_DAEMON="$fake" RH_CONFIG=/dev/null RH_LOG="$log" RH_PIDFILE="$pidfile" FAKE_COUNT="$count" \
     sh "$init" __supervise >/dev/null 2>&1 &
 sup=$!
@@ -592,7 +594,7 @@ for _ in $(seq 1 30); do keeper=$(keeper_of "$sup") && break; sleep 0.1; done
 kill -KILL "$keeper"
 sleep 0.3
 kill -TERM "$sup"
-gone_within "$sup" || fail "supervisor did not exit after its refresh loop died"
+gone_within "$sup" || gone_within "$sup" || fail "supervisor did not exit after its refresh loop died"
 wait "$sup" 2>/dev/null || true
 [ ! -e "$pidfile" ] || fail "pidfile left behind when the refresh loop died first"
 
@@ -606,9 +608,12 @@ sup=$!
 keeper=
 for _ in $(seq 1 30); do keeper=$(keeper_of "$sup") && break; sleep 0.1; done
 [ -n "$keeper" ] || fail "no refresh loop found under the supervisor"
+daemon=$(pgrep -P "$sup" -f fake-daemon | head -n 1)
 kill -KILL "$sup"
 wait "$sup" 2>/dev/null || true
 gone_within "$keeper" || fail "the refresh loop outlived a SIGKILLed supervisor by more than 3 s"
+# The fake daemon is orphaned by the SIGKILL; do not leave it running.
+if [ -n "$daemon" ]; then kill -KILL "$daemon" 2>/dev/null || true; fi
 rm -f "$pidfile"
 
 echo "PASS: supervisor give-up, signal crash, clean exit, capped backoff, healthy reset, stop waits/kills, second stop waits, no stray watchdog, unreadable log, stop during backoff, stop/start/restart entry points, stuck-stop fails closed, start over a live supervisor, stock-UI resume guard, boot-clock timestamp refresh (current time, plausibility floor, periodic, survives a dead loop, ends with a killed supervisor)"

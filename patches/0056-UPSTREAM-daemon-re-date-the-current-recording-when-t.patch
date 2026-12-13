@@ -1,4 +1,4 @@
-From 3a401435d946ec5e88237ffc02413a00332e7001 Mon Sep 17 00:00:00 2001
+From dc4d8211f6f05cb9cf73e41137f4614abd746050 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 12 Dec 2026 17:43:44 -0500
 Subject: [PATCH] [UPSTREAM] daemon: re-date the current recording when the
@@ -75,14 +75,20 @@ reserved for new recordings, and recovery never takes files from a name
 another entry uses or acts on an I/O error as "absent"; the start reads the
 clock once and names the recording with new_entry_at(that instant), so the
 anchor and the name cannot straddle a step.
+
+Review round 4 (PR #82): if undoing a failed re-date cannot move every
+file back, the manifest keeps the new name and original_name so the next
+start finishes it; recovery removes a leftover hard link (same device and
+inode under both names, from a crash between link and unlink) and keeps
+both files when they differ.
 ---
- daemon/src/clock_step.rs | 201 ++++++++++++++++++++++
- daemon/src/diag.rs       | 118 ++++++++++++-
+ daemon/src/clock_step.rs | 201 +++++++++++++++++++
+ daemon/src/diag.rs       | 118 +++++++++++-
  daemon/src/lib.rs        |   1 +
  daemon/src/main.rs       |   1 +
- daemon/src/qmdl_store.rs | 355 ++++++++++++++++++++++++++++++++++++++-
+ daemon/src/qmdl_store.rs | 406 ++++++++++++++++++++++++++++++++++++++-
  lib/src/clock.rs         |   2 +-
- 6 files changed, 673 insertions(+), 5 deletions(-)
+ 6 files changed, 724 insertions(+), 5 deletions(-)
  create mode 100644 daemon/src/clock_step.rs
 
 diff --git a/daemon/src/clock_step.rs b/daemon/src/clock_step.rs
@@ -473,7 +479,7 @@ index af0bde3..4a5e264 100644
  mod crypto_provider;
  mod diag;
 diff --git a/daemon/src/qmdl_store.rs b/daemon/src/qmdl_store.rs
-index 647ad26..60a8ee6 100644
+index 647ad26..40d0bb3 100644
 --- a/daemon/src/qmdl_store.rs
 +++ b/daemon/src/qmdl_store.rs
 @@ -14,6 +14,30 @@ use tokio::{
@@ -585,7 +591,7 @@ index 647ad26..60a8ee6 100644
                  continue;
              }
              let mut on_disk = false;
-@@ -451,6 +502,124 @@ impl RecordingStore {
+@@ -451,6 +502,147 @@ impl RecordingStore {
          )))
      }
  
@@ -656,14 +662,23 @@ index 647ad26..60a8ee6 100644
 +        let mut moved: Vec<&(PathBuf, PathBuf)> = Vec::new();
 +        for pair in &renames {
 +            if let Err(e) = rename_no_overwrite(&pair.0, &pair.1).await {
++                let mut undone = true;
 +                for (done_from, done_to) in moved.iter().rev().map(|p| (&p.0, &p.1)) {
 +                    if let Err(undo) = rename_no_overwrite(done_to, done_from).await {
 +                        warn!("could not undo renaming {done_from:?}: {undo}");
++                        undone = false;
 +                    }
 +                }
-+                self.manifest.entries[idx] = old;
-+                if let Err(undo) = self.write_manifest().await {
-+                    warn!("could not restore the manifest after a failed re-date: {undo}");
++                if undone {
++                    self.manifest.entries[idx] = old;
++                    if let Err(undo) = self.write_manifest().await {
++                        warn!("could not restore the manifest after a failed re-date: {undo}");
++                    }
++                } else {
++                    // Some files stay at the new name: keep the manifest's new
++                    // name and `original_name` (already written), so the next
++                    // start finds them and moves the rest.
++                    warn!("a re-date was left half done; it is finished at the next start");
 +                }
 +                return Err(RecordingStoreError::CreateFileError(e));
 +            }
@@ -678,6 +693,7 @@ index 647ad26..60a8ee6 100644
 +    /// left for the next start.
 +    pub async fn finish_interrupted_redates(&mut self) {
 +        let mut pending: Vec<(PathBuf, PathBuf)> = Vec::new();
++        let mut stale_links: Vec<(PathBuf, PathBuf)> = Vec::new();
 +        for entry in &self.manifest.entries {
 +            let Some(original) = entry.original_name.as_deref() else {
 +                continue;
@@ -692,11 +708,24 @@ index 647ad26..60a8ee6 100644
 +                let from = kind.get_filepath(original, &self.path, entry.compressed);
 +                // Only when the target is known to be absent: an I/O error is
 +                // not "absent".
-+                if matches!(try_exists(&to).await, Ok(false))
-+                    && matches!(try_exists(&from).await, Ok(true))
-+                {
-+                    pending.push((from, to));
++                match (try_exists(&from).await, try_exists(&to).await) {
++                    (Ok(true), Ok(false)) => pending.push((from, to)),
++                    // Both names: a crash between the hard link and the unlink.
++                    // Drop the old name only if it is the same file.
++                    (Ok(true), Ok(true)) => stale_links.push((from, to)),
++                    _ => {}
 +                }
++            }
++        }
++        for (from, to) in stale_links {
++            match (fs::metadata(&from).await, fs::metadata(&to).await) {
++                (Ok(a), Ok(b)) if a.dev() == b.dev() && a.ino() == b.ino() => {
++                    match fs::remove_file(&from).await {
++                        Ok(()) => info!("removed the leftover link {from:?} of {to:?}"),
++                        Err(e) => warn!("could not remove the leftover link {from:?}: {e}"),
++                    }
++                }
++                _ => warn!("{from:?} and {to:?} both exist and differ; both are kept"),
 +            }
 +        }
 +        for (from, to) in pending {
@@ -710,7 +739,7 @@ index 647ad26..60a8ee6 100644
      /// [`Self::new_entry`] with the start time given (tests replay a time).
      pub(crate) async fn new_entry_at(
          &mut self,
-@@ -1051,6 +1220,186 @@ mod tests {
+@@ -1051,6 +1243,214 @@ mod tests {
          assert_eq!(names.len(), 3);
      }
  
@@ -864,6 +893,34 @@ index 647ad26..60a8ee6 100644
 +        store.finish_interrupted_redates().await;
 +        assert_eq!(std::fs::read(&b_path).unwrap(), b"second");
 +        assert!(!a_target.exists());
++    }
++
++    #[tokio::test]
++    async fn a_leftover_link_from_an_interrupted_rename_is_removed_but_a_different_file_is_kept() {
++        let dir = make_temp_dir();
++        let mut store = RecordingStore::create(dir.path()).await.unwrap();
++        let stale = rayhunter::clock::get_adjusted_now() - TimeDelta::days(3);
++        let _ = store.new_entry_at(GpsMode::Disabled, stale).await.unwrap();
++        store
++            .redate_current_entry(TimeDelta::days(3))
++            .await
++            .unwrap();
++        store.close_current_entry().await.unwrap();
++        let entry = store.manifest.entries[0].clone();
++        let original = entry.original_name.clone().unwrap();
++        // Crash after the link, before the unlink: the qmdl file has both names.
++        let qmdl_new = entry.get_filepath(FileKind::Qmdl, dir.path());
++        let qmdl_old = FileKind::Qmdl.get_filepath(&original, dir.path(), entry.compressed);
++        std::fs::hard_link(&qmdl_new, &qmdl_old).unwrap();
++        // A different file under the old analysis name is not this recording's.
++        let ana_new = entry.get_filepath(FileKind::Analysis, dir.path());
++        let ana_old = FileKind::Analysis.get_filepath(&original, dir.path(), entry.compressed);
++        std::fs::write(&ana_old, b"someone else").unwrap();
++        store.finish_interrupted_redates().await;
++        assert!(!qmdl_old.exists(), "the leftover link was not removed");
++        assert!(qmdl_new.exists());
++        assert_eq!(std::fs::read(&ana_old).unwrap(), b"someone else");
++        assert!(ana_new.exists());
 +    }
 +
 +    #[tokio::test]

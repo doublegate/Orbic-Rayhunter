@@ -1,4 +1,4 @@
-From e9e5df4496b26d43b343935a8ac7de68a369cc0e Mon Sep 17 00:00:00 2001
+From e6dfa0327d6d3c8e7c76d997b458d7b98beec128 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sat, 12 Dec 2026 18:02:15 -0500
 Subject: [PATCH] [LOCAL] dist: keep the boot clock's fallback timestamp fresh
@@ -42,12 +42,16 @@ Review round 3 (PR #82): POSIX date format; intervals with a leading zero
 fall back to the defaults; a malformed floor falls back to 2024; a stop
 that arrives before the sleep is recorded is caught; wait cannot end the
 loop on a non-zero status.
+
+Review round 4 (PR #82): intervals longer than six digits fall back to
+the defaults (shell integer range); the first refresh after start comes
+within two minutes, then every interval.
 ---
- dist/scripts/rayhunter_daemon | 85 ++++++++++++++++++++++++++++++++++-
- 1 file changed, 84 insertions(+), 1 deletion(-)
+ dist/scripts/rayhunter_daemon | 93 ++++++++++++++++++++++++++++++++++-
+ 1 file changed, 92 insertions(+), 1 deletion(-)
 
 diff --git a/dist/scripts/rayhunter_daemon b/dist/scripts/rayhunter_daemon
-index fcf6708..1361713 100644
+index fcf6708..e5b62e2 100644
 --- a/dist/scripts/rayhunter_daemon
 +++ b/dist/scripts/rayhunter_daemon
 @@ -15,6 +15,10 @@ set -e
@@ -111,7 +115,7 @@ index fcf6708..1361713 100644
      # Wait for the signalled child to exit; KILL it if it outlives the timeout.
      reap_child() {
          # Never arm the watchdog for a PID that no longer exists: once reaped,
-@@ -235,6 +273,51 @@ start)
+@@ -235,6 +273,59 @@ start)
          kill "$watchdog" 2>/dev/null
          wait "$watchdog" 2>/dev/null
      }
@@ -132,8 +136,15 @@ index fcf6708..1361713 100644
 +        poll=$RH_TIMESTAMP_POLL
 +        # Digits only, and no leading zero: "00" would bypass a zero check, and
 +        # "08" is invalid octal in shell arithmetic.
-+        case $interval in '' | *[!0-9]* | 0*) interval=1800 ;; esac
-+        case $poll in '' | *[!0-9]* | 0*) poll=5 ;; esac
++        # At most six digits: a larger number overflows the shell's integers.
++        case $interval in '' | *[!0-9]* | 0* | ???????*) interval=1800 ;; esac
++        case $poll in '' | *[!0-9]* | 0* | ???????*) poll=5 ;; esac
++        # The first refresh after start comes after at most two minutes: the
++        # clock at start is often the stale boot clock, and network time
++        # usually arrives within that, so a crash soon after still finds a
++        # current stamp.
++        period=$interval
++        [ "$period" -le 120 ] || period=120
 +        # A stop only sets a flag (and ends the sleep), so a save in progress
 +        # always completes its rename; the loop then exits at its next check.
 +        sleeper=
@@ -142,9 +153,9 @@ index fcf6708..1361713 100644
 +        while [ "$stop" -eq 0 ] && kill -0 "$$" 2>/dev/null; do
 +            save_timestamp
 +            waited=0
-+            while [ "$stop" -eq 0 ] && [ "$waited" -lt "$interval" ] && kill -0 "$$" 2>/dev/null; do
-+                # The last step sleeps only what remains of the interval.
-+                step=$((interval - waited))
++            while [ "$stop" -eq 0 ] && [ "$waited" -lt "$period" ] && kill -0 "$$" 2>/dev/null; do
++                # The last step sleeps only what remains of the period.
++                step=$((period - waited))
 +                [ "$step" -le "$poll" ] || step=$poll
 +                sleep "$step" &
 +                sleeper=$!
@@ -157,6 +168,7 @@ index fcf6708..1361713 100644
 +                sleeper=
 +                waited=$((waited + step))
 +            done
++            period=$interval
 +        done
 +    ) &
 +    keeper=$!

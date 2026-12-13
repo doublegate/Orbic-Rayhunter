@@ -55,7 +55,7 @@ it after a crash. Knobs (environment variables read by the init script, defaults
 | `RH_LOG_MAX_BYTES` | `10485760` (10 MiB) | before each (re)start, a larger `rayhunter.log` is rotated to `.1`, bounding the log across a crash loop |
 | `RH_PIDFILE` | `/tmp/rayhunter.pid` | records the **supervisor's** PID, not the daemon's |
 | `RH_TIMESTAMP_FILE` | `/etc/timestamp` | the boot clock's fallback time (T-OR-207, patch 0057); the stock `bootmisc.sh` restores it when the hardware clock is older |
-| `RH_TIMESTAMP_INTERVAL` | `1800` | seconds between refreshes of that file while the supervisor runs; it is written at start and atomically, with the current time |
+| `RH_TIMESTAMP_INTERVAL` | `1800` | seconds between refreshes of that file while the supervisor runs; it is written at start and atomically, with the current time; the first refresh after start comes within 2 min. Both intervals take 1 to 999999 s; anything else falls back to the default |
 | `RH_TIMESTAMP_FLOOR` | `20240101000000` | a clock earlier than this year (one reset to 1970 or 1980) is never written to that file; only the year is compared, since a 14-digit stamp can overflow a 32-bit BusyBox `test` |
 | `RH_TIMESTAMP_POLL` | `5` | seconds between the refresh loop's checks that the supervisor is still alive, so it ends within seconds of a killed supervisor |
 
