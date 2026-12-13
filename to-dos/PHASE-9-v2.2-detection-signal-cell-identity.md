@@ -82,6 +82,19 @@ its cause-only alert with phase `unknown`; the `0xB0EA` decoder and the per-mess
 exercised end to end through `rayhunter-check`; the reject-cause alerts are gated/weighted on that
 classification; off-by-default pending T-OR-157; documented in `docs/DETECTION-HEURISTICS.md`.
 
+## Carried over from Phase 8 (tracked in its plan)
+
+These open tickets are scheduled for v2.2.0 but their detail lives in
+[PHASE-8-v2.1-detection-reject-cause.md](PHASE-8-v2.1-detection-reject-cause.md); they are listed here
+so they are not missed when v2.2.0 closes.
+
+- [ ] T-OR-200: screen stuck white after a daemon restart while the screen is dark.
+- [ ] T-OR-201: unexplained reboots (a modem crash or kernel panic is the lead).
+- [ ] T-OR-202: ESM reject causes.
+- [ ] T-OR-203: intra-LTE frequency redirect anomaly.
+- [ ] T-OR-204: unnamed EMM cause numbers (pycrate-rs).
+- [ ] T-OR-205: `nas_reject_identity` v1 polish from the PR #80 review.
+
 ## Verification
 
 - Host gate + `apply-patches` + markdownlint per release.
