@@ -1,5 +1,14 @@
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-13
+
+Detection depth II (Phase 9, first part). Patches 0059-0068 on top of v2.1.1 (0001-0058) and
+upstream v0.13.0. The new detectors are off in the code defaults; `cell_consistency` is on in the
+Orbic template. Verified on the device with the smoke list (no soak for this release, owner
+decision): the web UI header shows v2.2.0, `/api/system-stats` reports `release_version` 2.2.0, and
+the serving cell and three neighbour carriers appear in System Information. Partly done and carried
+on: T-OR-132, T-OR-134, T-OR-136, T-OR-137 and T-OR-171 (see ROADMAP); T-OR-135 is not started.
+
 ### Added
 
 - **The web UI shows the installed version** (T-OR-209, patch 0068, `[LOCAL]`): `vX.Y.Z` beside the
