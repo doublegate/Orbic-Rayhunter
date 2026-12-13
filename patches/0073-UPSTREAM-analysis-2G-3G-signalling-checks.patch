@@ -1,0 +1,580 @@
+From a87462d070e3bebcf758cf7d3b0093e3821c8b72 Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Sun, 13 Dec 2026 03:30:00 -0500
+Subject: [PATCH] [UPSTREAM] analysis: 2G/3G signalling checks
+
+False base stations still downgrade phones to GSM, where the network
+does not authenticate itself and ciphering is weak or absent. With 2G/3G
+L3 now exported as GSMTAP, analyzers can see it:
+
+- InformationElement::Legacy(LegacyL3): a GSM RR message from SDCCH/8 or
+  its SACCH, or MM/GMM/CC/SMS DTAP from the UMTS NAS log, undecoded, with
+  the L2 framing the export added taken off again.
+- New analyzer legacy_rat_l3 (off by default), SnoopSnitch-style checks
+  on downlink messages, reading only the fields it needs with bounds
+  checks:
+  - Ciphering Mode Command: no ciphering (A5/0) or A5/2 Medium, A5/1 Low
+    (TS 44.018 10.5.2.9);
+  - MM/GMM Identity Request for the IMSI, IMEI or IMEISV: Low;
+  - Location Updating Reject #2/3/6/11/12/13/15 and GMM Attach/RAU
+    Reject #3/6/7/8/11/12/13/15, which make the phone drop its TMSI or
+    P-TMSI (TS 24.008): Low;
+  - a Type-0 SMS (TP-PID 0x40, the "silent" SMS used to locate a
+    phone), found by walking CP-DATA, RP-DATA and the SMS-DELIVER TPDU:
+    Low.
+  At most 32 events per recording. Missing authentication and orphaned
+  traffic are not implemented.
+
+Tested on synthetic messages only (graded ciphering, identity types,
+reject causes in and out of the set, Type-0 vs ordinary SMS, short,
+truncated and uplink messages, the cap, and an SDCCH/8 GSMTAP frame
+through InformationElement into the analyzer). Not validated on a live
+network, and not observable on an LTE-only modem such as the RC400L's.
+---
+ lib/src/analysis/analyzer.rs            |  11 +
+ lib/src/analysis/information_element.rs |  47 ++-
+ lib/src/analysis/legacy_rat_l3.rs       | 386 ++++++++++++++++++++++++
+ lib/src/analysis/mod.rs                 |   1 +
+ 4 files changed, 444 insertions(+), 1 deletion(-)
+ create mode 100644 lib/src/analysis/legacy_rat_l3.rs
+
+diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
+index 38680d6..783fc10 100644
+--- a/lib/src/analysis/analyzer.rs
++++ b/lib/src/analysis/analyzer.rs
+@@ -21,6 +21,7 @@ use super::{
+     imsi_requested::ImsiRequestedAnalyzer,
+     incomplete_sib::IncompleteSibAnalyzer,
+     information_element::{InformationElement, InformationElementError},
++    legacy_rat_l3::LegacyRatL3Analyzer,
+     measurement::Ml1Measurement,
+     nas_null_cipher::NasNullCipherAnalyzer,
+     nas_reject::NasRejectAnalyzer,
+@@ -63,6 +64,7 @@ pub struct AnalyzerConfig {
+     pub rach_timing_advance: bool,
+     pub identity_exposure_ratio: bool,
+     pub catcher_score: bool,
++    pub legacy_rat_l3: bool,
+     /// Per-cause severity overrides for `nas_reject_identity` (T-OR-128): EMM
+     /// cause number (as a string key, `"9"`) to `"info"`, `"low"`, `"medium"`
+     /// or `"high"`. Causes not listed keep their catalog default. An entry
+@@ -191,6 +193,9 @@ impl Default for AnalyzerConfig {
+             // Off by default: weights and threshold not validated on a live
+             // network (T-OR-139).
+             catcher_score: false,
++            // Off by default: synthetic vectors only, and not observable on
++            // an LTE-only modem (T-OR-140).
++            legacy_rat_l3: false,
+             // No overrides: every cause uses its catalog default.
+             nas_reject_cause_severity: std::collections::BTreeMap::new(),
+         }
+@@ -788,6 +793,10 @@ impl Harness {
+             harness.add_analyzer(Box::new(IdentityExposureRatioAnalyzer::default()))
+         }
+ 
++        if analyzer_config.legacy_rat_l3 {
++            harness.add_analyzer(Box::new(LegacyRatL3Analyzer::default()))
++        }
++
+         if analyzer_config.catcher_score {
+             harness.add_analyzer(Box::new(CatcherScoreAnalyzer::default()))
+         }
+@@ -1102,6 +1111,7 @@ mod tests {
+         assert!(!config.rach_timing_advance);
+         assert!(!config.identity_exposure_ratio);
+         assert!(!config.catcher_score);
++        assert!(!config.legacy_rat_l3);
+         // A config that sets an existing key keeps the rest at their defaults.
+         let config: AnalyzerConfig =
+             serde_json::from_value(json!({ "imsi_requested": true })).unwrap();
+@@ -1119,6 +1129,7 @@ mod tests {
+         assert!(!config.rach_timing_advance);
+         assert!(!config.identity_exposure_ratio);
+         assert!(!config.catcher_score);
++        assert!(!config.legacy_rat_l3);
+     }
+ 
+     #[test]
+diff --git a/lib/src/analysis/information_element.rs b/lib/src/analysis/information_element.rs
+index 54089be..11a82bb 100644
+--- a/lib/src/analysis/information_element.rs
++++ b/lib/src/analysis/information_element.rs
+@@ -3,7 +3,7 @@
+ //! the term to refer to a structured, fully parsed message in any telcom
+ //! standard.
+ 
+-use crate::gsmtap::{GsmtapMessage, GsmtapType, LteNasSubtype, LteRrcSubtype};
++use crate::gsmtap::{GsmtapMessage, GsmtapType, LteNasSubtype, LteRrcSubtype, UmSubtype};
+ use pycrate_rs::nas::NASMessage;
+ use telcom_parser::{decode, lte_rrc};
+ use thiserror::Error;
+@@ -18,10 +18,34 @@ pub enum InformationElementError {
+     UnsupportedGsmtapType(GsmtapType),
+ }
+ 
++/// Where a 2G/3G L3 message came from (T-OR-140).
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum LegacyChannel {
++    /// GSM RR on a dedicated control channel (SDCCH).
++    GsmDcch,
++    /// GSM RR on the slow associated control channel (SACCH).
++    GsmSacch,
++    /// MM/GMM/CC/SMS DTAP from the UMTS NAS log (2G and 3G alike).
++    Dtap,
++}
++
++/// A 2G/3G layer-3 message, undecoded: the L3 octets (skip indicator or
++/// transaction id and protocol discriminator, then the message type) without
++/// any L2 framing. Analyzers read only the few fields they need, with bounds
++/// checks.
++#[derive(Debug, Clone, PartialEq, Eq)]
++pub struct LegacyL3 {
++    pub channel: LegacyChannel,
++    pub uplink: bool,
++    pub message: Vec<u8>,
++}
++
+ #[derive(Debug)]
+ pub enum InformationElement {
+     GSM,
+     UMTS,
++    /// 2G/3G signalling (T-OR-140); never produced by an LTE-only modem.
++    Legacy(LegacyL3),
+     // This element of the enum is substantially larger than the others,
+     // so we box it to prevent the size of the enum (any variant) from blowing up.
+     LTE(Box<LteInformationElement>),
+@@ -97,6 +121,27 @@ impl TryFrom<&GsmtapMessage> for InformationElement {
+                     LteInformationElement::NAS(msg),
+                 )))
+             }
++            // 2G/3G signalling (T-OR-140), with the L2 framing the GSMTAP
++            // export added taken off again.
++            GsmtapType::Um(UmSubtype::Sdcch8) if gsmtap_msg.payload.len() >= 3 => {
++                Ok(InformationElement::Legacy(LegacyL3 {
++                    channel: LegacyChannel::GsmDcch,
++                    uplink: gsmtap_msg.header.uplink,
++                    message: gsmtap_msg.payload[3..].to_vec(),
++                }))
++            }
++            GsmtapType::Um(UmSubtype::Sdcch8Acch) if gsmtap_msg.payload.len() >= 5 => {
++                Ok(InformationElement::Legacy(LegacyL3 {
++                    channel: LegacyChannel::GsmSacch,
++                    uplink: gsmtap_msg.header.uplink,
++                    message: gsmtap_msg.payload[5..].to_vec(),
++                }))
++            }
++            GsmtapType::Abis => Ok(InformationElement::Legacy(LegacyL3 {
++                channel: LegacyChannel::Dtap,
++                uplink: gsmtap_msg.header.uplink,
++                message: gsmtap_msg.payload.clone(),
++            })),
+             _ => Err(InformationElementError::UnsupportedGsmtapType(
+                 gsmtap_msg.header.gsmtap_type,
+             )),
+diff --git a/lib/src/analysis/legacy_rat_l3.rs b/lib/src/analysis/legacy_rat_l3.rs
+new file mode 100644
+index 0000000..380d70e
+--- /dev/null
++++ b/lib/src/analysis/legacy_rat_l3.rs
+@@ -0,0 +1,386 @@
++//! 2G/3G signalling checks (T-OR-140), in the style of SnoopSnitch.
++//!
++//! False base stations still downgrade phones to GSM, where the network does
++//! not authenticate itself and ciphering is weak or absent. This analyzer
++//! reads the few fields it needs from undecoded 2G/3G L3 messages
++//! ([`LegacyL3`]), downlink only:
++//!
++//! - **Ciphering Mode Command** (RR): no ciphering (A5/0) or A5/2 warn Medium,
++//!   A5/1 warns Low (TS 44.018 9.1.9, 10.5.2.9).
++//! - **Identity Request** (MM or GMM) for the IMSI, IMEI or IMEISV: Low
++//!   (TS 24.008 9.2.10, 9.4.12).
++//! - **Location Updating Reject** (MM) with cause #2, #3, #6, #11, #12, #13 or
++//!   #15, and **GMM Attach / Routing Area Update Reject** with cause #3, #6,
++//!   #7, #8, #11, #12, #13 or #15: the causes that make the phone delete its
++//!   TMSI or P-TMSI, so it next identifies itself by IMSI (TS 24.008 4.4.4.7,
++//!   4.7.3.1.4, 4.7.5.1.4): Low.
++//! - **Type-0 SMS** (TP-PID 0x40, a "silent" SMS the phone acknowledges without
++//!   showing it; TS 23.040 9.2.3.9), used to locate a phone: Low.
++//!
++//! **Not validated on a live network, and not observable on the Orbic RC400L**,
++//! whose modem is LTE-only: the checks are tested on synthetic messages only.
++//! Missing authentication and orphaned traffic (SnoopSnitch's stateful checks)
++//! are not implemented. Off by default.
++
++use std::borrow::Cow;
++
++use chrono::{DateTime, FixedOffset};
++
++use super::analyzer::{Analyzer, Event, EventType};
++use super::information_element::{InformationElement, LegacyL3};
++
++/// Events per recording.
++const MAX_EVENTS: u32 = 32;
++
++// Protocol discriminators (TS 24.007 11.2.3.1.1).
++const PD_MM: u8 = 0x5;
++const PD_RR: u8 = 0x6;
++const PD_GMM: u8 = 0x8;
++const PD_SMS: u8 = 0x9;
++
++/// What a downlink message is, for this analyzer.
++#[derive(Debug, PartialEq, Eq)]
++enum Finding {
++    NoCiphering,
++    A5_2,
++    A5_1,
++    IdentityRequest(&'static str),
++    LocationUpdatingReject(u8),
++    GmmReject(&'static str, u8),
++    Type0Sms,
++}
++
++impl Finding {
++    fn event(&self) -> Event {
++        let (event_type, message) = match self {
++            Finding::NoCiphering => (
++                EventType::Medium,
++                "A 2G network started the connection without ciphering (A5/0): calls, SMS and \
++                 data on it can be read by anyone nearby"
++                    .to_string(),
++            ),
++            Finding::A5_2 => (
++                EventType::Medium,
++                "A 2G network chose A5/2 ciphering, which is broken in real time and was \
++                 withdrawn from phones years ago"
++                    .to_string(),
++            ),
++            Finding::A5_1 => (
++                EventType::Low,
++                "A 2G network chose A5/1 ciphering, which can be broken with precomputed tables"
++                    .to_string(),
++            ),
++            Finding::IdentityRequest(what) => (
++                EventType::Low,
++                format!("A 2G/3G network asked the phone for its {what}"),
++            ),
++            Finding::LocationUpdatingReject(cause) => (
++                EventType::Low,
++                format!(
++                    "A 2G/3G network rejected a location update with cause #{cause}, which makes \
++                     the phone drop its TMSI and identify itself by IMSI next time"
++                ),
++            ),
++            Finding::GmmReject(what, cause) => (
++                EventType::Low,
++                format!(
++                    "A 2G/3G network rejected a GPRS {what} with cause #{cause}, which makes the \
++                     phone drop its P-TMSI and identify itself by IMSI next time"
++                ),
++            ),
++            Finding::Type0Sms => (
++                EventType::Low,
++                "The phone received a Type-0 SMS, which it acknowledges without showing; it is \
++                 used to check whether a phone is reachable and where"
++                    .to_string(),
++            ),
++        };
++        Event {
++            event_type,
++            message,
++        }
++    }
++}
++
++/// The identity a 3-bit identity type asks for, if it is a permanent one.
++fn permanent_identity(identity_type: u8) -> Option<&'static str> {
++    match identity_type & 0x07 {
++        1 => Some("IMSI"),
++        2 => Some("IMEI"),
++        3 => Some("IMEISV"),
++        _ => None,
++    }
++}
++
++/// Classify one downlink L3 message. Every field read is bounds-checked: a
++/// short or garbled message is simply not a finding.
++fn classify(msg: &[u8]) -> Option<Finding> {
++    let pd = msg.first()? & 0x0f;
++    let message_type = *msg.get(1)?;
++    match pd {
++        PD_RR if message_type == 0x35 => {
++            // Cipher mode setting: bit 1 start ciphering, bits 2-4 algorithm.
++            let setting = msg.get(2)? & 0x0f;
++            match (setting & 0x01, (setting >> 1) & 0x07) {
++                (0, _) => Some(Finding::NoCiphering),
++                (_, 0) => Some(Finding::A5_1),
++                (_, 1) => Some(Finding::A5_2),
++                _ => None,
++            }
++        }
++        // MM message types carry the send sequence number in bits 7-8.
++        PD_MM => match message_type & 0x3f {
++            0x18 => permanent_identity(*msg.get(2)?).map(Finding::IdentityRequest),
++            0x04 => {
++                let cause = *msg.get(2)?;
++                matches!(cause, 2 | 3 | 6 | 11 | 12 | 13 | 15)
++                    .then_some(Finding::LocationUpdatingReject(cause))
++            }
++            _ => None,
++        },
++        PD_GMM => match message_type {
++            0x15 => permanent_identity(*msg.get(2)?).map(Finding::IdentityRequest),
++            0x04 | 0x0b => {
++                let cause = *msg.get(2)?;
++                let what = if message_type == 0x04 {
++                    "attach"
++                } else {
++                    "routing area update"
++                };
++                matches!(cause, 3 | 6 | 7 | 8 | 11 | 12 | 13 | 15)
++                    .then_some(Finding::GmmReject(what, cause))
++            }
++            _ => None,
++        },
++        PD_SMS if message_type == 0x01 => is_type0_sms(msg).then_some(Finding::Type0Sms),
++        _ => None,
++    }
++}
++
++/// Whether a CP-DATA carries an RP-DATA (network to phone) whose TPDU is an
++/// SMS-DELIVER with TP-PID 0x40 (Type 0). Layout: CP header (2), CP-User data
++/// length (1), RP-MTI (1), RP-MR (1), RP-OA (length + value), RP-DA (length +
++/// value), RP-User data length (1), then the TPDU: first octet, TP-OA (digit
++/// count, type, packed digits), TP-PID.
++fn is_type0_sms(msg: &[u8]) -> bool {
++    let rp = |i: usize| msg.get(i).copied();
++    let check = || -> Option<bool> {
++        // RP-MTI 0x01: RP-DATA, network to MS.
++        if rp(3)? & 0x07 != 0x01 {
++            return Some(false);
++        }
++        let mut i = 5; // after RP-MR
++        i += 1 + usize::from(rp(i)?); // RP-Originator address
++        i += 1 + usize::from(rp(i)?); // RP-Destination address
++        i += 1; // RP-User data length
++        let first = rp(i)?;
++        if first & 0x03 != 0x00 {
++            return Some(false); // not an SMS-DELIVER
++        }
++        let digits = usize::from(rp(i + 1)?);
++        let pid_at = i + 3 + digits.div_ceil(2); // first, digit count, type, digits
++        Some(rp(pid_at)? == 0x40)
++    };
++    check().unwrap_or(false)
++}
++
++#[derive(Default)]
++pub struct LegacyRatL3Analyzer {
++    events: u32,
++}
++
++impl Analyzer for LegacyRatL3Analyzer {
++    fn get_name(&self) -> Cow<'_, str> {
++        Cow::from("2G/3G signalling")
++    }
++
++    fn get_description(&self) -> Cow<'_, str> {
++        Cow::from(
++            "Checks 2G/3G signalling: a GSM connection without ciphering or with A5/2 (Medium) \
++             or A5/1 (Low); an identity request for the IMSI, IMEI or IMEISV; a location update \
++             or GPRS attach/routing area update rejected with a cause that makes the phone drop \
++             its temporary identity; and a Type-0 (silent) SMS (all Low). Tested on synthetic \
++             messages only: not validated on a live network, and not observable on an LTE-only \
++             modem such as the Orbic RC400L's. Off by default.",
++        )
++    }
++
++    fn get_version(&self) -> u32 {
++        1
++    }
++
++    fn analyze_information_element(
++        &mut self,
++        ie: &InformationElement,
++        _packet_num: usize,
++        _timestamp: DateTime<FixedOffset>,
++    ) -> Option<Event> {
++        let InformationElement::Legacy(LegacyL3 {
++            uplink: false,
++            message,
++            ..
++        }) = ie
++        else {
++            return None;
++        };
++        if self.events >= MAX_EVENTS {
++            return None;
++        }
++        let finding = classify(message)?;
++        self.events += 1;
++        Some(finding.event())
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::analysis::information_element::LegacyChannel;
++    use crate::analysis::test_util::packet_time;
++
++    fn downlink(message: &[u8]) -> InformationElement {
++        InformationElement::Legacy(LegacyL3 {
++            channel: LegacyChannel::Dtap,
++            uplink: false,
++            message: message.to_vec(),
++        })
++    }
++
++    fn run(message: &[u8]) -> Option<Event> {
++        LegacyRatL3Analyzer::default().analyze_information_element(
++            &downlink(message),
++            0,
++            packet_time(0),
++        )
++    }
++
++    #[test]
++    fn ciphering_mode_commands_are_graded() {
++        // RR (PD 6) Ciphering Mode Command 0x35; setting: SC bit, algorithm.
++        assert_eq!(classify(&[0x06, 0x35, 0x00]), Some(Finding::NoCiphering));
++        assert_eq!(classify(&[0x06, 0x35, 0x01]), Some(Finding::A5_1));
++        assert_eq!(classify(&[0x06, 0x35, 0x03]), Some(Finding::A5_2));
++        assert_eq!(classify(&[0x06, 0x35, 0x05]), None, "A5/3");
++        assert_eq!(
++            run(&[0x06, 0x35, 0x00]).unwrap().event_type,
++            EventType::Medium
++        );
++        assert_eq!(run(&[0x06, 0x35, 0x01]).unwrap().event_type, EventType::Low);
++    }
++
++    #[test]
++    fn identity_requests_for_permanent_identities_are_flagged() {
++        // MM (PD 5) 0x18, with a send sequence number in bits 7-8.
++        assert_eq!(
++            classify(&[0x05, 0x58, 0x01]),
++            Some(Finding::IdentityRequest("IMSI"))
++        );
++        assert_eq!(
++            classify(&[0x05, 0x18, 0x02]),
++            Some(Finding::IdentityRequest("IMEI"))
++        );
++        assert_eq!(classify(&[0x05, 0x18, 0x04]), None, "TMSI");
++        // GMM (PD 8) 0x15.
++        assert_eq!(
++            classify(&[0x08, 0x15, 0x03]),
++            Some(Finding::IdentityRequest("IMEISV"))
++        );
++    }
++
++    #[test]
++    fn identity_forcing_rejects_are_flagged_and_others_are_not() {
++        assert_eq!(
++            classify(&[0x05, 0x04, 0x0b]),
++            Some(Finding::LocationUpdatingReject(11))
++        );
++        assert_eq!(classify(&[0x05, 0x04, 0x11]), None, "#17 network failure");
++        assert_eq!(
++            classify(&[0x08, 0x04, 0x07]),
++            Some(Finding::GmmReject("attach", 7))
++        );
++        assert_eq!(
++            classify(&[0x08, 0x0b, 0x03]),
++            Some(Finding::GmmReject("routing area update", 3))
++        );
++        assert_eq!(classify(&[0x08, 0x0b, 0x16]), None, "#22 congestion");
++    }
++
++    /// A CP-DATA with an RP-DATA (MT) carrying an SMS-DELIVER with `pid`.
++    fn cp_data(pid: u8) -> Vec<u8> {
++        let tpdu = [
++            0x04, // SMS-DELIVER
++            0x04, 0x91, 0x21, 0x43, // TP-OA: 4 digits, international
++            pid,  // TP-PID
++            0x00, // TP-DCS
++        ];
++        let mut rp = vec![0x01, 0x07]; // RP-MTI (RP-DATA, network to MS), RP-MR
++        rp.extend([0x03, 0x91, 0x21, 0x43]); // RP-OA
++        rp.push(0x00); // RP-DA (empty)
++        rp.push(tpdu.len() as u8);
++        rp.extend(tpdu);
++        let mut cp = vec![0x09, 0x01, rp.len() as u8];
++        cp.extend(rp);
++        cp
++    }
++
++    #[test]
++    fn a_type0_sms_is_flagged_and_an_ordinary_one_is_not() {
++        assert_eq!(classify(&cp_data(0x40)), Some(Finding::Type0Sms));
++        assert_eq!(classify(&cp_data(0x00)), None);
++    }
++
++    #[test]
++    fn short_or_uplink_messages_are_never_findings() {
++        for m in [&[][..], &[0x06], &[0x06, 0x35], &[0x09, 0x01, 0x05, 0x01]] {
++            assert_eq!(classify(m), None, "{m:?}");
++        }
++        let mut cut = cp_data(0x40);
++        cut.truncate(cut.len() - 3);
++        assert_eq!(classify(&cut), None);
++        let uplink = InformationElement::Legacy(LegacyL3 {
++            channel: LegacyChannel::GsmDcch,
++            uplink: true,
++            message: vec![0x06, 0x35, 0x00],
++        });
++        let mut a = LegacyRatL3Analyzer::default();
++        assert!(
++            a.analyze_information_element(&uplink, 0, packet_time(0))
++                .is_none()
++        );
++    }
++
++    #[test]
++    fn a_gsm_dcch_frame_reaches_the_analyzer_without_its_lapdm_header() {
++        use crate::gsmtap::{GsmtapHeader, GsmtapMessage, GsmtapType, UmSubtype};
++        // The framing the GSMTAP export adds for SDCCH/8, then the L3 message.
++        let mut header = GsmtapHeader::new(GsmtapType::Um(UmSubtype::Sdcch8));
++        header.uplink = false;
++        let ie = InformationElement::try_from(&GsmtapMessage {
++            header,
++            payload: vec![0x01, 0x03, (3 << 2) | 0x01, 0x06, 0x35, 0x00],
++        })
++        .unwrap();
++        let InformationElement::Legacy(l3) = &ie else {
++            panic!("expected a 2G/3G message: {ie:?}");
++        };
++        assert_eq!(l3.channel, LegacyChannel::GsmDcch);
++        assert_eq!(l3.message, vec![0x06, 0x35, 0x00]);
++        let mut a = LegacyRatL3Analyzer::default();
++        let ev = a
++            .analyze_information_element(&ie, 0, packet_time(0))
++            .unwrap();
++        assert_eq!(ev.event_type, EventType::Medium);
++    }
++
++    #[test]
++    fn events_are_capped_per_recording() {
++        let mut a = LegacyRatL3Analyzer::default();
++        let n = (0..MAX_EVENTS + 5)
++            .filter(|_| {
++                a.analyze_information_element(&downlink(&[0x06, 0x35, 0x00]), 0, packet_time(0))
++                    .is_some()
++            })
++            .count();
++        assert_eq!(n, MAX_EVENTS as usize);
++    }
++}
+diff --git a/lib/src/analysis/mod.rs b/lib/src/analysis/mod.rs
+index d4e3d54..473679d 100644
+--- a/lib/src/analysis/mod.rs
++++ b/lib/src/analysis/mod.rs
+@@ -10,6 +10,7 @@ pub mod imsi_paging;
+ pub mod imsi_requested;
+ pub mod incomplete_sib;
+ pub mod information_element;
++pub mod legacy_rat_l3;
+ pub mod measurement;
+ pub mod nas_null_cipher;
+ pub mod nas_reject;
+-- 
+2.56.1
+

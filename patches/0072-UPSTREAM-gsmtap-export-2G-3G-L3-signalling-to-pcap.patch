@@ -1,0 +1,257 @@
+From 2ae5149faf7088dbecc4e20c2433b0e4327deec6 Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Sun, 13 Dec 2026 03:26:21 -0500
+Subject: [PATCH] [UPSTREAM] gsmtap: export 2G/3G L3 signalling to pcap
+
+The DIAG parser already decoded the GSM RR signalling (0x512f), UMTS NAS
+OTA (0x713a) and WCDMA RRC (0x412f) logs into raw bytes, but nothing
+turned them into GSMTAP, so pcap exports and analyzers never saw 2G/3G
+signalling (upstream #1013). They are now framed as SCAT does:
+
+- GSM RR: bit 0x80 of the channel byte marks the downlink; DCCH goes on
+  SDCCH/8 behind a LAPDm header, SACCH on SDCCH/8+ACCH (new UmSubtype
+  0x88) behind the SACCH L1 and LAPDm headers, and BCCH, RACH and CCCH
+  as they are. Other channels, and DCCH/SACCH messages longer than the
+  LAPDm length field allows, are left out.
+- UMTS NAS (MM/GMM/CC/SMS DTAP): GSMTAP Abis, with the uplink flag from
+  the log.
+- WCDMA RRC: the encoded channels (old 0-8 and new 0x80-0x88 numbering)
+  map to the UMTS RRC subtypes; system information the modem already
+  decoded is left out.
+
+Tests use synthetic logs. The RC400L is LTE-only, so its recordings
+contain none of these logs; this matters for other Qualcomm devices and
+for the 2G/3G analyzer that follows.
+---
+ lib/src/gsmtap/mod.rs    |   2 +
+ lib/src/gsmtap/parser.rs | 182 ++++++++++++++++++++++++++++++++++++++-
+ 2 files changed, 183 insertions(+), 1 deletion(-)
+
+diff --git a/lib/src/gsmtap/mod.rs b/lib/src/gsmtap/mod.rs
+index 1dd49c4..7e9a616 100644
+--- a/lib/src/gsmtap/mod.rs
++++ b/lib/src/gsmtap/mod.rs
+@@ -57,6 +57,8 @@ pub enum UmSubtype {
+     Pdch = 0x0d,
+     Ptcch = 0x0e,
+     Cbch51 = 0x0f,
++    /// SDCCH/8 with the ACCH flag (0x80): its SACCH (T-OR-140).
++    Sdcch8Acch = 0x88,
+ }
+ 
+ #[repr(u8)]
+diff --git a/lib/src/gsmtap/parser.rs b/lib/src/gsmtap/parser.rs
+index 1da28aa..7d9434b 100644
+--- a/lib/src/gsmtap/parser.rs
++++ b/lib/src/gsmtap/parser.rs
+@@ -1,7 +1,10 @@
+ use crate::diag::Message;
+ use crate::diag::diaglog::{LogBody, Nas4GMessageDirection, Timestamp};
+ use crate::gsmtap::mac::{mac_subpacket_to_gsmtap, mac_transport_blocks_to_gsmtap};
+-use crate::gsmtap::{GsmtapHeader, GsmtapMessage, GsmtapType, LteNasSubtype, LteRrcSubtype};
++use crate::gsmtap::{
++    GsmtapHeader, GsmtapMessage, GsmtapType, LteNasSubtype, LteRrcSubtype, UmSubtype,
++    UmtsRrcSubtype,
++};
+ 
+ use log::{debug, warn};
+ use thiserror::Error;
+@@ -203,6 +206,29 @@ fn log_to_gsmtap(value: LogBody) -> Result<Option<GsmtapMessage>, GsmtapParserEr
+                 ))
+             })
+         }
++        // 2G/3G L3 (T-OR-140, upstream #1013), framed as SCAT does.
++        LogBody::GsmRrSignallingMessage {
++            channel_type, msg, ..
++        } => Ok(gsm_rr_to_gsmtap(channel_type, msg)),
++        LogBody::UmtsNasOtaMessage { is_uplink, msg, .. } => {
++            // MM/GMM/CC/SMS DTAP, as Wireshark's Abis/DTAP dissector expects.
++            let mut header = GsmtapHeader::new(GsmtapType::Abis);
++            header.uplink = is_uplink != 0;
++            Ok(Some(GsmtapMessage {
++                header,
++                payload: msg,
++            }))
++        }
++        LogBody::WcdmaSignallingMessage {
++            channel_type, msg, ..
++        } => Ok(wcdma_rrc_subtype(channel_type).map(|(subtype, uplink)| {
++            let mut header = GsmtapHeader::new(GsmtapType::UmtsRrc(subtype));
++            header.uplink = uplink;
++            GsmtapMessage {
++                header,
++                payload: msg,
++            }
++        })),
+         _ => {
+             debug!("gsmtap_sink: ignoring unhandled log type: {value:?}");
+             Ok(None)
+@@ -210,6 +236,62 @@ fn log_to_gsmtap(value: LogBody) -> Result<Option<GsmtapMessage>, GsmtapParserEr
+     }
+ }
+ 
++/// Wrap a GSM RR signalling log's L3 message for GSMTAP Um, as SCAT does
++/// (`diaggsmlogparser.parse_gsm_rr`): bit 0x80 of the channel byte marks the
++/// downlink; channel 0 (DCCH) goes on SDCCH/8 behind a LAPDm header, channel 4
++/// (SACCH) on SDCCH/8+ACCH behind the SACCH L1 and LAPDm headers, channels 1-3
++/// as BCCH, RACH and CCCH. Other channels, and DCCH/SACCH messages too long for
++/// the LAPDm length field (63), are left out.
++fn gsm_rr_to_gsmtap(channel_type: u8, msg: Vec<u8>) -> Option<GsmtapMessage> {
++    let uplink = channel_type & 0x80 == 0;
++    let lapdm = |len: usize| -> Option<Vec<u8>> {
++        let len = u8::try_from(len).ok().filter(|l| *l <= 63)?;
++        Some(vec![0x01, 0x03, (len << 2) | 0x01])
++    };
++    let (subtype, prefix) = match channel_type & 0x7f {
++        0 => (UmSubtype::Sdcch8, lapdm(msg.len())?),
++        1 => (UmSubtype::Bcch, Vec::new()),
++        2 => (UmSubtype::Rach, Vec::new()),
++        3 => (UmSubtype::Ccch, Vec::new()),
++        4 => {
++            let mut p = vec![0x00, 0x00];
++            p.extend(lapdm(msg.len())?);
++            (UmSubtype::Sdcch8Acch, p)
++        }
++        _ => return None,
++    };
++    let mut header = GsmtapHeader::new(GsmtapType::Um(subtype));
++    header.uplink = uplink;
++    let mut payload = prefix;
++    payload.extend(msg);
++    Some(GsmtapMessage { header, payload })
++}
++
++/// The GSMTAP UMTS RRC subtype of a WCDMA signalling log's channel, and
++/// whether it is uplink, as SCAT maps the encoded channels
++/// (`diagwcdmalogparser.parse_wcdma_rrc`, old and new numbering). Channels whose
++/// payload the modem has already decoded (system information types) are left
++/// out.
++fn wcdma_rrc_subtype(channel_type: u8) -> Option<(UmtsRrcSubtype, bool)> {
++    use UmtsRrcSubtype::*;
++    let channel = match channel_type {
++        0x80..=0x88 => channel_type - 0x80,
++        0..=8 => channel_type,
++        _ => return None,
++    };
++    Some(match channel {
++        0 => (UlCcch, true),
++        1 => (UlDcch, true),
++        2 => (DlCcch, false),
++        3 => (DlDcch, false),
++        4 => (BcchBch, false),
++        5 => (BcchFach, false),
++        6 => (Pcch, false),
++        7 => (Mcch, false),
++        _ => (Msch, false),
++    })
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+@@ -229,4 +311,102 @@ mod tests {
+         // This would panic before the fix with "bit size of input is larger than bit requested size"
+         assert!(msg.to_bytes().is_ok());
+     }
++
++    // --- 2G/3G L3 (T-OR-140); synthetic logs ---
++
++    fn one(body: LogBody) -> GsmtapMessage {
++        log_to_gsmtap(body).unwrap().expect("a GSMTAP message")
++    }
++
++    #[test]
++    fn a_gsm_rr_dcch_message_gets_a_lapdm_header_on_sdcch8() {
++        // Downlink (0x80) DCCH: RR Ciphering Mode Command (PD 6, type 0x35).
++        let l3 = vec![0x06, 0x35, 0x01];
++        let m = one(LogBody::GsmRrSignallingMessage {
++            channel_type: 0x80,
++            message_type: 0x35,
++            length: 3,
++            msg: l3.clone(),
++        });
++        assert_eq!(m.header.gsmtap_type, GsmtapType::Um(UmSubtype::Sdcch8));
++        assert!(!m.header.uplink);
++        assert_eq!(m.payload[..3], [0x01, 0x03, (3 << 2) | 0x01]);
++        assert_eq!(m.payload[3..], l3[..]);
++    }
++
++    #[test]
++    fn gsm_rr_channels_map_as_scat_does() {
++        let rr = |channel_type: u8, len: usize| {
++            log_to_gsmtap(LogBody::GsmRrSignallingMessage {
++                channel_type,
++                message_type: 0,
++                length: len as u8,
++                msg: vec![0; len],
++            })
++            .unwrap()
++        };
++        let t = |m: Option<GsmtapMessage>| m.map(|m| (m.header.gsmtap_type, m.header.uplink));
++        assert_eq!(
++            t(rr(0x81, 23)),
++            Some((GsmtapType::Um(UmSubtype::Bcch), false))
++        );
++        assert_eq!(
++            t(rr(0x02, 1)),
++            Some((GsmtapType::Um(UmSubtype::Rach), true))
++        );
++        assert_eq!(
++            t(rr(0x83, 23)),
++            Some((GsmtapType::Um(UmSubtype::Ccch), false))
++        );
++        let sacch = rr(0x84, 10).unwrap();
++        assert_eq!(
++            sacch.header.gsmtap_type,
++            GsmtapType::Um(UmSubtype::Sdcch8Acch)
++        );
++        assert_eq!(sacch.payload.len(), 2 + 3 + 10);
++        // Unmapped channels, and DCCH messages longer than LAPDm allows.
++        assert!(rr(0x85, 10).is_none());
++        assert!(rr(0x80, 64).is_none());
++    }
++
++    #[test]
++    fn umts_nas_goes_out_as_dtap_with_its_direction() {
++        let m = one(LogBody::UmtsNasOtaMessage {
++            is_uplink: 1,
++            length: 2,
++            msg: vec![0x05, 0x08],
++        });
++        assert_eq!(m.header.gsmtap_type, GsmtapType::Abis);
++        assert!(m.header.uplink);
++        assert_eq!(m.payload, vec![0x05, 0x08]);
++    }
++
++    #[test]
++    fn wcdma_rrc_channels_map_as_scat_does() {
++        let rrc = |channel_type: u8| {
++            log_to_gsmtap(LogBody::WcdmaSignallingMessage {
++                channel_type,
++                radio_bearer: 0,
++                length: 1,
++                msg: vec![0],
++            })
++            .unwrap()
++            .map(|m| (m.header.gsmtap_type, m.header.uplink))
++        };
++        assert_eq!(
++            rrc(3),
++            Some((GsmtapType::UmtsRrc(UmtsRrcSubtype::DlDcch), false))
++        );
++        assert_eq!(
++            rrc(0x80),
++            Some((GsmtapType::UmtsRrc(UmtsRrcSubtype::UlCcch), true))
++        );
++        assert_eq!(
++            rrc(0x86),
++            Some((GsmtapType::UmtsRrc(UmtsRrcSubtype::Pcch), false))
++        );
++        // Already-decoded system information is not re-exported.
++        assert_eq!(rrc(0xfe), None);
++        assert_eq!(rrc(10), None);
++    }
+ }
+-- 
+2.56.1
+

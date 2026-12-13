@@ -73,6 +73,12 @@ the device lean and the heavy work host-side:
 - **Heuristic harness refactor** (T-OR-126/127): the analysis result type allows >1 event per
   (analyzer, message), and a single harness accepts non-DIAG inputs (Wi-Fi/GPS/timing) -- so the
   advanced detectors and the weighted "catcher score" (T-OR-139) compose without per-message booleans.
+  Since patch 0071 an analyzer can also opt in (`observes_events`) to see the other analyzers'
+  events for each message after they have run, which `catcher_score` uses.
+- **2G/3G signalling** (T-OR-140, patches 0072-0073): GSM RR, UMTS NAS and WCDMA RRC logs become
+  GSMTAP for pcap export (SCAT's framing), and GSM DCCH/SACCH and DTAP messages reach analyzers as
+  `InformationElement::Legacy` (undecoded L3 without L2 framing). The RC400L's modem is LTE-only,
+  so its recordings never contain them.
 - **Measurement + scoring** (T-OR-130/135/138/139): the existing `report_measurement` trait carries
   RSRP/neighbour/RACH-TA; detectors feed a fused score rather than independent flags. Since
   T-OR-130 (patches 0059-0060) the serving and neighbour measurements carry RSRQ/RSSI with

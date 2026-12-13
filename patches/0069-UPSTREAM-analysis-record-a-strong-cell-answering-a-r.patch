@@ -1,0 +1,513 @@
+From 9483356d750de5df519d36db97e907aa17a81970 Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Sun, 13 Dec 2026 02:48:31 -0500
+Subject: [PATCH] [UPSTREAM] analysis: record a strong cell answering a random
+ access at close range
+
+A false base station is usually a portable transmitter close to its
+target, so its random access response carries a timing advance near 0
+while it is the strongest signal around (upstream #756). The LTE MAC RACH
+attempt log (0xb062), in the default capture profile, already decodes the
+Msg2 timing advance; nothing used it.
+
+- A RACH attempt log now reaches the analyzers' report_measurement as
+  Ml1Measurement::RachAttempt: whether the access succeeded (result 0)
+  and the Msg2 timing advance when it is in range (0..=1282, 16 Ts, about
+  78 m a step; the modem logs 65535 when no response was decoded).
+  AttemptHeader::rach_result() exposes the result for both header
+  versions. The RACH GSMTAP frame was already dropped without a skip
+  reason, so the row loses nothing.
+- New analyzer rach_timing_advance (off by default): records, as
+  Informational, a successful access with a timing advance of at most 1
+  (under about 160 m) from a serving cell measured at -70 dBm or stronger
+  in the preceding 10 s. Once per cell, at most 16 per recording. Cell
+  identities are compared, never reported. A real small cell or a site
+  next to the unit looks the same, so it only corroborates.
+
+Tests: measurement decoding from SCAT's public RACH fixture and the
+out-of-range sentinel; harness dispatch of a RACH log; the analyzer's
+close-range, weak-cell, failed, stale, once-per-cell and cap cases
+(synthetic cells only). On 89 recordings (1.23M messages, 66 RACH
+attempts with TA 3..67 or no response) it records nothing.
+---
+ daemon/src/live_status.rs               |   3 +
+ lib/src/analysis/analyzer.rs            |  37 +++++
+ lib/src/analysis/measurement.rs         |  81 +++++++++-
+ lib/src/analysis/mod.rs                 |   1 +
+ lib/src/analysis/rach_timing_advance.rs | 202 ++++++++++++++++++++++++
+ lib/src/diag/diaglog/mac.rs             |   9 ++
+ 6 files changed, 332 insertions(+), 1 deletion(-)
+ create mode 100644 lib/src/analysis/rach_timing_advance.rs
+
+diff --git a/daemon/src/live_status.rs b/daemon/src/live_status.rs
+index c48f012..9a3ea3f 100644
+--- a/daemon/src/live_status.rs
++++ b/daemon/src/live_status.rs
+@@ -163,6 +163,9 @@ impl LiveStatus {
+                     rssi_dbm: c.rssi_dbm.filter(|v| rssi_in_range(*v)),
+                 });
+             }
++            // A random-access attempt carries no cell measurement for the
++            // status screens (T-OR-135 uses it in an analyzer).
++            Ml1Measurement::RachAttempt(_) => {}
+             Ml1Measurement::NeighborCells(n) => {
+                 let best = n
+                     .cells
+diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
+index 57a1800..078df54 100644
+--- a/lib/src/analysis/analyzer.rs
++++ b/lib/src/analysis/analyzer.rs
+@@ -28,6 +28,7 @@ use super::{
+     pre_security_ue_info::PreSecurityUeInfoAnalyzer,
+     priority_2g_downgrade::LteSib6And7DowngradeAnalyzer,
+     propagation_fingerprint::PropagationFingerprintAnalyzer,
++    rach_timing_advance::RachTimingAdvanceAnalyzer,
+     rat_downgrade::RatDowngradeAnalyzer,
+     rrc_null_integrity::RrcNullIntegrityAnalyzer,
+     test_analyzer::TestAnalyzer,
+@@ -57,6 +58,7 @@ pub struct AnalyzerConfig {
+     pub cell_consistency: bool,
+     pub pre_security_ue_info: bool,
+     pub propagation_fingerprint: bool,
++    pub rach_timing_advance: bool,
+     /// Per-cause severity overrides for `nas_reject_identity` (T-OR-128): EMM
+     /// cause number (as a string key, `"9"`) to `"info"`, `"low"`, `"medium"`
+     /// or `"high"`. Causes not listed keep their catalog default. An entry
+@@ -176,6 +178,9 @@ impl Default for AnalyzerConfig {
+             // Off by default: corroborating only; a large power jump is normal
+             // when moving next to a site.
+             propagation_fingerprint: false,
++            // Off by default: corroborating only; a real small cell or a site
++            // next to the unit answers at close range too (T-OR-135).
++            rach_timing_advance: false,
+             // No overrides: every cause uses its catalog default.
+             nas_reject_cause_severity: std::collections::BTreeMap::new(),
+         }
+@@ -747,6 +752,10 @@ impl Harness {
+             harness.add_analyzer(Box::new(PropagationFingerprintAnalyzer::default()))
+         }
+ 
++        if analyzer_config.rach_timing_advance {
++            harness.add_analyzer(Box::new(RachTimingAdvanceAnalyzer::default()))
++        }
++
+         if analyzer_config.diagnostic_analyzer {
+             harness.add_analyzer(Box::new(DiagnosticAnalyzer {}));
+         }
+@@ -1030,6 +1039,7 @@ mod tests {
+         assert!(!config.cell_consistency);
+         assert!(!config.pre_security_ue_info);
+         assert!(!config.propagation_fingerprint);
++        assert!(!config.rach_timing_advance);
+         // A config that sets an existing key keeps the rest at their defaults.
+         let config: AnalyzerConfig =
+             serde_json::from_value(json!({ "imsi_requested": true })).unwrap();
+@@ -1044,6 +1054,7 @@ mod tests {
+         assert!(!config.cell_consistency);
+         assert!(!config.pre_security_ue_info);
+         assert!(!config.propagation_fingerprint);
++        assert!(!config.rach_timing_advance);
+     }
+ 
+     #[test]
+@@ -1854,6 +1865,7 @@ mod tests {
+             let message = match measurement {
+                 Ml1Measurement::ServingCell(c) => format!("serving pci {}", c.pci),
+                 Ml1Measurement::NeighborCells(n) => format!("{} neighbors", n.cells.len()),
++                Ml1Measurement::RachAttempt(r) => format!("rach success {}", r.success),
+             };
+             Some(Event {
+                 event_type: EventType::Informational,
+@@ -1893,6 +1905,31 @@ mod tests {
+         assert!(row.events.iter().all(|event| event.is_none()));
+     }
+ 
++    #[test]
++    fn a_mac_rach_attempt_log_reaches_report_measurement() {
++        use crate::diag::diaglog::mac;
++        use crate::test_util::unhexlify;
++        use deku::prelude::*;
++        let mut harness = Harness::new();
++        harness.add_analyzer(Box::new(MeasurementEcho));
++        // SCAT's public fixture for a complete, successful RACH attempt.
++        let (_sz, mut reader) = unhexlify(
++            "0101a06906022400010001071BFF98FF000001231A0400181C010007000600465C80BD0648000000",
++        );
++        let packet = mac::Packet::from_reader_with_ctx(&mut reader, ()).unwrap();
++        let row = harness
++            .analyze_qmdl_message(Ok(log_message(0, LogBody::LteMacRachResponse { packet })));
++        let event = row.events[0]
++            .as_ref()
++            .expect("expected a measurement event");
++        assert!(
++            event.message.contains("rach success true"),
++            "{}",
++            event.message
++        );
++        assert!(row.skipped_message_reason.is_none());
++    }
++
+     #[test]
+     fn ml1_measurement_logs_still_advance_time_based_analyzers() {
+         // Before measurements were plumbed, an ML1 log reached time-based
+diff --git a/lib/src/analysis/measurement.rs b/lib/src/analysis/measurement.rs
+index 0d5b7c0..8a94e31 100644
+--- a/lib/src/analysis/measurement.rs
++++ b/lib/src/analysis/measurement.rs
+@@ -32,6 +32,7 @@
+ //! [`Analyzer::report_measurement`]: super::analyzer::Analyzer::report_measurement
+ 
+ use crate::diag::diaglog::LogBody;
++use crate::diag::diaglog::mac::SubpacketBody;
+ 
+ /// RSRP reporting range, dBm (3GPP TS 36.133 9.1.4: -156 to -31 with the
+ /// extended range). A decoded value outside it is not a real measurement.
+@@ -136,7 +137,37 @@ impl Ml1NeighborCells {
+     }
+ }
+ 
+-/// A decoded ML1 measurement report.
++/// The largest timing advance a random access response can carry: an 11-bit
++/// value, 0..=1282 in units of 16 Ts (about 78 m of one-way distance each),
++/// TS 36.213 4.2.3. Anything larger (the modem logs 65535 when no response was
++/// decoded) is not a distance.
++pub const MAX_RAR_TIMING_ADVANCE: u16 = 1282;
++
++/// Metres of one-way distance per timing-advance step (16 Ts at c / 2).
++pub const METRES_PER_TA_STEP: f32 = 78.12;
++
++/// A random-access attempt from the LTE MAC RACH attempt log (`0xb062`, T-OR-135).
++#[derive(Debug, Clone, Copy, PartialEq)]
++#[non_exhaustive]
++pub struct RachAttempt {
++    /// Whether the random access succeeded (result code 0).
++    pub success: bool,
++    /// The timing advance from the random access response (Msg2), when one
++    /// was decoded and in range.
++    pub timing_advance: Option<u16>,
++}
++
++impl RachAttempt {
++    pub fn new(success: bool, timing_advance: Option<u16>) -> Self {
++        Self {
++            success,
++            timing_advance: timing_advance.filter(|ta| *ta <= MAX_RAR_TIMING_ADVANCE),
++        }
++    }
++}
++
++/// A decoded ML1 measurement report, or (T-OR-135) a MAC random-access attempt,
++/// which carries the cell's timing advance.
+ #[derive(Debug, Clone, PartialEq)]
+ #[non_exhaustive]
+ pub enum Ml1Measurement {
+@@ -144,6 +175,8 @@ pub enum Ml1Measurement {
+     ServingCell(Ml1ServingCell),
+     /// Neighbor-cell measurements on one carrier (DIAG log `0xb180`).
+     NeighborCells(Ml1NeighborCells),
++    /// A random-access attempt (DIAG log `0xb062`).
++    RachAttempt(RachAttempt),
+ }
+ 
+ impl Ml1Measurement {
+@@ -176,6 +209,18 @@ impl Ml1Measurement {
+                     cells,
+                 }))
+             }
++            LogBody::LteMacRachResponse { packet } => {
++                // One attempt per log; take the first RACH attempt subpacket.
++                packet.subpackets.iter().find_map(|sp| match &sp.body {
++                    SubpacketBody::RachAttempt(attempt) => {
++                        Some(Ml1Measurement::RachAttempt(RachAttempt::new(
++                            attempt.header.rach_result() == 0,
++                            attempt.get_msg2().map(|m| m.ta),
++                        )))
++                    }
++                    _ => None,
++                })
++            }
+             _ => None,
+         }
+     }
+@@ -262,4 +307,38 @@ mod tests {
+     // The non-ML1 (`_ => None`) path is exercised at the harness level by the
+     // measurement dispatch test in analyzer.rs, which feeds non-ML1 messages
+     // through analyze_qmdl_message.
++
++    #[test]
++    fn a_rach_attempt_log_becomes_a_rach_measurement() {
++        use crate::diag::diaglog::mac;
++        use crate::test_util::unhexlify;
++        use deku::prelude::*;
++        // SCAT's public RACH fixture (a complete attempt with Msg1/2/3).
++        let (_sz, mut reader) = unhexlify(
++            "0101a06906022400010001071BFF98FF000001231A0400181C010007000600465C80BD0648000000",
++        );
++        let packet = mac::Packet::from_reader_with_ctx(&mut reader, ()).unwrap();
++        let m = Ml1Measurement::from_log_body(&LogBody::LteMacRachResponse { packet })
++            .expect("a RACH measurement");
++        let Ml1Measurement::RachAttempt(r) = m else {
++            panic!("expected a RACH attempt, got {m:?}");
++        };
++        assert!(r.success);
++        assert!(
++            r.timing_advance
++                .is_some_and(|ta| ta <= MAX_RAR_TIMING_ADVANCE)
++        );
++    }
++
++    #[test]
++    fn an_out_of_range_timing_advance_is_not_a_distance() {
++        // The modem logs 65535 when no random access response was decoded.
++        assert_eq!(RachAttempt::new(false, Some(65535)).timing_advance, None);
++        assert_eq!(RachAttempt::new(true, Some(1283)).timing_advance, None);
++        assert_eq!(
++            RachAttempt::new(true, Some(1282)).timing_advance,
++            Some(1282)
++        );
++        assert_eq!(RachAttempt::new(true, Some(0)).timing_advance, Some(0));
++    }
+ }
+diff --git a/lib/src/analysis/mod.rs b/lib/src/analysis/mod.rs
+index eb3a158..93027f7 100644
+--- a/lib/src/analysis/mod.rs
++++ b/lib/src/analysis/mod.rs
+@@ -17,6 +17,7 @@ pub mod null_integrity;
+ pub mod pre_security_ue_info;
+ pub mod priority_2g_downgrade;
+ pub mod propagation_fingerprint;
++pub mod rach_timing_advance;
+ pub mod rat_downgrade;
+ pub mod rrc_null_integrity;
+ pub mod test_analyzer;
+diff --git a/lib/src/analysis/rach_timing_advance.rs b/lib/src/analysis/rach_timing_advance.rs
+new file mode 100644
+index 0000000..646ae90
+--- /dev/null
++++ b/lib/src/analysis/rach_timing_advance.rs
+@@ -0,0 +1,202 @@
++//! RACH timing-advance outlier (T-OR-135, upstream #756).
++//!
++//! The random access response (Msg2) tells the UE how far away the cell is:
++//! its timing advance is the round-trip delay in steps of 16 Ts, about 78 m of
++//! one-way distance each. A false base station is usually a portable
++//! transmitter close to its target, so it answers with a timing advance near 0
++//! while it is also the strongest signal around.
++//!
++//! This analyzer records, as Informational, a successful random access with a
++//! timing advance of at most `CLOSE_RANGE_TA` (under about 160 m) on a serving
++//! cell measured at `STRONG_RSRP_DBM` or stronger just before. A real small
++//! cell, or a unit sitting next to a macro site, looks the same, so this only
++//! corroborates other detectors. It needs both the MAC RACH attempt log
++//! (`0xb062`) and the ML1 serving-cell measurements (`0xb17f`), which the
++//! default `full` capture profile includes and `signalling` drops.
++
++use std::borrow::Cow;
++use std::collections::HashSet;
++
++use chrono::{DateTime, FixedOffset};
++
++use super::analyzer::{Analyzer, Event, EventType};
++use super::information_element::InformationElement;
++use super::measurement::{METRES_PER_TA_STEP, Ml1Measurement, rsrp_in_range};
++
++/// Largest timing advance treated as close range: 1 step, under about 160 m.
++const CLOSE_RANGE_TA: u16 = 1;
++/// Weakest serving-cell RSRP (dBm) treated as a dominant nearby transmitter.
++const STRONG_RSRP_DBM: f32 = -70.0;
++/// How recent the serving-cell measurement must be to describe the cell that
++/// answered the random access (idle ML1 logs stop once connected).
++const SERVING_FRESH_SECONDS: i64 = 10;
++/// Reports per recording.
++const MAX_REPORTS: usize = 16;
++
++/// A serving cell as (EARFCN, PCI): compared, never reported.
++type CellKey = (u32, u16);
++
++#[derive(Default)]
++pub struct RachTimingAdvanceAnalyzer {
++    /// The last serving-cell measurement: cell, RSRP (dBm) and when.
++    serving: Option<(CellKey, f32, DateTime<FixedOffset>)>,
++    /// Cells already reported (one report per cell; bounded by `MAX_REPORTS`).
++    reported: HashSet<CellKey>,
++}
++
++impl RachTimingAdvanceAnalyzer {
++    fn close_range_event(ta: u16, rsrp: f32) -> Event {
++        let metres = f32::from(ta) * METRES_PER_TA_STEP;
++        Event {
++            event_type: EventType::Informational,
++            message: format!(
++                "A random access was answered with a timing advance of {ta} (the cell is within \
++                 about {:.0} m) by a serving cell measured at {rsrp:.0} dBm. A real small cell or a \
++                 nearby site looks the same; a false base station is usually a strong transmitter \
++                 this close",
++                metres + METRES_PER_TA_STEP
++            ),
++        }
++    }
++}
++
++impl Analyzer for RachTimingAdvanceAnalyzer {
++    fn get_name(&self) -> Cow<'_, str> {
++        Cow::from("RACH timing advance")
++    }
++
++    fn get_description(&self) -> Cow<'_, str> {
++        Cow::from(
++            "Records, as Informational, a successful random access whose response gives a timing \
++             advance of at most 1 (the cell is within about 160 m) from a serving cell measured \
++             at -70 dBm or stronger in the preceding 10 seconds: the signature of a strong \
++             transmitter very close by, as a false base station usually is. A real small cell or \
++             a site next to the unit looks the same, so this only corroborates other detectors. \
++             Once per cell, at most 16 per recording. Needs the default full capture profile \
++             (RACH and ML1 logs). Off by default. Compares cell identities but never reports them.",
++        )
++    }
++
++    fn get_version(&self) -> u32 {
++        1
++    }
++
++    fn analyze_information_element(
++        &mut self,
++        _ie: &InformationElement,
++        _packet_num: usize,
++        _timestamp: DateTime<FixedOffset>,
++    ) -> Option<Event> {
++        None
++    }
++
++    fn report_measurement(
++        &mut self,
++        measurement: &Ml1Measurement,
++        _packet_num: usize,
++        timestamp: DateTime<FixedOffset>,
++    ) -> Option<Event> {
++        match measurement {
++            Ml1Measurement::ServingCell(cell) if rsrp_in_range(cell.rsrp_dbm) => {
++                self.serving = Some(((cell.earfcn, cell.pci), cell.rsrp_dbm, timestamp));
++                None
++            }
++            Ml1Measurement::RachAttempt(rach) if rach.success => {
++                let ta = rach.timing_advance.filter(|ta| *ta <= CLOSE_RANGE_TA)?;
++                let (cell, rsrp, measured) = self.serving?;
++                let age = timestamp.signed_duration_since(measured).num_seconds();
++                if !(0..=SERVING_FRESH_SECONDS).contains(&age) || rsrp < STRONG_RSRP_DBM {
++                    return None;
++                }
++                if self.reported.len() >= MAX_REPORTS || !self.reported.insert(cell) {
++                    return None;
++                }
++                Some(Self::close_range_event(ta, rsrp))
++            }
++            _ => None,
++        }
++    }
++}
++
++#[cfg(test)]
++// Synthetic cells only (EARFCN 1001/2002, PCI 101/102): never a real unit's cells.
++mod tests {
++    use super::*;
++    use crate::analysis::measurement::{Ml1ServingCell, RachAttempt};
++    use crate::analysis::test_util::packet_time;
++
++    const CELL: (u32, u16) = (1001, 101);
++
++    fn serving(a: &mut RachTimingAdvanceAnalyzer, cell: (u32, u16), rsrp: f32, t: i64) {
++        let m = Ml1Measurement::ServingCell(Ml1ServingCell::new(cell.1, cell.0, rsrp));
++        assert!(a.report_measurement(&m, 0, packet_time(t)).is_none());
++    }
++
++    fn rach(
++        a: &mut RachTimingAdvanceAnalyzer,
++        success: bool,
++        ta: Option<u16>,
++        t: i64,
++    ) -> Option<Event> {
++        let m = Ml1Measurement::RachAttempt(RachAttempt::new(success, ta));
++        a.report_measurement(&m, 0, packet_time(t))
++    }
++
++    #[test]
++    fn a_strong_cell_answering_at_close_range_is_recorded_once() {
++        let mut a = RachTimingAdvanceAnalyzer::default();
++        serving(&mut a, CELL, -60.0, 100);
++        let ev = rach(&mut a, true, Some(0), 102).expect("close range on a strong cell");
++        assert_eq!(ev.event_type, EventType::Informational);
++        assert!(ev.message.contains("timing advance of 0"));
++        assert!(ev.message.contains("within about 78 m"));
++        assert!(!ev.message.contains("1001") && !ev.message.contains("101 "));
++        // Same cell again: once per cell.
++        serving(&mut a, CELL, -60.0, 200);
++        assert!(rach(&mut a, true, Some(1), 201).is_none());
++        // Another strong close cell is its own report.
++        serving(&mut a, (2002, 102), -55.0, 300);
++        assert!(rach(&mut a, true, Some(1), 301).is_some());
++    }
++
++    #[test]
++    fn ordinary_attempts_are_not_recorded() {
++        let mut a = RachTimingAdvanceAnalyzer::default();
++        // The distances seen on a real unit (TA 3 and up) are not close range.
++        serving(&mut a, CELL, -60.0, 100);
++        assert!(rach(&mut a, true, Some(3), 101).is_none());
++        // A weak serving cell at close range is not a dominant transmitter.
++        serving(&mut a, CELL, -95.0, 200);
++        assert!(rach(&mut a, true, Some(0), 201).is_none());
++        // A failed attempt, or one with no decoded response, says nothing.
++        serving(&mut a, CELL, -60.0, 300);
++        assert!(rach(&mut a, false, Some(0), 301).is_none());
++        assert!(rach(&mut a, true, None, 302).is_none());
++        assert!(rach(&mut a, true, Some(65535), 303).is_none());
++    }
++
++    #[test]
++    fn a_stale_or_missing_serving_measurement_is_not_used() {
++        let mut a = RachTimingAdvanceAnalyzer::default();
++        assert!(
++            rach(&mut a, true, Some(0), 10).is_none(),
++            "no serving cell yet"
++        );
++        serving(&mut a, CELL, -60.0, 100);
++        assert!(rach(&mut a, true, Some(0), 100 + SERVING_FRESH_SECONDS + 1).is_none());
++        // A clock step backwards makes the measurement unusable too.
++        assert!(rach(&mut a, true, Some(0), 50).is_none());
++    }
++
++    #[test]
++    fn reports_are_capped_per_recording() {
++        let mut a = RachTimingAdvanceAnalyzer::default();
++        let mut n = 0;
++        for i in 0..(MAX_REPORTS as u16 + 5) {
++            let t = i64::from(i) * 100;
++            serving(&mut a, (1001, i), -60.0, t);
++            n += usize::from(rach(&mut a, true, Some(0), t + 1).is_some());
++        }
++        assert_eq!(n, MAX_REPORTS);
++    }
++}
+diff --git a/lib/src/diag/diaglog/mac.rs b/lib/src/diag/diaglog/mac.rs
+index 8b680f5..245a528 100644
+--- a/lib/src/diag/diaglog/mac.rs
++++ b/lib/src/diag/diaglog/mac.rs
+@@ -213,6 +213,15 @@ pub mod rach {
+         pub fn has_msg3(&self) -> bool {
+             self.get_bitmask() & 0x04 > 0
+         }
++
++        /// The attempt's result code: 0 when the random access succeeded.
++        pub fn rach_result(&self) -> u8 {
++            match self {
++                AttemptHeader::V2 { rach_result, .. } | AttemptHeader::V3 { rach_result, .. } => {
++                    *rach_result
++                }
++            }
++        }
+     }
+ }
+ 
+-- 
+2.56.1
+

@@ -1,0 +1,443 @@
+From 87ddfdc1f0f6d5cc8db8457410e7c563306195eb Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Sun, 13 Dec 2026 03:23:11 -0500
+Subject: [PATCH] [UPSTREAM] analysis: catcher score fusing several detectors
+
+Each detector judges one kind of message, and most of them alone are weak
+evidence; a false base station tends to trip several within minutes.
+Following SnoopSnitch's aggregate score:
+
+- Analyzer gains observes_events()/observe_events(): after every
+  analyzer has seen a message, an analyzer that opts in receives the
+  OTHER analyzers' events for it as (index, severity) and may add its
+  own. The harness collects all events first, then runs this second
+  pass, then fills the slots as before. External observations are not
+  fused (another device's clock). Defaults keep every analyzer as it was.
+- New analyzer catcher_score (off by default): in a sliding 10 min window
+  it keeps each other detector's most severe event (Low 1, Medium 3,
+  High 9; Informational 0), sums them, and warns Medium when the total
+  reaches 4 from at least two different detectors; not again until the
+  score falls below that; at most 8 per recording. One detector can
+  never reach it alone.
+
+Not validated on a live network: weights and threshold are a first
+guess (calibration is T-OR-157). Tests: two detectors warn once; one
+detector never does; Informational and expired events do not count; a
+new run warns again; the cap; and through the harness, the score sees
+the other detectors' events in its own slot. With every detector on,
+the 89-recording corpus gives 74 single-detector Low warnings (the
+inactive SIM's IMSI attaches and missing NAS) and no score warning.
+---
+ lib/src/analysis/analyzer.rs      | 108 ++++++++++++++-
+ lib/src/analysis/catcher_score.rs | 212 ++++++++++++++++++++++++++++++
+ lib/src/analysis/mod.rs           |   1 +
+ 3 files changed, 319 insertions(+), 2 deletions(-)
+ create mode 100644 lib/src/analysis/catcher_score.rs
+
+diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
+index 6c32af9..38680d6 100644
+--- a/lib/src/analysis/analyzer.rs
++++ b/lib/src/analysis/analyzer.rs
+@@ -12,6 +12,7 @@ use crate::util::RuntimeMetadata;
+ 
+ use super::{
+     auth_failure::AuthFailureAnalyzer,
++    catcher_score::CatcherScoreAnalyzer,
+     cell_consistency::CellConsistencyAnalyzer,
+     connection_redirect_downgrade::ConnectionRedirect2GDowngradeAnalyzer,
+     identity_disclosure::IdentityDisclosureAnalyzer,
+@@ -61,6 +62,7 @@ pub struct AnalyzerConfig {
+     pub propagation_fingerprint: bool,
+     pub rach_timing_advance: bool,
+     pub identity_exposure_ratio: bool,
++    pub catcher_score: bool,
+     /// Per-cause severity overrides for `nas_reject_identity` (T-OR-128): EMM
+     /// cause number (as a string key, `"9"`) to `"info"`, `"low"`, `"medium"`
+     /// or `"high"`. Causes not listed keep their catalog default. An entry
+@@ -186,6 +188,9 @@ impl Default for AnalyzerConfig {
+             // Off by default: not validated on a live network, and a SIM that
+             // is not activated is refused on every attach (T-OR-138).
+             identity_exposure_ratio: false,
++            // Off by default: weights and threshold not validated on a live
++            // network (T-OR-139).
++            catcher_score: false,
+             // No overrides: every cause uses its catalog default.
+             nas_reject_cause_severity: std::collections::BTreeMap::new(),
+         }
+@@ -458,6 +463,24 @@ pub trait Analyzer {
+     /// increase in value, and do so whenever substantial changes are made to
+     /// the Analyzer's heuristic.
+     fn get_version(&self) -> u32;
++
++    /// Whether this analyzer also wants the events the OTHER analyzers raised
++    /// for each message (T-OR-139: an analyzer that fuses several detectors).
++    fn observes_events(&self) -> bool {
++        false
++    }
++
++    /// Called after every analyzer has seen a message, with the events the
++    /// other analyzers raised for it (`(analyzer index, severity)`; never this
++    /// analyzer's own), only when [`Analyzer::observes_events`] is true.
++    /// Returned events join this analyzer's own for the message.
++    fn observe_events(
++        &mut self,
++        _events: &[(usize, EventType)],
++        _timestamp: DateTime<FixedOffset>,
++    ) -> Vec<Event> {
++        Vec::new()
++    }
+ }
+ 
+ /// Specific information on a given analyzer
+@@ -765,6 +788,10 @@ impl Harness {
+             harness.add_analyzer(Box::new(IdentityExposureRatioAnalyzer::default()))
+         }
+ 
++        if analyzer_config.catcher_score {
++            harness.add_analyzer(Box::new(CatcherScoreAnalyzer::default()))
++        }
++
+         if analyzer_config.diagnostic_analyzer {
+             harness.add_analyzer(Box::new(DiagnosticAnalyzer {}));
+         }
+@@ -966,8 +993,32 @@ impl Harness {
+         let packet_num = self.packet_num;
+         let mut events = Vec::with_capacity(self.analyzers.len());
+         let mut additional = Vec::new();
+-        for (index, analyzer) in self.analyzers.iter_mut().enumerate() {
+-            let mut raised = analyzer.analyze_events(input, packet_num, timestamp);
++        let mut raised_by: Vec<Vec<Event>> = self
++            .analyzers
++            .iter_mut()
++            .map(|analyzer| analyzer.analyze_events(input, packet_num, timestamp))
++            .collect();
++        // Second pass (T-OR-139): an analyzer that fuses detectors sees what the
++        // others raised for this message. External observations carry another
++        // device's clock, so they are not fused.
++        if !matches!(input, HeuristicInput::External(_)) {
++            let summary: Vec<(usize, EventType)> = raised_by
++                .iter()
++                .enumerate()
++                .flat_map(|(i, raised)| raised.iter().map(move |e| (i, e.event_type)))
++                .collect();
++            for (index, analyzer) in self.analyzers.iter_mut().enumerate() {
++                if analyzer.observes_events() {
++                    let others: Vec<(usize, EventType)> = summary
++                        .iter()
++                        .copied()
++                        .filter(|(i, _)| *i != index)
++                        .collect();
++                    raised_by[index].extend(analyzer.observe_events(&others, timestamp));
++                }
++            }
++        }
++        for (index, mut raised) in raised_by.into_iter().enumerate() {
+             for event in &mut raised {
+                 event.message.push_str(&packet_str);
+             }
+@@ -1050,6 +1101,7 @@ mod tests {
+         assert!(!config.propagation_fingerprint);
+         assert!(!config.rach_timing_advance);
+         assert!(!config.identity_exposure_ratio);
++        assert!(!config.catcher_score);
+         // A config that sets an existing key keeps the rest at their defaults.
+         let config: AnalyzerConfig =
+             serde_json::from_value(json!({ "imsi_requested": true })).unwrap();
+@@ -1066,6 +1118,7 @@ mod tests {
+         assert!(!config.propagation_fingerprint);
+         assert!(!config.rach_timing_advance);
+         assert!(!config.identity_exposure_ratio);
++        assert!(!config.catcher_score);
+     }
+ 
+     #[test]
+@@ -1916,6 +1969,57 @@ mod tests {
+         assert!(row.events.iter().all(|event| event.is_none()));
+     }
+ 
++    /// Raises one event of a fixed severity on every message.
++    struct Fixed(EventType);
++    impl Analyzer for Fixed {
++        fn get_name(&self) -> Cow<'_, str> {
++            Cow::from("fixed")
++        }
++        fn get_description(&self) -> Cow<'_, str> {
++            Cow::from("fixed")
++        }
++        fn get_version(&self) -> u32 {
++            0
++        }
++        fn analyze_information_element(
++            &mut self,
++            _ie: &InformationElement,
++            _packet_num: usize,
++            _timestamp: DateTime<FixedOffset>,
++        ) -> Option<Event> {
++            None
++        }
++        fn report_skipped_packet(&mut self, _timestamp: DateTime<FixedOffset>) -> Option<Event> {
++            Some(Event {
++                event_type: self.0,
++                message: "fixed".to_string(),
++            })
++        }
++    }
++
++    #[test]
++    fn the_catcher_score_sees_the_other_detectors_events() {
++        let mut harness = Harness::new();
++        harness.add_analyzer(Box::new(Fixed(EventType::Medium)));
++        harness.add_analyzer(Box::new(Fixed(EventType::Low)));
++        harness.add_analyzer(Box::new(CatcherScoreAnalyzer::default()));
++        let row =
++            harness.analyze_qmdl_message(Ok(log_message(0, LogBody::IpTraffic { msg: vec![] })));
++        assert_eq!(row.events.len(), 3);
++        let score = row.events[2].as_ref().expect("the score's own slot");
++        assert_eq!(score.event_type, EventType::Medium);
++        assert!(
++            score.message.contains("2 different detectors"),
++            "{}",
++            score.message
++        );
++        // The others keep their own events.
++        assert_eq!(
++            row.events[0].as_ref().unwrap().event_type,
++            EventType::Medium
++        );
++    }
++
+     #[test]
+     fn a_mac_rach_attempt_log_reaches_report_measurement() {
+         use crate::diag::diaglog::mac;
+diff --git a/lib/src/analysis/catcher_score.rs b/lib/src/analysis/catcher_score.rs
+new file mode 100644
+index 0000000..2b34bbd
+--- /dev/null
++++ b/lib/src/analysis/catcher_score.rs
+@@ -0,0 +1,212 @@
++//! Catcher score: several detectors firing together (T-OR-139).
++//!
++//! Each detector judges one kind of message, and most of them alone are weak
++//! evidence: a real network sends an identity request now and then, rejects an
++//! attach, or hands over to a much stronger cell. A false base station tends to
++//! trip several of them within minutes. Following SnoopSnitch's aggregate score,
++//! this analyzer weighs the other detectors' events in a sliding window and
++//! warns when independent detectors add up.
++//!
++//! In a `WINDOW_SECONDS` window it keeps each other detector's most severe event
++//! (Low 1, Medium 3, High 9; Informational 0) and adds them up. When the score
++//! reaches `ALERT_SCORE` from at least `MIN_DETECTORS` different detectors, it
++//! warns Medium, then not again until the window has passed with the score
++//! below the alert. A single detector can never reach it alone.
++//!
++//! **Not validated on a live network.** The weights and threshold are a first
++//! guess; calibration needs labelled captures (T-OR-157). Off by default.
++
++use std::borrow::Cow;
++
++use chrono::{DateTime, FixedOffset, TimeDelta};
++
++use super::analyzer::{Analyzer, Event, EventType};
++use super::information_element::InformationElement;
++
++/// The window the score covers.
++const WINDOW_SECONDS: i64 = 600;
++/// Score that warns.
++const ALERT_SCORE: u32 = 4;
++/// Different detectors the score must come from.
++const MIN_DETECTORS: usize = 2;
++/// Warnings per recording.
++const MAX_ALERTS: u32 = 8;
++
++fn weight(event_type: EventType) -> u32 {
++    match event_type {
++        EventType::Informational => 0,
++        EventType::Low => 1,
++        EventType::Medium => 3,
++        EventType::High => 9,
++    }
++}
++
++#[derive(Default)]
++pub struct CatcherScoreAnalyzer {
++    /// Weighted events in the window: (when, detector index, weight).
++    recent: Vec<(DateTime<FixedOffset>, usize, u32)>,
++    /// Whether the current run above the threshold has been reported.
++    alerted: bool,
++    alerts: u32,
++}
++
++impl CatcherScoreAnalyzer {
++    /// The score now: each detector's heaviest event in the window, summed,
++    /// and how many detectors contributed.
++    fn score(&self) -> (u32, usize) {
++        let mut best: Vec<(usize, u32)> = Vec::new();
++        for &(_, detector, w) in &self.recent {
++            match best.iter_mut().find(|(d, _)| *d == detector) {
++                Some((_, max)) => *max = (*max).max(w),
++                None => best.push((detector, w)),
++            }
++        }
++        (best.iter().map(|(_, w)| w).sum(), best.len())
++    }
++}
++
++impl Analyzer for CatcherScoreAnalyzer {
++    fn get_name(&self) -> Cow<'_, str> {
++        Cow::from("Catcher score")
++    }
++
++    fn get_description(&self) -> Cow<'_, str> {
++        Cow::from(
++            "Fuses the other detectors: within any 10 minutes it adds up each detector's most \
++             severe event (Low 1, Medium 3, High 9) and warns Medium when the total reaches 4 \
++             from at least two different detectors. Each detector alone is weak evidence; a \
++             false base station tends to trip several within minutes. Not validated on a live \
++             network. Off by default.",
++        )
++    }
++
++    fn get_version(&self) -> u32 {
++        1
++    }
++
++    fn analyze_information_element(
++        &mut self,
++        _ie: &InformationElement,
++        _packet_num: usize,
++        _timestamp: DateTime<FixedOffset>,
++    ) -> Option<Event> {
++        None
++    }
++
++    fn observes_events(&self) -> bool {
++        true
++    }
++
++    fn observe_events(
++        &mut self,
++        events: &[(usize, EventType)],
++        timestamp: DateTime<FixedOffset>,
++    ) -> Vec<Event> {
++        let window_start = timestamp - TimeDelta::seconds(WINDOW_SECONDS);
++        // Keep the window; a clock step backwards empties it.
++        self.recent
++            .retain(|(when, _, _)| *when > window_start && *when <= timestamp);
++        for &(detector, event_type) in events {
++            let w = weight(event_type);
++            if w > 0 {
++                self.recent.push((timestamp, detector, w));
++            }
++        }
++        let (score, detectors) = self.score();
++        if score < ALERT_SCORE || detectors < MIN_DETECTORS {
++            self.alerted = false;
++            return Vec::new();
++        }
++        if self.alerted || self.alerts >= MAX_ALERTS {
++            return Vec::new();
++        }
++        self.alerted = true;
++        self.alerts += 1;
++        vec![Event {
++            event_type: EventType::Medium,
++            message: format!(
++                "{detectors} different detectors fired within 10 minutes (combined score \
++                 {score}). Each alone is weak evidence; together they are the pattern a false \
++                 base station leaves. Check the other warnings around this one"
++            ),
++        }]
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::analysis::test_util::packet_time;
++
++    fn observe(a: &mut CatcherScoreAnalyzer, t: i64, events: &[(usize, EventType)]) -> Vec<Event> {
++        a.observe_events(events, packet_time(t))
++    }
++
++    #[test]
++    fn two_detectors_together_warn_once() {
++        let mut a = CatcherScoreAnalyzer::default();
++        assert!(
++            observe(&mut a, 0, &[(1, EventType::Medium)]).is_empty(),
++            "one detector"
++        );
++        let ev = observe(&mut a, 60, &[(2, EventType::Low)]);
++        assert_eq!(ev.len(), 1, "3 + 1 from two detectors");
++        assert_eq!(ev[0].event_type, EventType::Medium);
++        assert!(ev[0].message.starts_with("2 different detectors"));
++        assert!(
++            observe(&mut a, 90, &[(3, EventType::Low)]).is_empty(),
++            "same run"
++        );
++    }
++
++    #[test]
++    fn one_detector_never_reaches_it_alone() {
++        let mut a = CatcherScoreAnalyzer::default();
++        for t in 0..20 {
++            assert!(observe(&mut a, t * 10, &[(1, EventType::High)]).is_empty());
++        }
++    }
++
++    #[test]
++    fn informational_and_old_events_do_not_count() {
++        let mut a = CatcherScoreAnalyzer::default();
++        let info = [(1, EventType::Informational), (2, EventType::Informational)];
++        assert!(observe(&mut a, 0, &info).is_empty());
++        assert!(observe(&mut a, 0, &[(1, EventType::Medium)]).is_empty());
++        // The Medium has left the 10-minute window.
++        assert!(observe(&mut a, WINDOW_SECONDS + 1, &[(2, EventType::Low)]).is_empty());
++    }
++
++    #[test]
++    fn a_new_run_warns_again_after_the_score_falls() {
++        let mut a = CatcherScoreAnalyzer::default();
++        observe(&mut a, 0, &[(1, EventType::Medium), (2, EventType::Low)]);
++        assert!(
++            observe(&mut a, WINDOW_SECONDS + 10, &[]).is_empty(),
++            "window passed"
++        );
++        let again = observe(
++            &mut a,
++            WINDOW_SECONDS + 20,
++            &[(1, EventType::Medium), (2, EventType::Low)],
++        );
++        assert_eq!(again.len(), 1);
++    }
++
++    #[test]
++    fn alerts_are_capped_per_recording() {
++        let mut a = CatcherScoreAnalyzer::default();
++        let mut n = 0;
++        for k in 0..(MAX_ALERTS as i64 + 4) {
++            let t = k * (WINDOW_SECONDS + 10);
++            n += observe(&mut a, t, &[]).len();
++            n += observe(
++                &mut a,
++                t + 1,
++                &[(1, EventType::Medium), (2, EventType::Low)],
++            )
++            .len();
++        }
++        assert_eq!(n, MAX_ALERTS as usize);
++    }
++}
+diff --git a/lib/src/analysis/mod.rs b/lib/src/analysis/mod.rs
+index a21bd81..d4e3d54 100644
+--- a/lib/src/analysis/mod.rs
++++ b/lib/src/analysis/mod.rs
+@@ -1,5 +1,6 @@
+ pub mod analyzer;
+ pub mod auth_failure;
++pub mod catcher_score;
+ pub mod cell_consistency;
+ pub mod connection_redirect_downgrade;
+ pub mod diagnostic;
+-- 
+2.56.1
+

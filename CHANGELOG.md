@@ -1,5 +1,30 @@
 ## [Unreleased]
 
+### Added
+
+- **RACH timing advance** (T-OR-135, patch 0069, `[UPSTREAM]`; off by default): the LTE MAC RACH
+  attempt log (`0xb062`, in the default capture profile) now reaches the analyzers with the
+  random access response's timing advance, and the new `rach_timing_advance` analyzer records,
+  as Informational, a successful access answered at close range (timing advance at most 1, about
+  160 m) by a serving cell measured at -70 dBm or stronger. Corroborating only. 0 records over 89
+  recordings, whose 66 random-access attempts were answered from about 0.2-5.3 km or not at all.
+- **Identity-exposure ratio** (T-OR-138, patch 0070, `[UPSTREAM]`; off by default; untested on a
+  live network): counts the radio connections in a recording and how many carried an
+  identity-exposing message (the LTE part of the Marlin catalog, now shared with the diagnostic
+  analyzer), and warns Low once when at least half of 10 or more connections were exposing. A SIM
+  that is not activated is refused on every attach, so such a unit is all-exposing; no recording
+  in the corpus reaches 10 connections.
+- **Catcher score** (T-OR-139, patch 0071, `[UPSTREAM]`; off by default; untested on a live
+  network): analyzers can now see the other analyzers' events for each message, and the new
+  `catcher_score` warns Medium when, within 10 minutes, the other detectors' most severe events
+  (Low 1, Medium 3, High 9) add up to 4 from at least two detectors. With every detector on, the
+  corpus gives 74 single-detector warnings and no score warning.
+- **2G/3G signalling** (T-OR-140, patches 0072-0073, `[UPSTREAM]`; off by default; tested on
+  synthetic messages only, as the RC400L is LTE-only): GSM RR, UMTS NAS and WCDMA RRC logs are
+  exported to pcap (framed as SCAT does), and the new `legacy_rat_l3` analyzer checks them for no
+  or weak ciphering (A5/0, A5/2 Medium; A5/1 Low), identity requests for the IMSI/IMEI, rejects
+  that force a new IMSI identification, and Type-0 ("silent") SMS.
+
 ## [2.2.0] - 2026-12-13
 
 Detection depth II (Phase 9, first part). Patches 0059-0068 on top of v2.1.1 (0001-0058) and
