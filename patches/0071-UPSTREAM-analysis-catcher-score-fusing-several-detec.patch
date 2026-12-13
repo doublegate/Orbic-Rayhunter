@@ -1,4 +1,4 @@
-From d5e384c9ee4c2d1cd0e326837b8693b400754bdf Mon Sep 17 00:00:00 2001
+From 4c793d62ac18eaee0c35571dd3a6d64f19fe049d Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 13 Dec 2026 03:23:11 -0500
 Subject: [PATCH] [UPSTREAM] analysis: catcher score fusing several detectors
@@ -33,11 +33,14 @@ list (at most 3 entries), the window ends at a high-water time so
 sub-second DIAG reordering keeps it (a step back of over 60 s resets), an
 ended run re-arms before the new events are added, and the harness builds
 the summary only when some analyzer observes.
+
+Review round 2 (PR #85): checked time arithmetic, so timestamps at the
+calendar's limits cannot panic.
 ---
  lib/src/analysis/analyzer.rs      | 110 ++++++++++-
- lib/src/analysis/catcher_score.rs | 294 ++++++++++++++++++++++++++++++
+ lib/src/analysis/catcher_score.rs | 317 ++++++++++++++++++++++++++++++
  lib/src/analysis/mod.rs           |   1 +
- 3 files changed, 403 insertions(+), 2 deletions(-)
+ 3 files changed, 426 insertions(+), 2 deletions(-)
  create mode 100644 lib/src/analysis/catcher_score.rs
 
 diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
@@ -219,10 +222,10 @@ index 6c32af9..c0835d6 100644
          use crate::diag::diaglog::mac;
 diff --git a/lib/src/analysis/catcher_score.rs b/lib/src/analysis/catcher_score.rs
 new file mode 100644
-index 0000000..64784ca
+index 0000000..205f28a
 --- /dev/null
 +++ b/lib/src/analysis/catcher_score.rs
-@@ -0,0 +1,294 @@
+@@ -0,0 +1,317 @@
 +//! Catcher score: several detectors firing together (T-OR-139).
 +//!
 +//! Each detector judges one kind of message, and most of them alone are weak
@@ -363,7 +366,10 @@ index 0000000..64784ca
 +        // Advance the window's end; a large step back starts it afresh, a small
 +        // one (DIAG subsystems' reordering) keeps the high-water mark.
 +        let now = match self.high_water {
-+            Some(hw) if timestamp + TimeDelta::seconds(CLOCK_STEP_BACK_SECONDS) < hw => {
++            Some(hw)
++                if hw.signed_duration_since(timestamp)
++                    > TimeDelta::seconds(CLOCK_STEP_BACK_SECONDS) =>
++            {
 +                self.detectors.clear();
 +                timestamp
 +            }
@@ -371,7 +377,10 @@ index 0000000..64784ca
 +            None => timestamp,
 +        };
 +        self.high_water = Some(now);
-+        let window_start = now - TimeDelta::seconds(WINDOW_SECONDS);
++        // Checked: a corrupt timestamp near the calendar's limits must not panic.
++        let window_start = now
++            .checked_sub_signed(TimeDelta::seconds(WINDOW_SECONDS))
++            .unwrap_or(DateTime::<FixedOffset>::MIN_UTC.fixed_offset());
 +        for detector in &mut self.detectors {
 +            detector.expire(window_start);
 +        }
@@ -498,6 +507,23 @@ index 0000000..64784ca
 +            a.observe_events(&[(1, severity)], packet_time(t as i64 / 100));
 +        }
 +        assert!(a.detectors.iter().all(|d| d.events.len() <= 3));
++    }
++
++    #[test]
++    fn timestamps_at_the_calendar_limits_do_not_panic() {
++        let mut a = CatcherScoreAnalyzer::default();
++        a.observe_events(
++            &[(1, EventType::Medium)],
++            DateTime::<FixedOffset>::MIN_UTC.fixed_offset(),
++        );
++        a.observe_events(
++            &[(2, EventType::Low)],
++            DateTime::<FixedOffset>::MAX_UTC.fixed_offset(),
++        );
++        a.observe_events(
++            &[(1, EventType::Low)],
++            DateTime::<FixedOffset>::MIN_UTC.fixed_offset(),
++        );
 +    }
 +
 +    #[test]

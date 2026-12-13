@@ -1,4 +1,4 @@
-From 5e896d3c7f3244c2e7cc23422e8a153509d1e02c Mon Sep 17 00:00:00 2001
+From b41609f476370b9669efeaf6fe542778636b55bc Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 13 Dec 2026 03:26:21 -0500
 Subject: [PATCH] [UPSTREAM] gsmtap: export 2G/3G L3 signalling to pcap
@@ -26,11 +26,15 @@ for the 2G/3G analyzer that follows.
 Review round 1 (PR #85): the WCDMA log body is read to its end as SCAT
 does, and the newer channel numbering (0x80 and up) drops its UARFCN/PSC
 prefix before export; the new GSMTAP variants are checked to serialize.
+
+Review round 2 (PR #85): a DCCH/SACCH message longer than one LAPDm frame
+goes out as DTAP instead of being dropped; raw-bytes decoding of both
+WCDMA numberings is tested.
 ---
  lib/src/diag/diaglog/mod.rs |   5 +-
  lib/src/gsmtap/mod.rs       |   2 +
- lib/src/gsmtap/parser.rs    | 228 +++++++++++++++++++++++++++++++++++-
- 3 files changed, 233 insertions(+), 2 deletions(-)
+ lib/src/gsmtap/parser.rs    | 267 +++++++++++++++++++++++++++++++++++-
+ 3 files changed, 272 insertions(+), 2 deletions(-)
 
 diff --git a/lib/src/diag/diaglog/mod.rs b/lib/src/diag/diaglog/mod.rs
 index 77666cf..92d3e2e 100644
@@ -62,7 +66,7 @@ index 1dd49c4..7e9a616 100644
  
  #[repr(u8)]
 diff --git a/lib/src/gsmtap/parser.rs b/lib/src/gsmtap/parser.rs
-index 1da28aa..560f59b 100644
+index 1da28aa..6070974 100644
 --- a/lib/src/gsmtap/parser.rs
 +++ b/lib/src/gsmtap/parser.rs
 @@ -1,7 +1,10 @@
@@ -113,7 +117,7 @@ index 1da28aa..560f59b 100644
          _ => {
              debug!("gsmtap_sink: ignoring unhandled log type: {value:?}");
              Ok(None)
-@@ -210,6 +242,62 @@ fn log_to_gsmtap(value: LogBody) -> Result<Option<GsmtapMessage>, GsmtapParserEr
+@@ -210,6 +242,72 @@ fn log_to_gsmtap(value: LogBody) -> Result<Option<GsmtapMessage>, GsmtapParserEr
      }
  }
  
@@ -121,10 +125,20 @@ index 1da28aa..560f59b 100644
 +/// (`diaggsmlogparser.parse_gsm_rr`): bit 0x80 of the channel byte marks the
 +/// downlink; channel 0 (DCCH) goes on SDCCH/8 behind a LAPDm header, channel 4
 +/// (SACCH) on SDCCH/8+ACCH behind the SACCH L1 and LAPDm headers, channels 1-3
-+/// as BCCH, RACH and CCCH. Other channels, and DCCH/SACCH messages too long for
-+/// the LAPDm length field (63), are left out.
++/// as BCCH, RACH and CCCH. Other channels are left out. A DCCH/SACCH message
++/// too long for one LAPDm frame (63 octets; the log carries it reassembled) goes
++/// out as plain DTAP instead of being dropped, so a long message such as an SMS
++/// still reaches pcap exports and analyzers.
 +fn gsm_rr_to_gsmtap(channel_type: u8, msg: Vec<u8>) -> Option<GsmtapMessage> {
 +    let uplink = channel_type & 0x80 == 0;
++    if matches!(channel_type & 0x7f, 0 | 4) && msg.len() > 63 {
++        let mut header = GsmtapHeader::new(GsmtapType::Abis);
++        header.uplink = uplink;
++        return Some(GsmtapMessage {
++            header,
++            payload: msg,
++        });
++    }
 +    let lapdm = |len: usize| -> Option<Vec<u8>> {
 +        let len = u8::try_from(len).ok().filter(|l| *l <= 63)?;
 +        Some(vec![0x01, 0x03, (len << 2) | 0x01])
@@ -176,7 +190,7 @@ index 1da28aa..560f59b 100644
  #[cfg(test)]
  mod tests {
      use super::*;
-@@ -229,4 +317,142 @@ mod tests {
+@@ -229,4 +327,171 @@ mod tests {
          // This would panic before the fix with "bit size of input is larger than bit requested size"
          assert!(msg.to_bytes().is_ok());
      }
@@ -233,9 +247,12 @@ index 1da28aa..560f59b 100644
 +            GsmtapType::Um(UmSubtype::Sdcch8Acch)
 +        );
 +        assert_eq!(sacch.payload.len(), 2 + 3 + 10);
-+        // Unmapped channels, and DCCH messages longer than LAPDm allows.
++        // Unmapped channels are left out; a DCCH message longer than one
++        // LAPDm frame goes out as plain DTAP.
 +        assert!(rr(0x85, 10).is_none());
-+        assert!(rr(0x80, 64).is_none());
++        let long = rr(0x80, 64).unwrap();
++        assert_eq!(long.header.gsmtap_type, GsmtapType::Abis);
++        assert_eq!(long.payload.len(), 64);
 +    }
 +
 +    #[test]
@@ -301,6 +318,32 @@ index 1da28aa..560f59b 100644
 +        assert_eq!(rrc(0x03, vec![0xaa, 0xbb]), Some(vec![0xaa, 0xbb]));
 +        // A new-format log too short to carry a message is left out.
 +        assert_eq!(rrc(0x83, vec![0x76, 0x2a, 0x01, 0x01]), None);
++    }
++
++    #[test]
++    fn wcdma_logs_decode_from_raw_bytes_to_their_end() {
++        use deku::prelude::*;
++        let decode = |bytes: &[u8]| {
++            let mut cursor = std::io::Cursor::new(bytes.to_vec());
++            let mut reader = deku::reader::Reader::new(&mut cursor);
++            LogBody::from_reader_with_ctx(&mut reader, (0x412f, bytes.len() as u16)).unwrap()
++        };
++        // Old numbering: channel 3 (DL-DCCH), RB 2, length 2, then the RRC message.
++        let old = decode(&[0x03, 0x02, 0x02, 0x00, 0xaa, 0xbb]);
++        assert!(
++            matches!(&old, LogBody::WcdmaSignallingMessage { msg, .. } if msg == &[0xaa, 0xbb])
++        );
++        assert_eq!(
++            log_to_gsmtap(old).unwrap().map(|m| m.payload),
++            Some(vec![0xaa, 0xbb])
++        );
++        // New numbering: channel 0x83, length 2, UARFCN and PSC, then the message.
++        let new = decode(&[0x83, 0x02, 0x02, 0x00, 0x76, 0x2a, 0x01, 0x01, 0xaa, 0xbb]);
++        assert!(matches!(&new, LogBody::WcdmaSignallingMessage { msg, .. } if msg.len() == 6));
++        assert_eq!(
++            log_to_gsmtap(new).unwrap().map(|m| m.payload),
++            Some(vec![0xaa, 0xbb])
++        );
 +    }
 +
 +    #[test]

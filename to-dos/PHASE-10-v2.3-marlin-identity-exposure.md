@@ -43,6 +43,11 @@ These detectors are built to ship off by default and untested on a live network 
 weights are in `docs/DETECTION-HEURISTICS.md` and `docs/CONFIGURATION.md`; the current state of
 the release is in [PROJECT-STATUS.md](../PROJECT-STATUS.md).
 
+## Review follow-ups (open)
+
+- [ ] T-OR-213: the non-blocking detector suggestions from the PR #85 review (setup retries in the
+      ratio, 24.007 header edge cases, a cached observer flag).
+
 ## Verification
 
 - Host gate + `apply-patches` + markdownlint. Re-analysis reproducible. On-device smoke.
