@@ -1,4 +1,4 @@
-From 1d83abfee3819cfe67de356d2a8c779d61cf0368 Mon Sep 17 00:00:00 2001
+From cb1a91afc744e6b1e32e2c2ef861751ee6a8864e Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 13 Dec 2026 11:17:50 -0500
 Subject: [PATCH] [UPSTREAM] check: export cell observations (--cells)
@@ -22,8 +22,8 @@ repeat/change rule (including a clock step back), the bit folding, and
 the JSON shape without absent fields.
 ---
  check/src/cells.rs | 215 +++++++++++++++++++++++++++++++++++++++++++++
- check/src/main.rs  |  76 ++++++++++++++++
- 2 files changed, 291 insertions(+)
+ check/src/main.rs  |  92 +++++++++++++++++++
+ 2 files changed, 307 insertions(+)
  create mode 100644 check/src/cells.rs
 
 diff --git a/check/src/cells.rs b/check/src/cells.rs
@@ -248,7 +248,7 @@ index 0000000..c718686
 +    }
 +}
 diff --git a/check/src/main.rs b/check/src/main.rs
-index 6354415..b0c7469 100644
+index 6354415..9478574 100644
 --- a/check/src/main.rs
 +++ b/check/src/main.rs
 @@ -19,6 +19,7 @@ use walkdir::WalkDir;
@@ -342,19 +342,49 @@ index 6354415..b0c7469 100644
  async fn pcapify(qmdl_path: &PathBuf) {
      let qmdl_file = &mut File::open(&qmdl_path)
          .await
-@@ -474,6 +544,12 @@ async fn main() {
+@@ -437,6 +507,10 @@ async fn main() {
+     }
+ 
+     let mut json_writer = None;
++    // A failed cell export (an unreadable recording, or the output file not
++    // writable) makes the run exit non-zero, so a caller never merges a
++    // partial export as if it were complete.
++    let mut cells_failed = false;
+     if let Some(json_path) = &args.json {
+         let json_file = File::options()
+             .write(true)
+@@ -474,6 +548,20 @@ async fn main() {
              if args.pcapify {
                  pcapify(&path.to_path_buf()).await;
              }
 +            if let Some(cells_path) = &args.cells {
-+                match export_cells(path, cells_path).await {
-+                    Ok(n) => info!("{name_str}: {n} cell observation(s)"),
-+                    Err(e) => error!("cell export: {e}"),
++                if name_str.ends_with(".qmdl.gz") {
++                    // Compressed recordings would need decompressing first.
++                    warn!("{name_str}: compressed recording skipped for --cells");
++                } else {
++                    match export_cells(path, cells_path).await {
++                        Ok(n) => info!("{name_str}: {n} cell observation(s)"),
++                        Err(e) => {
++                            error!("cell export: {e}");
++                            cells_failed = true;
++                        }
++                    }
 +                }
 +            }
          } else if name_str.ends_with(".pcap") || name_str.ends_with(".pcapng") {
              // A pcap next to its own QMDL (e.g. one --pcapify wrote) is the same
              // recording: analyzing it too would count every event twice. This
+@@ -502,6 +590,10 @@ async fn main() {
+             .await
+             .expect("failed to finish writing to JSON file");
+     }
++    if cells_failed {
++        error!("cell export failed for at least one recording (see above)");
++        std::process::exit(1);
++    }
+ }
+ 
+ #[cfg(test)]
 -- 
 2.56.1
 

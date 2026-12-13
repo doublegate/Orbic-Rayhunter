@@ -120,7 +120,7 @@ fn gsmtap_in_ip(ip: &[u8]) -> Option<Kind> {
 /// The GSMTAP of one captured frame with the given link type.
 fn gsmtap_in_frame(linktype: u32, frame: &[u8]) -> Option<Kind> {
     match linktype {
-        // Ethernet, with up to two VLAN tags.
+        // Ethernet, with any number of VLAN tags.
         1 => {
             let mut off = 12;
             let mut ethertype = u16_be(frame, off)?;
@@ -208,7 +208,7 @@ pub fn count(data: &[u8]) -> Result<(Counts, u64), String> {
                     let iface = rd(i + 8, le).ok_or("pcapng: truncated EPB")? as usize;
                     let caplen = rd(i + 20, le).ok_or("pcapng: truncated EPB")? as usize;
                     let frame = body
-                        .get(20..20 + caplen)
+                        .get(20..20usize.saturating_add(caplen))
                         .ok_or("pcapng: EPB overruns its block")?;
                     let lt = *linktypes
                         .get(iface)

@@ -1,5 +1,5 @@
 //! Small shared helpers for the v2.4.0 host-platform commands (`cells`, `gps`,
-//! `map`, `bundle`): strict flag parsing with the same rules as `orx`'s other
+//! `map`, `bundle`, `interop`): strict flag parsing with the same rules as `orx`'s other
 //! commands, RFC 3339 times without a date library, and private files.
 
 use std::collections::BTreeMap;
@@ -166,6 +166,31 @@ pub fn format_time(t: i64) -> String {
 /// Create `dir` (and parents) owner-only (0700): it holds cell identities,
 /// positions or evidence.
 pub fn private_dir(dir: &Path) -> Result<(), String> {
+    // The database directory (the parent, `data/` or `--db`) too: created 0700
+    // when missing, and never a symlink, so the private files cannot land in
+    // a directory the user did not choose. An existing one keeps its mode.
+    if let Some(parent) = dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+        if std::fs::symlink_metadata(parent).is_err() {
+            let mut builder = std::fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder
+                .create(parent)
+                .map_err(|e| format!("create {}: {e}", parent.display()))?;
+        }
+        let meta = std::fs::symlink_metadata(parent)
+            .map_err(|e| format!("stat {}: {e}", parent.display()))?;
+        if !meta.file_type().is_dir() {
+            return Err(format!(
+                "{} is a symlink or not a directory; refusing to write private data through it",
+                parent.display()
+            ));
+        }
+    }
     std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
     // create_dir_all accepts a symlink to a directory; chmod and the writes
     // that follow would then land in the link's target. Refuse it.
@@ -296,6 +321,9 @@ mod tests {
         let link = base.join("link");
         std::os::unix::fs::symlink(&victim, &link).unwrap();
         assert!(private_dir(&link).is_err());
+        // A symlinked database directory is refused too (agy, PR #87).
+        assert!(private_dir(&link.join("cells")).is_err());
+        assert!(!victim.join("cells").exists());
         assert!(private_dir(&base.join("real")).is_ok());
         let _ = std::fs::remove_dir_all(&base);
     }

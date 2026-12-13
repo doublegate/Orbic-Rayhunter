@@ -89,12 +89,17 @@ pub fn scan(name: &str, bytes: &[u8]) -> Vec<String> {
             hits.push(format!("{name}: a cell-identity value ({label})"));
         }
     }
+    if has_grouped_identifier(text) {
+        hits.push(format!(
+            "{name}: digit groups as long as an IMSI/IMEI (310-260-123456789)"
+        ));
+    }
     if has_digit_list(text) {
         hits.push(format!(
             "{name}: a list of single digits (an identity in debug form)"
         ));
     }
-    for home in ["/home/", "/Users/", "/root/", "C:\\Users\\"] {
+    for home in ["/home/", "/Users/", "/root/", "C:\\Users\\", "C:\\\\Users"] {
         if text.contains(home) {
             hits.push(format!("{name}: a local home-directory path"));
         }
@@ -204,6 +209,33 @@ fn has_digit_list(text: &str) -> bool {
             continue;
         }
         i = j;
+    }
+    false
+}
+
+/// Digit groups joined by single `-` or ` ` that add up to 15 or more digits:
+/// an IMSI or IMEI written in groups. Timestamps (`2026-12-13 15:00:23`) stop
+/// at the `:` long before that.
+fn has_grouped_identifier(text: &str) -> bool {
+    let b = text.as_bytes();
+    let (mut i, mut digits) = (0, 0);
+    while i < b.len() {
+        if b[i].is_ascii_digit() {
+            digits += 1;
+            if digits >= 15 {
+                return true;
+            }
+            i += 1;
+        } else if digits > 0
+            && matches!(b[i], b'-' | b' ')
+            && b.get(i + 1).is_some_and(u8::is_ascii_digit)
+            && b[i - 1].is_ascii_digit()
+        {
+            i += 1;
+        } else {
+            digits = 0;
+            i += 1;
+        }
     }
     false
 }
@@ -369,21 +401,9 @@ pub fn redact_config(text: &str) -> String {
         .iter()
         .any(|w| k.contains(w))
     };
-    // A plain value: a boolean, a number, or a short identifier-like string.
-    let plain = |v: &str| {
-        v == "true"
-            || v == "false"
-            || (!v.is_empty()
-                && v.bytes()
-                    .all(|c| c.is_ascii_digit() || b"-+._".contains(&c)))
-            || (v.len() >= 2
-                && v.len() <= 34
-                && v.starts_with('"')
-                && v.ends_with('"')
-                && v[1..v.len() - 1]
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c)))
-    };
+    // Only booleans are copied: which analyzers and features were on. A boolean
+    // cannot carry a secret; numbers and strings (PINs, topics, URLs) can.
+    let plain = |v: &str| v == "true" || v == "false";
     let mut out = Vec::new();
     // Inside a multiline string (triple quotes) or a multiline array: its lines
     // are dropped.
@@ -492,9 +512,17 @@ fn read_bundle_hash(dir: &Path) -> Result<String, String> {
     let p = dir.join("BUNDLE-HASH");
     let h = std::fs::read_to_string(&p).map_err(|e| format!("read {}: {e}", p.display()))?;
     let h = h.trim().to_string();
-    is_digest(&h)
-        .then_some(h)
-        .ok_or_else(|| format!("{}: not a SHA-256 digest", p.display()))
+    if !is_digest(&h) {
+        return Err(format!("{}: not a SHA-256 digest", p.display()));
+    }
+    // The hash must be the bundle's own manifest's, or a chain could link to
+    // a bare BUNDLE-HASH file or a tampered manifest.
+    let m = std::fs::read(dir.join("MANIFEST.json"))
+        .map_err(|e| format!("read {}: {e}", dir.join("MANIFEST.json").display()))?;
+    if sha256_hex(&m) != h {
+        return Err(format!("{}: does not match its MANIFEST.json", p.display()));
+    }
+    Ok(h)
 }
 
 /// Verify a bundle directory. Returns the bundle hash and whether it was
@@ -511,6 +539,10 @@ pub fn verify_dir(
         return Err("not an orx evidence bundle (format)".into());
     }
     let hash = sha256_hex(mtext.as_bytes());
+    let hits = scan("MANIFEST.json", mtext.as_bytes());
+    if !hits.is_empty() {
+        return Err(hits.join("; "));
+    }
     if read_bundle_hash(dir)? != hash {
         return Err("BUNDLE-HASH does not match MANIFEST.json".into());
     }
@@ -533,6 +565,9 @@ pub fn verify_dir(
             ));
         }
         let bytes = std::fs::read(dir.join(name)).map_err(|e| format!("read {name}: {e}"))?;
+        if f.get("size").and_then(Json::as_u64) != Some(bytes.len() as u64) {
+            return Err(format!("{name}: size does not match the manifest"));
+        }
         if Some(sha256_hex(&bytes).as_str()) != f.get("sha256").and_then(Json::as_str) {
             return Err(format!("{name}: SHA-256 does not match the manifest"));
         }
@@ -708,9 +743,23 @@ fn create(rest: &[String]) -> Result<(), Err2> {
         let _ = std::fs::remove_dir_all(&staging_dir);
         return Err(Err2::Fail(e));
     }
+    // The config is snapshotted too, so the analysis and the bundled copy
+    // come from the same bytes.
+    let config_text = match f.value("--config") {
+        Some(c) => Some(std::fs::read_to_string(c).map_err(|e| {
+            let _ = std::fs::remove_dir_all(&staging_dir);
+            Err2::Fail(format!("read {c}: {e}"))
+        })?),
+        None => None,
+    };
     let mut cmd = std::process::Command::new(&bin);
-    if let Some(c) = f.value("--config") {
-        cmd.arg("--config").arg(c);
+    if let Some(text) = &config_text {
+        let snap = staging_dir.join("config.toml");
+        if let Err(e) = subcmd::write_private(&snap, text.as_bytes()) {
+            let _ = std::fs::remove_dir_all(&staging_dir);
+            return Err(Err2::Fail(e));
+        }
+        cmd.arg("--config").arg(snap);
     }
     let status = cmd
         .arg("-q")
@@ -754,9 +803,8 @@ fn create(rest: &[String]) -> Result<(), Err2> {
         )
         .into_bytes(),
     );
-    if let Some(c) = f.value("--config") {
-        let text = std::fs::read_to_string(c).map_err(|e| format!("read {c}: {e}"))?;
-        files.insert("config.toml".into(), redact_config(&text).into_bytes());
+    if let Some(text) = &config_text {
+        files.insert("config.toml".into(), redact_config(text).into_bytes());
     }
     let created = subcmd::format_time(
         std::time::SystemTime::now()
@@ -885,6 +933,9 @@ mod tests {
         // Synthetic identifiers only: 15 digits shaped like an IMSI, 19 like an ICCID.
         assert!(!scan("a", b"imsi 001010123456789").is_empty());
         assert!(!scan("a", b"8901000000000000001").is_empty());
+        assert!(!scan("a", b"id 001-01-0123456789").is_empty());
+        assert!(!scan("a", b"imei 35-000000-000000-0").is_empty());
+        assert!(scan("a", b"2026-12-13 15:00:23 PLMN 310-410").is_empty());
         assert!(!scan("a", b"SIB1 received CID: 1, TAC: 2").is_empty());
         assert!(!scan("a", b"serving pci 101").is_empty());
         // JSON-escaped inside report.json (agy, PR #87).
@@ -973,18 +1024,21 @@ mod tests {
         assert!(red.contains("ntfy_url = \"REDACTED\"") && red.contains("password = \"REDACTED\""));
         assert!(red.contains("imsi_requested = true") && !red.contains("example.invalid"));
         // A multiline secret leaves no line behind (Codex, PR #87).
-        let c = "[api_auth]\npassword = \"\"\"\nhunter2-line\nmore\"\"\"\nnote = '''\nfree text\n'''\nlevel = 3\nprofile = \"full\"\nlist = [\n \"x\",\n]\n";
+        let c = "[api_auth]\npassword = \"\"\"\nhunter2-line\nmore\"\"\"\nnote = '''\nfree text\n'''\non3 = true\nprofile = \"full\"\nlist = [\n \"x\",\n]\n";
         let red = redact_config(c);
         assert!(!red.contains("hunter2") && !red.contains("free text") && !red.contains("\"x\""));
         assert!(red.contains("[api_auth]") && red.contains("password = \"REDACTED\""));
-        assert!(red.contains("level = 3") && red.contains("profile = \"full\""));
+        assert!(red.contains("on3 = true") && !red.contains("full"));
         // Commented-out settings and odd keys are dropped (agy, PR #87).
         let red =
-            redact_config("# old_pin = \"x9\"\n# example = \"\"\"\nlevel = 4\n\"q\" = \"y\"\n");
-        assert!(!red.contains("old_pin") && !red.contains("\"q\"") && red.contains("level = 4"));
+            redact_config("# old_pin = \"x9\"\n# example = \"\"\"\non4 = true\n\"q\" = \"y\"\n");
+        assert!(!red.contains("old_pin") && !red.contains("\"q\"") && red.contains("on4 = true"));
         // A rejected key opening a multiline string must not expose its body.
-        let red = redact_config("\"q\" = \"\"\"\npin = 1234\n\"\"\"\nlevel = 5\n");
-        assert!(!red.contains("1234") && red.contains("level = 5"), "{red}");
+        let red = redact_config("\"q\" = \"\"\"\npin = 1234\n\"\"\"\non5 = false\n");
+        assert!(
+            !red.contains("1234") && red.contains("on5 = false"),
+            "{red}"
+        );
         let red = redact_config("[api_auth] # https://private.example/topic\n[[x]]\n");
         assert!(
             !red.contains("private.example") && red.contains("[api_auth]") && red.contains("[[x]]")

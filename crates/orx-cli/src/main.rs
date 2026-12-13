@@ -1781,7 +1781,8 @@ mod tests {
         let main_src = &src[from..to];
         let mut seen = std::collections::BTreeSet::new();
         // Commands that parse their own arguments in the library: their value
-        // flags come from the module's own list, which its parser also uses.
+        // flags come from the module's VALUE_FLAGS list (each subcommand
+        // accepts a subset of it; `subcmd::parse` rejects anything else).
         for (cmd, flags) in [
             ("bundle", orx_cli::bundle::VALUE_FLAGS),
             ("cells", orx_cli::cells::VALUE_FLAGS),

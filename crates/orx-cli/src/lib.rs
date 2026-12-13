@@ -30,7 +30,7 @@ pub mod usb;
 pub mod verify;
 
 /// A usage error from a library-side subcommand (`cells`, `gps`, `map`,
-/// `bundle`): the message and a pointer to the help, exit 2 -- the same
+/// `bundle`, `interop`): the message and a pointer to the help, exit 2 -- the same
 /// contract as the binary's own usage errors.
 pub fn subcmd_usage(msg: &str) -> std::process::ExitCode {
     eprintln!(

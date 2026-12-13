@@ -604,6 +604,11 @@ fn cells_known_import(rest: &[String]) -> Result<(), CmdError> {
         CmdError::Usage("cells known-import needs --from <cell_towers.csv>".into())
     })?;
     let db = db_of(&f);
+    if f.has("--all-mccs") && f.value("--mcc").is_some() {
+        return Err(CmdError::Usage(
+            "give --mcc <list> or --all-mccs, not both".into(),
+        ));
+    }
     let mccs: BTreeSet<u32> = if f.has("--all-mccs") {
         BTreeSet::new()
     } else if let Some(list) = f.value("--mcc") {

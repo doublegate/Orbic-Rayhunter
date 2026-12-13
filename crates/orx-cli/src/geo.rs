@@ -272,9 +272,10 @@ pub fn cmd_gps(args: &[String]) -> ExitCode {
     let db = Path::new(flags.value("--db").unwrap_or("data"));
     let run = || -> Result<(usize, usize), String> {
         let text = std::fs::read_to_string(from).map_err(|e| format!("read {from}: {e}"))?;
-        let new = parse_track_file(&text)?;
+        // Validate (range, 0,0) before deciding the file had positions.
+        let new = Track::from_fixes(parse_track_file(&text)?).fixes().to_vec();
         if new.is_empty() {
-            return Err(format!("{from}: no timestamped positions found"));
+            return Err(format!("{from}: no valid timestamped positions found"));
         }
         let mut track = Track::load(db)?;
         let before = track.len();
