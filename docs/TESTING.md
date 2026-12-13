@@ -14,6 +14,7 @@ release ([RELEASE-PROCESS.md](RELEASE-PROCESS.md)).
 | Scripts | `shellcheck` (project scripts at full severity; vendored reviewer scripts at `-S error`) and `bash scripts/agy-review-selftest.sh` |
 | Workflows | `actionlint` |
 | Docs | `markdownlint-cli2 '**/*.md' '.github/**/*.md'` |
+| Cross-decode (optional) | `scripts/scat-crosscheck.sh <pull dir> --scat <scat> --per-type`: our GSMTAP counts per type against SCAT's for the same recordings (T-OR-146; skips cleanly without SCAT; see [HOST-PIPELINE.md](HOST-PIPELINE.md)) |
 
 `orx` tests never touch real hardware: USB detection runs against a fake sysfs tree and network
 probes against a local listener (`crates/orx-cli/src/usb.rs`, `probe.rs`). Every new subcommand

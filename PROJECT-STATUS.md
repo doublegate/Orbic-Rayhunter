@@ -3,7 +3,22 @@
 Single source of truth for the current state of Orbic-Rayhunter. Other files point here instead
 of restating status. Updated at every sprint and phase boundary.
 
-- Last updated: 2026-12-13 (**v2.3.0 released and installed**; tag v2.3.0 on 742ddff, PR #85).
+- Last updated: 2026-12-13 (**v2.4.0 in review**, host-only; the device runs the v2.3.0 release).
+  - **v2.4.0** (host data platform, Phase 11 host half; patch 0074, check crate only): T-OR-142
+    cell database, T-OR-143 known-cell cross-check, T-OR-144 GPS import and maps (offline), T-OR-145
+    capture-free signed evidence bundles (delivers T-OR-092, supersedes T-OR-091), T-OR-146
+    per-type SCAT cross-decode. Built while the device is away on a trip (owner decision): the
+    release ships the tested v2.3.0 daemon (`925ba9aa...`) unchanged, so no device test is needed
+    and the web UI keeps showing v2.3.0. Verified on real data from the 2026-12-13 pull (7
+    recordings): cell import 1,836 observations / 39 cells, bundles for all 7 recordings (chain,
+    tamper, signature), SCAT 2.1.2 matching every LTE RRC and NAS kind exactly. T-OR-141 (raw-DIAG
+    tap) and T-OR-214 (GSMTAP EARFCN truncation, found by the cross-decode) are v2.4.1, on the
+    device. Follow-ups: T-OR-215.
+  - **SIM:** the inactive Verizon SIM was replaced by a Google Fi SIM (2026-12-13, not yet
+    activated in the Fi account). The unit is not SIM-locked: it registers and authenticates on
+    T-Mobile, and data passes. The firmware-update block still holds (`orx harden`). Recordings
+    before the trip were pulled and cleared; the trip recordings start at `1797178378`.
+- 2026-12-13 (**v2.3.0 released and installed**; tag v2.3.0 on 742ddff, PR #85).
   - **v2.3.0** (PR #85, patches 0069-0073): T-OR-135 RACH timing advance (calibrated on the corpus
     without an active SIM), T-OR-138 identity-exposure ratio, T-OR-139 catcher score, T-OR-140
     2G/3G export and checks. All four are off by default; the last three are untested on a live

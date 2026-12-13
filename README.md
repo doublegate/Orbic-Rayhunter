@@ -22,7 +22,7 @@ submodule, and this project adds a patch series, host tooling, device configurat
 engineering notes and documentation on top. Generic improvements are written to be submitted
 back to EFForg/rayhunter.
 
-> Status: **latest release v2.3.0** (2026-12-13). The reproducible build runs on the real
+> Status: **latest release v2.4.0** (2026-12-13). The reproducible build runs on the real
 > `ORB400L_V1.2.0_BVZRT`; which build is installed right now, and its verification, is recorded only
 > in [PROJECT-STATUS.md](PROJECT-STATUS.md). Release by release:
 > **v1.6.0** security hardening (`orx harden`, [docs/STOCK-HARDENING.md](docs/STOCK-HARDENING.md),
@@ -32,8 +32,8 @@ back to EFForg/rayhunter.
 > settable via the config API, so an attacker cannot enable auth and lock out the owner); `orx`
 > authenticates from `ORX_API_PASSWORD_FILE`/`ORX_API_PASSWORD` (never argv). **v1.8.0** adds the
 > host data pipeline -- `orx pull-logs` archive index, `orx reanalyze`, and a SCAT cross-decode
-> check; see [docs/HOST-PIPELINE.md](docs/HOST-PIPELINE.md) (identifier scrubbing / share bundles
-> are deferred to a follow-up aligned with the T-OR-145 decoder). **v1.9.0** makes `orx install`
+> check; see [docs/HOST-PIPELINE.md](docs/HOST-PIPELINE.md) (sharing came in v2.4.0, as
+> capture-free evidence bundles rather than scrubbed captures). **v1.9.0** makes `orx install`
 > keep the stock `misc-daemon` and insert a minimal boot hook instead of overwriting it (written
 > only when it matches the hash of the hook already boot-verified on this firmware), and documents
 > the firmware-level findings: boot-image signatures are enforced and stock recovery cannot repair
@@ -62,10 +62,15 @@ back to EFForg/rayhunter.
 > profile, and the installed version beside the logo in the web UI. **v2.3.0** adds a RACH
 > timing-advance check, the Marlin identity-exposure ratio, a catcher score that fuses the
 > detectors, and 2G/3G signalling export and checks, all off by default and all but the first not
-> yet validated on a live network. **Next:** v2.4.0 (Phase 11, host data platform), and the open
-> parts of Phases 9 and 10 once an active SIM or a lab is available.
+> yet validated on a live network. **v2.4.0** (host data platform, host-only: the device keeps the
+> v2.3.0 daemon) adds a long-term cell database with a "new cell here" query, a cross-check against
+> OpenCelliD/beaconDB exports, GPS track import (GPX, Google location history) and GeoJSON maps of
+> cells and warnings, signed hash-chained evidence bundles that share what a recording showed without
+> any capture bytes, and a per-type SCAT cross-decode that matched SCAT exactly on every LTE RRC and
+> NAS kind ([docs/CELL-DATABASE.md](docs/CELL-DATABASE.md)). **Next:** v2.4.1, the daemon half of
+> Phase 11 (the raw-DIAG tap, T-OR-141, and the GSMTAP EARFCN fix, T-OR-214), tested on the device.
 > The `orx` tooling covers doctor, backup, verify, install, uninstall, pull-logs, check, purge,
-> rescue, alert, status, harden and reanalyze. The commands that **write to the device** are gated:
+> rescue, alert, status, harden, reanalyze, cells, gps, map, bundle and interop. The commands that **write to the device** are gated:
 > `install`, `uninstall` and `harden --apply` on a verified backup, `purge --apply` on a verified
 > pull (or an explicit `--force`), `alert set --apply` on a config snapshot; the rest are
 > read-only. Carried forward: signed release artifacts (T-OR-085) and a Bearer-token auth
@@ -201,7 +206,8 @@ Details, ticket IDs and exit criteria: [ROADMAP.md](ROADMAP.md).
 | Device facts (measured vs TBD) | [docs/DEVICE-PROFILE.md](docs/DEVICE-PROFILE.md) |
 | Backup, recovery, install | [docs/BACKUP-AND-RECOVERY.md](docs/BACKUP-AND-RECOVERY.md), [docs/INSTALL.md](docs/INSTALL.md) |
 | Configuration and analyzers | [docs/CONFIGURATION.md](docs/CONFIGURATION.md), [docs/ANALYZERS.md](docs/ANALYZERS.md) |
-| Host data pipeline (pull/reanalyze; scrub/bundle deferred to T-OR-145) | [docs/HOST-PIPELINE.md](docs/HOST-PIPELINE.md) |
+| Host data pipeline (pull/reanalyze, SCAT cross-decode) | [docs/HOST-PIPELINE.md](docs/HOST-PIPELINE.md) |
+| Cell database, GPS maps, evidence bundles (v2.4.0) | [docs/CELL-DATABASE.md](docs/CELL-DATABASE.md) |
 | Build, patches, CI, testing, performance | [docs/BUILD.md](docs/BUILD.md), [docs/PATCH-POLICY.md](docs/PATCH-POLICY.md), [docs/CI.md](docs/CI.md), [docs/TESTING.md](docs/TESTING.md), [docs/PERFORMANCE.md](docs/PERFORMANCE.md) |
 | Security model, RE method, releases | [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md), [docs/RE-METHODOLOGY.md](docs/RE-METHODOLOGY.md), [docs/RELEASE-PROCESS.md](docs/RELEASE-PROCESS.md) |
 | Research corpus | [ref-docs/](ref-docs/) (upstream, install, hardware, firmware, DIAG/QMDL, detection literature, legal) |

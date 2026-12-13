@@ -58,9 +58,14 @@ a confidential channel, so the Wi-Fi key remains the primary boundary.
 ## Captured identifiers
 
 - Captures are personal data of the owner and, through paging and possibly 0x11EB, of
-  bystanders. Default local; no telemetry. There is **no scrubber yet**: `orx scrub`/`orx bundle`
-  (T-OR-091/092) were deferred to T-OR-145 (v2.4.0), so captures must not be shared at all until
-  it exists ([HOST-PIPELINE.md](HOST-PIPELINE.md)).
+  bystanders. Default local; no telemetry. Raw captures are never shared: no byte-level scrubber can
+  guarantee removing bit-packed identifiers. Share an evidence bundle instead (`orx bundle`,
+  T-OR-145, v2.4.0): the regenerated report built from allowlisted fields, a redacted config and the
+  capture's hash, with no capture bytes, refused if any file matches an identifier, cell-value,
+  coordinate or path pattern ([CELL-DATABASE.md](CELL-DATABASE.md#evidence-bundles-t-or-145)).
+- The cell database, GPS track and maps (`orx cells`, `orx gps`, `orx map`, v2.4.0) locate the unit.
+  They live under the gitignored `data/` tree, created `0700`/`0600` with `O_EXCL` temporary files,
+  and are never shared as they are.
 - Analyzers never write IMSI, IMEI, GUTI or S-TMSI into event messages ([ANALYZERS.md](ANALYZERS.md)).
 - 0x11EB (user IP traffic) is **not yet verified** on the device: T-OR-019 needs an active SIM
   (this unit's SIM is refused at attach), and dropping it from the default build if it carries
@@ -147,7 +152,7 @@ claims were checked against the patched daemon tree and init script, not the uni
 | OTA block | verified | `orx harden` verifies the `.orx-disabled` renames (`crates/orx-cli/src/harden.rs`) |
 | Backup-before-write gates | verified | `install`/`uninstall` (`install.rs` `execute` -> `verify::gate`), `harden --apply`, `purge --apply` (verified pull or `--force`), `alert set --apply` (config snapshot) |
 | Secrets | verified | API password from env/file only; admin password file-only; gitleaks clean over the full history |
-| Captured identifiers | **wrong, fixed** | `orx scrub` does not exist (deferred to T-OR-145); 0x11EB not yet verified (T-OR-019/029 open) |
+| Captured identifiers | **wrong, fixed** | no `orx scrub` (byte scrubbing cannot be guaranteed); sharing is by capture-free evidence bundles (T-OR-145, v2.4.0); 0x11EB not yet verified (T-OR-019/029 open) |
 | Install/release integrity | **stale, fixed** | `orx install` verifies `SHA256SUMS` and refuses an unverifiable daemon without `--allow-unverified`; draft releases + daemon fingerprint check (v1.10.0); signatures still open (T-OR-085 -> T-OR-168) |
 | Supply chain: CI | verified | all 34 workflow `uses:` pinned by commit SHA; every CI `cargo` build/test runs `--locked`; the one git dependency (`pycrate-rs`, patch 0012) is pinned by a full 40-hex `rev` |
 | Supply chain: daemon dependencies | **gap, closed in v1.10.0** (T-OR-197: patch 0049 and the `daemon-audit` CI job) | CI `cargo audit` scans only the repo-root lockfile (`orx-cli`, no dependencies). The daemon's own `Cargo.lock` (upstream v0.13.0 + patches) is never audited and has 22 RustSec advisories; 7 are in crates the daemon links: `rustls` 0.23.37, `webpki-roots` 1.0.0, `url` 2.5.4, `serde_json` 1.0.151 (with `raw_value` enabled transitively, so RUSTSEC-2026-0650's stack overflow may be reachable through JSON parsing -- not proven), `rsa`, `crypto-bigint`, `curve25519-dalek`. Dependabot does not see that lockfile either |
@@ -227,7 +232,7 @@ that is established and measured ([LAB-VALIDATION.md](LAB-VALIDATION.md)).
 Several v2.x features add network surfaces; each carries explicit controls so it cannot leak
 identifiers or widen the attack surface:
 
-- **Raw `/dev/diag` tap (T-OR-141, v2.4.0, on-device daemon).** Streams **unredacted**
+- **Raw `/dev/diag` tap (T-OR-141, moved to v2.4.1, on-device daemon).** Streams **unredacted**
   IMSI/IMEI/ICCID/SMS/signaling for concurrent SCAT/QCSuper. **Off by default** and requires HTTP auth
   (T-OR-081). Reachability: the device serves the **same IP (192.168.1.1) on both USB tether and
   Wi-Fi** (INSTALL.md), so binding to that IP does NOT exclude Wi-Fi clients. The tap therefore binds
@@ -244,7 +249,9 @@ identifiers or widen the attack surface:
   buffer** so a stalled SCAT/QCSuper reader cannot block the daemon's DIAG capture loop. On the
   single-core armv7 target it also enforces a **low concurrent-client cap (1-2)** to bound memory/CPU,
   rejecting further connections. It is the highest-exposure endpoint in the project and is treated as such.
-- **GPS intake API (T-OR-144) and fleet aggregation endpoint (T-OR-160), host-side.** Authenticated,
+- **GPS intake API (T-OR-144) and fleet aggregation endpoint (T-OR-160), host-side.** v2.4.0 ships
+  GPS intake as an offline file import (`orx gps import`) with no listener; the rules below govern
+  the live endpoint when it lands. Authenticated,
   bound to loopback by default, with input validation at the boundary; they never accept or emit raw
   subscriber identifiers (scrubbed per [CELL-DATABASE.md](CELL-DATABASE.md)). **When either binds
   off-loopback** (a companion phone's GPS must cross a network), **TLS is required**, so
@@ -254,8 +261,11 @@ identifiers or widen the attack surface:
   clients could reach the plaintext service directly (or else firewall rules that drop every non-tunnel
   source, verified). The fleet collector's TLS requirement in [CELL-DATABASE.md](CELL-DATABASE.md)
   follows the same rule.
-- **Evidence-bundle signing (T-OR-145).** Keys live outside the repo (env/secret store); the signing
-  posture and key management are documented with the ticket.
+- **Evidence-bundle signing (T-OR-145, v2.4.0).** Bundles are signed with the owner's own OpenSSH key
+  (`ssh-keygen -Y sign`, namespace `orx-evidence`, so a signature cannot be replayed as a git or SSH
+  signature); orx only passes the key path to `ssh-keygen` and never reads the key. Keys live outside
+  the repo. Verification uses an allowed-signers file and an explicit identity. Signing attests the
+  bundle; it is not scrubbing, which is why the bundle carries no capture bytes.
 - The mutable cell-observation DB lives in a dedicated gitignored `data/`/`archive/` tree, **not** in
   `backups/` (which holds immutable device-recovery images), to avoid mixing live state with recovery backups.
 
