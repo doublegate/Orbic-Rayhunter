@@ -108,7 +108,15 @@ from the backup's `root.tar`) on 2026-12-12 to narrow them down.
       0051 (`AdditionalEvent` derives a schema, `Event` did not); `Event` derives it and CI now
       checks `gen_api`.
 
-Evidence for T-OR-206 and T-OR-207: `ref-docs/orbic-capture-analysis-2026-12-12.md`.
+Evidence for T-OR-206 and T-OR-207: `ref-docs/orbic-capture-analysis-2026-12-12.md`. On-device
+check of the v2.1.1 RC (smoke list and clock-jump check): `backups/2026-12-12-v2.1.1-rc/RC-CHECK.md`
+(not committed; summarised in `CHANGELOG.md` `[2.1.1]`).
+
+Found during the v2.1.1 review (open):
+
+- [ ] T-OR-210: under dash a supervisor stop occasionally waits the full `RH_STOP_TIMEOUT`
+      (pre-existing; reproduce under BusyBox ash next).
+- [ ] T-OR-211: the non-blocking re-date follow-ups from the final PR #82 review round.
 
 ## Verification
 

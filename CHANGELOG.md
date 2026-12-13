@@ -1,5 +1,12 @@
 ## [Unreleased]
 
+## [2.1.1] - 2026-12-12
+
+Recording names and dates survive a stale boot clock. Patches 0055-0058 on upstream v0.13.0.
+Verified on the device with the smoke list and the clock-jump check (no soak for this release):
+a recording started two days behind was re-dated in place when the clock stepped forward, kept its
+original name and start time, kept capturing, and downloaded whole; a second step was only logged.
+
 ### Fixed
 
 - **The API docs build compiles again** (T-OR-208, patch 0058, `[UPSTREAM]`). Patch 0051 gave
