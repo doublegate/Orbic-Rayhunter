@@ -17,6 +17,18 @@ target=armv7-unknown-linux-musleabihf
 
 "$root/scripts/apply-patches.sh" "$tree"
 
+# The overlay's release version (workspace.package.version in Cargo.toml) is
+# baked into the daemon and shown beside the web UI logo (T-OR-209). It is read
+# from the first `version = "..."` line, which is [workspace.package]; the
+# release process bumps it before the release candidate is built.
+ORX_RELEASE_VERSION="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' "$root/Cargo.toml" | head -n 1)"
+if [ -z "$ORX_RELEASE_VERSION" ]; then
+    echo "error: no version found in $root/Cargo.toml" >&2
+    exit 4
+fi
+export ORX_RELEASE_VERSION
+echo "release version: $ORX_RELEASE_VERSION"
+
 cd "$tree"
 rustup toolchain install   # honours the upstream rust-toolchain.toml
 rustup target add "$target"
@@ -59,7 +71,7 @@ case "$profile" in
         # shellcheck disable=SC2016
         "$engine" run --rm \
             -v "$tree":/work -v "$tgt":/target -e CARGO_TARGET_DIR=/target \
-            -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -w /work \
+            -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -e ORX_RELEASE_VERSION -w /work \
             "$image" \
             bash -lc 'rustup target add armv7-unknown-linux-musleabihf >/dev/null 2>&1; cargo build-daemon-firmware && cargo build-rootshell-firmware && chown -R "$HOST_UID:$HOST_GID" /target'
         out="$tgt/$target/firmware"

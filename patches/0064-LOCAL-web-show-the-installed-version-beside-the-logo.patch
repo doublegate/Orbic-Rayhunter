@@ -1,0 +1,245 @@
+From 9f848565fece4a4b547d8806d6ed795047721736 Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Sat, 12 Dec 2026 20:55:54 -0500
+Subject: [PATCH] [LOCAL] web: show the installed version beside the logo
+
+The web UI header showed only the Rayhunter logo, so there was no way
+to tell from the page which build a unit runs. The header now shows
+"vX.Y.Z" beside the logo.
+
+RuntimeMetadata (reported in /api/system-stats) gains release_version:
+the packaging release of the build, read at compile time from
+ORX_RELEASE_VERSION (the Orbic overlay's scripts/build.sh sets it from
+its Cargo.toml). release_version_from() keeps only a plain version
+(digits and dots, an optional -suffix, at most 32 characters) and drops
+anything else; the field is omitted when unset, so older reports and
+readers are unchanged. The web UI shows the release version, or
+upstream's crate version when there is none, once the stats have
+loaded.
+
+Tests: plain and pre-release versions kept, unset/implausible ones
+dropped, old RuntimeMetadata JSON reads and writes unchanged; the web
+helper prefers the release version, falls back, and shows nothing
+before the stats load.
+---
+ daemon/web/src/lib/systemStats.spec.ts | 25 ++++++++-
+ daemon/web/src/lib/systemStats.ts      | 12 +++++
+ daemon/web/src/routes/+page.svelte     | 16 ++++--
+ lib/src/util.rs                        | 75 ++++++++++++++++++++++++++
+ 4 files changed, 124 insertions(+), 4 deletions(-)
+
+diff --git a/daemon/web/src/lib/systemStats.spec.ts b/daemon/web/src/lib/systemStats.spec.ts
+index c62c727..d852090 100644
+--- a/daemon/web/src/lib/systemStats.spec.ts
++++ b/daemon/web/src/lib/systemStats.spec.ts
+@@ -1,5 +1,11 @@
+ import { describe, expect, it } from 'vitest';
+-import { format_age, format_neighbor_carrier, format_serving_cell } from './systemStats';
++import {
++    display_version,
++    format_age,
++    format_neighbor_carrier,
++    format_serving_cell,
++    type RuntimeMetadata,
++} from './systemStats';
+ 
+ describe('cell measurement formatting', () => {
+     it('formats a serving cell with and without the optional quality fields', () => {
+@@ -39,3 +45,20 @@ describe('cell measurement formatting', () => {
+         expect(format_age(7300)).toBe('2 h ago');
+     });
+ });
++
++const base: RuntimeMetadata = { rayhunter_version: '0.13.0', system_os: 'Linux', arch: 'armv7l' };
++
++describe('display_version', () => {
++    it('shows the packaging release when the daemon reports one', () => {
++        expect(display_version({ ...base, release_version: '2.2.0' })).toEqual('v2.2.0');
++    });
++
++    it('falls back to the upstream version', () => {
++        expect(display_version(base)).toEqual('v0.13.0');
++        expect(display_version({ ...base, release_version: '' })).toEqual('v0.13.0');
++    });
++
++    it('shows nothing before the stats have loaded', () => {
++        expect(display_version(undefined)).toBeUndefined();
++    });
++});
+diff --git a/daemon/web/src/lib/systemStats.ts b/daemon/web/src/lib/systemStats.ts
+index 3f819ec..550848b 100644
+--- a/daemon/web/src/lib/systemStats.ts
++++ b/daemon/web/src/lib/systemStats.ts
+@@ -57,6 +57,8 @@ export interface RuntimeMetadata {
+     rayhunter_version: string;
+     system_os: string;
+     arch: string;
++    /** The packaging release of the installed build (e.g. "2.2.0"), when set. */
++    release_version?: string;
+ }
+ 
+ export interface DiskStats {
+@@ -79,3 +81,13 @@ export interface BatteryStatus {
+     level: number;
+     is_plugged_in: boolean;
+ }
++
++/**
++ * The version shown beside the logo: the packaging release of the installed
++ * build when the daemon reports one, otherwise upstream Rayhunter's version.
++ * Returns undefined until the stats have loaded.
++ */
++export function display_version(meta: RuntimeMetadata | undefined): string | undefined {
++    const version = meta?.release_version || meta?.rayhunter_version;
++    return version ? `v${version}` : undefined;
++}
+diff --git a/daemon/web/src/routes/+page.svelte b/daemon/web/src/routes/+page.svelte
+index 0746369..f4654cb 100644
+--- a/daemon/web/src/routes/+page.svelte
++++ b/daemon/web/src/routes/+page.svelte
+@@ -12,7 +12,7 @@
+     } from '$lib/utils.svelte';
+     import ManifestTable from '$lib/components/ManifestTable.svelte';
+     import Card from '$lib/components/ManifestCard.svelte';
+-    import type { SystemStats } from '$lib/systemStats';
++    import { display_version, type SystemStats } from '$lib/systemStats';
+     import { AnalysisManager } from '$lib/analysisManager.svelte';
+     import SystemStatsTable from '$lib/components/SystemStatsTable.svelte';
+     import DeleteAllButton from '$lib/components/DeleteAllButton.svelte';
+@@ -33,6 +33,7 @@
+     let entries: ManifestEntry[] = $state([]);
+     let current_entry: ManifestEntry | undefined = $state(undefined);
+     let system_stats: SystemStats | undefined = $state(undefined);
++    let installed_version = $derived.by(() => display_version(system_stats?.runtime_metadata));
+     let update_error: string | undefined = $state(undefined);
+     let logview_shown: boolean = $state(false);
+     let config_shown: boolean = $state(false);
+@@ -89,8 +90,17 @@
+ <div
+     class="p-4 xl:px-8 bg-rayhunter-blue drop-shadow-sm flex flex-row justify-between items-center"
+ >
+-    <!-- https://www.w3.org/WAI/tutorials/images/decorative/ -->
+-    <img src="/rayhunter_text.png" alt="" class="h-10 xl:h-12" />
++    <div class="flex flex-row items-end gap-2">
++        <!-- https://www.w3.org/WAI/tutorials/images/decorative/ -->
++        <img src="/rayhunter_text.png" alt="" class="h-10 xl:h-12" />
++        {#if installed_version}
++            <span
++                class="text-white/80 text-sm xl:text-base font-mono pb-0.5"
++                title="Installed version"
++                data-testid="installed-version">{installed_version}</span
++            >
++        {/if}
++    </div>
+     <div class="flex flex-row gap-4">
+         <NavItem label="Logs" onclick={() => (logview_shown = true)}>
+             {#snippet icon()}
+diff --git a/lib/src/util.rs b/lib/src/util.rs
+index 9c22b13..5bed9c5 100644
+--- a/lib/src/util.rs
++++ b/lib/src/util.rs
+@@ -13,6 +13,33 @@ pub struct RuntimeMetadata {
+     pub system_os: String,
+     /// The CPU architecture in use. e.g., "armv7l" or "arm".
+     pub arch: String,
++    /// The release of the build that packaged this binary (for the Orbic
++    /// overlay, its own version, e.g. "2.2.0"), from `ORX_RELEASE_VERSION` at
++    /// compile time. Absent when the build did not set it.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub release_version: Option<String>,
++}
++
++/// The packaging release version, if the build set a plausible one: digits and
++/// dots with an optional `-suffix` of letters, digits, dots or hyphens, at most
++/// 32 characters. Anything else is dropped rather than shown.
++pub fn release_version_from(raw: Option<&str>) -> Option<String> {
++    let v = raw?.trim();
++    let (core, suffix) = match v.split_once('-') {
++        Some((core, suffix)) => (core, Some(suffix)),
++        None => (v, None),
++    };
++    let core_ok = !core.is_empty()
++        && core
++            .split('.')
++            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
++    // A dash must be followed by a non-empty suffix.
++    let suffix_ok = suffix.is_none_or(|s| {
++        !s.is_empty()
++            && s.bytes()
++                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
++    });
++    (core_ok && suffix_ok && v.len() <= 32).then(|| v.to_string())
+ }
+ 
+ impl Default for RuntimeMetadata {
+@@ -26,10 +53,12 @@ impl RuntimeMetadata {
+     /// attributes from `uname(2)` and falling back to values from
+     /// `std::env::consts`.
+     pub fn new() -> Self {
++        let release_version = release_version_from(option_env!("ORX_RELEASE_VERSION"));
+         let build_target = RuntimeMetadata {
+             rayhunter_version: env!("CARGO_PKG_VERSION").to_owned(),
+             arch: std::env::consts::ARCH.to_string(),
+             system_os: std::env::consts::OS.to_string(),
++            release_version: release_version.clone(),
+         };
+ 
+         #[cfg(target_family = "windows")]
+@@ -45,8 +74,54 @@ impl RuntimeMetadata {
+                     utsname.sysname().to_string_lossy(),
+                     utsname.release().to_string_lossy(),
+                 ),
++                release_version,
+             },
+             Err(_) => build_target,
+         }
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn a_plain_release_version_is_kept() {
++        assert_eq!(
++            release_version_from(Some("2.2.0")).as_deref(),
++            Some("2.2.0")
++        );
++        assert_eq!(
++            release_version_from(Some(" 2.2.0 ")).as_deref(),
++            Some("2.2.0")
++        );
++        assert_eq!(
++            release_version_from(Some("2.2.0-rc.1")).as_deref(),
++            Some("2.2.0-rc.1")
++        );
++    }
++
++    #[test]
++    fn an_unset_or_implausible_release_version_is_dropped() {
++        for bad in [
++            None,
++            Some(""),
++            Some("v2.2.0"),
++            Some("2..0"),
++            Some("2.2.0-"),
++            Some("2.2.0 <script>"),
++            Some("2.2.0-rc/1"),
++            Some("1.2.3-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
++        ] {
++            assert_eq!(release_version_from(bad), None, "{bad:?}");
++        }
++    }
++
++    #[test]
++    fn runtime_metadata_without_a_release_version_reads_and_writes_as_before() {
++        let old = r#"{"rayhunter_version":"0.13.0","system_os":"Linux","arch":"armv7l"}"#;
++        let meta: RuntimeMetadata = serde_json::from_str(old).unwrap();
++        assert_eq!(meta.release_version, None);
++        assert_eq!(serde_json::to_string(&meta).unwrap(), old);
++    }
++}
+-- 
+2.56.1
+

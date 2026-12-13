@@ -2,6 +2,11 @@
 
 ### Added
 
+- **The web UI shows the installed version** (T-OR-209, patch 0064, `[LOCAL]`): `vX.Y.Z` beside the
+  Rayhunter logo in the header. `scripts/build.sh` bakes the overlay version into the daemon
+  (`ORX_RELEASE_VERSION`), which reports it as `runtime_metadata.release_version` in
+  `/api/system-stats`; the header falls back to upstream's version when the field is absent.
+
 - **Detection depth II, part 1** (Phase 9 Sprint 9.1, patches 0055-0057):
   - **Serving and neighbour cells in the system stats** (T-OR-130, 0055-0056): ML1 measurements
     now carry RSRQ and RSSI as well as RSRP, with 3GPP reporting-range checks; the daemon keeps

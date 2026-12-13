@@ -87,6 +87,11 @@ its cause-only alert with phase `unknown`; the `0xB0EA` decoder and the per-mess
 exercised end to end through `rayhunter-check`; the reject-cause alerts are gated/weighted on that
 classification; off-by-default pending T-OR-157; documented in `docs/DETECTION-HEURISTICS.md`.
 
+## Owner requests (v2.2.0)
+
+- [x] T-OR-209 (patch 0064): the web UI header shows the installed version (`vX.Y.Z`) beside the
+      logo; `scripts/build.sh` bakes it in, the release process bumps it before the RC build.
+
 ## Carried over from Phase 8 (tracked in its plan)
 
 These open tickets are scheduled for v2.2.0 but their detail lives in
