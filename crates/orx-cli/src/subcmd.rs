@@ -54,7 +54,12 @@ pub fn parse(args: &[String], value_flags: &[&str], switches: &[&str]) -> Result
 }
 
 /// An argument shortened for an error message (it may be a pasted secret).
+/// Any argument containing a digit is redacted (it may be an IMSI, IMEI or
+/// ICCID), as `main.rs`'s `redact_arg` does; others are cut to 24 characters.
 pub fn short(arg: &str) -> String {
+    if arg.bytes().any(|b| b.is_ascii_digit()) {
+        return format!("(redacted, {} chars)", arg.chars().count());
+    }
     let mut s: String = arg.chars().take(24).collect();
     if arg.chars().count() > 24 {
         s.push_str("...");
@@ -141,6 +146,16 @@ pub fn format_time(t: i64) -> String {
 /// positions or evidence.
 pub fn private_dir(dir: &Path) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("create {}: {e}", dir.display()))?;
+    // create_dir_all accepts a symlink to a directory; chmod and the writes
+    // that follow would then land in the link's target. Refuse it.
+    let meta =
+        std::fs::symlink_metadata(dir).map_err(|e| format!("stat {}: {e}", dir.display()))?;
+    if !meta.file_type().is_dir() {
+        return Err(format!(
+            "{} is a symlink or not a directory; refusing to write private data through it",
+            dir.display()
+        ));
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -243,6 +258,25 @@ mod tests {
 
     fn a(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn short_never_echoes_a_digit_string() {
+        assert_eq!(short("001010123456789"), "(redacted, 15 chars)");
+        assert_eq!(short("--nope"), "--nope");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_dir_refuses_a_symlink() {
+        let base = std::env::temp_dir().join(format!("orx-pd-{}", unique_suffix()));
+        let victim = base.join("victim");
+        std::fs::create_dir_all(&victim).unwrap();
+        let link = base.join("link");
+        std::os::unix::fs::symlink(&victim, &link).unwrap();
+        assert!(private_dir(&link).is_err());
+        assert!(private_dir(&base.join("real")).is_ok());
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

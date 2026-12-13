@@ -75,6 +75,10 @@ esac
 # Force base 10: bash arithmetic reads a leading zero as octal, and `08` would
 # error inside the later `if` (which `set -e` does not catch), passing silently.
 tolerance=$((10#$tolerance))
+if [ "$tolerance" -gt 100 ]; then
+  echo "error: --tolerance must be 0-100 (got: $tolerance)" >&2
+  exit 2
+fi
 
 # Resolve SCAT into an argv ARRAY, never an unquoted expansion. An executable
 # path is taken whole (so a path with spaces stays intact); anything else is a
@@ -292,12 +296,19 @@ print(sum(counts))
     if ! "$check_bin" -q --pcapify -p "$tmp/rec.qmdl" >/dev/null 2>&1 || [ ! -s "$tmp/rec.pcapng" ]; then
       echo "    per-type: ERROR(rayhunter-check --pcapify)"
       errors=$(( errors + 1 ))
-    elif "$orx_bin" interop compare --ours "$tmp/rec.pcapng" --theirs "$pcap" \
-        --tolerance "$tolerance" > "$tmp/types.txt" 2>&1; then
-      sed 's/^/    /' "$tmp/types.txt"
     else
+      # orx interop: 0 within tolerance, 1 divergence, 2 usage, 3 unreadable
+      # capture. Only 1 is a decoder mismatch; anything else is a tool error.
+      rc=0
+      "$orx_bin" interop compare --ours "$tmp/rec.pcapng" --theirs "$pcap" \
+        --tolerance "$tolerance" > "$tmp/types.txt" 2>&1 || rc=$?
       sed 's/^/    /' "$tmp/types.txt"
-      mismatches=$(( mismatches + 1 ))
+      if [ "$rc" -eq 1 ]; then
+        mismatches=$(( mismatches + 1 ))
+      elif [ "$rc" -ne 0 ]; then
+        echo "    per-type: ERROR(orx interop, exit $rc)"
+        errors=$(( errors + 1 ))
+      fi
     fi
   fi
 done

@@ -5,7 +5,8 @@
 //! theirs from SCAT (`scat -t qc -d <qmdl> -F <pcap>`) or QCSuper -- and
 //! compares the message counts per GSMTAP type and sub-type. A divergence past
 //! the tolerance (percent of the larger count, default 5) exits 1: one decoder
-//! is dropping or mis-framing messages of that kind.
+//! is dropping or mis-framing messages of that kind. Exit 2 is a usage error and
+//! exit 3 an unreadable or malformed capture, so neither reads as a divergence.
 //!
 //! Both pcap (either byte order, micro- or nanosecond) and pcapng are read, and
 //! GSMTAP is found inside Ethernet, raw IPv4/IPv6, Linux cooked (SLL/SLL2) or
@@ -283,7 +284,9 @@ pub fn compare(ours: &Counts, theirs: &Counts, tolerance_pct: f64) -> Vec<Row> {
             );
             let verdict = if b == 0 && a > 0 {
                 Verdict::TheirsLacks
-            } else if a.abs_diff(b) as f64 > a.max(b) as f64 * tolerance_pct / 100.0 {
+            } else if (a == 0 && b > 0) // only theirs: diverges whatever the tolerance
+                || a.abs_diff(b) as f64 > a.max(b) as f64 * tolerance_pct / 100.0
+            {
                 Verdict::Diverges
             } else {
                 Verdict::Match
@@ -320,7 +323,8 @@ pub fn cmd_interop(args: &[String]) -> ExitCode {
         (Ok(a), Ok(b)) => (a, b),
         (Err(e), _) | (_, Err(e)) => {
             eprintln!("error: {e}");
-            return ExitCode::FAILURE;
+            // 3: an input could not be read; distinct from 1 (divergence) and 2 (usage).
+            return ExitCode::from(3);
         }
     };
     let rows = compare(&a, &b, tolerance);
@@ -483,6 +487,12 @@ mod tests {
             5.0,
         );
         assert_eq!(rows[0].3, Verdict::Diverges, "10% apart");
+        let rows = compare(&Counts::new(), &[((2, 0x0d, 5), 3)].into(), 100.0);
+        assert_eq!(
+            rows[0].3,
+            Verdict::Diverges,
+            "theirs-only diverges even at 100%"
+        );
     }
 
     #[test]
