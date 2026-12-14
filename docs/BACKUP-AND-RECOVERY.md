@@ -265,14 +265,18 @@ type a mode number from memory.
    tar -xO -f <backup>/usrdata.tar -- ./mode_tmp.cfg | od -c    # fails if the backup has none
    ```
 
-2. On the device, in a root shell (ADB `rootshell`, or the `:24` shell over Wi-Fi from
-   `scripts/orbic-open-shell.py` when USB networking is gone), write the same bytes back. For a
-   backup whose `mode.cfg` is the digit `D` and a newline:
+2. On the device, in a root shell, write the same bytes back. The root shell is ADB `rootshell`
+   while it is still setuid; on a unit hardened with `orx harden --apply` (which clears that bit,
+   see [STOCK-HARDENING.md](STOCK-HARDENING.md#clearing-a-setuid-rootshell)), or when USB
+   networking is gone, use the `:24` shell from `scripts/orbic-open-shell.py` instead. Write to a
+   temporary file and rename it, so a full `/usrdata` or a power cut cannot leave an empty
+   `mode.cfg`. For a backup whose `mode.cfg` is the digit `D` and a newline:
 
    ```sh
-   printf 'D\n' > /usrdata/mode.cfg
+   printf 'D\n' > /usrdata/mode.cfg.tmp && mv /usrdata/mode.cfg.tmp /usrdata/mode.cfg
    rm -f /usrdata/mode_tmp.cfg            # only when the backup has no mode_tmp.cfg
-   # or, when the backup has one: printf '<its bytes>' > /usrdata/mode_tmp.cfg
+   # or, when the backup has one, the same way:
+   # printf '<its bytes>' > /usrdata/mode_tmp.cfg.tmp && mv /usrdata/mode_tmp.cfg.tmp /usrdata/mode_tmp.cfg
    sync
    ```
 

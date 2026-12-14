@@ -123,9 +123,13 @@ def _verify_archive(manifest: Path, mountpoint: str, toks: dict[str, str]) -> No
     """Raise unless the entry's archive exists as a regular file of at least
     1 KiB and matches the size and SHA-256 the manifest records (both required:
     an entry without them cannot be verified, so it is not a backup)."""
-    label = "rootfs '/'" if mountpoint == "/" else repr(mountpoint)
+    label = _label(mountpoint)
     size_s, want = toks.get("size"), toks.get("sha256", "")
-    if size_s is None or not re.fullmatch(r"[0-9a-fA-F]{64}", want):
+    if (
+        size_s is None
+        or not re.fullmatch(r"[0-9]+", size_s)
+        or not re.fullmatch(r"[0-9a-fA-F]{64}", want)
+    ):
         raise SystemExit(
             f"{manifest}: {label} has no size/sha256 to verify; refusing to write"
         )
@@ -152,6 +156,51 @@ def _verify_archive(manifest: Path, mountpoint: str, toks: dict[str, str]) -> No
         )
 
 
+_MAX_MANIFEST = 1 << 20  # 1 MiB, as in `verify.rs`; a real one is a few lines
+
+
+def _label(mountpoint: str) -> str:
+    return "rootfs '/'" if mountpoint == "/" else repr(mountpoint[:40])
+
+
+def _read_manifest(manifest: Path) -> str:
+    """The manifest's text, refusing a symlink, a non-regular file or one over
+    `_MAX_MANIFEST` (the backup directory is untrusted), as `verify.rs` does."""
+    if manifest.is_symlink() or not manifest.is_file():
+        raise SystemExit(
+            f"backup manifest not found or not a regular file: {manifest} "
+            "(run a backup first)"
+        )
+    with open(manifest, "rb") as fh:
+        data = fh.read(_MAX_MANIFEST + 1)
+    if len(data) > _MAX_MANIFEST:
+        raise SystemExit(f"{manifest} is over {_MAX_MANIFEST} bytes; refusing to write")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise SystemExit(f"{manifest} is not UTF-8; refusing to write") from None
+
+
+def _tokens(manifest: Path, f: list[str]) -> dict[str, str]:
+    """The key=value tokens between the mountpoint/fs type and the state. Like
+    `verify.rs` this fails closed: a token that is not key=value, an empty key,
+    or a repeated key is an error, never silently dropped or last-wins."""
+    toks: dict[str, str] = {}
+    for t in f[2:-1]:
+        k, eq, v = t.partition("=")
+        if not eq or not k:
+            raise SystemExit(
+                f"{manifest}: {_label(f[0])} token {t[:40]!r} is not key=value; "
+                "refusing to write"
+            )
+        if k in toks:
+            raise SystemExit(
+                f"{manifest}: {_label(f[0])} repeats {k[:40]}=; refusing to write"
+            )
+        toks[k] = v
+    return toks
+
+
 def _backup_gate(manifest: Path) -> None:
     """Refuse to write unless a VERIFIED FULL backup exists: the manifest has one
     rootfs (/) entry, every entry is `ok`/`ok-live`, and every archive beside it
@@ -160,10 +209,8 @@ def _backup_gate(manifest: Path) -> None:
     policy as `orx`'s `verify::gate` (PR #89 review: the rootfs alone is not a
     full backup). Tokens are parsed by key, so both the Python
     (`size= entries= sha256=`) and Rust (`size= sha256=`) layouts are accepted."""
-    if not manifest.is_file():
-        raise SystemExit(f"backup manifest not found: {manifest} (run a backup first)")
     rows = []
-    for ln in manifest.read_text(encoding="utf-8").splitlines():
+    for ln in _read_manifest(manifest).splitlines():
         if ln.startswith("#") or not ln.strip():
             continue
         f = ln.split()
@@ -187,13 +234,13 @@ def _backup_gate(manifest: Path) -> None:
     # States first: a backup recorded as failed is refused without hashing.
     for f in rows:
         if f[-1] not in ("ok", "ok-live"):
-            label = "rootfs '/'" if f[0] == "/" else repr(f[0])
             raise SystemExit(
-                f"{manifest}: {label} state is {f[-1][:40]!r}, not ok/ok-live; refusing to write"
+                f"{manifest}: {_label(f[0])} state is {f[-1][:40]!r}, not ok/ok-live; "
+                "refusing to write"
             )
-    for f in rows:
-        toks = dict(t.split("=", 1) for t in f[2:-1] if "=" in t)
-        _verify_archive(manifest, f[0], toks)
+    toks = [_tokens(manifest, f) for f in rows]
+    for f, t in zip(rows, toks):
+        _verify_archive(manifest, f[0], t)
 
 
 def apply_block(sock_factory, ip: str, port: int, out_dir: Path) -> int:
@@ -363,6 +410,33 @@ def selftest() -> int:
         )
         if _gate_raises(m):
             print("  FAIL gate rejected a verified ok-live rootfs backup")
+            bad += 1
+        # (6) parsed as strictly as verify.rs: repeated keys, a stray token, a
+        # symlinked or oversized manifest are all refused (agy, PR #89).
+        for line, why in [
+            (f"/ ubifs size=1 size=4096 sha256={good_sha} ok", "a repeated size="),
+            (
+                f"/ ubifs size=4096 sha256={'0' * 64} sha256={good_sha} ok",
+                "a repeated sha256=",
+            ),
+            (f"/ ubifs size=4096 stray sha256={good_sha} ok", "a token without ="),
+            (f"/ ubifs size=+4096 sha256={good_sha} ok", "a signed size"),
+        ]:
+            m.write_text(f"# h\n{line}\n", encoding="utf-8")
+            if not _gate_raises(m):
+                print(f"  FAIL gate passed a manifest with {why}")
+                bad += 1
+        real = dp / "real.txt"
+        real.write_text(f"/ ubifs size=4096 sha256={good_sha} ok\n", encoding="utf-8")
+        m.unlink()
+        m.symlink_to(real)
+        if not _gate_raises(m):
+            print("  FAIL gate followed a symlinked manifest")
+            bad += 1
+        m.unlink()
+        m.write_text("#" * (_MAX_MANIFEST + 1), encoding="utf-8")
+        if not _gate_raises(m):
+            print("  FAIL gate read an oversized manifest")
             bad += 1
 
     # run() must reassemble the marker + status even when TCP splits them: a fake

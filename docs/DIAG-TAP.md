@@ -18,7 +18,7 @@ verified recipe.
 | Control | Behaviour |
 |---|---|
 | Off by default | Nothing listens unless `[diag_tap] port` is set |
-| Config-file-only | The config API keeps the stored `[diag_tap]`: no API client, authenticated or not, can open, move or close the tap |
+| Config-file-only | The config API keeps the stored `[diag_tap]`: no API client, authenticated or not, can open, move or close the tap. It also refuses to move the web UI onto the tap's port, which would stop the tap at the next restart |
 | Fails closed | The daemon refuses to start the tap unless `[api_auth]` has a password (blank or whitespace counts as none) and logs why |
 | Authenticated | Every request must send HTTP Basic credentials matching `[api_auth]` (the web UI's constant-time check) |
 | Loopback only | Its own listener on `127.0.0.1`, whatever `bind_address` says. The device serves one address on USB and Wi-Fi, so any other bind would reach Wi-Fi clients |
@@ -75,11 +75,15 @@ With ADB available (always name the device: other ADB devices may be attached):
 ```sh
 adb -s <serial> forward tcp:43555 tcp:43555
 umask 077 && mkdir -p data/diag && chmod 700 data/diag
-curl -fsS -u admin --output data/diag/live.qmdl http://127.0.0.1:43555/diag   # prompts for the password
+curl -fsSN -u admin --output data/diag/live.qmdl http://127.0.0.1:43555/diag  # prompts for the password
 ```
 
 `-f` makes curl fail on a `401` (wrong password) or `503` (both slots taken) instead of exiting 0
-with an empty file; `chmod 700` tightens `data/diag` even if it already existed.
+with an empty file; `-N` writes each chunk as it arrives, so stopping with Ctrl-C keeps everything
+received (and piping into Wireshark works); `chmod 700` tightens `data/diag` even if it already
+existed. The stream has no length or end marker, so curl exits 0 however it ends: when the tap
+drops a stalled client, the daemon restarts or the device reboots, the file simply stops. Check the
+capture's time span rather than curl's exit status.
 
 ## Use the stream
 

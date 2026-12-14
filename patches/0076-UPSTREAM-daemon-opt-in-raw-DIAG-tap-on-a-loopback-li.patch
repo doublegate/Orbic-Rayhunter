@@ -1,4 +1,4 @@
-From a7bb7ea45c0330d0c2f0efa1ba1a27ae287d0341 Mon Sep 17 00:00:00 2001
+From 7cbc5d644e349e2dda18ee89ccbbead501718741 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 13 Dec 2026 14:47:46 -0500
 Subject: [UPSTREAM] daemon: opt-in raw DIAG tap on a loopback listener
@@ -38,11 +38,11 @@ finishes every task on shutdown with a stalled reader.
  daemon/src/auth.rs     |   2 +-
  daemon/src/config.rs   |  16 +
  daemon/src/diag.rs     |  11 +
- daemon/src/diag_tap.rs | 740 +++++++++++++++++++++++++++++++++++++++++
+ daemon/src/diag_tap.rs | 919 +++++++++++++++++++++++++++++++++++++++++
  daemon/src/lib.rs      |   2 +
  daemon/src/main.rs     |  10 +
- daemon/src/server.rs   |  49 +++
- 7 files changed, 829 insertions(+), 1 deletion(-)
+ daemon/src/server.rs   |  72 ++++
+ 7 files changed, 1031 insertions(+), 1 deletion(-)
  create mode 100644 daemon/src/diag_tap.rs
 
 diff --git a/daemon/src/auth.rs b/daemon/src/auth.rs
@@ -130,10 +130,10 @@ index efb77af..b238f53 100644
                          },
 diff --git a/daemon/src/diag_tap.rs b/daemon/src/diag_tap.rs
 new file mode 100644
-index 0000000..28fb72a
+index 0000000..7933dd7
 --- /dev/null
 +++ b/daemon/src/diag_tap.rs
-@@ -0,0 +1,740 @@
+@@ -0,0 +1,919 @@
 +//! Raw DIAG tap (T-OR-141): an opt-in, loopback-only stream of the modem's
 +//! DIAG messages, so a second tool (SCAT, QCSuper, a live Wireshark pipeline)
 +//! can read alongside Rayhunter, which is `/dev/diag`'s only consumer.
@@ -186,8 +186,9 @@ index 0000000..28fb72a
 +/// closed without a reply, so a client retrying in a loop cannot pile up
 +/// tasks and descriptors on the 256 MiB device (T-OR-216).
 +pub const MAX_BUSY_REPLIES: usize = 4;
-+/// The 503 reply is 75 bytes; a client that cannot take it this fast is
-+/// simply closed.
++/// The 503 reply is 74 bytes; a client that cannot take it this fast is
++/// simply closed. Every other error reply (400, 401, 404) has the same limit,
++/// so a connection that is refused never holds a client slot for long.
 +const BUSY_WRITE_TIMEOUT: Duration = Duration::from_secs(1);
 +const BUSY_REPLY: &[u8] =
 +    b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
@@ -395,7 +396,7 @@ index 0000000..28fb72a
 +
 +/// Closing a socket with unread input makes Linux send RST, which can
 +/// discard a reply the client has not read yet (curl then reports "reset by
-+/// peer" instead of the 503). Send FIN first, then drain what the client
++/// peer" instead of the status). Send FIN first, then drain what the client
 +/// sent, within `BUSY_WRITE_TIMEOUT` and `MAX_REQUEST_HEAD` bytes.
 +async fn close_gracefully(stream: &mut TcpStream, shutdown: &CancellationToken) {
 +    let drain = async {
@@ -434,10 +435,16 @@ index 0000000..28fb72a
 +    if !matches!(*version, "HTTP/1.0" | "HTTP/1.1") {
 +        return Request::Bad;
 +    }
-+    let authorized = lines
++    // Exactly one Authorization header, named exactly (RFC 9110 allows no
++    // whitespace before the colon), and it must match.
++    let mut values = lines
 +        .filter_map(|l| l.split_once(':'))
-+        .filter(|(k, _)| k.trim().eq_ignore_ascii_case("authorization"))
-+        .any(|(_, v)| crate::auth::credentials_match(v.trim(), username, password));
++        .filter(|(k, _)| k.eq_ignore_ascii_case("authorization"))
++        .map(|(_, v)| v.trim());
++    let authorized = match (values.next(), values.next()) {
++        (Some(v), None) => crate::auth::credentials_match(v, username, password),
++        _ => false,
++    };
 +    if !authorized {
 +        return Request::Unauthorized;
 +    }
@@ -448,7 +455,9 @@ index 0000000..28fb72a
 +    }
 +}
 +
-+async fn read_head(stream: &mut TcpStream) -> Option<String> {
++/// Read a request head (everything before the blank line). The flag is set
++/// when more bytes followed the blank line in the same read.
++async fn read_head(stream: &mut TcpStream) -> Option<(String, bool)> {
 +    let mut buf = Vec::with_capacity(512);
 +    let mut chunk = [0u8; 512];
 +    loop {
@@ -465,9 +474,14 @@ index 0000000..28fb72a
 +            if end > MAX_REQUEST_HEAD {
 +                return None;
 +            }
-+            return String::from_utf8(buf[..end].to_vec()).ok();
++            let extra = buf.len() > end + 4;
++            return String::from_utf8(buf[..end].to_vec())
++                .ok()
++                .map(|h| (h, extra));
 +        }
-+        if buf.len() > MAX_REQUEST_HEAD {
++        // A full-size head may still be waiting for the last byte of its
++        // terminator (three of the four bytes already here).
++        if buf.len() > MAX_REQUEST_HEAD + 3 {
 +            return None;
 +        }
 +    }
@@ -487,7 +501,15 @@ index 0000000..28fb72a
 +            _ => return,
 +        },
 +    };
-+    let request = classify(&head, username, password);
++    // `GET /diag` has no body. Bytes after the blank line make the request
++    // bad here, just as they end the stream when they arrive later, so TCP
++    // segmentation cannot turn such a request into a stream (agy, PR #89).
++    let (head, extra) = head;
++    let request = if extra {
++        Request::Bad
++    } else {
++        classify(&head, username, password)
++    };
 +    let reply: &[u8] = match request {
 +        Request::Stream => {
 +            b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
@@ -500,7 +522,16 @@ index 0000000..28fb72a
 +        }
 +        Request::Bad => b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
 +    };
-+    if !write_bounded(&mut stream, reply, &shutdown).await || request != Request::Stream {
++    if request != Request::Stream {
++        // Short limit and a graceful close, as for the 503: the status must
++        // reach the client rather than be lost to a reset, and a refused
++        // connection gives its slot back quickly.
++        if write_within(&mut stream, reply, &shutdown, BUSY_WRITE_TIMEOUT).await {
++            close_gracefully(&mut stream, &shutdown).await;
++        }
++        return;
++    }
++    if !write_bounded(&mut stream, reply, &shutdown).await {
 +        return;
 +    }
 +    // Subscribe only now, after authentication: an unauthenticated or stalled
@@ -626,6 +657,20 @@ index 0000000..28fb72a
 +            Request::Bad
 +        );
 +        assert_eq!(classify("GET /diag HTTP/1.9", "admin", "pw"), Request::Bad);
++        // Exactly one Authorization header, with no space before its colon.
++        let good = basic("admin", "pw");
++        let bad = basic("admin", "nope");
++        for head in [
++            format!("GET /diag HTTP/1.1\r\nAuthorization : {good}"),
++            format!("GET /diag HTTP/1.1\r\nAuthorization: {bad}\r\nAuthorization: {good}"),
++            format!("GET /diag HTTP/1.1\r\nAuthorization: {good}\r\nAuthorization: {good}"),
++        ] {
++            assert_eq!(
++                classify(&head, "admin", "pw"),
++                Request::Unauthorized,
++                "{head:?}"
++            );
++        }
 +    }
 +
 +    /// Connect, send a request, and read the response head up to the blank
@@ -651,6 +696,20 @@ index 0000000..28fb72a
 +            head.push(byte[0]);
 +        }
 +        (s, String::from_utf8_lossy(&head).to_string())
++    }
++
++    /// Request until the tap streams: a slot freed by a closed client comes
++    /// back once its task notices the close.
++    async fn streaming(port: u16) -> (TcpStream, String) {
++        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
++        loop {
++            let (s, head) = request(port, Some(basic("admin", "pw"))).await;
++            if head.starts_with("HTTP/1.1 200") {
++                return (s, head);
++            }
++            assert!(tokio::time::Instant::now() < deadline, "{head}");
++            tokio::time::sleep(Duration::from_millis(20)).await;
++        }
 +    }
 +
 +    async fn subscribers(tx: &TapSender, n: usize) {
@@ -688,9 +747,12 @@ index 0000000..28fb72a
 +        assert!(rest.is_empty(), "a 401 streams nothing");
 +        assert_eq!(tx.receiver_count(), 0);
 +
-+        let (mut a, head_a) = request(port, good()).await;
++        // The 401 connection keeps its slot until it closes (the tap waits up
++        // to BUSY_WRITE_TIMEOUT for its FIN), so close it first.
++        drop(u);
++        let (mut a, head_a) = streaming(port).await;
 +        assert!(head_a.starts_with("HTTP/1.1 200"), "{head_a}");
-+        let (b, head_b) = request(port, good()).await;
++        let (b, head_b) = streaming(port).await;
 +        assert!(head_b.starts_with("HTTP/1.1 200"));
 +        let (_c, head_c) = request(port, good()).await;
 +        assert!(head_c.starts_with("HTTP/1.1 503"), "third client: {head_c}");
@@ -760,52 +822,138 @@ index 0000000..28fb72a
 +        assert!(container_bytes(&empty).is_empty());
 +    }
 +
++    /// A tap on an ephemeral port with both client slots taken, so every
++    /// further connection is refused. The returned streams hold the slots.
++    async fn full_tap(cap: usize) -> (TaskTracker, CancellationToken, u16, [TcpStream; 2]) {
++        let tracker = TaskTracker::new();
++        let shutdown = CancellationToken::new();
++        let listener = TcpListener::bind(bind_addr(0)).await.unwrap();
++        let port = listener.local_addr().unwrap().port();
++        let tx = start_with_busy_cap(
++            &tracker,
++            listener,
++            "admin".into(),
++            "pw".into(),
++            shutdown.clone(),
++            cap,
++        );
++        let (a, head_a) = request(port, Some(basic("admin", "pw"))).await;
++        assert!(head_a.starts_with("HTTP/1.1 200"), "{head_a}");
++        let (b, head_b) = request(port, Some(basic("admin", "pw"))).await;
++        assert!(head_b.starts_with("HTTP/1.1 200"), "{head_b}");
++        subscribers(&tx, 2).await;
++        (tracker, shutdown, port, [a, b])
++    }
++
++    /// Connect and read until the tap closes the connection.
++    async fn refused(port: u16) -> Vec<u8> {
++        let mut s = TcpStream::connect(bind_addr(port)).await.unwrap();
++        let mut buf = Vec::new();
++        tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut buf))
++            .await
++            .expect("a refused client is closed promptly")
++            .unwrap();
++        buf
++    }
++
++    async fn stop(tracker: TaskTracker, shutdown: CancellationToken) {
++        shutdown.cancel();
++        tracker.close();
++        tokio::time::timeout(Duration::from_secs(5), tracker.wait())
++            .await
++            .expect("tap tasks finish on shutdown");
++    }
++
 +    #[tokio::test]
 +    async fn busy_replies_are_capped_and_excess_clients_closed_without_one() {
-+        // A 75-byte 503 always fits in the socket buffer, so on real sockets
-+        // the busy-reply tasks never stall; the cap is defence in depth. With
-+        // a cap of 0 every refused client must be closed with no reply, and
-+        // with the real cap it gets the 503 (T-OR-216).
-+        for (cap, expect_503) in [(0, false), (MAX_BUSY_REPLIES, true)] {
-+            let tracker = TaskTracker::new();
-+            let shutdown = CancellationToken::new();
-+            let listener = TcpListener::bind(bind_addr(0)).await.unwrap();
-+            let port = listener.local_addr().unwrap().port();
-+            let tx = start_with_busy_cap(
-+                &tracker,
-+                listener,
-+                "admin".into(),
-+                "pw".into(),
-+                shutdown.clone(),
-+                cap,
-+            );
-+            let good = || Some(basic("admin", "pw"));
-+            let (_a, head_a) = request(port, good()).await;
-+            assert!(head_a.starts_with("HTTP/1.1 200"));
-+            let (_b, head_b) = request(port, good()).await;
-+            assert!(head_b.starts_with("HTTP/1.1 200"));
-+            subscribers(&tx, 2).await;
-+
-+            // A burst of refused clients: each is answered or closed promptly.
-+            for _ in 0..16 {
-+                let mut s = TcpStream::connect(bind_addr(port)).await.unwrap();
-+                let mut buf = Vec::new();
-+                tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut buf))
-+                    .await
-+                    .expect("a refused client is closed promptly")
-+                    .unwrap();
-+                if expect_503 {
-+                    assert!(buf.starts_with(b"HTTP/1.1 503"), "cap {cap}: {buf:?}");
-+                } else {
-+                    assert!(buf.is_empty(), "cap {cap}: closed without a reply");
-+                }
-+            }
-+            shutdown.cancel();
-+            tracker.close();
-+            tokio::time::timeout(Duration::from_secs(5), tracker.wait())
-+                .await
-+                .expect("tap tasks finish on shutdown");
++        // With a cap of 0 every refused client is closed with no reply.
++        let (tracker, shutdown, port, _slots) = full_tap(0).await;
++        for _ in 0..4 {
++            assert_eq!(refused(port).await, b"", "cap 0: closed without a reply");
 +        }
++        stop(tracker, shutdown).await;
++
++        // With the real cap, MAX_BUSY_REPLIES refused clients that read their
++        // 503 but keep the socket open hold every busy permit: each reply
++        // task waits up to BUSY_WRITE_TIMEOUT for the client's FIN. The next
++        // client must then be closed without a reply. Nothing here depends on
++        // when a task notices a FIN (agy, PR #89): the permits are held on
++        // purpose, and only a run too slow to finish inside
++        // BUSY_WRITE_TIMEOUT, when a permit may have expired, is retried.
++        let (tracker, shutdown, port, _slots) = full_tap(MAX_BUSY_REPLIES).await;
++        let mut attempts = 0;
++        loop {
++            attempts += 1;
++            let start = tokio::time::Instant::now();
++            let mut held = Vec::new();
++            for _ in 0..MAX_BUSY_REPLIES {
++                let mut s = TcpStream::connect(bind_addr(port)).await.unwrap();
++                let mut reply = vec![0u8; BUSY_REPLY.len()];
++                tokio::time::timeout(Duration::from_secs(5), s.read_exact(&mut reply))
++                    .await
++                    .expect("a 503 within the cap")
++                    .unwrap();
++                assert_eq!(reply, BUSY_REPLY);
++                held.push(s);
++            }
++            let extra = refused(port).await;
++            if extra.is_empty() {
++                break;
++            }
++            assert!(
++                start.elapsed() >= BUSY_WRITE_TIMEOUT,
++                "a client past the cap got a reply: {extra:?}"
++            );
++            assert!(attempts < 3, "too slow to hold the busy permits");
++            drop(held);
++            // Let every reply task from this attempt end before the next.
++            tokio::time::sleep(BUSY_WRITE_TIMEOUT * 2).await;
++        }
++
++        // Once those clients go, their permits come back and 503s resume.
++        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
++        while !refused(port).await.starts_with(b"HTTP/1.1 503") {
++            assert!(tokio::time::Instant::now() < deadline, "503s never resumed");
++            tokio::time::sleep(Duration::from_millis(20)).await;
++        }
++        stop(tracker, shutdown).await;
++    }
++
++    #[tokio::test]
++    async fn error_replies_reach_a_client_that_sent_a_body() {
++        // A 404 to a request with a body must arrive intact, not be lost to a
++        // reset over the unread body (agy, PR #89).
++        let tracker = TaskTracker::new();
++        let shutdown = CancellationToken::new();
++        let listener = TcpListener::bind(bind_addr(0)).await.unwrap();
++        let port = listener.local_addr().unwrap().port();
++        let _tx = start_with_listener(
++            &tracker,
++            listener,
++            "admin".into(),
++            "pw".into(),
++            shutdown.clone(),
++        );
++        let mut s = TcpStream::connect(bind_addr(port)).await.unwrap();
++        let body = vec![b'x'; 4096];
++        let head = format!(
++            "POST /diag HTTP/1.1\r\nAuthorization: {}\r\nContent-Length: {}\r\n\r\n",
++            basic("admin", "pw"),
++            body.len()
++        );
++        s.write_all(head.as_bytes()).await.unwrap();
++        s.write_all(&body).await.unwrap();
++        let mut reply = Vec::new();
++        tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut reply))
++            .await
++            .expect("the tap closes the connection")
++            .unwrap();
++        // 400 when the body shares a read with the head, 404 when it does not.
++        assert!(
++            reply.starts_with(b"HTTP/1.1 400") || reply.starts_with(b"HTTP/1.1 404"),
++            "{reply:?}"
++        );
++        stop(tracker, shutdown).await;
 +    }
 +
 +    async fn pair() -> (TcpStream, TcpStream) {
@@ -829,8 +977,8 @@ index 0000000..28fb72a
 +            .await
 +            .expect("the split terminator is found");
 +        assert_eq!(
-+            head.unwrap().as_deref(),
-+            Some("GET /diag HTTP/1.1\r\nHost: x")
++            head.unwrap(),
++            Some(("GET /diag HTTP/1.1\r\nHost: x".to_string(), false))
 +        );
 +
 +        // A head longer than MAX_REQUEST_HEAD is refused even when its
@@ -841,6 +989,37 @@ index 0000000..28fb72a
 +        big.extend_from_slice(b"\r\n\r\n");
 +        c.write_all(&big).await.unwrap();
 +        assert_eq!(read_head(&mut srv).await, None);
++
++        // A head of exactly MAX_REQUEST_HEAD bytes whose terminator is split
++        // after its third byte is accepted.
++        let (mut c, mut srv) = pair().await;
++        let mut full = b"GET /diag HTTP/1.1\r\nX: ".to_vec();
++        full.resize(MAX_REQUEST_HEAD, b'a');
++        let mut first = full.clone();
++        first.extend_from_slice(b"\r\n\r");
++        c.write_all(&first).await.unwrap();
++        let reader = tokio::spawn(async move { read_head(&mut srv).await });
++        tokio::time::sleep(Duration::from_millis(50)).await;
++        c.write_all(b"\n").await.unwrap();
++        let head = tokio::time::timeout(Duration::from_secs(5), reader)
++            .await
++            .expect("a full-size head is read")
++            .unwrap();
++        assert_eq!(
++            head.map(|(h, extra)| (h.len(), extra)),
++            Some((MAX_REQUEST_HEAD, false))
++        );
++
++        // Bytes after the blank line in the same read are flagged (the
++        // request is then answered 400, never streamed).
++        let (mut c, mut srv) = pair().await;
++        c.write_all(b"GET /diag HTTP/1.1\r\nHost: x\r\n\r\nmore")
++            .await
++            .unwrap();
++        assert_eq!(
++            read_head(&mut srv).await,
++            Some(("GET /diag HTTP/1.1\r\nHost: x".to_string(), true))
++        );
 +    }
 +
 +    #[tokio::test]
@@ -926,10 +1105,10 @@ index 4a5e264..1976cc9 100644
          info!("Starting UI");
  
 diff --git a/daemon/src/server.rs b/daemon/src/server.rs
-index 74dc43a..765d75e 100644
+index 74dc43a..5ea7d1e 100644
 --- a/daemon/src/server.rs
 +++ b/daemon/src/server.rs
-@@ -330,6 +330,10 @@ pub async fn set_config(
+@@ -330,6 +330,21 @@ pub async fn set_config(
      // editing config.toml over the shell and restarting the daemon. Always keep
      // the stored credential regardless of what the body carried.
      config.api_auth = state.config.api_auth.clone();
@@ -937,21 +1116,35 @@ index 74dc43a..765d75e 100644
 +    // authenticated or not, can open, move or close a stream of unredacted
 +    // identifiers.
 +    config.diag_tap = state.config.diag_tap.clone();
++    // Nor can it move the web UI onto the tap's port: the tap never shares the
++    // web port, so that would close the tap at the next restart.
++    if config.diag_tap.port == Some(config.port) {
++        return Err((
++            StatusCode::BAD_REQUEST,
++            format!(
++                "port {} is the raw DIAG tap's port ([diag_tap] in config.toml)",
++                config.port
++            ),
++        ));
++    }
      let mut config_to_write = config.clone();
      config_to_write.wifi_ssid = None;
      config_to_write.wifi_password = None;
-@@ -1034,6 +1038,51 @@ mod tests {
+@@ -1034,6 +1049,63 @@ mod tests {
          assert_eq!(parsed.api_auth.password.as_deref(), Some("stored-pw"));
      }
  
 +    #[tokio::test]
 +    async fn set_config_keeps_the_stored_diag_tap_and_ignores_the_request() {
 +        // The raw DIAG tap is config-file-only (T-OR-141/T-OR-216): the API
-+        // can neither open it, move it, nor close it.
-+        for (stored, requested) in [
-+            (None, Some(9999)),
-+            (Some(8099), None),
-+            (Some(8099), Some(9999)),
++        // can neither open it, move it, nor close it -- not even by moving the
++        // web UI onto the tap's port, which would stop the tap at the next
++        // restart (agy, PR #89).
++        for (stored, requested, web) in [
++            (None, Some(9999), 8080),
++            (Some(8099), None, 8080),
++            (Some(8099), Some(9999), 8080),
++            (Some(8099), None, 8099),
 +        ] {
 +            let (_temp_dir, store_lock) = create_test_qmdl_store().await;
 +            let tmp = tempfile::NamedTempFile::new().unwrap();
@@ -975,10 +1168,19 @@ index 74dc43a..765d75e 100644
 +                update_status_lock: base.update_status_lock.clone(),
 +            });
 +            let request = Config {
++                port: web,
 +                diag_tap: crate::config::DiagTapConfig { port: requested },
 +                ..Config::default()
 +            };
-+            let (status, _) = set_config(State(state), Json(request)).await.unwrap();
++            let result = set_config(State(state), Json(request)).await;
++            if stored == Some(web) {
++                let (status, message) = result.unwrap_err();
++                assert_eq!(status, StatusCode::BAD_REQUEST);
++                assert!(message.contains("diag_tap"), "{message}");
++                assert_eq!(std::fs::read_to_string(&config_path).unwrap(), "");
++                continue;
++            }
++            let (status, _) = result.unwrap();
 +            assert_eq!(status, StatusCode::ACCEPTED);
 +            let parsed: Config =
 +                toml::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
