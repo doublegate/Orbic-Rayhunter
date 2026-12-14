@@ -58,6 +58,38 @@ impl Drop for TestDir {
     }
 }
 
+/// Create an executable script at `path` holding `contents`, without this
+/// process ever opening `path` for writing.
+///
+/// Writing a script with `std::fs::write` and then running it races every other
+/// test thread that spawns a process. A child forked while the write descriptor
+/// is open inherits it, and keeps it until the child calls `exec` (`O_CLOEXEC`
+/// closes it only then). Linux refuses to execute a file that any process holds
+/// open for writing (`ETXTBSY`, "Text file busy"), so the spawn fails at random:
+/// `reanalyze::tests::check_bin_runs_with_config_passthrough` did so about once
+/// in 300 runs. Here the contents go to a sibling file that is never executed,
+/// and a child process (`install`) creates `path`. The only writable descriptor
+/// on `path` belongs to that child, which has exited before this returns.
+pub fn write_executable(path: &Path, contents: &str) {
+    let mut src = path.as_os_str().to_owned();
+    src.push(".script-src");
+    let src = PathBuf::from(src);
+    std::fs::write(&src, contents).expect("write the script source");
+    let status = std::process::Command::new("install")
+        .arg("-m")
+        .arg("755")
+        .arg(&src)
+        .arg(path)
+        .status()
+        .expect("run install");
+    assert!(
+        status.success(),
+        "install {} failed: {status}",
+        path.display()
+    );
+    std::fs::remove_file(&src).expect("remove the script source");
+}
+
 /// Remove `p` (a directory tree, a file or a symlink). If a test left a
 /// directory without owner write/exec permission (to force a write failure)
 /// the first attempt fails; restore owner permissions throughout and retry.
@@ -474,5 +506,42 @@ mod tests {
         assert!(unbound_chain(
             "/* a /* b */ c */ let f = tmpdir().join(\"x\");"
         ));
+    }
+
+    /// The `ETXTBSY` race `write_executable` avoids, made frequent: background
+    /// threads spawn processes nonstop while this thread creates and runs fresh
+    /// scripts. Writing them with `std::fs::write` fails here within a few
+    /// dozen iterations.
+    #[test]
+    fn a_new_executable_runs_while_other_threads_spawn() {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicBool;
+        let dir = TestDir::new("exec-race");
+        let stop = Arc::new(AtomicBool::new(false));
+        let spawners: Vec<_> = (0..4)
+            .map(|_| {
+                let stop = Arc::clone(&stop);
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        let _ = std::process::Command::new("true").status();
+                    }
+                })
+            })
+            .collect();
+        let mut failures = Vec::new();
+        for i in 0..200 {
+            let bin = dir.join(format!("x{i}"));
+            write_executable(&bin, "#!/bin/sh\nexit 0\n");
+            match std::process::Command::new(&bin).status() {
+                Ok(s) if s.success() => {}
+                other => failures.push(format!("{i}: {other:?}")),
+            }
+        }
+        stop.store(true, Ordering::Relaxed);
+        for t in spawners {
+            t.join().unwrap();
+        }
+        assert!(failures.is_empty(), "{failures:?}");
+        assert!(!dir.join("x0.script-src").exists());
     }
 }
