@@ -22,7 +22,7 @@ verified recipe.
 | Fails closed | The daemon refuses to start the tap unless `[api_auth]` has a password (blank or whitespace counts as none) and logs why |
 | Authenticated | Every request must send HTTP Basic credentials matching `[api_auth]` (the web UI's constant-time check) |
 | Loopback only | Its own listener on `127.0.0.1`, whatever `bind_address` says. The device serves one address on USB and Wi-Fi, so any other bind would reach Wi-Fi clients |
-| Bounded | At most 2 clients; a third gets `503`. A client subscribes only after authenticating. Every read and write has a timeout and ends on shutdown, so a slow client loses data and is dropped rather than stalling the capture loop, shutdown or a config reload; with no client nothing is copied |
+| Bounded | At most 2 clients; a third gets `503`, and while 4 such replies are already in flight further connections are closed without one, so a client retrying in a loop cannot pile up work on the device. A client subscribes only after authenticating. Every read and write has a timeout and ends on shutdown, so a slow client loses data and is dropped rather than stalling the capture loop, shutdown or a config reload; with no client nothing is copied |
 
 ## Enable
 
@@ -81,7 +81,10 @@ curl -sS -u admin --output data/diag/live.qmdl http://127.0.0.1:43555/diag   # p
 ## Use the stream
 
 `GET /diag` answers `200` and then streams the raw DIAG messages exactly as a QMDL file stores them,
-for as long as the client stays connected. The captured file is an ordinary QMDL, created
+for as long as the client stays connected. The tap treats the end of the client's request stream
+as a disconnect, so the client must keep its sending side open while it reads: curl, Wireshark and
+HTTP libraries do; `nc -N` or a `socat` that shuts its write side after the request gets the headers
+and then nothing. The captured file is an ordinary QMDL, created
 owner-only by the `umask` above:
 
 ```sh

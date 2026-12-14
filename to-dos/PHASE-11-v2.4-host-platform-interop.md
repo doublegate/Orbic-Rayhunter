@@ -94,7 +94,7 @@ The release ships the tested v2.3.0 daemon unchanged. Current state lives in
       the `data/` database against concurrent imports, streamed capture hashing and key-value
       coordinate detection in bundles, and the final-round review suggestions on PR #87 (see
       ROADMAP).
-- [ ] T-OR-216: raw-DIAG tap and pcap follow-ups from the final PR #89 review: cap concurrent
+- [x] T-OR-216 (v2.4.1, patches 0075/0076): raw-DIAG tap and pcap follow-ups from the final PR #89 review: cap concurrent
       503 responders, decide on TCP half-close, correct the pcap comment-order note, and test
       that the API cannot change `[diag_tap]` (see ROADMAP).
 

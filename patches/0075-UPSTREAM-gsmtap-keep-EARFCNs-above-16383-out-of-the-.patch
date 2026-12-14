@@ -1,8 +1,7 @@
-From 8e1e8102e8e2f390b7bf721ff3d9bcbf5a770518 Mon Sep 17 00:00:00 2001
+From a5e3379f87f3be09e9181882af740966353ebcbb Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 13 Dec 2026 14:36:04 -0500
-Subject: [PATCH] [UPSTREAM] gsmtap: keep EARFCNs above 16383 out of the 14-bit
- ARFCN
+Subject: [UPSTREAM] gsmtap: keep EARFCNs above 16383 out of the 14-bit ARFCN
 
 GSMTAP v2's ARFCN field is 14 bits, and the RRC export masked the
 EARFCN into it, so a band 66 or 71 cell (EARFCN above 16383) appeared
@@ -21,8 +20,8 @@ unchanged (analyzers read the EARFCN from ML1, not the pcap).
 ---
  lib/src/gsmtap/mod.rs    | 19 +++++++++++++++++++
  lib/src/gsmtap/parser.rs | 11 +++++++++--
- lib/src/pcap.rs          | 10 ++++++++++
- 3 files changed, 38 insertions(+), 2 deletions(-)
+ lib/src/pcap.rs          | 12 ++++++++++++
+ 3 files changed, 40 insertions(+), 2 deletions(-)
 
 diff --git a/lib/src/gsmtap/mod.rs b/lib/src/gsmtap/mod.rs
 index 7e9a616..47e0d82 100644
@@ -97,7 +96,7 @@ index 6070974..3946d1d 100644
  
      // --- 2G/3G L3 (T-OR-140); synthetic logs ---
 diff --git a/lib/src/pcap.rs b/lib/src/pcap.rs
-index 4a523b8..a4af896 100644
+index 4a523b8..4b932b4 100644
 --- a/lib/src/pcap.rs
 +++ b/lib/src/pcap.rs
 @@ -125,6 +125,7 @@ where
@@ -108,14 +107,16 @@ index 4a523b8..a4af896 100644
          let ip_header = IpHeader {
              version_and_ihl: 0x45,
              dscp: 0,
-@@ -154,6 +155,15 @@ where
+@@ -154,6 +155,17 @@ where
              let comment = serde_json::to_string(p).expect("GpsPoint serialization cannot fail");
              options.push(EnhancedPacketOption::Comment(Cow::Owned(comment)));
          }
 +        // A channel too wide for GSMTAP v2 (T-OR-214): the header's ARFCN reads
 +        // 0 and the real EARFCN is in this comment, so Wireshark shows it and
 +        // still dissects the packet (it does not dissect GSMTAP v3 payloads). It
-+        // goes after the GPS comment, which tools read as the first comment.
++        // follows the GPS comment when there is one; with no GPS fix it is the
++        // only comment, so readers must match on the JSON key (`"earfcn"` or the
++        // GpsPoint fields), never on the comment's position (T-OR-216).
 +        if let Some(e) = wide_arfcn {
 +            options.push(EnhancedPacketOption::Comment(Cow::Owned(format!(
 +                "{{\"earfcn\":{e}}}"
