@@ -300,41 +300,50 @@ pub fn verify_all(dir: &Path, entries: &[ManifestEntry]) -> Vec<Verdict> {
 }
 
 /// The single gate policy, evaluated over PRE-COMPUTED verdicts so no archive is
-/// hashed twice: a usable rollback needs EXACTLY ONE rootfs `/` entry whose state
-/// is `ok`/`ok-live` and whose archive verified. Both `gate` and `orx verify`
-/// call this, so the rule cannot drift between them.
+/// hashed twice: the manifest has exactly one rootfs `/` entry, and EVERY entry
+/// is `ok`/`ok-live` and its archive verified -- a full backup, not just the
+/// rootfs (PR #89 review). Both `gate` and `orx verify` use it.
 pub fn gate_from_verdicts(entries: &[ManifestEntry], verdicts: &[Verdict]) -> Result<(), String> {
     if entries.len() != verdicts.len() {
         return Err("internal error: entries/verdicts length mismatch".to_string());
     }
-    let i = rootfs_index(entries)?;
-    check_root_verdict(&entries[i], &verdicts[i])
-}
-
-/// The one policy both gates share: the rootfs state must be `ok`/`ok-live` and
-/// its archive must have verified.
-fn check_root_verdict(root: &ManifestEntry, verdict: &Verdict) -> Result<(), String> {
-    check_root_state(root)?;
-    match verdict {
-        Verdict::Ok => Ok(()),
-        v => Err(format!(
-            "rootfs '/' archive does not verify: {}",
-            v.describe()
-        )),
+    rootfs_index(entries)?;
+    for e in entries {
+        check_state(e)?;
     }
+    for (e, v) in entries.iter().zip(verdicts) {
+        if !matches!(v, Verdict::Ok) {
+            return Err(format!(
+                "{} archive does not verify: {}",
+                describe_mount(e),
+                v.describe()
+            ));
+        }
+    }
+    Ok(())
 }
 
-/// The rootfs manifest state must be `ok` or `ok-live`. Checked on its own so
-/// `gate` can refuse a failed backup before hashing its archive.
-fn check_root_state(root: &ManifestEntry) -> Result<(), String> {
-    if root.state != "ok" && root.state != "ok-live" {
+/// The manifest state must be `ok` or `ok-live`. Checked on its own so `gate`
+/// can refuse a failed backup before hashing any archive.
+fn check_state(e: &ManifestEntry) -> Result<(), String> {
+    if e.state != "ok" && e.state != "ok-live" {
         // The state comes from the backup's manifest: clip it in the error.
         return Err(format!(
-            "rootfs '/' state is {:?}, not ok/ok-live",
-            crate::pull::clip(&root.state)
+            "{} state is {:?}, not ok/ok-live",
+            describe_mount(e),
+            crate::pull::clip(&e.state)
         ));
     }
     Ok(())
+}
+
+/// `rootfs '/'` or the mountpoint, clipped (it comes from the manifest).
+fn describe_mount(e: &ManifestEntry) -> String {
+    if e.mountpoint == "/" {
+        "rootfs '/'".to_string()
+    } else {
+        format!("{:?}", crate::pull::clip(&e.mountpoint))
+    }
 }
 
 /// The index of the one rootfs `/` entry, or an error for none/duplicates.
@@ -392,16 +401,18 @@ pub fn read_manifest_text(manifest: &Path) -> Result<String, String> {
 }
 
 /// The backup-gate for write commands: a directory holds a usable rollback only
-/// if its MANIFEST.txt parses, records rootfs `/` as `ok`/`ok-live`, and that
-/// archive verifies. Hashes ONLY the rootfs archive (the only one this gate
-/// requires). The Rust counterpart of `orbic-ota-block.py`'s `_backup_gate`.
+/// if its MANIFEST.txt parses, has one rootfs `/` entry, records every entry as
+/// `ok`/`ok-live`, and every archive verifies (the project rule is a verified
+/// FULL backup before any device write). The Rust counterpart of
+/// `orbic-ota-block.py`'s `_backup_gate`.
 pub fn gate(dir: &Path) -> Result<(), String> {
     let entries = parse_manifest(&read_manifest_text(&dir.join("MANIFEST.txt"))?)?;
-    let i = rootfs_index(&entries)?;
-    let root = &entries[i];
-    // State first: a backup recorded as failed is refused without hashing it.
-    check_root_state(root)?;
-    check_root_verdict(root, &verify_entry(dir, root))
+    rootfs_index(&entries)?;
+    // States first: a backup recorded as failed is refused without hashing.
+    for e in &entries {
+        check_state(e)?;
+    }
+    gate_from_verdicts(&entries, &verify_all(dir, &entries))
 }
 
 #[cfg(test)]
@@ -657,6 +668,36 @@ mod tests {
         assert!(gate(d.path()).is_ok());
         std::fs::write(d.path().join("root.tar"), [7u8; 10]).unwrap();
         assert!(gate(d.path()).is_err()); // below the 1 KiB floor
+    }
+
+    #[test]
+    fn gate_requires_every_archive_not_just_the_rootfs() {
+        // The project rule is a verified FULL backup (PR #89 review): a good
+        // root.tar no longer carries a bad, missing or failed data archive.
+        let d = TempDir::new();
+        let text = setup(d.path(), &[7u8; 4096]);
+        assert!(gate(d.path()).is_ok());
+
+        // data.tar corrupted (same size, different bytes).
+        std::fs::write(d.path().join("data.tar"), [8u8; 4096]).unwrap();
+        let e = gate(d.path()).unwrap_err();
+        assert!(e.contains("\"/data\"") && e.contains("verify"), "{e}");
+
+        // data.tar missing.
+        std::fs::remove_file(d.path().join("data.tar")).unwrap();
+        assert!(gate(d.path()).unwrap_err().contains("/data"));
+
+        // data recorded as failed: refused on state, before any hashing.
+        std::fs::write(d.path().join("data.tar"), [7u8; 4096]).unwrap();
+        let failed = text.replace(" ok-live", " failed");
+        std::fs::write(d.path().join("MANIFEST.txt"), &failed).unwrap();
+        let e = gate(d.path()).unwrap_err();
+        assert!(e.contains("/data") && e.contains("state"), "{e}");
+
+        // And the shared policy agrees with the gate.
+        let entries = parse(&text);
+        std::fs::write(d.path().join("data.tar"), [8u8; 4096]).unwrap();
+        assert!(gate_entries(d.path(), &entries).is_err());
     }
 
     fn gate_entries(dir: &Path, entries: &[ManifestEntry]) -> Result<(), String> {

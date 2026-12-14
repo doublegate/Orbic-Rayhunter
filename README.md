@@ -70,8 +70,8 @@ for false alarms, but not yet against a real attacker, which needs a shielded te
 ### On the host: the `orx` tool
 
 - Detect the device, back it up, install, verify and uninstall. Commands that write to the device
-  are gated: `install`, `uninstall` and `harden --apply` on a backup whose root-filesystem
-  archive verifies (run `orx verify --dir <backup>` on the whole backup first), `alert set
+  are gated: `install`, `uninstall` and `harden --apply` on a verified full backup (every
+  archive's size and SHA-256 must match its manifest), `alert set
   --apply` on a snapshot of the config it changes, and `purge --apply` on a verified local copy of
   the recordings unless you pass `--force`.
 - Pull recordings incrementally and re-analyze them with newer detectors.
@@ -183,12 +183,12 @@ flowchart TD
   IMEI, and with the `full` capture profile your own traffic too. Keep them private. To share what
   a recording showed, use an evidence bundle (`orx bundle`), which carries no capture bytes.
 - **The device can be bricked.**
-  - Install, uninstall and hardening writes require a checksummed file-level backup whose
-    root-filesystem archive verifies; run `orx verify --dir <backup>` on the whole backup before
-    any write. Install and hardening can be undone from a backup taken before them; `uninstall`
-    returns the stock boot script and removes the installed files, so a configuration you want
-    to keep must be backed up again before you uninstall; `alert set` snapshots the config it changes; `purge` deletes recordings
-    for good, so keep a verified pull (it requires one unless you pass `--force`).
+  - Install, uninstall and hardening writes require a verified, checksummed file-level backup
+    in which every archive verifies. Install and hardening can be undone from a backup taken
+    before them; `uninstall` returns the stock boot script and removes the installed files, so a
+    configuration you want to keep must be backed up again before you uninstall.
+  - `alert set` snapshots the config it changes; `purge` deletes recordings for good, so keep a
+    verified pull (it requires one unless you pass `--force`).
   - That does not cover a corrupted flash: a read-only EDL backup of the partitions has been
     taken, but restoring from one is not proven yet, so there is no proven software unbrick path.
   - Boot images are signature-checked, so firmware-level changes are limited to spare units

@@ -180,9 +180,11 @@ mismatch` / `SHA-256 mismatch` / `not a regular file` / `read error` / `no size=
 manifest` per filesystem, failing if any
 entry's archive does not verify or its recorded state is not `ok`/`ok-live`. The shared
 `verify::gate()` -- the contract every write command must pass before touching the device --
-requires **exactly one** rootfs `/` entry, state `ok`/`ok-live`, and a `root.tar` whose size and
-64-hex SHA-256 match the manifest; a missing checksum, a wrong size, a duplicate `/` row, or a
-bad state all fail closed. It is the Rust counterpart of `orbic-ota-block.py`'s `_backup_gate`.
+requires **exactly one** rootfs `/` entry and, for **every** entry, state `ok`/`ok-live` and an
+archive whose size and 64-hex SHA-256 match the manifest (before v2.4.1 it checked only
+`root.tar`); a missing checksum, a wrong size, a missing or corrupt non-root archive, a duplicate
+`/` row, or a bad state all fail closed, and states are checked before anything is hashed. It is
+the Rust counterpart of `orbic-ota-block.py`'s `_backup_gate`, which applies the same policy.
 
 ### 5. Off-repo copy
 

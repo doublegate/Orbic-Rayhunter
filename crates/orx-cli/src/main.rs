@@ -304,14 +304,11 @@ fn cmd_verify(dir: &Path) -> ExitCode {
         );
     }
     let gate = verify::gate_from_verdicts(&entries, &verdicts);
-    match (&gate, bad) {
-        (Ok(()), false) => println!("gate: all archives verified -- device writes may proceed"),
-        // The rootfs gate can pass while a non-root archive failed; say so plainly
-        // rather than printing "may proceed" next to a non-zero exit.
-        (Ok(()), true) => println!(
-            "gate: rootfs gate satisfied, but some archives failed above -- NOT a complete backup"
-        ),
-        (Err(why), _) => println!("gate: NOT satisfied -- {why}"),
+    // The gate covers every archive, so it passes exactly when no line above
+    // failed; `bad` is kept as a belt-and-braces check on the exit code.
+    match &gate {
+        Ok(()) => println!("gate: all archives verified -- device writes may proceed"),
+        Err(why) => println!("gate: NOT satisfied -- {why}"),
     }
     if bad || gate.is_err() {
         ExitCode::from(1)
@@ -858,7 +855,7 @@ fn cmd_install(o: &InstallOpts) -> ExitCode {
 fn cmd_uninstall(backup: &Path, ip: &str, apply: bool) -> ExitCode {
     // Gate FIRST, before touching root.tar: a tampered/corrupt archive must be
     // refused by the backup gate, not handed to `tar`. (execute re-checks the
-    // gate; the extra rootfs hash on this rare op is acceptable.)
+    // gate; hashing a ~120 MB backup twice on this rare op is acceptable.)
     if let Err(e) = verify::gate(backup) {
         eprintln!("error: backup gate not satisfied, refusing to uninstall: {e}");
         return ExitCode::from(1);

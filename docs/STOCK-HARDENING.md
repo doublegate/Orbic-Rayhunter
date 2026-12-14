@@ -79,8 +79,8 @@ orx harden --apply --backup-dir backups/pre-harden # gates on that backup, then 
 ```
 
 `--apply` writes to the device, so it gates on a **verified backup** exactly like `orx install`:
-`--backup-dir` must point at a directory holding a checksummed backup whose rootfs archive verifies
-(`verify::gate`) — any writable directory is **not** sufficient. Before touching the device it also
+`--backup-dir` must point at a directory holding a checksummed backup in which every archive
+verifies (`verify::gate`) — any writable directory is **not** sufficient. Before touching the device it also
 captures the pre-change `ls -ld /bin/rootshell` into that directory as an undo record, and **fails
 closed** (aborts before any write) if the backup does not verify or the pre-state cannot be read.
 It then clears only the setuid bit (the one persistent exposure) and **does not** kill the `:24`

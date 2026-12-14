@@ -84,8 +84,9 @@ orx verify --dir <dir>    # T-OR-035 (v0.7.0): re-hash the archives; the backup 
 ```
 
 Every write command (`orx install`/`uninstall`, when added) refuses to run unless
-`verify::gate()` passes for the backup directory: a single rootfs `/` entry, state `ok`/`ok-live`,
-and a `root.tar` whose size and SHA-256 match the manifest. `orx verify --dir` reports that gate
+`verify::gate()` passes for the backup directory: a single rootfs `/` entry, every entry in state
+`ok`/`ok-live`, and every archive (`root.tar`, `data.tar`, ...) present with the size and SHA-256
+the manifest records. `orx verify --dir` reports that gate
 plus a per-filesystem result (`ok` / `MISSING` / `not a regular file` / `too small` / `size
 mismatch` / `SHA-256 mismatch` / `no size=/sha256= in manifest` / `read error`), and exits
 non-zero if any entry fails or the gate is not satisfied. Exit codes: `0` verified, `1`

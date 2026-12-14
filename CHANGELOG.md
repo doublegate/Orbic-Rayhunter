@@ -11,6 +11,15 @@
   [docs/DIAG-TAP.md](docs/DIAG-TAP.md). Daemon change: the device test, including the USB-mode
   switch, is pending.
 
+### Changed
+
+- **The backup gate checks the whole backup** (PR #89 review): `orx install`, `uninstall` and
+  `harden --apply`, and `orbic-ota-block.py`, used to verify only the root-filesystem archive, so
+  a write could go ahead with a missing or corrupt `data`, `usrdata` or `cache` archive. They now
+  require every manifest entry to be `ok`/`ok-live` and every archive to match its recorded size
+  and SHA-256, as the project's "verified full backup" rule says. `orx verify` uses the same
+  policy. Existing complete backups pass unchanged.
+
 ### Fixed
 
 - **Pcap exports no longer show a wrong channel for band 66/71 cells** (T-OR-214, patch 0075,
