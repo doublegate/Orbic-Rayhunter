@@ -18,11 +18,11 @@ verified recipe.
 | Control | Behaviour |
 |---|---|
 | Off by default | Nothing listens unless `[diag_tap] port` is set |
-| Config-file-only | The config API keeps the stored `[diag_tap]`; an unauthenticated client cannot turn it on |
+| Config-file-only | The config API keeps the stored `[diag_tap]`: no API client, authenticated or not, can open, move or close the tap |
 | Fails closed | The daemon refuses to start the tap unless `[api_auth]` has a password (blank or whitespace counts as none) and logs why |
 | Authenticated | Every request must send HTTP Basic credentials matching `[api_auth]` (the web UI's constant-time check) |
 | Loopback only | Its own listener on `127.0.0.1`, whatever `bind_address` says. The device serves one address on USB and Wi-Fi, so any other bind would reach Wi-Fi clients |
-| Bounded | At most 2 clients; a third gets `503`, and while 4 such replies are already in flight further connections are closed without one, so a client retrying in a loop cannot pile up work on the device. A client subscribes only after authenticating. Every read and write has a timeout and ends on shutdown, so a slow client loses data and is dropped rather than stalling the capture loop, shutdown or a config reload; with no client nothing is copied |
+| Bounded | At most 2 clients; a third gets `503`, and while 4 such replies are already in flight further connections are closed without one, so a client retrying in a loop cannot pile up work on the device. A client subscribes only after authenticating. Every read and write has a timeout and ends on shutdown. Two different things happen to a slow client: one that falls more than 256 containers behind silently loses the oldest and stays connected (the loss is logged on the device only when it disconnects, so its capture has gaps and nothing tells it so), while one that stops reading altogether is dropped once a write has waited 10 s. Neither stalls the capture loop, shutdown or a config reload; with no client nothing is copied |
 
 ## Enable
 
@@ -50,7 +50,7 @@ The tap listens on the device's loopback interface, which only `adb forward` rea
 The Orbic's normal USB mode (`05c6:f626`, RNDIS + CDC) has no ADB, so you switch composition first.
 
 **Before switching:** have a verified backup that includes `/usrdata/mode.cfg` and
-`/usrdata/mode_tmp.cfg` (record both values), and know how you will reach the device if USB
+`/usrdata/mode_tmp.cfg` (record both values, and whether `mode_tmp.cfg` exists at all), and know how you will reach the device if USB
 networking does not come back (the hotspot's Wi-Fi at `192.168.1.1`, and the `:24` root shell
 opened with `scripts/orbic-open-shell.py`).
 
@@ -74,9 +74,12 @@ With ADB available (always name the device: other ADB devices may be attached):
 
 ```sh
 adb -s <serial> forward tcp:43555 tcp:43555
-umask 077 && mkdir -p data/diag
-curl -sS -u admin --output data/diag/live.qmdl http://127.0.0.1:43555/diag   # prompts for the password
+umask 077 && mkdir -p data/diag && chmod 700 data/diag
+curl -fsS -u admin --output data/diag/live.qmdl http://127.0.0.1:43555/diag   # prompts for the password
 ```
+
+`-f` makes curl fail on a `401` (wrong password) or `503` (both slots taken) instead of exiting 0
+with an empty file; `chmod 700` tightens `data/diag` even if it already existed.
 
 ## Use the stream
 
@@ -101,10 +104,11 @@ test.
 1. Stop any client, then remove the forward: `adb -s <serial> forward --remove tcp:43555`.
 2. Remove the `[diag_tap]` section (or its `port`) from `config.toml` and restart the daemon;
    check that nothing listens on the port.
-3. Return USB to the normal composition. Restore `/usrdata/mode.cfg` and `/usrdata/mode_tmp.cfg`
-   to the values recorded from the backup (do not guess a mode number: this project's sources
-   disagree on which one is "normal"), then reboot, and confirm `lsusb` shows `05c6:f626` and USB
-   networking works.
+3. Return USB to the normal composition: restore `/usrdata/mode.cfg` and `/usrdata/mode_tmp.cfg`
+   exactly as the backup holds them, which includes removing `mode_tmp.cfg` if the backup has
+   none (a normal-mode backup usually has none; do not leave an empty file). Do not guess a mode
+   number: this project's sources disagree on which one is "normal". Reboot, and confirm `lsusb`
+   shows `05c6:f626` and USB networking works. The steps are in
+   [BACKUP-AND-RECOVERY.md, Restore the USB mode files](BACKUP-AND-RECOVERY.md#restore-the-usb-mode-files).
 4. If USB networking does not come back: connect over the hotspot's Wi-Fi, open the `:24` shell
-   (`scripts/orbic-open-shell.py`), restore the two files from the backup and reboot. The
-   file-level restore is described in [BACKUP-AND-RECOVERY.md](BACKUP-AND-RECOVERY.md).
+   (`scripts/orbic-open-shell.py`) and follow the same steps there, then reboot.

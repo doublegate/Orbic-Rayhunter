@@ -7,8 +7,9 @@
   `GET /diag` on a listener bound to `127.0.0.1` only, so SCAT or QCSuper can read alongside
   Rayhunter over `adb forward`. The stream is unredacted (IMSI, IMEI, SMS, signalling). The tap is
   config-file-only, refuses to start without a password, serves at most two clients, caps its
-  "busy" replies so a retrying client cannot pile up work, and never blocks the capture loop. See [docs/DIAG-TAP.md](docs/DIAG-TAP.md). Daemon change: the device
-  test, including the USB-mode switch, is pending.
+  "busy" replies so a retrying client cannot pile up work, and never blocks the capture loop. See
+  [docs/DIAG-TAP.md](docs/DIAG-TAP.md). Daemon change: the device test, including the USB-mode
+  switch, is pending.
 
 ### Fixed
 

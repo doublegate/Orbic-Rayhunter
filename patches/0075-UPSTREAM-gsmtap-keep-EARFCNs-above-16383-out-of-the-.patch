@@ -1,4 +1,4 @@
-From a5e3379f87f3be09e9181882af740966353ebcbb Mon Sep 17 00:00:00 2001
+From 35b773300339bea985b9110b3808fa352b8f9979 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 13 Dec 2026 14:36:04 -0500
 Subject: [UPSTREAM] gsmtap: keep EARFCNs above 16383 out of the 14-bit ARFCN
@@ -18,10 +18,10 @@ Checked on a real recording: the 53 band-66 RRC messages carry the
 comment, read ARFCN 0 and still decode as LTE RRC. Detection is
 unchanged (analyzers read the EARFCN from ML1, not the pcap).
 ---
- lib/src/gsmtap/mod.rs    | 19 +++++++++++++++++++
- lib/src/gsmtap/parser.rs | 11 +++++++++--
- lib/src/pcap.rs          | 12 ++++++++++++
- 3 files changed, 40 insertions(+), 2 deletions(-)
+ lib/src/gsmtap/mod.rs    | 19 +++++++++++
+ lib/src/gsmtap/parser.rs | 11 +++++--
+ lib/src/pcap.rs          | 70 ++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 98 insertions(+), 2 deletions(-)
 
 diff --git a/lib/src/gsmtap/mod.rs b/lib/src/gsmtap/mod.rs
 index 7e9a616..47e0d82 100644
@@ -96,7 +96,7 @@ index 6070974..3946d1d 100644
  
      // --- 2G/3G L3 (T-OR-140); synthetic logs ---
 diff --git a/lib/src/pcap.rs b/lib/src/pcap.rs
-index 4a523b8..4b932b4 100644
+index 4a523b8..4299955 100644
 --- a/lib/src/pcap.rs
 +++ b/lib/src/pcap.rs
 @@ -125,6 +125,7 @@ where
@@ -125,6 +125,68 @@ index 4a523b8..4b932b4 100644
          let packet = EnhancedPacketBlock {
              interface_id: 0,
              timestamp: duration,
+@@ -167,3 +179,61 @@ where
+         Ok(())
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::gsmtap::{GsmtapHeader, GsmtapType, LteRrcSubtype};
++
++    async fn export(earfcn: u32, gps: Option<&GpsPoint>) -> Vec<u8> {
++        let mut header = GsmtapHeader::new(GsmtapType::LteRrc(LteRrcSubtype::DlDcch));
++        header.set_arfcn(earfcn);
++        let msg = GsmtapMessage {
++            header,
++            payload: vec![0x00],
++        };
++        let mut out = Vec::new();
++        let mut writer = GsmtapPcapWriter::new(&mut out).await.unwrap();
++        writer.write_iface_header().await.unwrap();
++        writer
++            .write_gsmtap_message(msg, Timestamp { ts: 0 }, gps)
++            .await
++            .unwrap();
++        drop(writer);
++        out
++    }
++
++    fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
++        hay.windows(needle.len()).position(|w| w == needle)
++    }
++
++    // T-OR-214/T-OR-216: a wide EARFCN is carried in a `{"earfcn":N}` packet
++    // comment, after the GPS comment when there is one; a narrow one is not.
++    // Synthetic values: EARFCN 66486 (band 66), ocean coordinates.
++    #[tokio::test]
++    async fn a_wide_earfcn_gets_a_comment_after_any_gps_comment() {
++        let tag = b"{\"earfcn\":66486}";
++        let alone = export(66486, None).await;
++        assert!(
++            find(&alone, tag).is_some(),
++            "no GPS: the EARFCN comment is the only one"
++        );
++
++        let gps = GpsPoint {
++            unix_ts: 1,
++            latitude: 10.0,
++            longitude: -30.0,
++        };
++        let both = export(66486, Some(&gps)).await;
++        let g = find(&both, b"\"lat\":10.0").expect("GPS comment");
++        let e = find(&both, tag).expect("EARFCN comment");
++        assert!(g < e, "the GPS comment stays first");
++
++        let narrow = export(1850, Some(&gps)).await;
++        assert!(
++            find(&narrow, b"earfcn").is_none(),
++            "a narrow EARFCN needs no comment"
++        );
++        assert!(find(&narrow, b"\"lat\":10.0").is_some());
++    }
++}
 -- 
 2.56.1
 

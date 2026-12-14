@@ -239,13 +239,44 @@ Rayhunter's own `auto_check_updates` only queries GitHub releases and is unrelat
 | Rayhunter files in `/data/rayhunter*`, `/etc/init.d/rayhunter_daemon` | yes | `orx uninstall --dir <backup> --apply` (v0.8.0), or network shell + `rm` + reboot ([INSTALL.md](INSTALL.md) uninstall) |
 | Replaced `/etc/init.d/misc-daemon` | yes, while a shell works | `orx uninstall` restores the TRUE stock file from this backup's `root.tar` (piped to `tar -xO -f - -- ./etc/init.d/misc-daemon`), atomically; a backup taken after an install is reduced to stock by removing exactly the canonical hook (T-OR-095). By hand, only from a backup taken before any install (a later one holds the hooked script): push its file, confirm the stock SHA-256 and no `rayhunter_daemon` reference, reboot ([INSTALL.md](INSTALL.md) manual uninstall) |
 | `/data` full, daemon and AP down (#1192) | yes if any shell is reachable; the reported recovery used `/bin/rootshell` over ADB | `orx rescue` (T-OR-041); prevent with free-space thresholds and retention ([CONFIGURATION.md](CONFIGURATION.md)) |
-| USB composition changed (`mode.cfg`) | yes, while a shell works | restore the backed-up `mode.cfg`, reboot |
+| USB composition changed (`mode.cfg`, `mode_tmp.cfg`) | yes, while a shell works | [Restore the USB mode files](#restore-the-usb-mode-files), reboot |
 | AP lost after enabling Wi-Fi client mode (#1033, reported on V1.2.0) | yes if ADB or the RNDIS link still reaches the device | `adb -s <serial> forward tcp:8080 tcp:8080`, disable client mode; keep `wifi_enabled = false` |
 | Admin password forgotten | yes | hardware reset button under the back cover restores the default ([ref-docs/rayhunter-install-orbic.md](../ref-docs/rayhunter-install-orbic.md) section 3.1); its effect on installed Rayhunter files is TBD (on-device) |
 | OTA to a newer firmware | no known downgrade | prevention only (OTA blocking above) |
 | Corrupted UBI rootfs, `boot`, `aboot`, `modem` | not with proven tooling | only with a working shell and `ubiupdatevol` / `flash_erase` + `nandwrite`, or an EDL programmer that does not exist yet |
 | Lost or corrupted `efs2` / `dynamic_nv` (IMEI, RF calibration) | no proven path | the backup preserves the data for analysis; no tested write-back procedure exists |
 | Device does not boot at all | not today | EDL via test point (below) once a loader is proven (T-OR-098) |
+
+### Restore the USB mode files
+
+`/usrdata/mode.cfg` (persistent) and `/usrdata/mode_tmp.cfg` (one boot) select the USB composition
+([DIAG-TAP.md](DIAG-TAP.md) has the table). Both live in the backup's `usrdata.tar` as `./mode.cfg`
+and `./mode_tmp.cfg`. A backup of a unit in its normal composition usually has `mode.cfg` (a
+one-line number) and no `mode_tmp.cfg`. Restore them exactly, with the backup's own values; never
+type a mode number from memory.
+
+1. On the host, see what the backup holds (`<backup>` is the backup directory):
+
+   ```sh
+   tar -tvf <backup>/usrdata.tar | grep -E 'mode(_tmp)?\.cfg'
+   tar -xO -f <backup>/usrdata.tar -- ./mode.cfg | od -c        # its exact bytes
+   tar -xO -f <backup>/usrdata.tar -- ./mode_tmp.cfg | od -c    # fails if the backup has none
+   ```
+
+2. On the device, in a root shell (ADB `rootshell`, or the `:24` shell over Wi-Fi from
+   `scripts/orbic-open-shell.py` when USB networking is gone), write the same bytes back. For a
+   backup whose `mode.cfg` is the digit `D` and a newline:
+
+   ```sh
+   printf 'D\n' > /usrdata/mode.cfg
+   rm -f /usrdata/mode_tmp.cfg            # only when the backup has no mode_tmp.cfg
+   # or, when the backup has one: printf '<its bytes>' > /usrdata/mode_tmp.cfg
+   sync
+   ```
+
+3. Compare before rebooting: `od -c /usrdata/mode.cfg` on the device must match step 1, and
+   `ls /usrdata/mode_tmp.cfg` must agree with the backup (present with the same bytes, or absent).
+4. Reboot, then confirm `lsusb` shows `05c6:f626` and USB networking works.
 
 Raw restores (`ubiupdatevol`, `flash_erase`, `nandwrite`) are not part of any procedure in this
 project until they are rehearsed and documented under T-OR-098. The `dd` write onto
