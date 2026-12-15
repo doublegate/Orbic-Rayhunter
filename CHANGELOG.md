@@ -26,8 +26,7 @@
   oversized manifest, a repeated key or a token that is not `key=value` is refused, and the
   manifest and each archive are opened without following symlinks and checked on the open file,
   so nothing can be swapped in between the check and the hash; every row is checked before any
-  archive is hashed. Existing
-  complete backups pass unchanged.
+  archive is hashed. Existing complete backups pass unchanged.
 
 ### Fixed
 

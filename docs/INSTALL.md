@@ -83,7 +83,7 @@ orx backup --out <dir>    # T-OR-034 (v0.6.0): archive every writable filesystem
 orx verify --dir <dir>    # T-OR-035 (v0.7.0): re-hash the archives; the backup gate
 ```
 
-Every write command (`orx install`/`uninstall`, when added) refuses to run unless
+Every write command (`orx install`, `orx uninstall` and `orx harden --apply`) refuses to run unless
 `verify::gate()` passes for the backup directory: a single rootfs `/` entry, every entry in state
 `ok`/`ok-live`, and every archive (`root.tar`, `data.tar`, ...) present with the size and SHA-256
 the manifest records. `orx verify --dir` reports that gate
