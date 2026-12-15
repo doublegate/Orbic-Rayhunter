@@ -1,4 +1,4 @@
-From 7751e8a1610414abb927f297f5bbab5aa66e8f83 Mon Sep 17 00:00:00 2001
+From 14a2095fe3589701c0ae0badee60d5958b5a7d0e Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 13 Dec 2026 14:47:46 -0500
 Subject: [UPSTREAM] daemon: opt-in raw DIAG tap on a loopback listener
@@ -45,11 +45,11 @@ stops, and finishes every task on shutdown with a stalled reader.
  daemon/src/auth.rs     |    2 +-
  daemon/src/config.rs   |   16 +
  daemon/src/diag.rs     |   11 +
- daemon/src/diag_tap.rs | 1164 ++++++++++++++++++++++++++++++++++++++++
+ daemon/src/diag_tap.rs | 1171 ++++++++++++++++++++++++++++++++++++++++
  daemon/src/lib.rs      |    2 +
  daemon/src/main.rs     |   10 +
  daemon/src/server.rs   |   72 +++
- 7 files changed, 1276 insertions(+), 1 deletion(-)
+ 7 files changed, 1283 insertions(+), 1 deletion(-)
  create mode 100644 daemon/src/diag_tap.rs
 
 diff --git a/daemon/src/auth.rs b/daemon/src/auth.rs
@@ -137,10 +137,10 @@ index efb77af..b238f53 100644
                          },
 diff --git a/daemon/src/diag_tap.rs b/daemon/src/diag_tap.rs
 new file mode 100644
-index 0000000..1e11ca3
+index 0000000..77e0c0e
 --- /dev/null
 +++ b/daemon/src/diag_tap.rs
-@@ -0,0 +1,1164 @@
+@@ -0,0 +1,1171 @@
 +//! Raw DIAG tap (T-OR-141): an opt-in, loopback-only stream of the modem's
 +//! DIAG messages, so a second tool (SCAT, QCSuper, a live Wireshark pipeline)
 +//! can read alongside Rayhunter, which is `/dev/diag`'s only consumer.
@@ -589,10 +589,11 @@ index 0000000..1e11ca3
 +    pending: OwnedSemaphorePermit,
 +    username: &str,
 +    password: &str,
-+    shutdown: CancellationToken,
++    // Cancelled on daemon shutdown or when the DIAG reader stops.
++    stop: CancellationToken,
 +) {
 +    let head = tokio::select! {
-+        _ = shutdown.cancelled() => return,
++        _ = stop.cancelled() => return,
 +        r = tokio::time::timeout(REQUEST_TIMEOUT, read_head(&mut stream)) => match r {
 +            Ok(Some(h)) => h,
 +            _ => return,
@@ -629,13 +630,17 @@ index 0000000..1e11ca3
 +        // reach the client rather than be lost to a reset, and a refused
 +        // connection gives its pending place back quickly. It never held a
 +        // streaming slot.
-+        reply_and_close(&mut stream, reply, &shutdown).await;
++        reply_and_close(&mut stream, reply, &stop).await;
 +        return;
 +    }
 +    // Authenticated: now take a streaming slot, or refuse with a 503 when
 +    // both are in use (or the DIAG reader has stopped).
-+    let (Ok(_slot), Some(tx)) = (slots.try_acquire_owned(), tx.upgrade()) else {
-+        reply_and_close(&mut stream, BUSY_REPLY, &shutdown).await;
++    let Some((_slot, tx)) = slots
++        .try_acquire_owned()
++        .ok()
++        .and_then(|slot| Some((slot, tx.upgrade()?)))
++    else {
++        reply_and_close(&mut stream, BUSY_REPLY, &stop).await;
 +        return;
 +    };
 +    drop(pending);
@@ -646,7 +651,7 @@ index 0000000..1e11ca3
 +    // is gone; containers sent meanwhile wait in `rx`.
 +    let mut rx = tx.subscribe();
 +    drop(tx);
-+    if !write_bounded(&mut stream, reply, &shutdown).await {
++    if !write_bounded(&mut stream, reply, &stop).await {
 +        return;
 +    }
 +    info!("raw DIAG tap: client connected");
@@ -663,7 +668,7 @@ index 0000000..1e11ca3
 +    let mut lost = 0u64;
 +    loop {
 +        let next = tokio::select! {
-+            _ = shutdown.cancelled() => break,
++            _ = stop.cancelled() => break,
 +            // `GET /diag` has no body and says `Connection: close`: any
 +            // further input is unexpected, and reading it in a loop would
 +            // spin on the single-core device, so it ends the stream.
@@ -674,7 +679,7 @@ index 0000000..1e11ca3
 +        };
 +        match next {
 +            Ok(bytes) => {
-+                if !write_bounded(&mut writer, &bytes, &shutdown).await {
++                if !write_bounded(&mut writer, &bytes, &stop).await {
 +                    break;
 +                }
 +            }
@@ -1155,7 +1160,9 @@ index 0000000..1e11ca3
 +            .expect("every tap task ends with no shutdown signal");
 +        assert!(TcpStream::connect(bind_addr(port)).await.is_err());
 +        let mut nothing = Vec::new();
-+        let _ = idle.read_to_end(&mut nothing).await;
++        let _ = tokio::time::timeout(Duration::from_secs(5), idle.read_to_end(&mut nothing))
++            .await
++            .expect("the unfinished connection is closed");
 +        assert!(nothing.is_empty(), "no reply to an unfinished request");
 +        drop(shutdown);
 +    }
