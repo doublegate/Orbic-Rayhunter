@@ -11,7 +11,8 @@
   two clients. A connection takes one of those two slots only after it authenticates, so local
   connections that never finish a request cannot hold the streaming slots (T-OR-217). It
   caps its "busy" replies so a retrying client cannot pile up work, answers `405` to other methods
-  on `/diag` and `400` to a header line without a colon, closes every refused connection cleanly
+  on `/diag` and `400` to a malformed header line (no colon, an empty name, or whitespace before
+  the colon), closes every refused connection cleanly
   within 1 s so curl sees the status code (decided by the request head alone, whatever TCP does
   with a body), never blocks the capture loop, and disconnects its clients if the daemon's DIAG
   reader stops. It forwards only the log codes

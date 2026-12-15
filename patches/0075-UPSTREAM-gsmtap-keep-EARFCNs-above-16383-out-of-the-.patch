@@ -1,4 +1,4 @@
-From 00ed9eaa248eb9ca79b82c9f7c7160f56c49a391 Mon Sep 17 00:00:00 2001
+From dbec2ac44f08892cbe95db0d5c3ca028ff047804 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 13 Dec 2026 14:36:04 -0500
 Subject: [UPSTREAM] gsmtap: keep EARFCNs above 16383 out of the 14-bit ARFCN
@@ -19,13 +19,13 @@ Checked on a real recording: the 53 band-66 RRC messages carry the
 comment, read ARFCN 0 and still decode as LTE RRC. Detection is
 unchanged (analyzers read the EARFCN from ML1, not the pcap).
 ---
- lib/src/gsmtap/mod.rs    | 32 +++++++++++++
+ lib/src/gsmtap/mod.rs    | 46 +++++++++++++++++++
  lib/src/gsmtap/parser.rs | 11 ++++-
  lib/src/pcap.rs          | 98 ++++++++++++++++++++++++++++++++++++++++
- 3 files changed, 139 insertions(+), 2 deletions(-)
+ 3 files changed, 153 insertions(+), 2 deletions(-)
 
 diff --git a/lib/src/gsmtap/mod.rs b/lib/src/gsmtap/mod.rs
-index 7e9a616..7a999b3 100644
+index 7e9a616..7980662 100644
 --- a/lib/src/gsmtap/mod.rs
 +++ b/lib/src/gsmtap/mod.rs
 @@ -271,6 +271,11 @@ pub struct GsmtapHeader {
@@ -40,7 +40,7 @@ index 7e9a616..7a999b3 100644
  }
  
  impl GsmtapHeader {
-@@ -291,6 +296,33 @@ impl GsmtapHeader {
+@@ -291,6 +296,47 @@ impl GsmtapHeader {
              antenna_number: 0,
              subslot: 0,
              reserved: 0,
@@ -70,7 +70,21 @@ index 7e9a616..7a999b3 100644
 +            | GsmtapType::LteMacFramed
 +            | GsmtapType::LteNas(_) => "earfcn",
 +            GsmtapType::UmtsRrc(_) | GsmtapType::UmtsRlcMac => "uarfcn",
-+            _ => "arfcn",
++            // Listed rather than `_`, so a new type must choose its key.
++            GsmtapType::Um(_)
++            | GsmtapType::Abis
++            | GsmtapType::UmBurst
++            | GsmtapType::SIM
++            | GsmtapType::TetraI1
++            | GsmtapType::TetraI1Burst
++            | GsmtapType::WmxBurst
++            | GsmtapType::GbLlc
++            | GsmtapType::GbSndcp
++            | GsmtapType::Gmr1Um
++            | GsmtapType::OsmocoreLog
++            | GsmtapType::QcDiag
++            | GsmtapType::E1T1
++            | GsmtapType::GsmRlp => "arfcn",
          }
      }
  }

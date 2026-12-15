@@ -107,6 +107,8 @@ The release ships the tested v2.3.0 daemon unchanged. Current state lives in
       shutdown when the DIAG reader exits, `405`/`400` replies, gate ordering in `orx`, the fd guard
       and `\n` splitting in `orbic-ota-block.py`, and mode-file restore edge cases. Stripping local
       references from patches 0075 and 0076 moved to T-OR-166 (see ROADMAP).
+- [ ] T-OR-218 (test-only, patch 0076): the tap busy-reply test should open fresh idle
+      connections for each retry, so a slow runner cannot let them expire mid-test (see ROADMAP).
 
 ## Verification
 
