@@ -254,8 +254,11 @@ Rayhunter's own `auto_check_updates` only queries GitHub releases and is unrelat
 `/usrdata/mode.cfg` (persistent) and `/usrdata/mode_tmp.cfg` (one boot) select the USB composition
 ([DIAG-TAP.md](DIAG-TAP.md) has the table). Both live in the backup's `usrdata.tar` as `./mode.cfg`
 and `./mode_tmp.cfg`. A backup of a unit in its normal composition usually has `mode.cfg` (a
-one-line number) and no `mode_tmp.cfg`. Restore them exactly, with the backup's own values; never
-type a mode number from memory.
+one-line number, mode `0644`, owner `root:root`; every backup taken in this project so far holds
+the same 2 bytes) and no `mode_tmp.cfg`. Restore them exactly, with the backup's own values,
+permissions and presence; never type a mode number from memory. A file the backup does not hold is
+restored by removing it: if the backup has no `mode.cfg` either, remove both files and let the
+firmware boot its default composition.
 
 1. On the host, see what the backup holds (`<backup>` is the backup directory):
 
@@ -269,20 +272,24 @@ type a mode number from memory.
    while it is still setuid; on a unit hardened with `orx harden --apply` (which clears that bit,
    see [STOCK-HARDENING.md](STOCK-HARDENING.md#clearing-a-setuid-rootshell)), or when USB
    networking is gone, connect over the hotspot's Wi-Fi and use the `:24` shell from
-   `scripts/orbic-open-shell.py` instead. Write to a
-   temporary file and rename it, so a full `/usrdata` or a power cut cannot leave an empty
-   `mode.cfg`. For a backup whose `mode.cfg` is the digit `D` and a newline:
+   `scripts/orbic-open-shell.py` instead (the `:24` shell also answers over USB while the RNDIS
+   network is up). Write to a temporary file, set the mode the backup records (`0644` in step 1's
+   `-rw-r--r--`), and rename it, so a full `/usrdata` or a power cut cannot leave an empty or
+   wrongly-permissioned `mode.cfg`. For a backup whose `mode.cfg` is the digit `D` and a newline:
 
    ```sh
-   printf 'D\n' > /usrdata/mode.cfg.tmp && mv /usrdata/mode.cfg.tmp /usrdata/mode.cfg
+   printf 'D\n' > /usrdata/mode.cfg.tmp && chmod 644 /usrdata/mode.cfg.tmp &&
+     mv /usrdata/mode.cfg.tmp /usrdata/mode.cfg
    rm -f /usrdata/mode_tmp.cfg            # only when the backup has no mode_tmp.cfg
    # or, when the backup has one, the same way:
-   # printf '<its bytes>' > /usrdata/mode_tmp.cfg.tmp && mv /usrdata/mode_tmp.cfg.tmp /usrdata/mode_tmp.cfg
+   # printf '<its bytes>' > /usrdata/mode_tmp.cfg.tmp && chmod <its mode> /usrdata/mode_tmp.cfg.tmp &&
+   #   mv /usrdata/mode_tmp.cfg.tmp /usrdata/mode_tmp.cfg
    sync
    ```
 
-3. Compare before rebooting: `od -c /usrdata/mode.cfg` on the device must match step 1, and
-   `ls /usrdata/mode_tmp.cfg` must agree with the backup (present with the same bytes, or absent).
+3. Compare before rebooting, for each of the two files: when the backup holds it, `od -c` on the
+   device must match step 1 and `ls -l` must show the backup's permissions (`-rw-r--r--` for
+   `mode.cfg`) and owner `root`; when the backup does not hold it, `ls` must report it absent.
 4. Reboot, then confirm `lsusb` shows `05c6:f626` and USB networking works.
 
 Raw restores (`ubiupdatevol`, `flash_erase`, `nandwrite`) are not part of any procedure in this

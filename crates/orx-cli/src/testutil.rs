@@ -528,7 +528,10 @@ mod tests {
         }
         let stop = Arc::new(AtomicBool::new(false));
         let guard = StopOnDrop(Arc::clone(&stop));
-        let spawners: Vec<_> = (0..4)
+        // Two spawner threads (half the original four, for shared CI
+        // runners) and 200 scripts: with the old write-then-run helper this
+        // failed on 8 of 8 runs measured, where 64 scripts caught it 3 times.
+        let spawners: Vec<_> = (0..2)
             .map(|_| {
                 let stop = Arc::clone(&stop);
                 std::thread::spawn(move || {

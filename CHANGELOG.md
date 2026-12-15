@@ -6,12 +6,17 @@
   and an `[api_auth]` password, the daemon streams the modem's raw DIAG messages (QMDL format) at
   `GET /diag` on a listener bound to `127.0.0.1` only, so SCAT or QCSuper can read alongside
   Rayhunter over `adb forward`. The stream is unredacted (IMSI, IMEI, SMS, signalling). The tap is
-  config-file-only (the config API also refuses to move the web UI onto the tap's port), refuses
-  to start without a password, accepts exactly one `Authorization` header, serves at most two
-  clients, caps its "busy" replies so a retrying client cannot pile up work, closes every refused
-  connection cleanly within 1 s so curl sees the status code (decided by the request head alone,
-  whatever TCP does with a body), and never blocks the capture loop. It forwards only the log codes
-  the active `capture_profile` enables and sends nothing to the modem. See
+  config-file-only (the config API also refuses to move the web UI onto the tap's port), refuses to
+  start without a password, accepts exactly one `Authorization` header, and streams to at most two
+  clients. A connection takes one of those two slots only after it authenticates, so local
+  connections that never finish a request cannot hold the streaming slots, though four of them can
+  fill the request places (further connections get a `503`) until they finish or time out
+  (T-OR-217). It caps its "busy" replies so a retrying client cannot pile up work, answers `405` to
+  other methods on `/diag` and `400` to a malformed header line (no colon, an empty name, or
+  whitespace before the colon), closes every refused connection cleanly within 1 s so curl sees the
+  status code (decided by the request head alone, whatever TCP does with a body), never blocks the
+  capture loop, and disconnects its clients if the daemon's DIAG reader stops. It forwards only the
+  log codes the active `capture_profile` enables and sends nothing to the modem. See
   [docs/DIAG-TAP.md](docs/DIAG-TAP.md). Daemon change: the device test, including the USB-mode
   switch, is pending.
 
@@ -26,7 +31,11 @@
   oversized manifest, a repeated key or a token that is not `key=value` is refused, and the
   manifest and each archive are opened without following symlinks and checked on the open file,
   so nothing can be swapped in between the check and the hash; every row is checked before any
-  archive is hashed. Existing complete backups pass unchanged.
+  archive is hashed, and manifest lines split on `\n` only, with control and invisible-format
+  characters (BiDi controls, zero-width characters, U+2028/U+2029) refused even in comments, as in
+  `orx`, so a separator cannot hide a failed row behind a `#`. `orx`'s write gate likewise checks
+  every row before reading any archive and stops at the first archive that fails; `orx verify`
+  still checks and reports them all (T-OR-217). Existing complete backups pass unchanged.
 
 ### Fixed
 
@@ -34,12 +43,15 @@
   `[UPSTREAM]`): an EARFCN above 16383 does not fit GSMTAP v2's 14-bit ARFCN field and was
   truncated to a wrong, smaller number. The field now reads 0 (as SCAT writes it) and the real
   EARFCN is in a pcapng packet comment, `{"earfcn":N}`, which Wireshark shows on the frame; the
-  packets still decode as LTE RRC. Detection was never affected. Daemon change: device test pending.
+  packets still decode as LTE RRC. The key follows the GSMTAP type (`uarfcn` for UMTS, `arfcn`
+  otherwise), so a future non-LTE caller is not mislabelled (T-OR-217). Detection was never
+  affected. Daemon change: device test pending.
 - **Two flaky tests** (development only):
   - `orx`'s `check_bin_runs_with_config_passthrough` failed about once in 300 runs with "Text file
     busy": another test thread could fork while the test still had its fake script open for
     writing. Tests now create executables through a child process
-    (`testutil::write_executable`).
+    (`testutil::write_executable`). Its regression test runs two spawner threads instead of four,
+    which still caught the old helper on 8 of 8 measured runs.
   - The tap's busy-reply test assumed each refused client's permit was released before the next
     connected. It now holds the permits on purpose and checks the client past the cap.
 

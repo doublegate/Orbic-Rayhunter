@@ -1,4 +1,4 @@
-From 35b773300339bea985b9110b3808fa352b8f9979 Mon Sep 17 00:00:00 2001
+From dbec2ac44f08892cbe95db0d5c3ca028ff047804 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 13 Dec 2026 14:36:04 -0500
 Subject: [UPSTREAM] gsmtap: keep EARFCNs above 16383 out of the 14-bit ARFCN
@@ -10,7 +10,8 @@ in pcap exports with a wrong, smaller channel (66486 & 0x3FFF = 950).
 GsmtapHeader::set_arfcn writes a channel that fits, and otherwise
 leaves the field 0 (as SCAT does in v2) and keeps the value in a new
 skipped field, wide_arfcn. The pcapng writer adds it as a packet
-comment, {"earfcn":N}, beside the GPS comment. GSMTAP v3 (which SCAT
+comment after any GPS comment, keyed by the radio technology:
+{"earfcn":N} for LTE, {"uarfcn":N} for UMTS, {"arfcn":N} otherwise. GSMTAP v3 (which SCAT
 uses for these cells) was not chosen: Wireshark 5.0 does not dissect
 its payload, so those messages would lose their RRC decode.
 
@@ -18,13 +19,13 @@ Checked on a real recording: the 53 band-66 RRC messages carry the
 comment, read ARFCN 0 and still decode as LTE RRC. Detection is
 unchanged (analyzers read the EARFCN from ML1, not the pcap).
 ---
- lib/src/gsmtap/mod.rs    | 19 +++++++++++
- lib/src/gsmtap/parser.rs | 11 +++++--
- lib/src/pcap.rs          | 70 ++++++++++++++++++++++++++++++++++++++++
- 3 files changed, 98 insertions(+), 2 deletions(-)
+ lib/src/gsmtap/mod.rs    | 46 +++++++++++++++++++
+ lib/src/gsmtap/parser.rs | 11 ++++-
+ lib/src/pcap.rs          | 98 ++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 153 insertions(+), 2 deletions(-)
 
 diff --git a/lib/src/gsmtap/mod.rs b/lib/src/gsmtap/mod.rs
-index 7e9a616..47e0d82 100644
+index 7e9a616..7980662 100644
 --- a/lib/src/gsmtap/mod.rs
 +++ b/lib/src/gsmtap/mod.rs
 @@ -271,6 +271,11 @@ pub struct GsmtapHeader {
@@ -39,7 +40,7 @@ index 7e9a616..47e0d82 100644
  }
  
  impl GsmtapHeader {
-@@ -291,6 +296,20 @@ impl GsmtapHeader {
+@@ -291,6 +296,47 @@ impl GsmtapHeader {
              antenna_number: 0,
              subslot: 0,
              reserved: 0,
@@ -57,6 +58,33 @@ index 7e9a616..47e0d82 100644
 +        } else {
 +            self.arfcn = 0;
 +            self.wide_arfcn = Some(arfcn);
++        }
++    }
++
++    /// The JSON key the pcap writer uses for `wide_arfcn`: the channel-number
++    /// name of this header's radio technology.
++    pub fn wide_arfcn_key(&self) -> &'static str {
++        match self.gsmtap_type {
++            GsmtapType::LteRrc(_)
++            | GsmtapType::LteMac
++            | GsmtapType::LteMacFramed
++            | GsmtapType::LteNas(_) => "earfcn",
++            GsmtapType::UmtsRrc(_) | GsmtapType::UmtsRlcMac => "uarfcn",
++            // Listed rather than `_`, so a new type must choose its key.
++            GsmtapType::Um(_)
++            | GsmtapType::Abis
++            | GsmtapType::UmBurst
++            | GsmtapType::SIM
++            | GsmtapType::TetraI1
++            | GsmtapType::TetraI1Burst
++            | GsmtapType::WmxBurst
++            | GsmtapType::GbLlc
++            | GsmtapType::GbSndcp
++            | GsmtapType::Gmr1Um
++            | GsmtapType::OsmocoreLog
++            | GsmtapType::QcDiag
++            | GsmtapType::E1T1
++            | GsmtapType::GsmRlp => "arfcn",
          }
      }
  }
@@ -96,36 +124,40 @@ index 6070974..3946d1d 100644
  
      // --- 2G/3G L3 (T-OR-140); synthetic logs ---
 diff --git a/lib/src/pcap.rs b/lib/src/pcap.rs
-index 4a523b8..4299955 100644
+index 4a523b8..808f1de 100644
 --- a/lib/src/pcap.rs
 +++ b/lib/src/pcap.rs
-@@ -125,6 +125,7 @@ where
+@@ -125,6 +125,10 @@ where
          let duration = std::time::Duration::from_nanos(duration.as_micros() as u64);
  
          let msg_bytes = msg.to_bytes()?;
-+        let wide_arfcn = msg.header.wide_arfcn;
++        let wide_arfcn = msg
++            .header
++            .wide_arfcn
++            .map(|n| (msg.header.wide_arfcn_key(), n));
          let ip_header = IpHeader {
              version_and_ihl: 0x45,
              dscp: 0,
-@@ -154,6 +155,17 @@ where
+@@ -154,6 +158,18 @@ where
              let comment = serde_json::to_string(p).expect("GpsPoint serialization cannot fail");
              options.push(EnhancedPacketOption::Comment(Cow::Owned(comment)));
          }
-+        // A channel too wide for GSMTAP v2 (T-OR-214): the header's ARFCN reads
-+        // 0 and the real EARFCN is in this comment, so Wireshark shows it and
-+        // still dissects the packet (it does not dissect GSMTAP v3 payloads). It
-+        // follows the GPS comment when there is one; with no GPS fix it is the
-+        // only comment, so readers must match on the JSON key (`"earfcn"` or the
-+        // GpsPoint fields), never on the comment's position (T-OR-216).
-+        if let Some(e) = wide_arfcn {
++        // A channel too wide for GSMTAP v2: the header's ARFCN reads 0 and the
++        // real number is in this comment, so Wireshark shows it and still
++        // dissects the packet (it does not dissect GSMTAP v3 payloads). The key
++        // names the channel number of the packet's radio technology (`earfcn`
++        // for LTE, `uarfcn` for UMTS, `arfcn` otherwise). It follows the GPS
++        // comment when there is one; with no GPS fix it is the only comment, so
++        // readers must match on the JSON key, never on the comment's position.
++        if let Some((key, n)) = wide_arfcn {
 +            options.push(EnhancedPacketOption::Comment(Cow::Owned(format!(
-+                "{{\"earfcn\":{e}}}"
++                "{{\"{key}\":{n}}}"
 +            ))));
 +        }
          let packet = EnhancedPacketBlock {
              interface_id: 0,
              timestamp: duration,
-@@ -167,3 +179,61 @@ where
+@@ -167,3 +183,85 @@ where
          Ok(())
      }
  }
@@ -133,11 +165,12 @@ index 4a523b8..4299955 100644
 +#[cfg(test)]
 +mod tests {
 +    use super::*;
-+    use crate::gsmtap::{GsmtapHeader, GsmtapType, LteRrcSubtype};
++    use crate::gsmtap::{GsmtapHeader, GsmtapType, LteRrcSubtype, UmtsRrcSubtype};
++    use pcap_file_tokio::pcapng::{Block, PcapNgReader};
 +
-+    async fn export(earfcn: u32, gps: Option<&GpsPoint>) -> Vec<u8> {
-+        let mut header = GsmtapHeader::new(GsmtapType::LteRrc(LteRrcSubtype::DlDcch));
-+        header.set_arfcn(earfcn);
++    async fn export(gsmtap_type: GsmtapType, arfcn: u32, gps: Option<&GpsPoint>) -> Vec<u8> {
++        let mut header = GsmtapHeader::new(gsmtap_type);
++        header.set_arfcn(arfcn);
 +        let msg = GsmtapMessage {
 +            header,
 +            payload: vec![0x00],
@@ -153,38 +186,61 @@ index 4a523b8..4299955 100644
 +        out
 +    }
 +
-+    fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
-+        hay.windows(needle.len()).position(|w| w == needle)
++    /// The comments of the file's only Enhanced Packet Block, in order, read
++    /// back with the pcapng parser rather than by matching bytes.
++    async fn packet_comments(file: &[u8]) -> Vec<String> {
++        let mut reader = PcapNgReader::new(file).await.unwrap();
++        let mut packets = Vec::new();
++        while let Some(block) = reader.next_block().await {
++            if let Block::EnhancedPacket(epb) = block.unwrap() {
++                packets.push(
++                    epb.options
++                        .iter()
++                        .filter_map(|o| match o {
++                            EnhancedPacketOption::Comment(c) => Some(c.to_string()),
++                            _ => None,
++                        })
++                        .collect::<Vec<_>>(),
++                );
++            }
++        }
++        assert_eq!(packets.len(), 1, "one packet written");
++        packets.remove(0)
 +    }
 +
-+    // T-OR-214/T-OR-216: a wide EARFCN is carried in a `{"earfcn":N}` packet
-+    // comment, after the GPS comment when there is one; a narrow one is not.
-+    // Synthetic values: EARFCN 66486 (band 66), ocean coordinates.
++    // A wide channel number is carried in a packet comment keyed by the
++    // radio technology, after the GPS comment when there is one; a narrow one
++    // is not. Synthetic values: EARFCN 66486 (band 66), ocean coordinates.
 +    #[tokio::test]
-+    async fn a_wide_earfcn_gets_a_comment_after_any_gps_comment() {
-+        let tag = b"{\"earfcn\":66486}";
-+        let alone = export(66486, None).await;
-+        assert!(
-+            find(&alone, tag).is_some(),
-+            "no GPS: the EARFCN comment is the only one"
-+        );
++    async fn a_wide_channel_gets_a_keyed_comment_after_any_gps_comment() {
++        let lte = GsmtapType::LteRrc(LteRrcSubtype::DlDcch);
++        let alone = packet_comments(&export(lte, 66486, None).await).await;
++        assert_eq!(alone, ["{\"earfcn\":66486}"], "no GPS: the only comment");
 +
 +        let gps = GpsPoint {
 +            unix_ts: 1,
 +            latitude: 10.0,
 +            longitude: -30.0,
 +        };
-+        let both = export(66486, Some(&gps)).await;
-+        let g = find(&both, b"\"lat\":10.0").expect("GPS comment");
-+        let e = find(&both, tag).expect("EARFCN comment");
-+        assert!(g < e, "the GPS comment stays first");
++        let both = packet_comments(&export(lte, 66486, Some(&gps)).await).await;
++        assert_eq!(both.len(), 2, "{both:?}");
++        assert!(both[0].contains("\"lat\":10.0"), "GPS first: {both:?}");
++        assert_eq!(both[1], "{\"earfcn\":66486}");
 +
-+        let narrow = export(1850, Some(&gps)).await;
-+        assert!(
-+            find(&narrow, b"earfcn").is_none(),
-+            "a narrow EARFCN needs no comment"
++        let narrow = packet_comments(&export(lte, 1850, Some(&gps)).await).await;
++        assert_eq!(
++            narrow.len(),
++            1,
++            "a narrow EARFCN needs no comment: {narrow:?}"
 +        );
-+        assert!(find(&narrow, b"\"lat\":10.0").is_some());
++        assert!(narrow[0].contains("\"lat\":10.0"));
++
++        // The key follows the GSMTAP type, not a fixed "earfcn".
++        let umts = GsmtapType::UmtsRrc(UmtsRrcSubtype::DlDcch);
++        let wide_umts = packet_comments(&export(umts, 20000, None).await).await;
++        assert_eq!(wide_umts, ["{\"uarfcn\":20000}"]);
++        let other = packet_comments(&export(GsmtapType::Abis, 20000, None).await).await;
++        assert_eq!(other, ["{\"arfcn\":20000}"], "any other type: plain arfcn");
 +    }
 +}
 -- 
