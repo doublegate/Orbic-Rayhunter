@@ -1,4 +1,4 @@
-From 14a2095fe3589701c0ae0badee60d5958b5a7d0e Mon Sep 17 00:00:00 2001
+From c7b56fea291a7c6cad4fd3685dc5a6550dc75218 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 13 Dec 2026 14:47:46 -0500
 Subject: [UPSTREAM] daemon: opt-in raw DIAG tap on a loopback listener
@@ -45,11 +45,11 @@ stops, and finishes every task on shutdown with a stalled reader.
  daemon/src/auth.rs     |    2 +-
  daemon/src/config.rs   |   16 +
  daemon/src/diag.rs     |   11 +
- daemon/src/diag_tap.rs | 1171 ++++++++++++++++++++++++++++++++++++++++
+ daemon/src/diag_tap.rs | 1173 ++++++++++++++++++++++++++++++++++++++++
  daemon/src/lib.rs      |    2 +
  daemon/src/main.rs     |   10 +
  daemon/src/server.rs   |   72 +++
- 7 files changed, 1283 insertions(+), 1 deletion(-)
+ 7 files changed, 1285 insertions(+), 1 deletion(-)
  create mode 100644 daemon/src/diag_tap.rs
 
 diff --git a/daemon/src/auth.rs b/daemon/src/auth.rs
@@ -137,10 +137,10 @@ index efb77af..b238f53 100644
                          },
 diff --git a/daemon/src/diag_tap.rs b/daemon/src/diag_tap.rs
 new file mode 100644
-index 0000000..77e0c0e
+index 0000000..0fe5d93
 --- /dev/null
 +++ b/daemon/src/diag_tap.rs
-@@ -0,0 +1,1171 @@
+@@ -0,0 +1,1173 @@
 +//! Raw DIAG tap (T-OR-141): an opt-in, loopback-only stream of the modem's
 +//! DIAG messages, so a second tool (SCAT, QCSuper, a live Wireshark pipeline)
 +//! can read alongside Rayhunter, which is `/dev/diag`'s only consumer.
@@ -1047,10 +1047,13 @@ index 0000000..77e0c0e
 +        // BUSY_WRITE_TIMEOUT, so holding all of them is what closes the next
 +        // client without a reply; only a run too slow to finish inside
 +        // BUSY_WRITE_TIMEOUT, when a permit may have expired, is retried.
-+        let (tracker, shutdown, port, _tx, _idle) = pending_full_tap(MAX_BUSY_REPLIES).await;
 +        let mut attempts = 0;
-+        loop {
++        let (tracker, shutdown, port, _tx, _idle) = loop {
 +            attempts += 1;
++            // A fresh tap and fresh idle connections for every attempt: the
++            // idle ones hold their pending places only for REQUEST_TIMEOUT, so
++            // a retry must not run against places that have come free.
++            let (tracker, shutdown, port, tx, idle) = pending_full_tap(MAX_BUSY_REPLIES).await;
 +            let start = tokio::time::Instant::now();
 +            let mut held = Vec::new();
 +            for _ in 0..MAX_BUSY_REPLIES {
@@ -1065,7 +1068,7 @@ index 0000000..77e0c0e
 +            }
 +            let extra = refused(port).await;
 +            if extra.is_empty() {
-+                break;
++                break (tracker, shutdown, port, tx, idle);
 +            }
 +            assert!(
 +                start.elapsed() >= BUSY_WRITE_TIMEOUT,
@@ -1073,9 +1076,8 @@ index 0000000..77e0c0e
 +            );
 +            assert!(attempts < 3, "too slow to hold the busy permits");
 +            drop(held);
-+            // Let every reply task from this attempt end before the next.
-+            tokio::time::sleep(BUSY_WRITE_TIMEOUT * 2).await;
-+        }
++            stop(tracker, shutdown).await;
++        };
 +
 +        // Once those clients go, their permits come back and 503s resume.
 +        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);

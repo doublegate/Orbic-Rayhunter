@@ -31,8 +31,9 @@
   oversized manifest, a repeated key or a token that is not `key=value` is refused, and the
   manifest and each archive are opened without following symlinks and checked on the open file,
   so nothing can be swapped in between the check and the hash; every row is checked before any
-  archive is hashed, and manifest lines split on `\n` only, with control characters refused, as in
-  `orx`. `orx`'s write gate likewise checks every row before reading any archive and stops at the
+  archive is hashed, and manifest lines split on `\n` only, with control and invisible-format
+  characters (BiDi controls, zero-width characters, U+2028/U+2029) refused even in comments, as in
+  `orx`, so a separator cannot hide a failed row behind a `#`. `orx`'s write gate likewise checks every row before reading any archive and stops at the
   first archive that fails; `orx verify` still checks and reports them all (T-OR-217). Existing
   complete backups pass unchanged.
 

@@ -242,6 +242,19 @@ def _tokens(manifest: Path, f: list[str]) -> dict[str, str]:
     return toks
 
 
+def _is_invisible_format(c: str) -> bool:
+    """Mirror of `orx`'s `check::is_invisible_format`: BiDi controls and
+    isolates, zero-width and invisible operators, the soft hyphen, the BOM and
+    the line/paragraph separators U+2028/U+2029."""
+    o = ord(c)
+    return (
+        o in (0x00AD, 0x061C, 0x180E, 0x2028, 0x2029, 0xFEFF)
+        or 0x200B <= o <= 0x200F
+        or 0x202A <= o <= 0x202E
+        or 0x2060 <= o <= 0x2069
+    )
+
+
 def _backup_gate(manifest: Path) -> None:
     """Refuse to write unless a VERIFIED FULL backup exists: the manifest has one
     rootfs (/) entry, every entry is `ok`/`ok-live`, and every archive beside it
@@ -254,15 +267,22 @@ def _backup_gate(manifest: Path) -> None:
     # Lines end at "\n" or "\r\n" only, as Rust's `str::lines` in `verify.rs`
     # splits them; `splitlines` would also split on form feeds, U+2028 and
     # other separators the Rust side does not. A "\r" not followed by "\n"
-    # (at the end of the file, say) stays in the line. Control characters
-    # are refused, as `verify.rs` refuses them.
+    # (at the end of the file, say) stays in the line. Control and
+    # invisible-format characters (BiDi controls, zero-width characters,
+    # U+2028/U+2029) are refused anywhere on a line, comments included, as
+    # `verify.rs` refuses them: otherwise a separator could hide a row
+    # behind a "#".
     lines = _read_manifest(manifest).split("\n")
     for i, ln in enumerate(lines):
         if i < len(lines) - 1:
             ln = ln.removesuffix("\r")
-        if any(c != "\t" and unicodedata.category(c) == "Cc" for c in ln):
+        if any(
+            c != "\t" and (unicodedata.category(c) == "Cc" or _is_invisible_format(c))
+            for c in ln
+        ):
             raise SystemExit(
-                f"{manifest}: a line contains a control character; refusing to write"
+                f"{manifest}: a line contains a control or invisible character; "
+                "refusing to write"
             )
         if ln.strip().startswith("#") or not ln.strip():
             continue
@@ -541,6 +561,22 @@ def selftest() -> int:
             (
                 f"# h\n/ ubifs size=4096 sha256={good_sha} ok\r",
                 "accepted a bare carriage return at the end of the file",
+            ),
+            # A failed row hidden behind "#" and an invisible separator, next
+            # to a valid rootfs row: refused, as `orx verify` refuses it.
+            (
+                (
+                    f"/ ubifs size=4096 sha256={good_sha} ok\n"
+                    f"# h\u2028/data ubifs size=4096 sha256={good_sha} failed\n"
+                ),
+                "hid a failed row behind U+2028",
+            ),
+            (
+                (
+                    f"/ ubifs size=4096 sha256={good_sha} ok\n"
+                    f"# h\u2029/data ubifs size=4096 sha256={good_sha} failed\n"
+                ),
+                "hid a failed row behind U+2029",
             ),
         ]:
             m.write_text(text, encoding="utf-8")
