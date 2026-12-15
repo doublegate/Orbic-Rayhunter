@@ -316,6 +316,9 @@ pub(crate) fn san(s: &str) -> String {
 /// operators (U+180E, U+200B..D, U+2060..5), the line/paragraph separators
 /// (U+2028/9, which some terminals and log viewers render as a line break), and
 /// the BOM/ZWNBSP. Shared so the call sites cannot drift apart.
+///
+/// `scripts/orbic-ota-block.py` (`_is_invisible_format`) mirrors this list for
+/// its backup gate; change both together (its selftest covers each range).
 pub fn is_invisible_format(c: char) -> bool {
     matches!(
         c,

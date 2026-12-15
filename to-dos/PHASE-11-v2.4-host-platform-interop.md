@@ -107,9 +107,9 @@ The release ships the tested v2.3.0 daemon unchanged. Current state lives in
       shutdown when the DIAG reader exits, `405`/`400` replies, gate ordering in `orx`, the fd guard
       and `\n` splitting in `orbic-ota-block.py`, and mode-file restore edge cases. Stripping local
       references from patches 0075 and 0076 moved to T-OR-166 (see ROADMAP).
-- [ ] T-OR-218 (patches 0075/0076, `orx`, scripts, docs): PR #90 review leftovers: RFC 9110 token checks
+- [x] T-OR-218 (patches 0075/0076, `orx`, scripts, docs): PR #90 review leftovers: RFC 9110 token checks
       in `classify`, one shared pre-validation helper for the two `verify` gate paths, and small
-      test and doc additions (see ROADMAP).
+      test and doc additions, plus agy round 7 (stop-first `biased` selects in the tap; see ROADMAP).
 
 ## Verification
 

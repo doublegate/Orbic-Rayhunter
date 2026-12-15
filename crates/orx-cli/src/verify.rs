@@ -318,13 +318,25 @@ pub fn gate_from_verdicts(entries: &[ManifestEntry], verdicts: &[Verdict]) -> Re
     if entries.len() != verdicts.len() {
         return Err("internal error: entries/verdicts length mismatch".to_string());
     }
-    rootfs_index(entries)?;
-    for e in entries {
-        check_state(e)?;
-    }
+    precheck(entries)?;
     for (e, v) in entries.iter().zip(verdicts) {
         if !matches!(v, Verdict::Ok) {
             return Err(failed(e, v));
+        }
+    }
+    Ok(())
+}
+
+/// Every gate check that needs no hashing, in the one order both gates use:
+/// exactly one rootfs `/` entry, then each row's state and its size, sha256
+/// and archive name. A manifest that fails it is refused before any archive
+/// is read, and a new check added here reaches both gates.
+fn precheck(entries: &[ManifestEntry]) -> Result<(), String> {
+    rootfs_index(entries)?;
+    for e in entries {
+        check_state(e)?;
+        if let Err(v) = checked_metadata(e) {
+            return Err(failed(e, &v));
         }
     }
     Ok(())
@@ -435,13 +447,7 @@ fn gate_with(
     mut verify: impl FnMut(&Path, &ManifestEntry) -> Verdict,
 ) -> Result<(), String> {
     let entries = parse_manifest(&read_manifest_text(&dir.join("MANIFEST.txt"))?)?;
-    rootfs_index(&entries)?;
-    for e in &entries {
-        check_state(e)?;
-        if let Err(v) = checked_metadata(e) {
-            return Err(failed(e, &v));
-        }
-    }
+    precheck(&entries)?;
     for e in &entries {
         let v = verify(dir, e);
         if !matches!(v, Verdict::Ok) {
@@ -460,7 +466,7 @@ mod tests {
 # orx backup 192.168.1.1
 # <mountpoint> <fstype> size=<bytes> sha256=<hex> <state>
 / ubifs size=4096 sha256=SHA ok
-/data rootfs size=4096 entries=3 sha256=SHA ok-live";
+/data ubifs size=4096 entries=3 sha256=SHA ok-live";
 
     fn setup(dir: &Path, root_bytes: &[u8]) -> String {
         let sha = crate::sha256::hex(root_bytes);
@@ -579,7 +585,7 @@ mod tests {
         // A later row without a sha256: refused before any archive is read.
         std::fs::write(
             d.path().join("MANIFEST.txt"),
-            format!("/ ubifs size=4096 sha256={sha} ok\n/data rootfs size=4096 ok-live\n"),
+            format!("/ ubifs size=4096 sha256={sha} ok\n/data ubifs size=4096 ok-live\n"),
         )
         .unwrap();
         let e = gate_with(d.path(), count).unwrap_err();
@@ -590,7 +596,7 @@ mod tests {
         std::fs::write(
             d.path().join("MANIFEST.txt"),
             format!(
-                "/ ubifs size=4096 sha256={sha} ok\n/data rootfs size=4096 sha256={sha} ok-live\n"
+                "/ ubifs size=4096 sha256={sha} ok\n/data ubifs size=4096 sha256={sha} ok-live\n"
             ),
         )
         .unwrap();
@@ -727,6 +733,29 @@ mod tests {
         assert!(!safe_archive_name(".."));
         assert!(!safe_archive_name("a/b"));
         assert!(safe_archive_name("root"));
+    }
+
+    #[test]
+    fn both_gates_refuse_an_unsafe_mountpoint_before_reading_any_archive() {
+        let d = TempDir::new();
+        let sha = "a".repeat(64);
+        // `/..` parses, but its archive name is `..`.
+        let text =
+            format!("/ ubifs size=4096 sha256={sha} ok\n/.. ubifs size=4096 sha256={sha} ok\n");
+        std::fs::write(d.path().join("MANIFEST.txt"), &text).unwrap();
+        let calls = std::cell::Cell::new(0);
+        let e = gate_with(d.path(), |_: &Path, _: &ManifestEntry| {
+            calls.set(calls.get() + 1);
+            Verdict::Ok
+        })
+        .unwrap_err();
+        assert!(e.contains("unsafe archive name"), "{e}");
+        assert_eq!(calls.get(), 0, "no archive read for an unsafe row");
+        // The shared pre-check refuses it even given verdicts that all passed.
+        let entries = parse(&text);
+        let passed: Vec<Verdict> = entries.iter().map(|_| Verdict::Ok).collect();
+        let e = gate_from_verdicts(&entries, &passed).unwrap_err();
+        assert!(e.contains("unsafe archive name"), "{e}");
     }
 
     #[test]

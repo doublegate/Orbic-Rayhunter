@@ -1,4 +1,4 @@
-From dbec2ac44f08892cbe95db0d5c3ca028ff047804 Mon Sep 17 00:00:00 2001
+From 33ab0315a0c3e55c277e7dbd2270c7a39752edc1 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 13 Dec 2026 14:36:04 -0500
 Subject: [UPSTREAM] gsmtap: keep EARFCNs above 16383 out of the 14-bit ARFCN
@@ -19,10 +19,10 @@ Checked on a real recording: the 53 band-66 RRC messages carry the
 comment, read ARFCN 0 and still decode as LTE RRC. Detection is
 unchanged (analyzers read the EARFCN from ML1, not the pcap).
 ---
- lib/src/gsmtap/mod.rs    | 46 +++++++++++++++++++
- lib/src/gsmtap/parser.rs | 11 ++++-
- lib/src/pcap.rs          | 98 ++++++++++++++++++++++++++++++++++++++++
- 3 files changed, 153 insertions(+), 2 deletions(-)
+ lib/src/gsmtap/mod.rs    |  46 ++++++++++++++
+ lib/src/gsmtap/parser.rs |  11 +++-
+ lib/src/pcap.rs          | 133 +++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 188 insertions(+), 2 deletions(-)
 
 diff --git a/lib/src/gsmtap/mod.rs b/lib/src/gsmtap/mod.rs
 index 7e9a616..7980662 100644
@@ -124,7 +124,7 @@ index 6070974..3946d1d 100644
  
      // --- 2G/3G L3 (T-OR-140); synthetic logs ---
 diff --git a/lib/src/pcap.rs b/lib/src/pcap.rs
-index 4a523b8..808f1de 100644
+index 4a523b8..141cf3e 100644
 --- a/lib/src/pcap.rs
 +++ b/lib/src/pcap.rs
 @@ -125,6 +125,10 @@ where
@@ -157,7 +157,7 @@ index 4a523b8..808f1de 100644
          let packet = EnhancedPacketBlock {
              interface_id: 0,
              timestamp: duration,
-@@ -167,3 +183,85 @@ where
+@@ -167,3 +183,120 @@ where
          Ok(())
      }
  }
@@ -206,6 +206,41 @@ index 4a523b8..808f1de 100644
 +        }
 +        assert_eq!(packets.len(), 1, "one packet written");
 +        packets.remove(0)
++    }
++
++    /// The 16-bit ARFCN field of the file's only packet's GSMTAP header,
++    /// read from the packet bytes (the header is the 16 bytes before the
++    /// one-byte payload `export` writes).
++    async fn packet_arfcn_field(file: &[u8]) -> u16 {
++        let mut reader = PcapNgReader::new(file).await.unwrap();
++        while let Some(block) = reader.next_block().await {
++            if let Block::EnhancedPacket(epb) = block.unwrap() {
++                let gsmtap = &epb.data[epb.data.len() - 17..];
++                assert_eq!(gsmtap[0], 2, "GSMTAP version 2 header");
++                return u16::from_be_bytes([gsmtap[4], gsmtap[5]]);
++            }
++        }
++        panic!("no packet written");
++    }
++
++    // A narrow channel is in the header's 14-bit ARFCN field; a wide one
++    // leaves the field 0 (its number is only in the comment), so a reader
++    // that ignores comments never sees a truncated, wrong channel.
++    #[tokio::test]
++    async fn a_wide_channel_leaves_the_arfcn_field_zero() {
++        let lte = GsmtapType::LteRrc(LteRrcSubtype::DlDcch);
++        assert_eq!(
++            packet_arfcn_field(&export(lte, 1850, None).await).await,
++            1850
++        );
++        assert_eq!(
++            packet_arfcn_field(&export(lte, 16383, None).await).await,
++            16383
++        );
++        for wide in [16384, 66486] {
++            let field = packet_arfcn_field(&export(lte, wide, None).await).await;
++            assert_eq!(field & 0x3fff, 0, "EARFCN {wide}: field {field:#06x}");
++        }
 +    }
 +
 +    // A wide channel number is carried in a packet comment keyed by the
