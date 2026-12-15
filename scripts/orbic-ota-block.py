@@ -127,10 +127,13 @@ def _open_regular(path: Path, what: str):
         raise SystemExit(
             f"{what} not found or not a regular file: {path} ({e.strerror})"
         ) from None
-    if not stat.S_ISREG(os.fstat(fd).st_mode):
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise SystemExit(f"{what} not found or not a regular file: {path}")
+        return os.fdopen(fd, "rb")
+    except BaseException:
         os.close(fd)
-        raise SystemExit(f"{what} not found or not a regular file: {path}")
-    return os.fdopen(fd, "rb")
+        raise
 
 
 def _archive_name(mountpoint: str) -> str:
@@ -138,10 +141,12 @@ def _archive_name(mountpoint: str) -> str:
     return "root" if mountpoint == "/" else mountpoint.strip("/").replace("/", "-")
 
 
-def _verify_archive(manifest: Path, mountpoint: str, toks: dict[str, str]) -> None:
-    """Raise unless the entry's archive exists as a regular file of at least
-    1 KiB and matches the size and SHA-256 the manifest records (both required:
-    an entry without them cannot be verified, so it is not a backup)."""
+def _entry_target(
+    manifest: Path, mountpoint: str, toks: dict[str, str]
+) -> tuple[Path, str, str]:
+    """The entry's archive path, recorded size and SHA-256, or a refusal if
+    either is missing or malformed (an entry without them cannot be verified,
+    so it is not a backup) or the archive name is unsafe. Reads no archive."""
     label = _label(mountpoint)
     size_s, want = toks.get("size"), toks.get("sha256", "")
     if (
@@ -157,7 +162,12 @@ def _verify_archive(manifest: Path, mountpoint: str, toks: dict[str, str]) -> No
         raise SystemExit(
             f"{manifest}: unsafe archive name for {label}; refusing to write"
         )
-    tar = manifest.parent / f"{name}.tar"
+    return manifest.parent / f"{name}.tar", size_s, want
+
+
+def _verify_archive(tar: Path, size_s: str, want: str) -> None:
+    """Raise unless `tar` is a regular file of at least 1 KiB that matches the
+    recorded size and SHA-256."""
     with _open_regular(tar, "archive") as fh:
         size = os.fstat(fh.fileno()).st_size
         if size < 1024:
@@ -172,7 +182,9 @@ def _verify_archive(manifest: Path, mountpoint: str, toks: dict[str, str]) -> No
                 h.update(chunk)
                 read += len(chunk)
         except OSError as e:
-            raise SystemExit(f"{tar}: read failed ({e.strerror}); refusing to write")
+            raise SystemExit(
+                f"{tar}: read failed ({e.strerror}); refusing to write"
+            ) from None
     if read != size:
         raise SystemExit(f"{tar} changed size while hashing; refusing to write")
     if h.hexdigest() != want.lower():
@@ -261,9 +273,11 @@ def _backup_gate(manifest: Path) -> None:
                 f"{manifest}: {_label(f[0])} state is {f[-1][:40]!r}, not ok/ok-live; "
                 "refusing to write"
             )
-    toks = [_tokens(manifest, f) for f in rows]
-    for f, t in zip(rows, toks):
-        _verify_archive(manifest, f[0], t)
+    # Then every entry's metadata, so a malformed later row is refused before
+    # any archive is hashed; only then the archives themselves.
+    targets = [_entry_target(manifest, f[0], _tokens(manifest, f)) for f in rows]
+    for tar, size_s, want in targets:
+        _verify_archive(tar, size_s, want)
 
 
 def apply_block(sock_factory, ip: str, port: int, out_dir: Path) -> int:
@@ -480,6 +494,20 @@ def selftest() -> int:
         if _gate_raises(m):
             print("  FAIL gate rejected the restored good archive")
             bad += 1
+        # (8) a malformed later row is refused before any archive is hashed.
+        hashed: list[Path] = []
+        real_verify = globals()["_verify_archive"]
+        globals()["_verify_archive"] = lambda tar, *_: hashed.append(tar)
+        try:
+            m.write_text(
+                f"# h\n/ ubifs size=4096 sha256={good_sha} ok\n/data ubifs size=1 ok\n",
+                encoding="utf-8",
+            )
+            if not _gate_raises(m) or hashed:
+                print("  FAIL gate hashed an archive before checking every row")
+                bad += 1
+        finally:
+            globals()["_verify_archive"] = real_verify
 
     # run() must reassemble the marker + status even when TCP splits them: a fake
     # socket captures the random marker run() sends, then delivers output and the

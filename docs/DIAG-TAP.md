@@ -81,7 +81,8 @@ curl -fsSN -u admin --output data/diag/live.qmdl http://127.0.0.1:43555/diag  # 
 `-f` makes curl fail on a `401` (wrong password) or `503` (both slots taken) instead of exiting 0
 with an empty file; `-N` writes each chunk as it arrives, so stopping with Ctrl-C keeps everything
 received (and piping into Wireshark works); `chmod 700` tightens `data/diag` even if it already
-existed. The stream has no length or end marker, so curl exits 0 however it ends: when the tap
+existed. An existing `live.qmdl` keeps its own mode, because curl overwrites it in place, so use a
+new file name for each capture or delete the old file first. The stream has no length or end marker, so curl exits 0 however it ends: when the tap
 drops a stalled client, the daemon restarts or the device reboots, the file simply stops. Check the
 capture's time span rather than curl's exit status.
 

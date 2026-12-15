@@ -25,7 +25,8 @@
   policy. `orbic-ota-block.py` now also reads the manifest as strictly as `orx`: a symlinked or
   oversized manifest, a repeated key or a token that is not `key=value` is refused, and the
   manifest and each archive are opened without following symlinks and checked on the open file,
-  so nothing can be swapped in between the check and the hash. Existing
+  so nothing can be swapped in between the check and the hash; every row is checked before any
+  archive is hashed. Existing
   complete backups pass unchanged.
 
 ### Fixed

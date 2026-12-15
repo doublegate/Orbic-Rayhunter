@@ -38,7 +38,9 @@ in the default composition the tap is unreachable from USB and Wi-Fi and the dae
 unaffected; after the documented ADB switch it is reachable through `adb forward` only, and the
 restore returns the stock composition. The restore is rehearsed as written in
 `docs/BACKUP-AND-RECOVERY.md`, including that the device's BusyBox provides the `od` its byte
-comparison uses (fix the doc if it does not).
+comparison uses (fix the doc if it does not). With two tap clients connected under the `full`
+capture profile, the daemon's RSS is recorded and stays within the device's memory headroom (the
+256-slot shared buffer holds whole DIAG containers).
 
 ## Sprint 11.2: Cell-observation platform (v2.4.0, part 2)
 
