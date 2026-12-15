@@ -546,9 +546,9 @@ def selftest() -> int:
                 bad += 1
         finally:
             globals()["_verify_archive"] = real_verify
-        # (9) lines split on "\n" only, as in `verify.rs`: U+2028 does not end
-        # a comment line (so the gate finds no rootfs row), and a control
-        # character is refused.
+        # (9) lines split on "\n" or "\r\n" only, as in `verify.rs`; control
+        # and invisible-format characters (U+2028/U+2029 included) are
+        # refused anywhere on a line, comments too.
         for text, why in [
             (
                 f"# h\u2028/ ubifs size=4096 sha256={good_sha} ok\n",

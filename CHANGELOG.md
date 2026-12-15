@@ -6,17 +6,16 @@
   and an `[api_auth]` password, the daemon streams the modem's raw DIAG messages (QMDL format) at
   `GET /diag` on a listener bound to `127.0.0.1` only, so SCAT or QCSuper can read alongside
   Rayhunter over `adb forward`. The stream is unredacted (IMSI, IMEI, SMS, signalling). The tap is
-  config-file-only (the config API also refuses to move the web UI onto the tap's port), refuses
-  to start without a password, accepts exactly one `Authorization` header, and streams to at most
-  two clients. A connection takes one of those two slots only after it authenticates, so local
-  connections that never finish a request cannot hold the streaming slots (T-OR-217). It
-  caps its "busy" replies so a retrying client cannot pile up work, answers `405` to other methods
-  on `/diag` and `400` to a malformed header line (no colon, an empty name, or whitespace before
-  the colon), closes every refused connection cleanly
-  within 1 s so curl sees the status code (decided by the request head alone, whatever TCP does
-  with a body), never blocks the capture loop, and disconnects its clients if the daemon's DIAG
-  reader stops. It forwards only the log codes
-  the active `capture_profile` enables and sends nothing to the modem. See
+  config-file-only (the config API also refuses to move the web UI onto the tap's port), refuses to
+  start without a password, accepts exactly one `Authorization` header, and streams to at most two
+  clients. A connection takes one of those two slots only after it authenticates, so local
+  connections that never finish a request cannot hold the streaming slots (T-OR-217). It caps its
+  "busy" replies so a retrying client cannot pile up work, answers `405` to other methods on `/diag`
+  and `400` to a malformed header line (no colon, an empty name, or whitespace before the colon),
+  closes every refused connection cleanly within 1 s so curl sees the status code (decided by the
+  request head alone, whatever TCP does with a body), never blocks the capture loop, and disconnects
+  its clients if the daemon's DIAG reader stops. It forwards only the log codes the active
+  `capture_profile` enables and sends nothing to the modem. See
   [docs/DIAG-TAP.md](docs/DIAG-TAP.md). Daemon change: the device test, including the USB-mode
   switch, is pending.
 
@@ -33,9 +32,9 @@
   so nothing can be swapped in between the check and the hash; every row is checked before any
   archive is hashed, and manifest lines split on `\n` only, with control and invisible-format
   characters (BiDi controls, zero-width characters, U+2028/U+2029) refused even in comments, as in
-  `orx`, so a separator cannot hide a failed row behind a `#`. `orx`'s write gate likewise checks every row before reading any archive and stops at the
-  first archive that fails; `orx verify` still checks and reports them all (T-OR-217). Existing
-  complete backups pass unchanged.
+  `orx`, so a separator cannot hide a failed row behind a `#`. `orx`'s write gate likewise checks
+  every row before reading any archive and stops at the first archive that fails; `orx verify`
+  still checks and reports them all (T-OR-217). Existing complete backups pass unchanged.
 
 ### Fixed
 
