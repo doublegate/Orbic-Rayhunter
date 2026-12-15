@@ -224,34 +224,34 @@ fn hash_reader(f: &mut std::fs::File) -> Result<(String, u64), String> {
     Ok((crate::sha256::hex_of(h), total))
 }
 
-/// The verdict for an entry whose manifest row cannot be verified at all (no
-/// valid size and sha256, or an unsafe archive name), decided without touching
-/// the disk; `None` when the row is complete.
-fn metadata_verdict(entry: &ManifestEntry) -> Option<Verdict> {
+/// A manifest row's expected size, sha256 and archive name, checked without
+/// touching the disk; the verdict when the row cannot be verified at all (no
+/// valid size and sha256, or an unsafe archive name).
+fn checked_metadata(entry: &ManifestEntry) -> Result<(u64, &str, String), Verdict> {
     // A checksum is mandatory: without a valid size AND a valid 64-hex sha256
     // there is nothing to verify, and an unverified archive is not a backup.
-    match (entry.size, entry.sha256.as_ref()) {
-        (Some(_), Some(want)) if is_sha256_hex(want) => {}
-        _ => return Some(Verdict::MissingMetadata),
+    let (Some(size), Some(want)) = (entry.size, entry.sha256.as_deref()) else {
+        return Err(Verdict::MissingMetadata);
+    };
+    if !is_sha256_hex(want) {
+        return Err(Verdict::MissingMetadata);
     }
-    if !safe_archive_name(&archive_name(&entry.mountpoint)) {
-        return Some(Verdict::ReadError(format!(
+    let name = archive_name(&entry.mountpoint);
+    if !safe_archive_name(&name) {
+        return Err(Verdict::ReadError(format!(
             "unsafe archive name from mountpoint {:?}",
             entry.mountpoint
         )));
     }
-    None
+    Ok((size, want, name))
 }
 
 /// Verify one manifest entry's archive on disk in `dir`.
 pub fn verify_entry(dir: &Path, entry: &ManifestEntry) -> Verdict {
-    if let Some(v) = metadata_verdict(entry) {
-        return v;
-    }
-    let (Some(expected), Some(want)) = (entry.size, entry.sha256.as_ref()) else {
-        return Verdict::MissingMetadata;
+    let (expected, want, name) = match checked_metadata(entry) {
+        Ok(m) => m,
+        Err(v) => return v,
     };
-    let name = archive_name(&entry.mountpoint);
     let path = dir.join(format!("{name}.tar"));
     // Reject a symlink or non-regular file before opening (the backup dir is
     // untrusted); `symlink_metadata` does not follow the final symlink. Keep the
@@ -438,7 +438,7 @@ fn gate_with(
     rootfs_index(&entries)?;
     for e in &entries {
         check_state(e)?;
-        if let Some(v) = metadata_verdict(e) {
+        if let Err(v) = checked_metadata(e) {
             return Err(failed(e, &v));
         }
     }

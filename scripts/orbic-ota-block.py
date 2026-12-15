@@ -251,12 +251,15 @@ def _backup_gate(manifest: Path) -> None:
     full backup). Tokens are parsed by key, so both the Python
     (`size= entries= sha256=`) and Rust (`size= sha256=`) layouts are accepted."""
     rows = []
-    # Lines end at "\n" only (a trailing "\r" is dropped), as Rust's
-    # `str::lines` in `verify.rs` splits them; `splitlines` would also split
-    # on form feeds, U+2028 and other separators the Rust side does not.
-    # Control characters are refused, as `verify.rs` refuses them.
-    for ln in _read_manifest(manifest).split("\n"):
-        ln = ln.removesuffix("\r")
+    # Lines end at "\n" or "\r\n" only, as Rust's `str::lines` in `verify.rs`
+    # splits them; `splitlines` would also split on form feeds, U+2028 and
+    # other separators the Rust side does not. A "\r" not followed by "\n"
+    # (at the end of the file, say) stays in the line. Control characters
+    # are refused, as `verify.rs` refuses them.
+    lines = _read_manifest(manifest).split("\n")
+    for i, ln in enumerate(lines):
+        if i < len(lines) - 1:
+            ln = ln.removesuffix("\r")
         if any(c != "\t" and unicodedata.category(c) == "Cc" for c in ln):
             raise SystemExit(
                 f"{manifest}: a line contains a control character; refusing to write"
@@ -534,6 +537,10 @@ def selftest() -> int:
             (
                 f"# h\n/ ubifs size=4096 sha256={good_sha} ok\x0b\n",
                 "accepted a control character",
+            ),
+            (
+                f"# h\n/ ubifs size=4096 sha256={good_sha} ok\r",
+                "accepted a bare carriage return at the end of the file",
             ),
         ]:
             m.write_text(text, encoding="utf-8")

@@ -1,4 +1,4 @@
-From 4eba3fbc0a0c3bd5a788c9e4ef6d3b676af355ef Mon Sep 17 00:00:00 2001
+From 00ed9eaa248eb9ca79b82c9f7c7160f56c49a391 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 13 Dec 2026 14:36:04 -0500
 Subject: [UPSTREAM] gsmtap: keep EARFCNs above 16383 out of the 14-bit ARFCN
@@ -19,10 +19,10 @@ Checked on a real recording: the 53 band-66 RRC messages carry the
 comment, read ARFCN 0 and still decode as LTE RRC. Detection is
 unchanged (analyzers read the EARFCN from ML1, not the pcap).
 ---
- lib/src/gsmtap/mod.rs    | 32 ++++++++++++++
+ lib/src/gsmtap/mod.rs    | 32 +++++++++++++
  lib/src/gsmtap/parser.rs | 11 ++++-
- lib/src/pcap.rs          | 96 ++++++++++++++++++++++++++++++++++++++++
- 3 files changed, 137 insertions(+), 2 deletions(-)
+ lib/src/pcap.rs          | 98 ++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 139 insertions(+), 2 deletions(-)
 
 diff --git a/lib/src/gsmtap/mod.rs b/lib/src/gsmtap/mod.rs
 index 7e9a616..7a999b3 100644
@@ -110,7 +110,7 @@ index 6070974..3946d1d 100644
  
      // --- 2G/3G L3 (T-OR-140); synthetic logs ---
 diff --git a/lib/src/pcap.rs b/lib/src/pcap.rs
-index 4a523b8..07c9711 100644
+index 4a523b8..808f1de 100644
 --- a/lib/src/pcap.rs
 +++ b/lib/src/pcap.rs
 @@ -125,6 +125,10 @@ where
@@ -143,7 +143,7 @@ index 4a523b8..07c9711 100644
          let packet = EnhancedPacketBlock {
              interface_id: 0,
              timestamp: duration,
-@@ -167,3 +183,83 @@ where
+@@ -167,3 +183,85 @@ where
          Ok(())
      }
  }
@@ -225,6 +225,8 @@ index 4a523b8..07c9711 100644
 +        let umts = GsmtapType::UmtsRrc(UmtsRrcSubtype::DlDcch);
 +        let wide_umts = packet_comments(&export(umts, 20000, None).await).await;
 +        assert_eq!(wide_umts, ["{\"uarfcn\":20000}"]);
++        let other = packet_comments(&export(GsmtapType::Abis, 20000, None).await).await;
++        assert_eq!(other, ["{\"arfcn\":20000}"], "any other type: plain arfcn");
 +    }
 +}
 -- 

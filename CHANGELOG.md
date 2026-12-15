@@ -9,7 +9,7 @@
   config-file-only (the config API also refuses to move the web UI onto the tap's port), refuses
   to start without a password, accepts exactly one `Authorization` header, and streams to at most
   two clients. A connection takes one of those two slots only after it authenticates, so local
-  connections that never finish a request cannot lock an authenticated client out (T-OR-217). It
+  connections that never finish a request cannot hold the streaming slots (T-OR-217). It
   caps its "busy" replies so a retrying client cannot pile up work, answers `405` to other methods
   on `/diag` and `400` to a header line without a colon, closes every refused connection cleanly
   within 1 s so curl sees the status code (decided by the request head alone, whatever TCP does
@@ -42,7 +42,8 @@
   truncated to a wrong, smaller number. The field now reads 0 (as SCAT writes it) and the real
   EARFCN is in a pcapng packet comment, `{"earfcn":N}`, which Wireshark shows on the frame; the
   packets still decode as LTE RRC. The key follows the GSMTAP type (`uarfcn` for UMTS, `arfcn`
-  otherwise), so a future non-LTE caller is not mislabelled (T-OR-217). Detection was never affected. Daemon change: device test pending.
+  otherwise), so a future non-LTE caller is not mislabelled (T-OR-217). Detection was never
+  affected. Daemon change: device test pending.
 - **Two flaky tests** (development only):
   - `orx`'s `check_bin_runs_with_config_passthrough` failed about once in 300 runs with "Text file
     busy": another test thread could fork while the test still had its fake script open for

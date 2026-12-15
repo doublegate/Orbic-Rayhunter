@@ -1,4 +1,4 @@
-From a25682a990cfb51ab826680e93e3a5967c215570 Mon Sep 17 00:00:00 2001
+From 722010d672bd84e5d1cdf17b54fec4115a3417c7 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 13 Dec 2026 14:47:46 -0500
 Subject: [UPSTREAM] daemon: opt-in raw DIAG tap on a loopback listener
@@ -45,11 +45,11 @@ stops, and finishes every task on shutdown with a stalled reader.
  daemon/src/auth.rs     |    2 +-
  daemon/src/config.rs   |   16 +
  daemon/src/diag.rs     |   11 +
- daemon/src/diag_tap.rs | 1093 ++++++++++++++++++++++++++++++++++++++++
+ daemon/src/diag_tap.rs | 1138 ++++++++++++++++++++++++++++++++++++++++
  daemon/src/lib.rs      |    2 +
  daemon/src/main.rs     |   10 +
  daemon/src/server.rs   |   72 +++
- 7 files changed, 1205 insertions(+), 1 deletion(-)
+ 7 files changed, 1250 insertions(+), 1 deletion(-)
  create mode 100644 daemon/src/diag_tap.rs
 
 diff --git a/daemon/src/auth.rs b/daemon/src/auth.rs
@@ -137,10 +137,10 @@ index efb77af..b238f53 100644
                          },
 diff --git a/daemon/src/diag_tap.rs b/daemon/src/diag_tap.rs
 new file mode 100644
-index 0000000..2df92d4
+index 0000000..c564e33
 --- /dev/null
 +++ b/daemon/src/diag_tap.rs
-@@ -0,0 +1,1093 @@
+@@ -0,0 +1,1138 @@
 +//! Raw DIAG tap (T-OR-141): an opt-in, loopback-only stream of the modem's
 +//! DIAG messages, so a second tool (SCAT, QCSuper, a live Wireshark pipeline)
 +//! can read alongside Rayhunter, which is `/dev/diag`'s only consumer.
@@ -158,14 +158,17 @@ index 0000000..2df92d4
 +//!   with `adb forward`, which needs an ADB-capable USB composition;
 +//! - a connection takes a streaming slot only once it has authenticated, and
 +//!   at most `MAX_CLIENTS` stream at once; until then it holds one of
-+//!   `MAX_PENDING` places, so local clients that never finish a request
-+//!   cannot keep authenticated ones out of the stream for `REQUEST_TIMEOUT`;
++//!   `MAX_PENDING` places. Connections that never finish a request never
++//!   hold a streaming slot, but `MAX_PENDING` of them can turn further
++//!   connections away with a `503` until they finish or time out
++//!   (`REQUEST_TIMEOUT`);
 +//! - the fan-out is a bounded, lossy broadcast channel, and every read and
 +//!   write is bounded by a timeout and by shutdown: a stalled reader loses data
 +//!   and is eventually dropped, and never blocks the capture loop or shutdown;
-+//! - the listener holds only a weak handle on the channel: if the DIAG reader
-+//!   stops without a daemon shutdown, every client is disconnected and the
-+//!   listener closes, instead of serving a stream that never moves.
++//! - the listener holds only a weak handle on the channel and is woken when
++//!   the capture loop's sender is dropped: if the DIAG reader stops without a
++//!   daemon shutdown, every client is disconnected and the listener closes at
++//!   once, instead of serving a stream that never moves.
 +//!
 +//! Protocol: `GET /diag` with an `Authorization: Basic` header answers `200` and
 +//! then streams the raw DIAG messages, concatenated exactly as in a QMDL file,
@@ -189,7 +192,7 @@ index 0000000..2df92d4
 +/// Concurrent streaming clients; the device is single-core armv7.
 +pub const MAX_CLIENTS: usize = 2;
 +/// Connections still sending their request, or being refused, at once. They
-+/// hold no streaming slot, so these cannot keep an authenticated client out.
++/// hold no streaming slot; when all are taken a new connection gets a `503`.
 +pub const MAX_PENDING: usize = 4;
 +/// Slots in the one ring buffer all clients share; a client that falls this
 +/// far behind the newest container starts losing data.
@@ -214,8 +217,30 @@ index 0000000..2df92d4
 +/// not spin on the single-core device.
 +const ACCEPT_BACKOFF: Duration = Duration::from_millis(250);
 +
-+/// The capture loop's side of the fan-out.
-+pub type TapSender = broadcast::Sender<Arc<Vec<u8>>>;
++/// The capture loop's side of the fan-out: the only strong sender on the
++/// channel. Dropping it (the DIAG reader stopped) closes every client's
++/// receiver and wakes the listener, which then closes.
++pub struct TapSender {
++    tx: broadcast::Sender<Arc<Vec<u8>>>,
++    // Declared after `tx`, so the channel is already closed when the
++    // listener is woken.
++    _stopped: tokio_util::sync::DropGuard,
++}
++
++impl TapSender {
++    /// Clients currently streaming.
++    pub fn receiver_count(&self) -> usize {
++        self.tx.receiver_count()
++    }
++
++    /// Queue one container for every client; never blocks.
++    pub fn send(
++        &self,
++        bytes: Arc<Vec<u8>>,
++    ) -> Result<usize, broadcast::error::SendError<Arc<Vec<u8>>>> {
++        self.tx.send(bytes)
++    }
++}
 +
 +/// The address the tap binds: loopback only, never `bind_address`.
 +pub fn bind_addr(port: u16) -> SocketAddr {
@@ -329,14 +354,27 @@ index 0000000..2df92d4
 +    // Weak: the capture loop's sender is the only strong one, so the channel
 +    // closes, and the tap with it, when the DIAG reader stops.
 +    let weak = tx.downgrade();
++    // Cancelled when the capture loop's `TapSender` is dropped, so the accept
++    // loop does not wait for another connection to notice.
++    let reader_stopped = CancellationToken::new();
 +    let tracker = task_tracker.clone();
++    let stopped = reader_stopped.clone();
 +    task_tracker.spawn(async move {
 +        serve(
-+            listener, weak, username, password, shutdown, tracker, busy_cap,
++            listener,
++            weak,
++            stopped,
++            Arc::new((username, password)),
++            shutdown,
++            tracker,
++            busy_cap,
 +        )
 +        .await;
 +    });
-+    tx
++    TapSender {
++        tx,
++        _stopped: reader_stopped.drop_guard(),
++    }
 +}
 +
 +/// Write `bytes`, giving up on shutdown or after `WRITE_TIMEOUT`. `false`
@@ -364,8 +402,8 @@ index 0000000..2df92d4
 +async fn serve(
 +    listener: TcpListener,
 +    tx: broadcast::WeakSender<Arc<Vec<u8>>>,
-+    username: String,
-+    password: String,
++    reader_stopped: CancellationToken,
++    creds: Arc<(String, String)>,
 +    shutdown: CancellationToken,
 +    tracker: TaskTracker,
 +    busy_cap: usize,
@@ -378,10 +416,13 @@ index 0000000..2df92d4
 +    let pending = Arc::new(Semaphore::new(MAX_PENDING));
 +    // A permit per 503 reply in flight; none left means close at once.
 +    let busy = Arc::new(Semaphore::new(busy_cap));
-+    let creds = Arc::new((username, password));
 +    loop {
 +        let (mut stream, _) = tokio::select! {
 +            _ = shutdown.cancelled() => return,
++            _ = reader_stopped.cancelled() => {
++                warn!("raw DIAG tap: the DIAG reader has stopped; closing the tap");
++                return;
++            }
 +            accepted = listener.accept() => match accepted {
 +                Ok(c) => c,
 +                Err(e) => {
@@ -394,7 +435,7 @@ index 0000000..2df92d4
 +                }
 +            },
 +        };
-+        if tx.strong_count() == 0 {
++        if reader_stopped.is_cancelled() {
 +            warn!("raw DIAG tap: the DIAG reader has stopped; closing the tap");
 +            return;
 +        }
@@ -605,15 +646,16 @@ index 0000000..2df92d4
 +        return;
 +    };
 +    drop(pending);
++    // Subscribe only now, after authentication: an unauthenticated connection
++    // never holds a receiver (so no copies are made for it). The strong
++    // sender is dropped before the reply is written, so a client slow to take
++    // its `200` cannot keep the channel open after the capture loop's sender
++    // is gone; containers sent meanwhile wait in `rx`.
++    let mut rx = tx.subscribe();
++    drop(tx);
 +    if !write_bounded(&mut stream, reply, &shutdown).await {
 +        return;
 +    }
-+    // Subscribe only now, after authentication: an unauthenticated or stalled
-+    // connection never holds a receiver (so no copies are made for it). The
-+    // strong sender is dropped at once, so the capture loop's stays the only
-+    // one and its exit closes this receiver.
-+    let mut rx = tx.subscribe();
-+    drop(tx);
 +    info!("raw DIAG tap: client connected");
 +    // Watch the socket while streaming: a client that disconnects during a
 +    // quiet period (no DIAG traffic) frees its slot at once instead of when
@@ -1082,9 +1124,8 @@ index 0000000..2df92d4
 +            .expect("the stream ends when the reader stops")
 +            .unwrap();
 +        assert!(rest.is_empty());
-+        // The accept loop notices on its next connection and stops; the
++        // The accept loop is woken without another connection, and the
 +        // listener then refuses connections.
-+        let _ = TcpStream::connect(bind_addr(port)).await;
 +        tracker.close();
 +        tokio::time::timeout(Duration::from_secs(5), tracker.wait())
 +            .await
@@ -1133,6 +1174,10 @@ index 0000000..2df92d4
 +                .expect("the tap closes the connection")
 +                .unwrap();
 +            assert!(reply.starts_with(want), "{reply:?}");
++            if want.ends_with(b"405") {
++                let text = String::from_utf8_lossy(&reply);
++                assert!(text.contains("\r\nAllow: GET\r\n"), "{text}");
++            }
 +        }
 +        stop(tracker, shutdown).await;
 +    }

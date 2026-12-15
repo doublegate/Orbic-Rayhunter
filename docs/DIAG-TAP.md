@@ -22,7 +22,7 @@ verified recipe.
 | Fails closed | The daemon refuses to start the tap unless `[api_auth]` has a password (blank or whitespace counts as none) and logs why |
 | Authenticated | Every request must send HTTP Basic credentials matching `[api_auth]` (the web UI's constant-time check) |
 | Loopback only | Its own listener on `127.0.0.1`, whatever `bind_address` says. The device serves one address on USB and Wi-Fi, so any other bind would reach Wi-Fi clients |
-| Bounded | At most 4 connections may be sending their request (or be getting a refusal) at once, and only an authenticated `GET /diag` takes one of the 2 streaming slots, so connections that never finish a request cannot keep you out of the stream. An authenticated request with both slots in use gets `503`; a connection arriving while all 4 request places are taken also gets `503`, and while 4 of those are already in flight further connections are closed without one, so a client retrying in a loop cannot pile up work on the device. A client subscribes only after authenticating. Every read and write has a timeout and ends on shutdown. Two different things happen to a slow client: one that falls more than 256 containers behind silently loses the oldest and stays connected (the loss is logged on the device only when it disconnects, so its capture has gaps and nothing tells it so), while one that stops reading altogether is dropped once a write has waited 10 s. Neither stalls the capture loop, shutdown or a config reload; with no client nothing is copied. If the daemon's DIAG reader stops while the daemon keeps running, every client is disconnected and the tap stops listening until the daemon restarts |
+| Bounded | At most 4 connections may be sending their request (or be getting a refusal) at once, and only an authenticated `GET /diag` takes one of the 2 streaming slots, so connections that never finish a request never hold a streaming slot; 4 of them can still turn further connections away with `503` until they finish or time out (10 s). An authenticated request with both slots in use gets `503`; a connection arriving while all 4 request places are taken also gets `503`, and while 4 of those are already in flight further connections are closed without one, so a client retrying in a loop cannot pile up work on the device. A client subscribes only after authenticating. Every read and write has a timeout and ends on shutdown. Two different things happen to a slow client: one that falls more than 256 containers behind silently loses the oldest and stays connected (the loss is logged on the device only when it disconnects, so its capture has gaps and nothing tells it so), while one that stops reading altogether is dropped once a write has waited 10 s. Neither stalls the capture loop, shutdown or a config reload; with no client nothing is copied. If the daemon's DIAG reader stops while the daemon keeps running, every client is disconnected and the tap stops listening at once, until the daemon restarts |
 
 ## Enable
 
@@ -90,11 +90,11 @@ capture's time span rather than curl's exit status.
 
 `GET /diag` answers `200` and then streams the raw DIAG messages exactly as a QMDL file stores them,
 for as long as the client stays connected. Other answers, all with no body: `401` for missing or
-wrong credentials (checked first, for every path and method), `404` for any other path, `405` for
+wrong credentials (checked first, for every path and method, once the request head parses), `404` for any other path, `405` for
 any other method on `/diag`, and `400` for a malformed request: a bad request line or HTTP
 version, a header line without a colon, or a `GET /diag` that announces a body or sends one with
-its head. Body bytes that arrive later end the stream as soon as the tap reads them, after its `200`. The tap is one-way: it forwards the messages the
-daemon already reads, which are the DIAG log codes the active `capture_profile` enables, and it
+its head. Body bytes that arrive later end the stream as soon as the tap reads them, after its
+`200`. The tap is one-way: it forwards the messages the daemon already reads, which are the DIAG log codes the active `capture_profile` enables, and it
 sends nothing to the modem. SCAT and QCSuper therefore read it as a recorded QMDL (as below) and
 cannot set their own log masks through it; to capture more log codes, change `capture_profile`.
 The tap treats the end of the client's request stream
