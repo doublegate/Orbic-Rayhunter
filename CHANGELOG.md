@@ -9,7 +9,9 @@
   config-file-only (the config API also refuses to move the web UI onto the tap's port), refuses
   to start without a password, accepts exactly one `Authorization` header, serves at most two
   clients, caps its "busy" replies so a retrying client cannot pile up work, closes every refused
-  connection cleanly within 1 s so curl sees the status code, and never blocks the capture loop. See
+  connection cleanly within 1 s so curl sees the status code (decided by the request head alone,
+  whatever TCP does with a body), and never blocks the capture loop. It forwards only the log codes
+  the active `capture_profile` enables and sends nothing to the modem. See
   [docs/DIAG-TAP.md](docs/DIAG-TAP.md). Daemon change: the device test, including the USB-mode
   switch, is pending.
 
@@ -21,7 +23,9 @@
   require every manifest entry to be `ok`/`ok-live` and every archive to match its recorded size
   and SHA-256, as the project's "verified full backup" rule says. `orx verify` uses the same
   policy. `orbic-ota-block.py` now also reads the manifest as strictly as `orx`: a symlinked or
-  oversized manifest, a repeated key or a token that is not `key=value` is refused. Existing
+  oversized manifest, a repeated key or a token that is not `key=value` is refused, and the
+  manifest and each archive are opened without following symlinks and checked on the open file,
+  so nothing can be swapped in between the check and the hash. Existing
   complete backups pass unchanged.
 
 ### Fixed

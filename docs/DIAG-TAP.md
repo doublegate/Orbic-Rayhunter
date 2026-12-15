@@ -88,7 +88,11 @@ capture's time span rather than curl's exit status.
 ## Use the stream
 
 `GET /diag` answers `200` and then streams the raw DIAG messages exactly as a QMDL file stores them,
-for as long as the client stays connected. The tap treats the end of the client's request stream
+for as long as the client stays connected. The tap is one-way: it forwards the messages the
+daemon already reads, which are the DIAG log codes the active `capture_profile` enables, and it
+sends nothing to the modem. SCAT and QCSuper therefore read it as a recorded QMDL (as below) and
+cannot set their own log masks through it; to capture more log codes, change `capture_profile`.
+The tap treats the end of the client's request stream
 as a disconnect, so the client must keep its sending side open while it reads: curl, Wireshark and
 HTTP libraries do; `nc -N` or a `socat` that shuts its write side after the request gets the headers
 and then nothing. The captured file is an ordinary QMDL, created

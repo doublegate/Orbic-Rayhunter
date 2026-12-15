@@ -99,7 +99,7 @@ The release ships the tested v2.3.0 daemon unchanged. Current state lives in
       that the API cannot change `[diag_tap]` (see ROADMAP).
 - [ ] T-OR-217: raw-DIAG tap and pcap leftovers from the 2026-12-14 PR #89 reviews: a
       pre-authentication semaphore apart from the streaming slots, a RAT-aware wide-ARFCN comment
-      key and a parsing pcap test, and stripping local references from patch 0076 for EFF (see
+      key and a parsing pcap test, and stripping local references from patches 0075 and 0076 for EFF (see
       ROADMAP).
 
 ## Verification

@@ -268,7 +268,8 @@ type a mode number from memory.
 2. On the device, in a root shell, write the same bytes back. The root shell is ADB `rootshell`
    while it is still setuid; on a unit hardened with `orx harden --apply` (which clears that bit,
    see [STOCK-HARDENING.md](STOCK-HARDENING.md#clearing-a-setuid-rootshell)), or when USB
-   networking is gone, use the `:24` shell from `scripts/orbic-open-shell.py` instead. Write to a
+   networking is gone, connect over the hotspot's Wi-Fi and use the `:24` shell from
+   `scripts/orbic-open-shell.py` instead. Write to a
    temporary file and rename it, so a full `/usrdata` or a power cut cannot leave an empty
    `mode.cfg`. For a backup whose `mode.cfg` is the digit `D` and a newline:
 

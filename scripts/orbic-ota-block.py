@@ -28,9 +28,11 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import secrets
 import socket
+import stat
 import sys
 import time
 from datetime import UTC, datetime
@@ -114,6 +116,23 @@ def status(sock_factory, ip: str, port: int) -> list[dict]:
     return rows
 
 
+def _open_regular(path: Path, what: str):
+    """Open `path` for reading only if it is a regular file, never following a
+    symlink, and check the type on the opened descriptor so nothing can swap
+    the file between the check and the read. Any failure is a clean refusal
+    (the backup directory is untrusted)."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as e:
+        raise SystemExit(
+            f"{what} not found or not a regular file: {path} ({e.strerror})"
+        ) from None
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise SystemExit(f"{what} not found or not a regular file: {path}")
+    return os.fdopen(fd, "rb")
+
+
 def _archive_name(mountpoint: str) -> str:
     """The backup's archive name for a mountpoint, as `orx` names it."""
     return "root" if mountpoint == "/" else mountpoint.strip("/").replace("/", "-")
@@ -139,17 +158,23 @@ def _verify_archive(manifest: Path, mountpoint: str, toks: dict[str, str]) -> No
             f"{manifest}: unsafe archive name for {label}; refusing to write"
         )
     tar = manifest.parent / f"{name}.tar"
-    if tar.is_symlink() or not tar.is_file():
-        raise SystemExit(f"{tar} is missing or not a regular file; refusing to write")
-    size = tar.stat().st_size
-    if size < 1024:
-        raise SystemExit(f"{tar} is only {size} bytes; not a valid archive")
-    if size_s != str(size):
-        raise SystemExit(f"{tar} size {size} != manifest {size_s}; refusing to write")
-    h = hashlib.sha256()
-    with open(tar, "rb") as fh:
-        for chunk in iter(lambda: fh.read(1 << 20), b""):
-            h.update(chunk)
+    with _open_regular(tar, "archive") as fh:
+        size = os.fstat(fh.fileno()).st_size
+        if size < 1024:
+            raise SystemExit(f"{tar} is only {size} bytes; not a valid archive")
+        if size_s != str(size):
+            raise SystemExit(
+                f"{tar} size {size} != manifest {size_s}; refusing to write"
+            )
+        h, read = hashlib.sha256(), 0
+        try:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+                read += len(chunk)
+        except OSError as e:
+            raise SystemExit(f"{tar}: read failed ({e.strerror}); refusing to write")
+    if read != size:
+        raise SystemExit(f"{tar} changed size while hashing; refusing to write")
     if h.hexdigest() != want.lower():
         raise SystemExit(
             f"{tar} SHA-256 does not match the manifest; refusing to write"
@@ -166,13 +191,11 @@ def _label(mountpoint: str) -> str:
 def _read_manifest(manifest: Path) -> str:
     """The manifest's text, refusing a symlink, a non-regular file or one over
     `_MAX_MANIFEST` (the backup directory is untrusted), as `verify.rs` does."""
-    if manifest.is_symlink() or not manifest.is_file():
-        raise SystemExit(
-            f"backup manifest not found or not a regular file: {manifest} "
-            "(run a backup first)"
-        )
-    with open(manifest, "rb") as fh:
-        data = fh.read(_MAX_MANIFEST + 1)
+    with _open_regular(manifest, "backup manifest (run a backup first)") as fh:
+        try:
+            data = fh.read(_MAX_MANIFEST + 1)
+        except OSError as e:
+            raise SystemExit(f"{manifest}: read failed ({e.strerror})") from None
     if len(data) > _MAX_MANIFEST:
         raise SystemExit(f"{manifest} is over {_MAX_MANIFEST} bytes; refusing to write")
     try:
@@ -437,6 +460,25 @@ def selftest() -> int:
         m.write_text("#" * (_MAX_MANIFEST + 1), encoding="utf-8")
         if not _gate_raises(m):
             print("  FAIL gate read an oversized manifest")
+            bad += 1
+        # (7) the archive itself must be a regular file: a symlink to a good
+        # archive and a FIFO (which must not hang the gate) are both refused.
+        m.write_text(f"# h\n/ ubifs size=4096 sha256={good_sha} ok\n", encoding="utf-8")
+        tar, moved = dp / "root.tar", dp / "moved.tar"
+        tar.rename(moved)
+        tar.symlink_to(moved)
+        if not _gate_raises(m):
+            print("  FAIL gate followed a symlinked archive")
+            bad += 1
+        tar.unlink()
+        os.mkfifo(tar)
+        if not _gate_raises(m):
+            print("  FAIL gate passed a FIFO as the archive")
+            bad += 1
+        tar.unlink()
+        moved.rename(tar)
+        if _gate_raises(m):
+            print("  FAIL gate rejected the restored good archive")
             bad += 1
 
     # run() must reassemble the marker + status even when TCP splits them: a fake

@@ -78,6 +78,7 @@ pub fn write_executable(path: &Path, contents: &str) {
     let status = std::process::Command::new("install")
         .arg("-m")
         .arg("755")
+        .arg("--")
         .arg(&src)
         .arg(path)
         .status()
@@ -517,7 +518,16 @@ mod tests {
         use std::sync::Arc;
         use std::sync::atomic::AtomicBool;
         let dir = TestDir::new("exec-race");
+        // Set `stop` on unwind too, so a panic in the loop below does not leave
+        // the spawner threads running until the test binary exits.
+        struct StopOnDrop(Arc<AtomicBool>);
+        impl Drop for StopOnDrop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
         let stop = Arc::new(AtomicBool::new(false));
+        let guard = StopOnDrop(Arc::clone(&stop));
         let spawners: Vec<_> = (0..4)
             .map(|_| {
                 let stop = Arc::clone(&stop);
@@ -537,7 +547,7 @@ mod tests {
                 other => failures.push(format!("{i}: {other:?}")),
             }
         }
-        stop.store(true, Ordering::Relaxed);
+        drop(guard);
         for t in spawners {
             t.join().unwrap();
         }

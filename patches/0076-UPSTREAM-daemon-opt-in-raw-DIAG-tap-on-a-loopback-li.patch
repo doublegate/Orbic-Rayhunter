@@ -1,4 +1,4 @@
-From 7cbc5d644e349e2dda18ee89ccbbead501718741 Mon Sep 17 00:00:00 2001
+From 95787daf5fa1b0594ca1b5c7198da251d75dfbdd Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 13 Dec 2026 14:47:46 -0500
 Subject: [UPSTREAM] daemon: opt-in raw DIAG tap on a loopback listener
@@ -38,11 +38,11 @@ finishes every task on shutdown with a stalled reader.
  daemon/src/auth.rs     |   2 +-
  daemon/src/config.rs   |  16 +
  daemon/src/diag.rs     |  11 +
- daemon/src/diag_tap.rs | 919 +++++++++++++++++++++++++++++++++++++++++
+ daemon/src/diag_tap.rs | 933 +++++++++++++++++++++++++++++++++++++++++
  daemon/src/lib.rs      |   2 +
  daemon/src/main.rs     |  10 +
  daemon/src/server.rs   |  72 ++++
- 7 files changed, 1031 insertions(+), 1 deletion(-)
+ 7 files changed, 1045 insertions(+), 1 deletion(-)
  create mode 100644 daemon/src/diag_tap.rs
 
 diff --git a/daemon/src/auth.rs b/daemon/src/auth.rs
@@ -130,10 +130,10 @@ index efb77af..b238f53 100644
                          },
 diff --git a/daemon/src/diag_tap.rs b/daemon/src/diag_tap.rs
 new file mode 100644
-index 0000000..7933dd7
+index 0000000..71fb5d8
 --- /dev/null
 +++ b/daemon/src/diag_tap.rs
-@@ -0,0 +1,919 @@
+@@ -0,0 +1,933 @@
 +//! Raw DIAG tap (T-OR-141): an opt-in, loopback-only stream of the modem's
 +//! DIAG messages, so a second tool (SCAT, QCSuper, a live Wireshark pipeline)
 +//! can read alongside Rayhunter, which is `/dev/diag`'s only consumer.
@@ -175,7 +175,8 @@ index 0000000..7933dd7
 +
 +/// Concurrent clients; the device is single-core armv7.
 +pub const MAX_CLIENTS: usize = 2;
-+/// Containers buffered per client before the slowest starts losing data.
++/// Slots in the one ring buffer all clients share; a client that falls this
++/// far behind the newest container starts losing data.
 +pub const CHANNEL_CAPACITY: usize = 256;
 +const MAX_REQUEST_HEAD: usize = 8192;
 +const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -440,7 +441,7 @@ index 0000000..7933dd7
 +    let mut values = lines
 +        .filter_map(|l| l.split_once(':'))
 +        .filter(|(k, _)| k.eq_ignore_ascii_case("authorization"))
-+        .map(|(_, v)| v.trim());
++        .map(|(_, v)| v.trim_matches([' ', '\t']));
 +    let authorized = match (values.next(), values.next()) {
 +        (Some(v), None) => crate::auth::credentials_match(v, username, password),
 +        _ => false,
@@ -501,14 +502,15 @@ index 0000000..7933dd7
 +            _ => return,
 +        },
 +    };
-+    // `GET /diag` has no body. Bytes after the blank line make the request
-+    // bad here, just as they end the stream when they arrive later, so TCP
-+    // segmentation cannot turn such a request into a stream (agy, PR #89).
++    // `GET /diag` has no body. Bytes after the blank line turn a would-be
++    // stream into a 400 here, just as they end the stream when they arrive
++    // later, so TCP segmentation cannot turn such a request into a stream.
++    // Every other outcome (401, 404, 400) is decided by the head alone, so
++    // the status does not depend on where TCP split the request (agy, PR #89).
 +    let (head, extra) = head;
-+    let request = if extra {
-+        Request::Bad
-+    } else {
-+        classify(&head, username, password)
++    let request = match classify(&head, username, password) {
++        Request::Stream if extra => Request::Bad,
++        other => other,
 +    };
 +    let reply: &[u8] = match request {
 +        Request::Stream => {
@@ -567,7 +569,7 @@ index 0000000..7933dd7
 +                }
 +            }
 +            Err(broadcast::error::RecvError::Lagged(n)) => {
-+                lost += n;
++                lost = lost.saturating_add(n);
 +            }
 +            Err(broadcast::error::RecvError::Closed) => break,
 +        }
@@ -671,6 +673,12 @@ index 0000000..7933dd7
 +                "{head:?}"
 +            );
 +        }
++        // HTTP whitespace (space, tab) around the value is ignored; other
++        // Unicode whitespace is part of the value and fails the match.
++        let tab = format!("GET /diag HTTP/1.1\r\nAuthorization:\t{good}\t");
++        assert_eq!(classify(&tab, "admin", "pw"), Request::Stream);
++        let nbsp = format!("GET /diag HTTP/1.1\r\nAuthorization:\u{a0}{good}");
++        assert_eq!(classify(&nbsp, "admin", "pw"), Request::Unauthorized);
 +    }
 +
 +    /// Connect, send a request, and read the response head up to the blank
@@ -934,25 +942,31 @@ index 0000000..7933dd7
 +            "pw".into(),
 +            shutdown.clone(),
 +        );
-+        let mut s = TcpStream::connect(bind_addr(port)).await.unwrap();
++        // Head and body in one write, so they normally share the tap's first
++        // read: the status must still come from the head alone.
 +        let body = vec![b'x'; 4096];
-+        let head = format!(
-+            "POST /diag HTTP/1.1\r\nAuthorization: {}\r\nContent-Length: {}\r\n\r\n",
-+            basic("admin", "pw"),
-+            body.len()
-+        );
-+        s.write_all(head.as_bytes()).await.unwrap();
-+        s.write_all(&body).await.unwrap();
-+        let mut reply = Vec::new();
-+        tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut reply))
-+            .await
-+            .expect("the tap closes the connection")
-+            .unwrap();
-+        // 400 when the body shares a read with the head, 404 when it does not.
-+        assert!(
-+            reply.starts_with(b"HTTP/1.1 400") || reply.starts_with(b"HTTP/1.1 404"),
-+            "{reply:?}"
-+        );
++        for (auth, want) in [
++            (Some(basic("admin", "pw")), &b"HTTP/1.1 404"[..]),
++            (None, &b"HTTP/1.1 401"[..]),
++        ] {
++            let auth = auth
++                .map(|a| format!("Authorization: {a}\r\n"))
++                .unwrap_or_default();
++            let mut req = format!(
++                "POST /diag HTTP/1.1\r\n{auth}Content-Length: {}\r\n\r\n",
++                body.len()
++            )
++            .into_bytes();
++            req.extend_from_slice(&body);
++            let mut s = TcpStream::connect(bind_addr(port)).await.unwrap();
++            s.write_all(&req).await.unwrap();
++            let mut reply = Vec::new();
++            tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut reply))
++                .await
++                .expect("the tap closes the connection")
++                .unwrap();
++            assert!(reply.starts_with(want), "{reply:?}");
++        }
 +        stop(tracker, shutdown).await;
 +    }
 +
