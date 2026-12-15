@@ -1,4 +1,4 @@
-From 4425b68990137fde665c19640041dfa4ca114e19 Mon Sep 17 00:00:00 2001
+From bae085186398b6d3164afce246a388396d9b245c Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 13 Dec 2026 14:47:46 -0500
 Subject: [UPSTREAM] daemon: opt-in raw DIAG tap on a loopback listener
@@ -21,8 +21,10 @@ so the tap:
   over USB with adb forward;
 - streams to at most two clients; a connection takes a streaming slot
   only after it has authenticated, and until then holds one of four
-  request places, so connections that never finish a request cannot
-  keep an authenticated client out; refusals (400, 401, 404, 405, and
+  request places, so connections that never finish a request never
+  hold a streaming slot (though four of them can fill the request
+  places, and further connections get a 503, until they finish or
+  time out); refusals (400, 401, 404, 405, and
   503 when both slots are in use or every request place is taken) are
   sent from bounded tasks and never hold a slot;
 - fans out through a bounded, lossy broadcast channel, and bounds
@@ -45,11 +47,11 @@ stops, and finishes every task on shutdown with a stalled reader.
  daemon/src/auth.rs     |    2 +-
  daemon/src/config.rs   |   16 +
  daemon/src/diag.rs     |   11 +
- daemon/src/diag_tap.rs | 1184 ++++++++++++++++++++++++++++++++++++++++
+ daemon/src/diag_tap.rs | 1195 ++++++++++++++++++++++++++++++++++++++++
  daemon/src/lib.rs      |    2 +
  daemon/src/main.rs     |   10 +
  daemon/src/server.rs   |   72 +++
- 7 files changed, 1296 insertions(+), 1 deletion(-)
+ 7 files changed, 1307 insertions(+), 1 deletion(-)
  create mode 100644 daemon/src/diag_tap.rs
 
 diff --git a/daemon/src/auth.rs b/daemon/src/auth.rs
@@ -137,10 +139,10 @@ index efb77af..b238f53 100644
                          },
 diff --git a/daemon/src/diag_tap.rs b/daemon/src/diag_tap.rs
 new file mode 100644
-index 0000000..0ab3cf8
+index 0000000..60a9f8d
 --- /dev/null
 +++ b/daemon/src/diag_tap.rs
-@@ -0,0 +1,1184 @@
+@@ -0,0 +1,1195 @@
 +//! Raw DIAG tap (T-OR-141): an opt-in, loopback-only stream of the modem's
 +//! DIAG messages, so a second tool (SCAT, QCSuper, a live Wireshark pipeline)
 +//! can read alongside Rayhunter, which is `/dev/diag`'s only consumer.
@@ -633,15 +635,16 @@ index 0000000..0ab3cf8
 +        reply_and_close(&mut stream, reply, &stop).await;
 +        return;
 +    }
-+    // Authenticated: now take a streaming slot, or refuse with a 503 when
-+    // both are in use.
-+    let Ok(_slot) = slots.try_acquire_owned() else {
-+        reply_and_close(&mut stream, BUSY_REPLY, &stop).await;
++    // The DIAG reader has stopped: close without a reply, as every other
++    // connection is closed then (checked first, so no 503 is sent either).
++    let Some(tx) = tx.upgrade() else {
 +        return;
 +    };
-+    // The DIAG reader has stopped: close without a reply, as every other
-+    // connection is closed then.
-+    let Some(tx) = tx.upgrade() else {
++    // Authenticated: now take a streaming slot, or refuse with a 503 when
++    // both are in use. The strong sender is not held while refusing.
++    let Ok(_slot) = slots.try_acquire_owned() else {
++        drop(tx);
++        reply_and_close(&mut stream, BUSY_REPLY, &stop).await;
 +        return;
 +    };
 +    drop(pending);
@@ -1056,25 +1059,31 @@ index 0000000..0ab3cf8
 +            // from here, so the whole attempt, and the check after the loop,
 +            // must finish well inside it. An attempt that runs out of its
 +            // budget is retried rather than run against freed places.
-+            let (tracker, shutdown, port, tx, idle) = pending_full_tap(MAX_BUSY_REPLIES).await;
++            // Taken before the idle connections exist, so every deadline
++            // below is inside their REQUEST_TIMEOUT.
 +            let start = tokio::time::Instant::now();
++            let (tracker, shutdown, port, tx, idle) = pending_full_tap(MAX_BUSY_REPLIES).await;
 +            let budget = start + REQUEST_TIMEOUT * 2 / 5;
 +            let mut held = Vec::new();
 +            for _ in 0..MAX_BUSY_REPLIES {
-+                let mut s = TcpStream::connect(bind_addr(port)).await.unwrap();
-+                let mut reply = vec![0u8; BUSY_REPLY.len()];
-+                match tokio::time::timeout_at(budget, s.read_exact(&mut reply)).await {
-+                    Ok(r) => {
-+                        r.unwrap();
++                let probe = async {
++                    let mut s = TcpStream::connect(bind_addr(port)).await.unwrap();
++                    let mut reply = vec![0u8; BUSY_REPLY.len()];
++                    s.read_exact(&mut reply).await.unwrap();
++                    (s, reply)
++                };
++                match tokio::time::timeout_at(budget, probe).await {
++                    Ok((s, reply)) => {
 +                        assert_eq!(reply, BUSY_REPLY);
 +                        held.push(s);
 +                    }
 +                    Err(_) => break,
 +                }
 +            }
-+            let in_budget = held.len() == MAX_BUSY_REPLIES && tokio::time::Instant::now() < budget;
-+            if in_budget {
-+                let extra = refused(port).await;
++            if held.len() == MAX_BUSY_REPLIES
++                && let Ok(extra) =
++                    tokio::time::timeout_at(start + REQUEST_TIMEOUT * 3 / 5, refused(port)).await
++            {
 +                if extra.is_empty() {
 +                    break (tracker, shutdown, port, tx, idle, start);
 +                }
@@ -1091,7 +1100,11 @@ index 0000000..0ab3cf8
 +        // Once those clients go, their permits come back and 503s resume,
 +        // still inside the idle connections' REQUEST_TIMEOUT.
 +        let deadline = start + REQUEST_TIMEOUT * 4 / 5;
-+        while !refused(port).await.starts_with(b"HTTP/1.1 503") {
++        while !tokio::time::timeout_at(deadline, refused(port))
++            .await
++            .expect("503s never resumed")
++            .starts_with(b"HTTP/1.1 503")
++        {
 +            assert!(tokio::time::Instant::now() < deadline, "503s never resumed");
 +            tokio::time::sleep(Duration::from_millis(20)).await;
 +        }

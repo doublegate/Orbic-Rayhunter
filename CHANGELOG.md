@@ -9,13 +9,14 @@
   config-file-only (the config API also refuses to move the web UI onto the tap's port), refuses to
   start without a password, accepts exactly one `Authorization` header, and streams to at most two
   clients. A connection takes one of those two slots only after it authenticates, so local
-  connections that never finish a request cannot hold the streaming slots (T-OR-217). It caps its
-  "busy" replies so a retrying client cannot pile up work, answers `405` to other methods on `/diag`
-  and `400` to a malformed header line (no colon, an empty name, or whitespace before the colon),
-  closes every refused connection cleanly within 1 s so curl sees the status code (decided by the
-  request head alone, whatever TCP does with a body), never blocks the capture loop, and disconnects
-  its clients if the daemon's DIAG reader stops. It forwards only the log codes the active
-  `capture_profile` enables and sends nothing to the modem. See
+  connections that never finish a request cannot hold the streaming slots, though four of them can
+  fill the request places (further connections get a `503`) until they finish or time out
+  (T-OR-217). It caps its "busy" replies so a retrying client cannot pile up work, answers `405` to
+  other methods on `/diag` and `400` to a malformed header line (no colon, an empty name, or
+  whitespace before the colon), closes every refused connection cleanly within 1 s so curl sees the
+  status code (decided by the request head alone, whatever TCP does with a body), never blocks the
+  capture loop, and disconnects its clients if the daemon's DIAG reader stops. It forwards only the
+  log codes the active `capture_profile` enables and sends nothing to the modem. See
   [docs/DIAG-TAP.md](docs/DIAG-TAP.md). Daemon change: the device test, including the USB-mode
   switch, is pending.
 
