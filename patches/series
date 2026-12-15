@@ -75,3 +75,5 @@
 0072-UPSTREAM-gsmtap-export-2G-3G-L3-signalling-to-pcap.patch
 0073-UPSTREAM-analysis-2G-3G-signalling-checks.patch
 0074-UPSTREAM-check-export-cell-observations-cells.patch
+0075-UPSTREAM-gsmtap-keep-EARFCNs-above-16383-out-of-the-.patch
+0076-UPSTREAM-daemon-opt-in-raw-DIAG-tap-on-a-loopback-li.patch

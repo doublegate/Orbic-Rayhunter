@@ -667,22 +667,19 @@ mod tests {
 
     #[test]
     fn reanalyze_with_a_real_binary_indexes_the_checker_alerts() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = crate::testutil::TestDir::new("reanalyze-e2e");
         std::fs::write(dir.join("1795.qmdl"), b"q").unwrap();
         let sample = dir.join("sample.json");
         std::fs::write(&sample, CHECKER_OUTPUT).unwrap();
         let bin = dir.join("fake-check");
-        std::fs::write(
+        crate::testutil::write_executable(
             &bin,
-            format!(
+            &format!(
                 "#!/bin/sh\nout=''\nprev=''\nfor a in \"$@\"; do [ \"$prev\" = -j ] && out=$a; prev=$a; done\n\
                  cat '{}' > \"$out\"\n",
                 sample.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let o = reanalyze(&dir, &bin, None).unwrap();
         assert_eq!((o.analyzed, o.index_entries, o.total_alerts), (1, 1, 2));
     }
@@ -775,16 +772,13 @@ mod tests {
     #[test]
     fn check_bin_runs_with_config_passthrough() {
         // A stand-in rayhunter-check that records its arguments as the report.
-        use std::os::unix::fs::PermissionsExt;
         let dir = crate::testutil::TestDir::new("reanalyze-cfg");
         let bin = dir.join("fake-check");
-        std::fs::write(
+        crate::testutil::write_executable(
             &bin,
             "#!/bin/sh\nout=''\nprev=''\nfor a in \"$@\"; do [ \"$prev\" = -j ] && out=$a; prev=$a; done\n\
              printf '%s\\n' \"$*\" > \"$out\"\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let cfg = dir.join("config.toml");
         std::fs::write(&cfg, "[analyzers]\n").unwrap();
         let out = dir.join("r.ndjson.part");

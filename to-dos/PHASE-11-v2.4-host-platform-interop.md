@@ -36,7 +36,11 @@ Acceptance: a concurrent SCAT/QCSuper session captures alongside Rayhunter; cros
 match within a documented tolerance; a Wireshark live session works. Both compositions are tested:
 in the default composition the tap is unreachable from USB and Wi-Fi and the daemon is otherwise
 unaffected; after the documented ADB switch it is reachable through `adb forward` only, and the
-restore returns the stock composition.
+restore returns the stock composition. The restore is rehearsed as written in
+`docs/BACKUP-AND-RECOVERY.md`, including that the device's BusyBox provides the `od` its byte
+comparison uses (fix the doc if it does not). With two tap clients connected under the `full`
+capture profile, the daemon's RSS is recorded and stays within the device's memory headroom (the
+256-slot shared buffer holds whole DIAG containers).
 
 ## Sprint 11.2: Cell-observation platform (v2.4.0, part 2)
 
@@ -93,6 +97,15 @@ The release ships the tested v2.3.0 daemon unchanged. Current state lives in
 - [ ] T-OR-215: cell-database extras, live GPS intake endpoint, QCSuper interop run, a lock on
       the `data/` database against concurrent imports, streamed capture hashing and key-value
       coordinate detection in bundles, and the final-round review suggestions on PR #87 (see
+      ROADMAP).
+- [x] T-OR-216 (v2.4.1, patches 0075/0076): raw-DIAG tap and pcap follow-ups from the final PR #89 review: cap concurrent
+      503 responders, decide on TCP half-close, correct the pcap comment-order note, and test
+      that the API cannot change `[diag_tap]` (see ROADMAP).
+- [ ] T-OR-217: raw-DIAG tap and pcap leftovers from the 2026-12-14 PR #89 reviews: a
+      pre-authentication semaphore apart from the streaming slots, a RAT-aware wide-ARFCN comment
+      key and a parsing pcap test, stripping local references from patches 0075 and 0076 for EFF, and
+      the final agy round's hardening items (slot release on refusal, gate ordering in `orx`, fd guard,
+      mode-file restore edge cases; see
       ROADMAP).
 
 ## Verification

@@ -1,5 +1,48 @@
 ## [Unreleased]
 
+### Added
+
+- **Raw DIAG tap** (T-OR-141, patch 0076, `[UPSTREAM]`; off by default): with `[diag_tap] port` set
+  and an `[api_auth]` password, the daemon streams the modem's raw DIAG messages (QMDL format) at
+  `GET /diag` on a listener bound to `127.0.0.1` only, so SCAT or QCSuper can read alongside
+  Rayhunter over `adb forward`. The stream is unredacted (IMSI, IMEI, SMS, signalling). The tap is
+  config-file-only (the config API also refuses to move the web UI onto the tap's port), refuses
+  to start without a password, accepts exactly one `Authorization` header, serves at most two
+  clients, caps its "busy" replies so a retrying client cannot pile up work, closes every refused
+  connection cleanly within 1 s so curl sees the status code (decided by the request head alone,
+  whatever TCP does with a body), and never blocks the capture loop. It forwards only the log codes
+  the active `capture_profile` enables and sends nothing to the modem. See
+  [docs/DIAG-TAP.md](docs/DIAG-TAP.md). Daemon change: the device test, including the USB-mode
+  switch, is pending.
+
+### Changed
+
+- **The backup gate checks the whole backup** (PR #89 review): `orx install`, `uninstall` and
+  `harden --apply`, and `orbic-ota-block.py`, used to verify only the root-filesystem archive, so
+  a write could go ahead with a missing or corrupt `data`, `usrdata` or `cache` archive. They now
+  require every manifest entry to be `ok`/`ok-live` and every archive to match its recorded size
+  and SHA-256, as the project's "verified full backup" rule says. `orx verify` uses the same
+  policy. `orbic-ota-block.py` now also reads the manifest as strictly as `orx`: a symlinked or
+  oversized manifest, a repeated key or a token that is not `key=value` is refused, and the
+  manifest and each archive are opened without following symlinks and checked on the open file,
+  so nothing can be swapped in between the check and the hash; every row is checked before any
+  archive is hashed. Existing complete backups pass unchanged.
+
+### Fixed
+
+- **Pcap exports no longer show a wrong channel for band 66/71 cells** (T-OR-214, patch 0075,
+  `[UPSTREAM]`): an EARFCN above 16383 does not fit GSMTAP v2's 14-bit ARFCN field and was
+  truncated to a wrong, smaller number. The field now reads 0 (as SCAT writes it) and the real
+  EARFCN is in a pcapng packet comment, `{"earfcn":N}`, which Wireshark shows on the frame; the
+  packets still decode as LTE RRC. Detection was never affected. Daemon change: device test pending.
+- **Two flaky tests** (development only):
+  - `orx`'s `check_bin_runs_with_config_passthrough` failed about once in 300 runs with "Text file
+    busy": another test thread could fork while the test still had its fake script open for
+    writing. Tests now create executables through a child process
+    (`testutil::write_executable`).
+  - The tap's busy-reply test assumed each refused client's permit was released before the next
+    connected. It now holds the permits on purpose and checks the client past the cap.
+
 ## [2.4.0] - 2026-12-13
 
 The host data platform (Phase 11, host half): a long-term cell database, a known-cell cross-check,

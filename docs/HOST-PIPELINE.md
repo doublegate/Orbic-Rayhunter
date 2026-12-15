@@ -54,6 +54,17 @@ hash-chained bundle with the regenerated analyzer report (allowlisted fields), a
 the capture's hash, and **no capture bytes**; every file is scanned for identifiers before it is
 hashed. See [CELL-DATABASE.md](CELL-DATABASE.md#evidence-bundles-t-or-145).
 
+## Pcap exports: channel numbers above 16383 (v2.4.1)
+
+Pcap exports (the web UI's pcap download and `rayhunter-check --pcapify`) wrap each LTE RRC message
+in GSMTAP v2, whose ARFCN field is 14 bits. For a cell whose EARFCN does not fit (above 16383, such
+as LTE band 66 or 71), the field reads **0** and the real EARFCN is in a pcapng packet comment,
+`{"earfcn":N}`, after any GPS comment (T-OR-214, patch 0075). With no GPS fix it is the only
+comment, so a script reading it must match the `"earfcn"` key, not the comment's position. Wireshark shows the comment on the
+frame and still decodes the RRC message. Before v2.4.1 these cells showed a wrong, smaller channel
+(the EARFCN masked to 14 bits). Detection never depended on this field: the analyzers and
+`--cells` read the EARFCN from the ML1 logs.
+
 ## `scripts/scat-crosscheck.sh <qmdl-or-dir>` (T-OR-093)
 
 A regression check: decodes each QMDL with [SCAT](https://github.com/fgsect/scat)

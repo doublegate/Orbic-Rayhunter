@@ -912,15 +912,13 @@ mod tests {
         std::fs::create_dir_all(dir.join("bin")).unwrap();
         std::fs::write(dir.join("payload"), payload).unwrap();
         let nc = dir.join("bin/nc");
-        std::fs::write(
+        crate::testutil::write_executable(
             &nc,
-            format!(
+            &format!(
                 "#!/bin/sh\ncat '{}'\nexit {nc_exit}\n",
                 dir.join("payload").display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&nc, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let remote = dir.join("out.orx-new").display().to_string();
         let cmd = listener_command(1, &remote, "__orx_t__", len, 30);
         let path = format!(

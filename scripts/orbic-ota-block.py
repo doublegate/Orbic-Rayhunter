@@ -28,9 +28,11 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import secrets
 import socket
+import stat
 import sys
 import time
 from datetime import UTC, datetime
@@ -114,52 +116,168 @@ def status(sock_factory, ip: str, port: int) -> list[dict]:
     return rows
 
 
-def _backup_gate(manifest: Path) -> None:
-    """Refuse to write unless a VERIFIED backup of rootfs (/) exists: /usr/bin lives
-    on `/`, so a rootfs restore is the recovery path for a bad rename. It is not
-    enough that the manifest says `ok` -- the `root.tar` beside it must exist and
-    match the size and SHA-256 the manifest records (a manifest can be stale, hand
-    edited, or point at a deleted/truncated archive). Tokens are parsed by key, so
-    both the Python (`size= entries= sha256=`) and Rust (`size= sha256=`) manifest
-    layouts are accepted."""
-    if not manifest.is_file():
-        raise SystemExit(f"backup manifest not found: {manifest} (run a backup first)")
-    root = None
-    for ln in manifest.read_text(encoding="utf-8").splitlines():
-        if ln.startswith("#"):
-            continue
-        f = ln.split()
-        if len(f) >= 3 and f[0] == "/":
-            root = f
-    if root is None:
-        raise SystemExit(f"{manifest} has no rootfs '/' entry; refusing to write")
-    state = root[-1]
-    if state not in ("ok", "ok-live"):
+def _open_regular(path: Path, what: str):
+    """Open `path` for reading only if it is a regular file, never following a
+    symlink, and check the type on the opened descriptor so nothing can swap
+    the file between the check and the read. Any failure is a clean refusal
+    (the backup directory is untrusted)."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as e:
         raise SystemExit(
-            f"{manifest}: rootfs '/' state is {state!r}, not ok/ok-live; refusing to write"
-        )
-    toks = dict(t.split("=", 1) for t in root if "=" in t)
-    tar = manifest.parent / "root.tar"
-    if not tar.is_file():
+            f"{what} not found or not a regular file: {path} ({e.strerror})"
+        ) from None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise SystemExit(f"{what} not found or not a regular file: {path}")
+        return os.fdopen(fd, "rb")
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _archive_name(mountpoint: str) -> str:
+    """The backup's archive name for a mountpoint, as `orx` names it."""
+    return "root" if mountpoint == "/" else mountpoint.strip("/").replace("/", "-")
+
+
+def _entry_target(
+    manifest: Path, mountpoint: str, toks: dict[str, str]
+) -> tuple[Path, str, str]:
+    """The entry's archive path, recorded size and SHA-256, or a refusal if
+    either is missing or malformed (an entry without them cannot be verified,
+    so it is not a backup) or the archive name is unsafe. Reads no archive."""
+    label = _label(mountpoint)
+    size_s, want = toks.get("size"), toks.get("sha256", "")
+    if (
+        size_s is None
+        or not re.fullmatch(r"[0-9]+", size_s)
+        or not re.fullmatch(r"[0-9a-fA-F]{64}", want)
+    ):
         raise SystemExit(
-            f"{tar} is missing; the manifest is not backed by a rootfs archive"
+            f"{manifest}: {label} has no size/sha256 to verify; refusing to write"
         )
-    size = tar.stat().st_size
-    if size < 1024:
-        raise SystemExit(f"{tar} is only {size} bytes; not a valid archive")
-    if "size" in toks and toks["size"] != str(size):
+    name = _archive_name(mountpoint)
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", name) or name in (".", ".."):
         raise SystemExit(
-            f"{tar} size {size} != manifest {toks['size']}; refusing to write"
+            f"{manifest}: unsafe archive name for {label}; refusing to write"
         )
-    if "sha256" in toks:
-        h = hashlib.sha256()
-        with open(tar, "rb") as fh:
+    return manifest.parent / f"{name}.tar", size_s, want
+
+
+def _verify_archive(tar: Path, size_s: str, want: str) -> None:
+    """Raise unless `tar` is a regular file of at least 1 KiB that matches the
+    recorded size and SHA-256."""
+    with _open_regular(tar, "archive") as fh:
+        size = os.fstat(fh.fileno()).st_size
+        if size < 1024:
+            raise SystemExit(f"{tar} is only {size} bytes; not a valid archive")
+        if size_s != str(size):
+            raise SystemExit(
+                f"{tar} size {size} != manifest {size_s}; refusing to write"
+            )
+        h, read = hashlib.sha256(), 0
+        try:
             for chunk in iter(lambda: fh.read(1 << 20), b""):
                 h.update(chunk)
-        if h.hexdigest() != toks["sha256"]:
+                read += len(chunk)
+        except OSError as e:
             raise SystemExit(
-                f"{tar} SHA-256 does not match the manifest; refusing to write"
+                f"{tar}: read failed ({e.strerror}); refusing to write"
+            ) from None
+    if read != size:
+        raise SystemExit(f"{tar} changed size while hashing; refusing to write")
+    if h.hexdigest() != want.lower():
+        raise SystemExit(
+            f"{tar} SHA-256 does not match the manifest; refusing to write"
+        )
+
+
+_MAX_MANIFEST = 1 << 20  # 1 MiB, as in `verify.rs`; a real one is a few lines
+
+
+def _label(mountpoint: str) -> str:
+    return "rootfs '/'" if mountpoint == "/" else repr(mountpoint[:40])
+
+
+def _read_manifest(manifest: Path) -> str:
+    """The manifest's text, refusing a symlink, a non-regular file or one over
+    `_MAX_MANIFEST` (the backup directory is untrusted), as `verify.rs` does."""
+    with _open_regular(manifest, "backup manifest (run a backup first)") as fh:
+        try:
+            data = fh.read(_MAX_MANIFEST + 1)
+        except OSError as e:
+            raise SystemExit(f"{manifest}: read failed ({e.strerror})") from None
+    if len(data) > _MAX_MANIFEST:
+        raise SystemExit(f"{manifest} is over {_MAX_MANIFEST} bytes; refusing to write")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise SystemExit(f"{manifest} is not UTF-8; refusing to write") from None
+
+
+def _tokens(manifest: Path, f: list[str]) -> dict[str, str]:
+    """The key=value tokens between the mountpoint/fs type and the state. Like
+    `verify.rs` this fails closed: a token that is not key=value, an empty key,
+    or a repeated key is an error, never silently dropped or last-wins."""
+    toks: dict[str, str] = {}
+    for t in f[2:-1]:
+        k, eq, v = t.partition("=")
+        if not eq or not k:
+            raise SystemExit(
+                f"{manifest}: {_label(f[0])} token {t[:40]!r} is not key=value; "
+                "refusing to write"
             )
+        if k in toks:
+            raise SystemExit(
+                f"{manifest}: {_label(f[0])} repeats {k[:40]}=; refusing to write"
+            )
+        toks[k] = v
+    return toks
+
+
+def _backup_gate(manifest: Path) -> None:
+    """Refuse to write unless a VERIFIED FULL backup exists: the manifest has one
+    rootfs (/) entry, every entry is `ok`/`ok-live`, and every archive beside it
+    exists and matches the size and SHA-256 the manifest records (a manifest can
+    be stale, hand edited, or point at a deleted/truncated archive). The same
+    policy as `orx`'s `verify::gate` (PR #89 review: the rootfs alone is not a
+    full backup). Tokens are parsed by key, so both the Python
+    (`size= entries= sha256=`) and Rust (`size= sha256=`) layouts are accepted."""
+    rows = []
+    for ln in _read_manifest(manifest).splitlines():
+        if ln.startswith("#") or not ln.strip():
+            continue
+        f = ln.split()
+        if len(f) < 3:
+            raise SystemExit(
+                f"{manifest}: malformed line {ln[:80]!r}; refusing to write"
+            )
+        rows.append(f)
+    roots = [f for f in rows if f[0] == "/"]
+    if not roots:
+        raise SystemExit(f"{manifest} has no rootfs '/' entry; refusing to write")
+    if len(roots) > 1:
+        raise SystemExit(
+            f"{manifest} has several rootfs '/' entries; refusing to write"
+        )
+    names = [_archive_name(f[0]) for f in rows]
+    if len(set(names)) != len(names):
+        raise SystemExit(
+            f"{manifest}: two entries share an archive name; refusing to write"
+        )
+    # States first: a backup recorded as failed is refused without hashing.
+    for f in rows:
+        if f[-1] not in ("ok", "ok-live"):
+            raise SystemExit(
+                f"{manifest}: {_label(f[0])} state is {f[-1][:40]!r}, not ok/ok-live; "
+                "refusing to write"
+            )
+    # Then every entry's metadata, so a malformed later row is refused before
+    # any archive is hashed; only then the archives themselves.
+    targets = [_entry_target(manifest, f[0], _tokens(manifest, f)) for f in rows]
+    for tar, size_s, want in targets:
+        _verify_archive(tar, size_s, want)
 
 
 def apply_block(sock_factory, ip: str, port: int, out_dir: Path) -> int:
@@ -255,7 +373,7 @@ def selftest() -> int:
         if _SAFE_TARGET.match(bad_t):
             print(f"  FAIL unsafe target accepted: {bad_t}")
             bad += 1
-    # backup gate: verifies the rootfs archive, not just the manifest text.
+    # backup gate: verifies every archive, not just the manifest text.
     import tempfile
 
     payload = b"x" * 4096  # >= the 1 KiB floor
@@ -291,6 +409,38 @@ def selftest() -> int:
         if _gate_raises(m):
             print("  FAIL gate rejected a verified rootfs backup")
             bad += 1
+        # (5) every archive is required, not just the rootfs (PR #89 review)
+        full = (
+            f"# h\n/ ubifs size=4096 sha256={good_sha} ok\n"
+            f"/data ubifs size=4096 sha256={good_sha} ok\n"
+        )
+        m.write_text(full, encoding="utf-8")
+        if not _gate_raises(m):
+            print("  FAIL gate passed with no data.tar")
+            bad += 1
+        (dp / "data.tar").write_bytes(b"z" * 4096)
+        if not _gate_raises(m):
+            print("  FAIL gate passed with a mismatched data.tar")
+            bad += 1
+        (dp / "data.tar").write_bytes(payload)
+        if _gate_raises(m):
+            print("  FAIL gate rejected a verified full backup")
+            bad += 1
+        m.write_text(
+            f"# h\n/ ubifs size=4096 sha256={good_sha} ok\n"
+            f"/data ubifs size=4096 sha256={good_sha} failed\n",
+            encoding="utf-8",
+        )
+        if not _gate_raises(m):
+            print("  FAIL gate passed with /data recorded as failed")
+            bad += 1
+        m.write_text(
+            f"# h\n/ ubifs size=4096 sha256={good_sha} ok\n/data ubifs size=4096 ok\n",
+            encoding="utf-8",
+        )
+        if not _gate_raises(m):
+            print("  FAIL gate passed a /data entry with no sha256")
+            bad += 1
         m.write_text(
             f"# h\n/ rootfs size=4096 entries=3 sha256={good_sha} ok-live\n",
             encoding="utf-8",
@@ -298,6 +448,66 @@ def selftest() -> int:
         if _gate_raises(m):
             print("  FAIL gate rejected a verified ok-live rootfs backup")
             bad += 1
+        # (6) parsed as strictly as verify.rs: repeated keys, a stray token, a
+        # symlinked or oversized manifest are all refused (agy, PR #89).
+        for line, why in [
+            (f"/ ubifs size=1 size=4096 sha256={good_sha} ok", "a repeated size="),
+            (
+                f"/ ubifs size=4096 sha256={'0' * 64} sha256={good_sha} ok",
+                "a repeated sha256=",
+            ),
+            (f"/ ubifs size=4096 stray sha256={good_sha} ok", "a token without ="),
+            (f"/ ubifs size=+4096 sha256={good_sha} ok", "a signed size"),
+        ]:
+            m.write_text(f"# h\n{line}\n", encoding="utf-8")
+            if not _gate_raises(m):
+                print(f"  FAIL gate passed a manifest with {why}")
+                bad += 1
+        real = dp / "real.txt"
+        real.write_text(f"/ ubifs size=4096 sha256={good_sha} ok\n", encoding="utf-8")
+        m.unlink()
+        m.symlink_to(real)
+        if not _gate_raises(m):
+            print("  FAIL gate followed a symlinked manifest")
+            bad += 1
+        m.unlink()
+        m.write_text("#" * (_MAX_MANIFEST + 1), encoding="utf-8")
+        if not _gate_raises(m):
+            print("  FAIL gate read an oversized manifest")
+            bad += 1
+        # (7) the archive itself must be a regular file: a symlink to a good
+        # archive and a FIFO (which must not hang the gate) are both refused.
+        m.write_text(f"# h\n/ ubifs size=4096 sha256={good_sha} ok\n", encoding="utf-8")
+        tar, moved = dp / "root.tar", dp / "moved.tar"
+        tar.rename(moved)
+        tar.symlink_to(moved)
+        if not _gate_raises(m):
+            print("  FAIL gate followed a symlinked archive")
+            bad += 1
+        tar.unlink()
+        os.mkfifo(tar)
+        if not _gate_raises(m):
+            print("  FAIL gate passed a FIFO as the archive")
+            bad += 1
+        tar.unlink()
+        moved.rename(tar)
+        if _gate_raises(m):
+            print("  FAIL gate rejected the restored good archive")
+            bad += 1
+        # (8) a malformed later row is refused before any archive is hashed.
+        hashed: list[Path] = []
+        real_verify = globals()["_verify_archive"]
+        globals()["_verify_archive"] = lambda tar, *_: hashed.append(tar)
+        try:
+            m.write_text(
+                f"# h\n/ ubifs size=4096 sha256={good_sha} ok\n/data ubifs size=1 ok\n",
+                encoding="utf-8",
+            )
+            if not _gate_raises(m) or hashed:
+                print("  FAIL gate hashed an archive before checking every row")
+                bad += 1
+        finally:
+            globals()["_verify_archive"] = real_verify
 
     # run() must reassemble the marker + status even when TCP splits them: a fake
     # socket captures the random marker run() sends, then delivers output and the

@@ -150,6 +150,13 @@ Re-add it after any install until install preserves an existing config (T-OR-173
 
 A Bearer-token alternative (keeping Basic as the fallback) is the Phase 2 follow-up, T-OR-125.
 
+## `[diag_tap]`
+
+Raw DIAG tap (T-OR-141, patch 0076, v2.4.1): `port` (default none = off) starts a loopback-only,
+authenticated stream of the modem's unredacted DIAG messages for SCAT/QCSuper. It needs an
+`[api_auth]` password, is config-file-only, binds `127.0.0.1` whatever `bind_address` is, and
+serves at most two clients. Usage, risks and the USB-mode procedure: [DIAG-TAP.md](DIAG-TAP.md).
+
 ## `[analyzers]`
 
 Identical to upstream in v1.0.0. Descriptions and planned additions:

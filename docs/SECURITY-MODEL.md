@@ -232,7 +232,7 @@ that is established and measured ([LAB-VALIDATION.md](LAB-VALIDATION.md)).
 Several v2.x features add network surfaces; each carries explicit controls so it cannot leak
 identifiers or widen the attack surface:
 
-- **Raw `/dev/diag` tap (T-OR-141, moved to v2.4.1, on-device daemon).** Streams **unredacted**
+- **Raw `/dev/diag` tap (T-OR-141, patch 0076, v2.4.1; on-device test pending; usage in [DIAG-TAP.md](DIAG-TAP.md)).** Streams **unredacted**
   IMSI/IMEI/ICCID/SMS/signaling for concurrent SCAT/QCSuper. **Off by default** and requires HTTP auth
   (T-OR-081). Reachability: the device serves the **same IP (192.168.1.1) on both USB tether and
   Wi-Fi** (INSTALL.md), so binding to that IP does NOT exclude Wi-Fi clients. The tap therefore binds
