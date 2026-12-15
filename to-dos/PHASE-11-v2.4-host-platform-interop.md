@@ -101,12 +101,12 @@ The release ships the tested v2.3.0 daemon unchanged. Current state lives in
 - [x] T-OR-216 (v2.4.1, patches 0075/0076): raw-DIAG tap and pcap follow-ups from the final PR #89 review: cap concurrent
       503 responders, decide on TCP half-close, correct the pcap comment-order note, and test
       that the API cannot change `[diag_tap]` (see ROADMAP).
-- [ ] T-OR-217: raw-DIAG tap and pcap leftovers from the 2026-12-14 PR #89 reviews: a
-      pre-authentication semaphore apart from the streaming slots, a RAT-aware wide-ARFCN comment
-      key and a parsing pcap test, stripping local references from patches 0075 and 0076 for EFF, and
-      the final agy round's hardening items (slot release on refusal, gate ordering in `orx`, fd guard,
-      mode-file restore edge cases; see
-      ROADMAP).
+- [x] T-OR-217 (patches 0075/0076; device test with T-OR-141): raw-DIAG tap and pcap leftovers
+      from the PR #89 reviews: a pre-authentication limit apart from the streaming slots, a
+      RAT-aware wide-ARFCN comment key and a parsing pcap test, slot release on refusal, tap
+      shutdown when the DIAG reader exits, `405`/`400` replies, gate ordering in `orx`, the fd guard
+      and `\n` splitting in `orbic-ota-block.py`, and mode-file restore edge cases. Stripping local
+      references from patches 0075 and 0076 moved to T-OR-166 (see ROADMAP).
 
 ## Verification
 

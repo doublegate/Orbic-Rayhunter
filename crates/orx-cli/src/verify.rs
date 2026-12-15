@@ -224,23 +224,34 @@ fn hash_reader(f: &mut std::fs::File) -> Result<(String, u64), String> {
     Ok((crate::sha256::hex_of(h), total))
 }
 
-/// Verify one manifest entry's archive on disk in `dir`.
-pub fn verify_entry(dir: &Path, entry: &ManifestEntry) -> Verdict {
+/// The verdict for an entry whose manifest row cannot be verified at all (no
+/// valid size and sha256, or an unsafe archive name), decided without touching
+/// the disk; `None` when the row is complete.
+fn metadata_verdict(entry: &ManifestEntry) -> Option<Verdict> {
     // A checksum is mandatory: without a valid size AND a valid 64-hex sha256
     // there is nothing to verify, and an unverified archive is not a backup.
+    match (entry.size, entry.sha256.as_ref()) {
+        (Some(_), Some(want)) if is_sha256_hex(want) => {}
+        _ => return Some(Verdict::MissingMetadata),
+    }
+    if !safe_archive_name(&archive_name(&entry.mountpoint)) {
+        return Some(Verdict::ReadError(format!(
+            "unsafe archive name from mountpoint {:?}",
+            entry.mountpoint
+        )));
+    }
+    None
+}
+
+/// Verify one manifest entry's archive on disk in `dir`.
+pub fn verify_entry(dir: &Path, entry: &ManifestEntry) -> Verdict {
+    if let Some(v) = metadata_verdict(entry) {
+        return v;
+    }
     let (Some(expected), Some(want)) = (entry.size, entry.sha256.as_ref()) else {
         return Verdict::MissingMetadata;
     };
-    if !is_sha256_hex(want) {
-        return Verdict::MissingMetadata;
-    }
     let name = archive_name(&entry.mountpoint);
-    if !safe_archive_name(&name) {
-        return Verdict::ReadError(format!(
-            "unsafe archive name from mountpoint {:?}",
-            entry.mountpoint
-        ));
-    }
     let path = dir.join(format!("{name}.tar"));
     // Reject a symlink or non-regular file before opening (the backup dir is
     // untrusted); `symlink_metadata` does not follow the final symlink. Keep the
@@ -313,14 +324,18 @@ pub fn gate_from_verdicts(entries: &[ManifestEntry], verdicts: &[Verdict]) -> Re
     }
     for (e, v) in entries.iter().zip(verdicts) {
         if !matches!(v, Verdict::Ok) {
-            return Err(format!(
-                "{} archive does not verify: {}",
-                describe_mount(e),
-                v.describe()
-            ));
+            return Err(failed(e, v));
         }
     }
     Ok(())
+}
+
+fn failed(e: &ManifestEntry, v: &Verdict) -> String {
+    format!(
+        "{} archive does not verify: {}",
+        describe_mount(e),
+        v.describe()
+    )
 }
 
 /// The manifest state must be `ok` or `ok-live`. Checked on its own so `gate`
@@ -406,13 +421,34 @@ pub fn read_manifest_text(manifest: &Path) -> Result<String, String> {
 /// FULL backup before any device write). The Rust counterpart of
 /// `orbic-ota-block.py`'s `_backup_gate`.
 pub fn gate(dir: &Path) -> Result<(), String> {
+    gate_with(dir, verify_entry)
+}
+
+/// `gate` with the per-archive check given (tests count the calls). Everything
+/// that needs no hashing is checked for every entry first, so a bad manifest
+/// row is refused without reading any archive; the archives are then verified
+/// in order, stopping at the first that fails (one bad archive already makes
+/// the backup unusable). `orx verify` still checks every archive, to report
+/// them all.
+fn gate_with(
+    dir: &Path,
+    mut verify: impl FnMut(&Path, &ManifestEntry) -> Verdict,
+) -> Result<(), String> {
     let entries = parse_manifest(&read_manifest_text(&dir.join("MANIFEST.txt"))?)?;
     rootfs_index(&entries)?;
-    // States first: a backup recorded as failed is refused without hashing.
     for e in &entries {
         check_state(e)?;
+        if let Some(v) = metadata_verdict(e) {
+            return Err(failed(e, &v));
+        }
     }
-    gate_from_verdicts(&entries, &verify_all(dir, &entries))
+    for e in &entries {
+        let v = verify(dir, e);
+        if !matches!(v, Verdict::Ok) {
+            return Err(failed(e, &v));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -529,6 +565,38 @@ mod tests {
         // No root.tar at all: the state error, not "MISSING archive", is reported.
         let e = gate(d.path()).unwrap_err();
         assert!(e.contains("state"), "{e}");
+    }
+
+    #[test]
+    fn gate_checks_every_row_before_hashing_and_stops_at_the_first_bad_archive() {
+        let d = TempDir::new();
+        let sha = "a".repeat(64);
+        let calls = std::cell::Cell::new(0);
+        let count = |_: &Path, _: &ManifestEntry| {
+            calls.set(calls.get() + 1);
+            Verdict::HashMismatch
+        };
+        // A later row without a sha256: refused before any archive is read.
+        std::fs::write(
+            d.path().join("MANIFEST.txt"),
+            format!("/ ubifs size=4096 sha256={sha} ok\n/data rootfs size=4096 ok-live\n"),
+        )
+        .unwrap();
+        let e = gate_with(d.path(), count).unwrap_err();
+        assert!(e.contains("/data") && e.contains("does not verify"), "{e}");
+        assert_eq!(calls.get(), 0, "no archive read for a bad row");
+
+        // Complete rows: the first failing archive ends the check.
+        std::fs::write(
+            d.path().join("MANIFEST.txt"),
+            format!(
+                "/ ubifs size=4096 sha256={sha} ok\n/data rootfs size=4096 sha256={sha} ok-live\n"
+            ),
+        )
+        .unwrap();
+        let e = gate_with(d.path(), count).unwrap_err();
+        assert!(e.contains("rootfs '/'"), "{e}");
+        assert_eq!(calls.get(), 1, "stopped at the first bad archive");
     }
 
     #[test]

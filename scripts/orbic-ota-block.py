@@ -35,6 +35,7 @@ import socket
 import stat
 import sys
 import time
+import unicodedata
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -127,13 +128,18 @@ def _open_regular(path: Path, what: str):
         raise SystemExit(
             f"{what} not found or not a regular file: {path} ({e.strerror})"
         ) from None
+    # The guard covers only what runs before `os.fdopen`: once that owns the
+    # descriptor it closes it, and closing it here as well could close a
+    # descriptor number something else has reused since.
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise SystemExit(f"{what} not found or not a regular file: {path}")
-        return os.fdopen(fd, "rb")
+        regular = stat.S_ISREG(os.fstat(fd).st_mode)
     except BaseException:
         os.close(fd)
         raise
+    if not regular:
+        os.close(fd)
+        raise SystemExit(f"{what} not found or not a regular file: {path}")
+    return os.fdopen(fd, "rb")
 
 
 def _archive_name(mountpoint: str) -> str:
@@ -230,7 +236,7 @@ def _tokens(manifest: Path, f: list[str]) -> dict[str, str]:
             )
         if k in toks:
             raise SystemExit(
-                f"{manifest}: {_label(f[0])} repeats {k[:40]}=; refusing to write"
+                f"{manifest}: {_label(f[0])} repeats key {k[:40]!r}; refusing to write"
             )
         toks[k] = v
     return toks
@@ -245,8 +251,17 @@ def _backup_gate(manifest: Path) -> None:
     full backup). Tokens are parsed by key, so both the Python
     (`size= entries= sha256=`) and Rust (`size= sha256=`) layouts are accepted."""
     rows = []
-    for ln in _read_manifest(manifest).splitlines():
-        if ln.startswith("#") or not ln.strip():
+    # Lines end at "\n" only (a trailing "\r" is dropped), as Rust's
+    # `str::lines` in `verify.rs` splits them; `splitlines` would also split
+    # on form feeds, U+2028 and other separators the Rust side does not.
+    # Control characters are refused, as `verify.rs` refuses them.
+    for ln in _read_manifest(manifest).split("\n"):
+        ln = ln.removesuffix("\r")
+        if any(c != "\t" and unicodedata.category(c) == "Cc" for c in ln):
+            raise SystemExit(
+                f"{manifest}: a line contains a control character; refusing to write"
+            )
+        if ln.strip().startswith("#") or not ln.strip():
             continue
         f = ln.split()
         if len(f) < 3:
@@ -508,6 +523,29 @@ def selftest() -> int:
                 bad += 1
         finally:
             globals()["_verify_archive"] = real_verify
+        # (9) lines split on "\n" only, as in `verify.rs`: U+2028 does not end
+        # a comment line (so the gate finds no rootfs row), and a control
+        # character is refused.
+        for text, why in [
+            (
+                f"# h\u2028/ ubifs size=4096 sha256={good_sha} ok\n",
+                "read a row hidden in a comment after U+2028",
+            ),
+            (
+                f"# h\n/ ubifs size=4096 sha256={good_sha} ok\x0b\n",
+                "accepted a control character",
+            ),
+        ]:
+            m.write_text(text, encoding="utf-8")
+            if not _gate_raises(m):
+                print(f"  FAIL gate {why}")
+                bad += 1
+        m.write_text(
+            f"# h\r\n/ ubifs size=4096 sha256={good_sha} ok\r\n", encoding="utf-8"
+        )
+        if _gate_raises(m):
+            print("  FAIL gate rejected CRLF line ends")
+            bad += 1
 
     # run() must reassemble the marker + status even when TCP splits them: a fake
     # socket captures the random marker run() sends, then delivers output and the
