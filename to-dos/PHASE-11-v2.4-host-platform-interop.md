@@ -36,7 +36,9 @@ Acceptance: a concurrent SCAT/QCSuper session captures alongside Rayhunter; cros
 match within a documented tolerance; a Wireshark live session works. Both compositions are tested:
 in the default composition the tap is unreachable from USB and Wi-Fi and the daemon is otherwise
 unaffected; after the documented ADB switch it is reachable through `adb forward` only, and the
-restore returns the stock composition.
+restore returns the stock composition. The restore is rehearsed as written in
+`docs/BACKUP-AND-RECOVERY.md`, including that the device's BusyBox provides the `od` its byte
+comparison uses (fix the doc if it does not).
 
 ## Sprint 11.2: Cell-observation platform (v2.4.0, part 2)
 
