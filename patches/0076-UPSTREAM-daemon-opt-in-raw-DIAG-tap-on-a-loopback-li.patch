@@ -1,4 +1,4 @@
-From 397c2031d4ce7fbd64364fc71da91f93a1602480 Mon Sep 17 00:00:00 2001
+From f26cc4aa968e8d46efe5bdb964e0efc7813ba984 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 13 Dec 2026 14:47:46 -0500
 Subject: [UPSTREAM] daemon: opt-in raw DIAG tap on a loopback listener
@@ -47,11 +47,11 @@ stops, and finishes every task on shutdown with a stalled reader.
  daemon/src/auth.rs     |    2 +-
  daemon/src/config.rs   |   16 +
  daemon/src/diag.rs     |   11 +
- daemon/src/diag_tap.rs | 1306 ++++++++++++++++++++++++++++++++++++++++
+ daemon/src/diag_tap.rs | 1313 ++++++++++++++++++++++++++++++++++++++++
  daemon/src/lib.rs      |    2 +
  daemon/src/main.rs     |   10 +
  daemon/src/server.rs   |   72 +++
- 7 files changed, 1418 insertions(+), 1 deletion(-)
+ 7 files changed, 1425 insertions(+), 1 deletion(-)
  create mode 100644 daemon/src/diag_tap.rs
 
 diff --git a/daemon/src/auth.rs b/daemon/src/auth.rs
@@ -139,10 +139,10 @@ index efb77af..b238f53 100644
                          },
 diff --git a/daemon/src/diag_tap.rs b/daemon/src/diag_tap.rs
 new file mode 100644
-index 0000000..acf97b6
+index 0000000..802d108
 --- /dev/null
 +++ b/daemon/src/diag_tap.rs
-@@ -0,0 +1,1306 @@
+@@ -0,0 +1,1313 @@
 +//! Raw DIAG tap (T-OR-141): an opt-in, loopback-only stream of the modem's
 +//! DIAG messages, so a second tool (SCAT, QCSuper, a live Wireshark pipeline)
 +//! can read alongside Rayhunter, which is `/dev/diag`'s only consumer.
@@ -884,9 +884,14 @@ index 0000000..acf97b6
 +            head("GET /diag\u{7f} HTTP/1.1", ""),
 +            head("GET /di\u{85}ag HTTP/1.1", ""),
 +            head("GET /di\u{e9}ag HTTP/1.1", ""),
-+            // A CR, a tab or a doubled space in the request line.
++            // A CR, an LF, a tab, or a doubled, leading or trailing space in
++            // the request line.
 +            head("GET /diag HTTP/1.1\r", ""),
 +            head("GET /diag\rX HTTP/1.1", ""),
++            head("GET /diag\nX HTTP/1.1", ""),
++            head("GET  /diag HTTP/1.1", ""),
++            head(" GET /diag HTTP/1.1", ""),
++            head("GET /diag HTTP/1.1 ", ""),
 +            head("GET /diag\tHTTP/1.1", ""),
 +            head("GET\t/diag HTTP/1.1", ""),
 +            head("GET /diag  HTTP/1.1", ""),
@@ -1336,20 +1341,22 @@ index 0000000..acf97b6
 +    async fn no_refusal_is_sent_once_the_tap_is_stopping() {
 +        // As above, for the refusal path: with `stop` already cancelled,
 +        // `reply_and_close` writes nothing, however often it is tried (an
-+        // unbiased `select!` would write the reply about half the time).
++        // unbiased `select!` would write the reply about half the time). A
++        // fresh connection per try keeps the tries independent, whatever
++        // the function does to the socket.
 +        let stop = CancellationToken::new();
 +        stop.cancel();
-+        let (mut c, mut srv) = pair().await;
 +        for _ in 0..64 {
++            let (mut c, mut srv) = pair().await;
 +            reply_and_close(&mut srv, BUSY_REPLY, &stop).await;
++            drop(srv);
++            let mut got = Vec::new();
++            tokio::time::timeout(Duration::from_secs(5), c.read_to_end(&mut got))
++                .await
++                .expect("closed promptly")
++                .unwrap();
++            assert!(got.is_empty(), "replied after the stop: {got:?}");
 +        }
-+        drop(srv);
-+        let mut got = Vec::new();
-+        tokio::time::timeout(Duration::from_secs(5), c.read_to_end(&mut got))
-+            .await
-+            .expect("closed promptly")
-+            .unwrap();
-+        assert!(got.is_empty(), "replied after the stop: {got:?}");
 +    }
 +
 +    async fn pair() -> (TcpStream, TcpStream) {
