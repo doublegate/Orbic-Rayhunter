@@ -281,10 +281,11 @@ def _backup_gate(manifest: Path) -> None:
             for c in ln
         ):
             raise SystemExit(
-                f"{manifest}: a line contains a control or invisible character; "
-                "refusing to write"
+                f"{manifest}: line {i + 1} contains a control or invisible "
+                "character; refusing to write"
             )
-        if ln.strip().startswith("#") or not ln.strip():
+        t = ln.strip()
+        if not t or t.startswith("#"):
             continue
         f = ln.split()
         if len(f) < 3:
@@ -424,14 +425,32 @@ def selftest() -> int:
         except SystemExit:
             return True
 
+    def _refused_for_a_character(m: Path) -> bool:
+        """Refused by the control/invisible-character check itself, not by a
+        later check that a bad character happened to trip."""
+        try:
+            _backup_gate(m)
+            return False
+        except SystemExit as e:
+            return "control or invisible" in str(e)
+
     with tempfile.TemporaryDirectory() as d:
         dp = Path(d)
         m = dp / "MANIFEST.txt"
-        # (1) no rootfs line -> raise
-        m.write_text("# h\n/data ubifs size=1 sha256=x ok-live\n", encoding="utf-8")
-        if not _gate_raises(m):
+        # (1) no rootfs line -> raise, on the missing rootfs itself: the only
+        # row is otherwise well formed (its archive is never looked at); (4)
+        # and (5) are the cases where rows and archives are verified.
+        m.write_text(
+            f"# h\n/data ubifs size=4096 sha256={good_sha} ok-live\n", encoding="utf-8"
+        )
+        try:
+            _backup_gate(m)
             print("  FAIL gate passed without a rootfs line")
             bad += 1
+        except SystemExit as e:
+            if "no rootfs" not in str(e):
+                print(f"  FAIL refused for another reason than the rootfs: {e}")
+                bad += 1
         # (2) rootfs ok but no root.tar beside it -> raise
         m.write_text(f"# h\n/ ubifs size=4096 sha256={good_sha} ok\n", encoding="utf-8")
         if not _gate_raises(m):
@@ -548,8 +567,19 @@ def selftest() -> int:
             globals()["_verify_archive"] = real_verify
         # (9) lines split on "\n" or "\r\n" only, as in `verify.rs`; control
         # and invisible-format characters (U+2028/U+2029 included) are
-        # refused anywhere on a line, comments too.
+        # refused anywhere on a line, comments too. Written as bytes, so no
+        # newline translation can change what is tested.
+        row = f"/ ubifs size=4096 sha256={good_sha} ok"
         for text, why in [
+            (
+                f"# h\n/ ubifs size=4096\rsha256={good_sha} ok\n",
+                "accepted a mid-line CR",
+            ),
+            (f"# h\r\r\n{row}\n", "accepted CR CR LF (only one CR ends a line)"),
+            (f"# h\u202e\n{row}\n", "accepted U+202E in a comment"),
+            (f"# h\n{row}\u200b\n", "accepted U+200B"),
+            (f"# h\u0085{row}\n", "accepted U+0085 (NEL is not a line end)"),
+            (f"# h\u0085\n{row}\n", "accepted U+0085 in a comment"),
             (
                 f"# h\u2028/ ubifs size=4096 sha256={good_sha} ok\n",
                 "read a row hidden in a comment after U+2028",
@@ -579,16 +609,40 @@ def selftest() -> int:
                 "hid a failed row behind U+2029",
             ),
         ]:
-            m.write_text(text, encoding="utf-8")
-            if not _gate_raises(m):
+            m.write_bytes(text.encode("utf-8"))
+            if not _refused_for_a_character(m):
                 print(f"  FAIL gate {why}")
                 bad += 1
-        m.write_text(
-            f"# h\r\n/ ubifs size=4096 sha256={good_sha} ok\r\n", encoding="utf-8"
+        # One character from each entry and range `_is_invisible_format`
+        # lists, in a comment next to a valid row: every one refused by the
+        # character check.
+        probes = (
+            "\u00ad\u061c\u180e\u2028\u2029\ufeff\u200b\u200f\u202a\u202e\u2060\u2069"
         )
-        if _gate_raises(m):
-            print("  FAIL gate rejected CRLF line ends")
+        for c in probes:
+            m.write_bytes(f"# h{c}\n{row}\n".encode())
+            if not _refused_for_a_character(m):
+                print(f"  FAIL gate accepted U+{ord(c):04X}")
+                bad += 1
+        # The refusal names the line.
+        m.write_bytes(f"# h\n{row}\n# x\u200by\n".encode())
+        try:
+            _backup_gate(m)
+            print("  FAIL gate accepted U+200B on line 3")
             bad += 1
+        except SystemExit as e:
+            if "line 3 " not in str(e) or "control or invisible" not in str(e):
+                print(f"  FAIL refusal does not name line 3: {e}")
+                bad += 1
+        for text, why in [
+            (f"# h\r\n{row}\r\n", "rejected CRLF line ends"),
+            (f"# h\n/\tubifs\tsize=4096\tsha256={good_sha}\tok\n", "rejected tabs"),
+            (f"   # indented comment\n\t#x\n{row}\n", "rejected an indented comment"),
+        ]:
+            m.write_bytes(text.encode("utf-8"))
+            if _gate_raises(m):
+                print(f"  FAIL gate {why}")
+                bad += 1
 
     # run() must reassemble the marker + status even when TCP splits them: a fake
     # socket captures the random marker run() sends, then delivers output and the

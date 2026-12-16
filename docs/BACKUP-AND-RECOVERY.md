@@ -270,26 +270,31 @@ firmware boot its default composition.
 
 2. On the device, in a root shell, write the same bytes back. The root shell is ADB `rootshell`
    while it is still setuid; on a unit hardened with `orx harden --apply` (which clears that bit,
-   see [STOCK-HARDENING.md](STOCK-HARDENING.md#clearing-a-setuid-rootshell)), or when USB
-   networking is gone, connect over the hotspot's Wi-Fi and use the `:24` shell from
+   see [STOCK-HARDENING.md](STOCK-HARDENING.md#clearing-a-setuid-rootshell)), or when USB networking
+   is gone, connect over the hotspot's Wi-Fi and use the `:24` shell from
    `scripts/orbic-open-shell.py` instead (the `:24` shell also answers over USB while the RNDIS
    network is up). Write to a temporary file, set the mode the backup records (`0644` in step 1's
    `-rw-r--r--`), and rename it, so a full `/usrdata` or a power cut cannot leave an empty or
-   wrongly-permissioned `mode.cfg`. For a backup whose `mode.cfg` is the digit `D` and a newline:
+   wrongly-permissioned `mode.cfg`; if a step fails (a full `/usrdata`, say), the temporary file is
+   removed, the old `mode.cfg` stays, and the command still fails. Run the lines below one at a time
+   and stop at the first failure: pasted as one block, the later lines still run and hide it. For a
+   backup whose `mode.cfg` is the digit `D` and a newline:
 
    ```sh
-   printf 'D\n' > /usrdata/mode.cfg.tmp && chmod 644 /usrdata/mode.cfg.tmp &&
-     mv /usrdata/mode.cfg.tmp /usrdata/mode.cfg
+   { printf 'D\n' > /usrdata/mode.cfg.tmp && chmod 644 /usrdata/mode.cfg.tmp &&
+     mv /usrdata/mode.cfg.tmp /usrdata/mode.cfg; } || { rm -f /usrdata/mode.cfg.tmp; false; }
+   # or, when the backup has no mode.cfg, instead of the two lines above:
+   # rm -f /usrdata/mode.cfg
    rm -f /usrdata/mode_tmp.cfg            # only when the backup has no mode_tmp.cfg
    # or, when the backup has one, the same way:
-   # printf '<its bytes>' > /usrdata/mode_tmp.cfg.tmp && chmod <its mode> /usrdata/mode_tmp.cfg.tmp &&
-   #   mv /usrdata/mode_tmp.cfg.tmp /usrdata/mode_tmp.cfg
+   # { printf '<its bytes>' > /usrdata/mode_tmp.cfg.tmp && chmod <its mode> /usrdata/mode_tmp.cfg.tmp &&
+   #   mv /usrdata/mode_tmp.cfg.tmp /usrdata/mode_tmp.cfg; } || { rm -f /usrdata/mode_tmp.cfg.tmp; false; }
    sync
    ```
 
 3. Compare before rebooting, for each of the two files: when the backup holds it, `od -c` on the
    device must match step 1 and `ls -l` must show the backup's permissions (`-rw-r--r--` for
-   `mode.cfg`) and owner `root`; when the backup does not hold it, `ls` must report it absent.
+   `mode.cfg`) and owner `root:root`; when the backup does not hold it, `ls` must report it absent.
 4. Reboot, then confirm `lsusb` shows `05c6:f626` and USB networking works.
 
 Raw restores (`ubiupdatevol`, `flash_erase`, `nandwrite`) are not part of any procedure in this

@@ -91,9 +91,11 @@ capture's time span rather than curl's exit status.
 `GET /diag` answers `200` and then streams the raw DIAG messages exactly as a QMDL file stores them,
 for as long as the client stays connected. Other answers, all with no body: `401` for missing or
 wrong credentials (checked first, for every path and method, once the request head parses), `404` for any other path, `405` for
-any other method on `/diag`, and `400` for a malformed request: a bad request line or HTTP
-version, a header line without a colon or with an empty name or whitespace before the colon, or a `GET /diag` that announces a body or sends one with
-its head. Body bytes that arrive later end the stream as soon as the tap reads them, after its
+any other method on `/diag`, and `400` for a malformed request: a bad request line (a method that
+is not an RFC 9110 token, an empty path or one with a byte other than visible ASCII, a version other than
+HTTP/1.0 or HTTP/1.1), a header line without a colon or whose name is not an RFC 9110 token (for example
+empty, with whitespace before the colon, or with a delimiter such as `(`), a header value with a control byte other than tab (a bare CR or LF
+included), or a `GET /diag` that announces a body or sends one with its head. Body bytes that arrive later end the stream as soon as the tap reads them, after its
 `200`. The tap is one-way: it forwards the messages the daemon already reads, which are the DIAG log codes the active `capture_profile` enables, and it
 sends nothing to the modem. SCAT and QCSuper therefore read it as a recorded QMDL (as below) and
 cannot set their own log masks through it; to capture more log codes, change `capture_profile`.

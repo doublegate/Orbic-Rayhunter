@@ -12,30 +12,33 @@
   connections that never finish a request cannot hold the streaming slots, though four of them can
   fill the request places (further connections get a `503`) until they finish or time out
   (T-OR-217). It caps its "busy" replies so a retrying client cannot pile up work, answers `405` to
-  other methods on `/diag` and `400` to a malformed header line (no colon, an empty name, or
-  whitespace before the colon), closes every refused connection cleanly within 1 s so curl sees the
-  status code (decided by the request head alone, whatever TCP does with a body), never blocks the
-  capture loop, and disconnects its clients if the daemon's DIAG reader stops. It forwards only the
-  log codes the active `capture_profile` enables and sends nothing to the modem. See
-  [docs/DIAG-TAP.md](docs/DIAG-TAP.md). Daemon change: the device test, including the USB-mode
-  switch, is pending.
+  other methods on `/diag` and `400` to a malformed request (a method or header name that is not an
+  RFC 9110 token, a path byte other than visible ASCII, a control byte other than tab in a header
+  value, or a header line without a colon; T-OR-218), closes every refused connection cleanly within
+  1 s so curl sees the status code (decided by the request head alone, whatever TCP does with a
+  body), never blocks the capture loop, and disconnects its clients if the daemon's DIAG reader
+  stops. It forwards only the log codes the active `capture_profile` enables and sends nothing to
+  the modem. See [docs/DIAG-TAP.md](docs/DIAG-TAP.md). Daemon change: the device test, including the
+  USB-mode switch, is pending.
 
 ### Changed
 
 - **The backup gate checks the whole backup** (PR #89 review): `orx install`, `uninstall` and
-  `harden --apply`, and `orbic-ota-block.py`, used to verify only the root-filesystem archive, so
-  a write could go ahead with a missing or corrupt `data`, `usrdata` or `cache` archive. They now
-  require every manifest entry to be `ok`/`ok-live` and every archive to match its recorded size
-  and SHA-256, as the project's "verified full backup" rule says. `orx verify` uses the same
-  policy. `orbic-ota-block.py` now also reads the manifest as strictly as `orx`: a symlinked or
-  oversized manifest, a repeated key or a token that is not `key=value` is refused, and the
-  manifest and each archive are opened without following symlinks and checked on the open file,
-  so nothing can be swapped in between the check and the hash; every row is checked before any
-  archive is hashed, and manifest lines split on `\n` only, with control and invisible-format
-  characters (BiDi controls, zero-width characters, U+2028/U+2029) refused even in comments, as in
-  `orx`, so a separator cannot hide a failed row behind a `#`. `orx`'s write gate likewise checks
-  every row before reading any archive and stops at the first archive that fails; `orx verify`
-  still checks and reports them all (T-OR-217). Existing complete backups pass unchanged.
+  `harden --apply`, and `orbic-ota-block.py`, used to verify only the root-filesystem archive, so a
+  write could go ahead with a missing or corrupt `data`, `usrdata` or `cache` archive. They now
+  require every manifest entry to be `ok`/`ok-live` and every archive to match its recorded size and
+  SHA-256, as the project's "verified full backup" rule says. `orx verify` uses the same policy.
+  `orbic-ota-block.py` now also reads the manifest as strictly as `orx`: a symlinked or oversized
+  manifest, a repeated key or a token that is not `key=value` is refused, and the manifest and each
+  archive are opened without following symlinks and checked on the open file, so nothing can be
+  swapped in between the check and the hash; every row is checked before any archive is hashed, and
+  manifest lines split on `\n` or `\r\n` only, with control and invisible-format characters (BiDi
+  controls, zero-width characters, U+2028/U+2029) refused even in comments, as in `orx`, so a
+  separator cannot hide a failed row behind a `#`; the refusal names the line (T-OR-218). `orx`'s
+  write gate likewise checks every row before reading any archive and stops at the first archive
+  that fails; `orx verify` still checks and reports them all (T-OR-217). Both apply the same
+  pre-checks in the same order before looking at any archive result, and the write gate does so
+  before hashing (T-OR-218). Existing complete backups pass unchanged.
 
 ### Fixed
 
