@@ -110,6 +110,9 @@ The release ships the tested v2.3.0 daemon unchanged. Current state lives in
 - [x] T-OR-218 (patches 0075/0076, `orx`, scripts, docs): PR #90 review leftovers: RFC 9110 token checks
       in `classify`, one shared pre-validation helper for the two `verify` gate paths, and small
       test and doc additions, plus agy round 7 (stop-first `biased` selects in the tap; see ROADMAP).
+- [x] T-OR-219 (patch 0076, docs): PR #91 review leftovers: `classify` request-line and
+      path-vs-value non-ASCII tests, a stop test for `reply_and_close`, and two BACKUP step 2
+      wording fixes (see ROADMAP).
 
 ## Verification
 
