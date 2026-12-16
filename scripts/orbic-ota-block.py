@@ -428,13 +428,20 @@ def selftest() -> int:
     with tempfile.TemporaryDirectory() as d:
         dp = Path(d)
         m = dp / "MANIFEST.txt"
-        # (1) no rootfs line -> raise. Refused on the missing rootfs alone,
-        # before any row is checked (this row's `sha256=x` is never looked
-        # at); (4) and (5) are the cases where rows and archives are verified.
-        m.write_text("# h\n/data ubifs size=1 sha256=x ok-live\n", encoding="utf-8")
-        if not _gate_raises(m):
+        # (1) no rootfs line -> raise, on the missing rootfs itself: the only
+        # row is otherwise well formed (its archive is never looked at); (4)
+        # and (5) are the cases where rows and archives are verified.
+        m.write_text(
+            f"# h\n/data ubifs size=4096 sha256={good_sha} ok-live\n", encoding="utf-8"
+        )
+        try:
+            _backup_gate(m)
             print("  FAIL gate passed without a rootfs line")
             bad += 1
+        except SystemExit as e:
+            if "no rootfs" not in str(e):
+                print(f"  FAIL refused for another reason than the rootfs: {e}")
+                bad += 1
         # (2) rootfs ok but no root.tar beside it -> raise
         m.write_text(f"# h\n/ ubifs size=4096 sha256={good_sha} ok\n", encoding="utf-8")
         if not _gate_raises(m):
@@ -597,6 +604,15 @@ def selftest() -> int:
                 print(f"  FAIL gate {why}")
                 bad += 1
         # The refusal names the line.
+        # One character from each range `_is_invisible_format` lists, in a
+        # comment next to a valid row: every one refused.
+        for (
+            c
+        ) in "\u00ad\u061c\u180e\u2028\u2029\ufeff\u200b\u200f\u202a\u202e\u2060\u2069":
+            m.write_bytes(f"# h{c}\n{row}\n".encode())
+            if not _gate_raises(m):
+                print(f"  FAIL gate accepted U+{ord(c):04X}")
+                bad += 1
         m.write_bytes(f"# h\n{row}\n# x\u200by\n".encode())
         try:
             _backup_gate(m)

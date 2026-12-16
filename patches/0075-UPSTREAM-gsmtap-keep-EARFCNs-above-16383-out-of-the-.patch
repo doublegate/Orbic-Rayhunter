@@ -1,4 +1,4 @@
-From 33ab0315a0c3e55c277e7dbd2270c7a39752edc1 Mon Sep 17 00:00:00 2001
+From 376e81840629591fa4da20a273be6fa74f067bb1 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 13 Dec 2026 14:36:04 -0500
 Subject: [UPSTREAM] gsmtap: keep EARFCNs above 16383 out of the 14-bit ARFCN
@@ -19,10 +19,10 @@ Checked on a real recording: the 53 band-66 RRC messages carry the
 comment, read ARFCN 0 and still decode as LTE RRC. Detection is
 unchanged (analyzers read the EARFCN from ML1, not the pcap).
 ---
- lib/src/gsmtap/mod.rs    |  46 ++++++++++++++
- lib/src/gsmtap/parser.rs |  11 +++-
- lib/src/pcap.rs          | 133 +++++++++++++++++++++++++++++++++++++++
- 3 files changed, 188 insertions(+), 2 deletions(-)
+ lib/src/gsmtap/mod.rs    |  46 +++++++++++++
+ lib/src/gsmtap/parser.rs |  11 ++-
+ lib/src/pcap.rs          | 145 +++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 200 insertions(+), 2 deletions(-)
 
 diff --git a/lib/src/gsmtap/mod.rs b/lib/src/gsmtap/mod.rs
 index 7e9a616..7980662 100644
@@ -124,7 +124,7 @@ index 6070974..3946d1d 100644
  
      // --- 2G/3G L3 (T-OR-140); synthetic logs ---
 diff --git a/lib/src/pcap.rs b/lib/src/pcap.rs
-index 4a523b8..141cf3e 100644
+index 4a523b8..8ae057d 100644
 --- a/lib/src/pcap.rs
 +++ b/lib/src/pcap.rs
 @@ -125,6 +125,10 @@ where
@@ -157,7 +157,7 @@ index 4a523b8..141cf3e 100644
          let packet = EnhancedPacketBlock {
              interface_id: 0,
              timestamp: duration,
-@@ -167,3 +183,120 @@ where
+@@ -167,3 +183,132 @@ where
          Ok(())
      }
  }
@@ -171,6 +171,10 @@ index 4a523b8..141cf3e 100644
 +    async fn export(gsmtap_type: GsmtapType, arfcn: u32, gps: Option<&GpsPoint>) -> Vec<u8> {
 +        let mut header = GsmtapHeader::new(gsmtap_type);
 +        header.set_arfcn(arfcn);
++        export_header(header, gps).await
++    }
++
++    async fn export_header(header: GsmtapHeader, gps: Option<&GpsPoint>) -> Vec<u8> {
 +        let msg = GsmtapMessage {
 +            header,
 +            payload: vec![0x00],
@@ -239,8 +243,16 @@ index 4a523b8..141cf3e 100644
 +        );
 +        for wide in [16384, 66486] {
 +            let field = packet_arfcn_field(&export(lte, wide, None).await).await;
-+            assert_eq!(field & 0x3fff, 0, "EARFCN {wide}: field {field:#06x}");
++            assert_eq!(field, 0, "EARFCN {wide}: field {field:#06x}");
 +        }
++        // The uplink flag (bit 14) is kept beside a zero channel.
++        let mut ul = GsmtapHeader::new(GsmtapType::LteRrc(LteRrcSubtype::UlDcch));
++        ul.uplink = true;
++        ul.set_arfcn(66486);
++        assert_eq!(
++            packet_arfcn_field(&export_header(ul, None).await).await,
++            0x4000
++        );
 +    }
 +
 +    // A wide channel number is carried in a packet comment keyed by the

@@ -13,13 +13,13 @@
   fill the request places (further connections get a `503`) until they finish or time out
   (T-OR-217). It caps its "busy" replies so a retrying client cannot pile up work, answers `405` to
   other methods on `/diag` and `400` to a malformed request (a method or header name that is not an
-  RFC 9110 token, a control byte in the path or in a header value, or a header line without a colon;
-  T-OR-218), closes every refused connection cleanly within 1 s so curl sees the status code
-  (decided by the request head alone, whatever TCP does with a body), never blocks the capture loop,
-  and disconnects its clients if the daemon's DIAG reader stops. It forwards only the log codes the
-  active `capture_profile` enables and sends nothing to the modem. See
-  [docs/DIAG-TAP.md](docs/DIAG-TAP.md). Daemon change: the device test, including the USB-mode
-  switch, is pending.
+  RFC 9110 token, a path byte other than visible ASCII, a control byte other than tab in a header
+  value, or a header line without a colon; T-OR-218), closes every refused connection cleanly within
+  1 s so curl sees the status code (decided by the request head alone, whatever TCP does with a
+  body), never blocks the capture loop, and disconnects its clients if the daemon's DIAG reader
+  stops. It forwards only the log codes the active `capture_profile` enables and sends nothing to
+  the modem. See [docs/DIAG-TAP.md](docs/DIAG-TAP.md). Daemon change: the device test, including the
+  USB-mode switch, is pending.
 
 ### Changed
 

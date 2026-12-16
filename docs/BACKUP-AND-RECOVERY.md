@@ -270,24 +270,24 @@ firmware boot its default composition.
 
 2. On the device, in a root shell, write the same bytes back. The root shell is ADB `rootshell`
    while it is still setuid; on a unit hardened with `orx harden --apply` (which clears that bit,
-   see [STOCK-HARDENING.md](STOCK-HARDENING.md#clearing-a-setuid-rootshell)), or when USB
-   networking is gone, connect over the hotspot's Wi-Fi and use the `:24` shell from
+   see [STOCK-HARDENING.md](STOCK-HARDENING.md#clearing-a-setuid-rootshell)), or when USB networking
+   is gone, connect over the hotspot's Wi-Fi and use the `:24` shell from
    `scripts/orbic-open-shell.py` instead (the `:24` shell also answers over USB while the RNDIS
    network is up). Write to a temporary file, set the mode the backup records (`0644` in step 1's
    `-rw-r--r--`), and rename it, so a full `/usrdata` or a power cut cannot leave an empty or
    wrongly-permissioned `mode.cfg`; if a step fails (a full `/usrdata`, say), the temporary file is
-   removed and the old `mode.cfg` stays. For a backup whose `mode.cfg` is the digit `D` and a
-   newline:
+   removed, the old `mode.cfg` stays, and the command still fails. For a backup whose `mode.cfg` is
+   the digit `D` and a newline:
 
    ```sh
    { printf 'D\n' > /usrdata/mode.cfg.tmp && chmod 644 /usrdata/mode.cfg.tmp &&
-     mv /usrdata/mode.cfg.tmp /usrdata/mode.cfg; } || rm -f /usrdata/mode.cfg.tmp
+     mv /usrdata/mode.cfg.tmp /usrdata/mode.cfg; } || { rm -f /usrdata/mode.cfg.tmp; false; }
    # or, when the backup has no mode.cfg, instead of the two lines above:
    # rm -f /usrdata/mode.cfg
    rm -f /usrdata/mode_tmp.cfg            # only when the backup has no mode_tmp.cfg
    # or, when the backup has one, the same way:
    # { printf '<its bytes>' > /usrdata/mode_tmp.cfg.tmp && chmod <its mode> /usrdata/mode_tmp.cfg.tmp &&
-   #   mv /usrdata/mode_tmp.cfg.tmp /usrdata/mode_tmp.cfg; } || rm -f /usrdata/mode_tmp.cfg.tmp
+   #   mv /usrdata/mode_tmp.cfg.tmp /usrdata/mode_tmp.cfg; } || { rm -f /usrdata/mode_tmp.cfg.tmp; false; }
    sync
    ```
 

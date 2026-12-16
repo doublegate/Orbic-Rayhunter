@@ -1,4 +1,4 @@
-From c7d0ad563bbd5cfd069945e478abe31b2e94a897 Mon Sep 17 00:00:00 2001
+From 8683aba4604730b564e677482ab7ff8e8627e5d6 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 13 Dec 2026 14:47:46 -0500
 Subject: [UPSTREAM] daemon: opt-in raw DIAG tap on a loopback listener
@@ -47,11 +47,11 @@ stops, and finishes every task on shutdown with a stalled reader.
  daemon/src/auth.rs     |    2 +-
  daemon/src/config.rs   |   16 +
  daemon/src/diag.rs     |   11 +
- daemon/src/diag_tap.rs | 1273 ++++++++++++++++++++++++++++++++++++++++
+ daemon/src/diag_tap.rs | 1276 ++++++++++++++++++++++++++++++++++++++++
  daemon/src/lib.rs      |    2 +
  daemon/src/main.rs     |   10 +
  daemon/src/server.rs   |   72 +++
- 7 files changed, 1385 insertions(+), 1 deletion(-)
+ 7 files changed, 1388 insertions(+), 1 deletion(-)
  create mode 100644 daemon/src/diag_tap.rs
 
 diff --git a/daemon/src/auth.rs b/daemon/src/auth.rs
@@ -139,10 +139,10 @@ index efb77af..b238f53 100644
                          },
 diff --git a/daemon/src/diag_tap.rs b/daemon/src/diag_tap.rs
 new file mode 100644
-index 0000000..69b53d3
+index 0000000..e2253c0
 --- /dev/null
 +++ b/daemon/src/diag_tap.rs
-@@ -0,0 +1,1273 @@
+@@ -0,0 +1,1276 @@
 +//! Raw DIAG tap (T-OR-141): an opt-in, loopback-only stream of the modem's
 +//! DIAG messages, so a second tool (SCAT, QCSuper, a live Wireshark pipeline)
 +//! can read alongside Rayhunter, which is `/dev/diag`'s only consumer.
@@ -526,10 +526,11 @@ index 0000000..69b53d3
 +    let [method, path, version] = parts.as_slice() else {
 +        return Request::Bad;
 +    };
-+    // The method is an RFC 9110 token; the path has no control bytes.
++    // The method is an RFC 9110 token; the path is visible ASCII only
++    // (`VCHAR`, RFC 9112), so no control or non-ASCII byte.
 +    if !is_token(method)
 +        || path.is_empty()
-+        || path.bytes().any(|b| b.is_ascii_control())
++        || !path.bytes().all(|b| b.is_ascii_graphic())
 +        || !matches!(*version, "HTTP/1.0" | "HTTP/1.1")
 +    {
 +        return Request::Bad;
@@ -877,6 +878,8 @@ index 0000000..69b53d3
 +            head("G(T /diag HTTP/1.1", ""),
 +            head("GET /di\u{1}ag HTTP/1.1", ""),
 +            head("GET /diag\u{7f} HTTP/1.1", ""),
++            head("GET /di\u{85}ag HTTP/1.1", ""),
++            head("GET /di\u{e9}ag HTTP/1.1", ""),
 +            // A header name that is not a token.
 +            head("GET /diag HTTP/1.1", "\r\nX(y): z"),
 +            head("GET /diag HTTP/1.1", "\r\nX\u{1}y: z"),

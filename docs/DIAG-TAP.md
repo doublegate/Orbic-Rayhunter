@@ -92,7 +92,7 @@ capture's time span rather than curl's exit status.
 for as long as the client stays connected. Other answers, all with no body: `401` for missing or
 wrong credentials (checked first, for every path and method, once the request head parses), `404` for any other path, `405` for
 any other method on `/diag`, and `400` for a malformed request: a bad request line (a method that
-is not an RFC 9110 token, an empty path or one with a control byte, a version other than
+is not an RFC 9110 token, an empty path or one with a byte other than visible ASCII, a version other than
 HTTP/1.0 or HTTP/1.1), a header line without a colon or whose name is not a token (empty, or with
 whitespace before the colon), a header value with a control byte other than tab (a bare CR or LF
 included), or a `GET /diag` that announces a body or sends one with its head. Body bytes that arrive later end the stream as soon as the tap reads them, after its
