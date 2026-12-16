@@ -631,7 +631,7 @@ def selftest() -> int:
             print("  FAIL gate accepted U+200B on line 3")
             bad += 1
         except SystemExit as e:
-            if "line 3 " not in str(e):
+            if "line 3 " not in str(e) or "control or invisible" not in str(e):
                 print(f"  FAIL refusal does not name line 3: {e}")
                 bad += 1
         for text, why in [

@@ -276,8 +276,9 @@ firmware boot its default composition.
    network is up). Write to a temporary file, set the mode the backup records (`0644` in step 1's
    `-rw-r--r--`), and rename it, so a full `/usrdata` or a power cut cannot leave an empty or
    wrongly-permissioned `mode.cfg`; if a step fails (a full `/usrdata`, say), the temporary file is
-   removed, the old `mode.cfg` stays, and the command still fails. For a backup whose `mode.cfg` is
-   the digit `D` and a newline:
+   removed, the old `mode.cfg` stays, and the command still fails. Run the lines below one at a time
+   and stop at the first failure: pasted as one block, the later lines still run and hide it. For a
+   backup whose `mode.cfg` is the digit `D` and a newline:
 
    ```sh
    { printf 'D\n' > /usrdata/mode.cfg.tmp && chmod 644 /usrdata/mode.cfg.tmp &&

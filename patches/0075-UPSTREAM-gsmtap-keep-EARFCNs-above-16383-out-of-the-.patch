@@ -1,4 +1,4 @@
-From b1589e698ef966324727695e0a803f4560d979aa Mon Sep 17 00:00:00 2001
+From e85aaa0c0053eb5d8be69bb21b08d95598daf23e Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 13 Dec 2026 14:36:04 -0500
 Subject: [UPSTREAM] gsmtap: keep EARFCNs above 16383 out of the 14-bit ARFCN
@@ -21,8 +21,8 @@ unchanged (analyzers read the EARFCN from ML1, not the pcap).
 ---
  lib/src/gsmtap/mod.rs    |  46 ++++++++++++
  lib/src/gsmtap/parser.rs |  11 ++-
- lib/src/pcap.rs          | 146 +++++++++++++++++++++++++++++++++++++++
- 3 files changed, 201 insertions(+), 2 deletions(-)
+ lib/src/pcap.rs          | 148 +++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 203 insertions(+), 2 deletions(-)
 
 diff --git a/lib/src/gsmtap/mod.rs b/lib/src/gsmtap/mod.rs
 index 7e9a616..7980662 100644
@@ -124,7 +124,7 @@ index 6070974..3946d1d 100644
  
      // --- 2G/3G L3 (T-OR-140); synthetic logs ---
 diff --git a/lib/src/pcap.rs b/lib/src/pcap.rs
-index 4a523b8..bb0d52a 100644
+index 4a523b8..21624c5 100644
 --- a/lib/src/pcap.rs
 +++ b/lib/src/pcap.rs
 @@ -125,6 +125,10 @@ where
@@ -157,7 +157,7 @@ index 4a523b8..bb0d52a 100644
          let packet = EnhancedPacketBlock {
              interface_id: 0,
              timestamp: duration,
-@@ -167,3 +183,133 @@ where
+@@ -167,3 +183,135 @@ where
          Ok(())
      }
  }
@@ -217,15 +217,17 @@ index 4a523b8..bb0d52a 100644
 +    /// one-byte payload `export` writes).
 +    async fn packet_arfcn_field(file: &[u8]) -> u16 {
 +        let mut reader = PcapNgReader::new(file).await.unwrap();
++        let mut fields = Vec::new();
 +        while let Some(block) = reader.next_block().await {
 +            if let Block::EnhancedPacket(epb) = block.unwrap() {
 +                let gsmtap = &epb.data[epb.data.len() - 17..];
 +                assert_eq!(gsmtap[0], 2, "GSMTAP version 2 header");
 +                assert_eq!(gsmtap[1], 4, "a 16-byte header (4 words)");
-+                return u16::from_be_bytes([gsmtap[4], gsmtap[5]]);
++                fields.push(u16::from_be_bytes([gsmtap[4], gsmtap[5]]));
 +            }
 +        }
-+        panic!("no packet written");
++        assert_eq!(fields.len(), 1, "one packet written");
++        fields[0]
 +    }
 +
 +    // A narrow channel is in the header's 14-bit ARFCN field; a wide one
