@@ -425,6 +425,15 @@ def selftest() -> int:
         except SystemExit:
             return True
 
+    def _refused_for_a_character(m: Path) -> bool:
+        """Refused by the control/invisible-character check itself, not by a
+        later check that a bad character happened to trip."""
+        try:
+            _backup_gate(m)
+            return False
+        except SystemExit as e:
+            return "control or invisible" in str(e)
+
     with tempfile.TemporaryDirectory() as d:
         dp = Path(d)
         m = dp / "MANIFEST.txt"
@@ -570,6 +579,7 @@ def selftest() -> int:
             (f"# h\u202e\n{row}\n", "accepted U+202E in a comment"),
             (f"# h\n{row}\u200b\n", "accepted U+200B"),
             (f"# h\u0085{row}\n", "accepted U+0085 (NEL is not a line end)"),
+            (f"# h\u0085\n{row}\n", "accepted U+0085 in a comment"),
             (
                 f"# h\u2028/ ubifs size=4096 sha256={good_sha} ok\n",
                 "read a row hidden in a comment after U+2028",
@@ -600,19 +610,21 @@ def selftest() -> int:
             ),
         ]:
             m.write_bytes(text.encode("utf-8"))
-            if not _gate_raises(m):
+            if not _refused_for_a_character(m):
                 print(f"  FAIL gate {why}")
                 bad += 1
-        # The refusal names the line.
-        # One character from each range `_is_invisible_format` lists, in a
-        # comment next to a valid row: every one refused.
-        for (
-            c
-        ) in "\u00ad\u061c\u180e\u2028\u2029\ufeff\u200b\u200f\u202a\u202e\u2060\u2069":
+        # One character from each entry and range `_is_invisible_format`
+        # lists, in a comment next to a valid row: every one refused by the
+        # character check.
+        probes = (
+            "\u00ad\u061c\u180e\u2028\u2029\ufeff\u200b\u200f\u202a\u202e\u2060\u2069"
+        )
+        for c in probes:
             m.write_bytes(f"# h{c}\n{row}\n".encode())
-            if not _gate_raises(m):
+            if not _refused_for_a_character(m):
                 print(f"  FAIL gate accepted U+{ord(c):04X}")
                 bad += 1
+        # The refusal names the line.
         m.write_bytes(f"# h\n{row}\n# x\u200by\n".encode())
         try:
             _backup_gate(m)

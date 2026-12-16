@@ -1,4 +1,4 @@
-From 8683aba4604730b564e677482ab7ff8e8627e5d6 Mon Sep 17 00:00:00 2001
+From 4936c01a2628332145c993744240566567e5e756 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Sun, 13 Dec 2026 14:47:46 -0500
 Subject: [UPSTREAM] daemon: opt-in raw DIAG tap on a loopback listener

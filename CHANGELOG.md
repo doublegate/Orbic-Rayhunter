@@ -36,8 +36,9 @@
   controls, zero-width characters, U+2028/U+2029) refused even in comments, as in `orx`, so a
   separator cannot hide a failed row behind a `#`; the refusal names the line (T-OR-218). `orx`'s
   write gate likewise checks every row before reading any archive and stops at the first archive
-  that fails; `orx verify` still checks and reports them all (T-OR-217), and both apply the same
-  checks, in the same order, before hashing (T-OR-218). Existing complete backups pass unchanged.
+  that fails; `orx verify` still checks and reports them all (T-OR-217). Both apply the same
+  pre-checks in the same order before looking at any archive result, and the write gate does so
+  before hashing (T-OR-218). Existing complete backups pass unchanged.
 
 ### Fixed
 
