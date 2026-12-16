@@ -113,6 +113,9 @@ The release ships the tested v2.3.0 daemon unchanged. Current state lives in
 - [x] T-OR-219 (patch 0076, docs): PR #91 review leftovers: `classify` request-line and
       path-vs-value non-ASCII tests, a stop test for `reply_and_close`, and two BACKUP step 2
       wording fixes (see ROADMAP).
+- [x] T-OR-220 (patch 0076, docs): PR #92 review leftovers: a timeout around `reply_and_close` in
+      the stop test, a CR-in-method `classify` case, and BACKUP step 2 guidance for a
+      `mode_tmp.cfg` without a final newline or with control bytes (see ROADMAP).
 
 ## Verification
 

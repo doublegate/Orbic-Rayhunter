@@ -288,7 +288,12 @@ firmware boot its default composition.
    rm -f /usrdata/mode_tmp.cfg            # only when the backup has no mode_tmp.cfg
    # or, when the backup has one, the same way; for a one-line file (step 1's `od -c` shows
    # the text then `\n`), `printf '%s\n'` writes the text exactly, even a `%` or `\` in it
-   # (write a single quote in the text as '\''):
+   # (write a single quote in the text as '\''). If `od -c` shows no final `\n`, use
+   # `printf '%s'` so none is added; if it shows any other control byte, put the whole content
+   # in the format string instead, each such byte as a three-digit octal escape (`\001`),
+   # with `%` as `%%`, `\` as `\\`, a leading `-` as `\055` (so it is not read as an option)
+   # and the final `\n` written out when `od -c` shows one (this form adds none), then check
+   # the result with `od -c` in step 3:
    # { printf '%s\n' '<its text>' > /usrdata/mode_tmp.cfg.tmp && chmod <its mode> /usrdata/mode_tmp.cfg.tmp &&
    #   mv /usrdata/mode_tmp.cfg.tmp /usrdata/mode_tmp.cfg; } || { rm -f /usrdata/mode_tmp.cfg.tmp; false; }
    sync
