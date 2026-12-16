@@ -276,18 +276,19 @@ firmware boot its default composition.
    network is up). Write to a temporary file, set the mode the backup records (`0644` in step 1's
    `-rw-r--r--`), and rename it, so a full `/usrdata` or a power cut cannot leave an empty or
    wrongly-permissioned `mode.cfg`; if a step fails (a full `/usrdata`, say), the temporary file is
-   removed, the old `mode.cfg` stays, and the command still fails. Run the lines below one at a time
-   and stop at the first failure: pasted as one block, the later lines still run and hide it. For a
-   backup whose `mode.cfg` is the digit `D` and a newline:
+   removed, the old `mode.cfg` stays, and the command still fails. Run each command below on its own
+   (the first spans two lines) and stop at the first failure: pasted as one block, the later
+   commands still run and hide it. For a backup whose `mode.cfg` is the digit `D` and a newline:
 
    ```sh
    { printf 'D\n' > /usrdata/mode.cfg.tmp && chmod 644 /usrdata/mode.cfg.tmp &&
      mv /usrdata/mode.cfg.tmp /usrdata/mode.cfg; } || { rm -f /usrdata/mode.cfg.tmp; false; }
-   # or, when the backup has no mode.cfg, instead of the two lines above:
+   # or, when the backup has no mode.cfg, instead of the command above:
    # rm -f /usrdata/mode.cfg
    rm -f /usrdata/mode_tmp.cfg            # only when the backup has no mode_tmp.cfg
-   # or, when the backup has one, the same way:
-   # { printf '<its bytes>' > /usrdata/mode_tmp.cfg.tmp && chmod <its mode> /usrdata/mode_tmp.cfg.tmp &&
+   # or, when the backup has one, the same way; for a one-line file (step 1's `od -c` shows
+   # the text then `\n`), `printf '%s\n'` writes the text exactly, even a `%` or `\` in it:
+   # { printf '%s\n' '<its text>' > /usrdata/mode_tmp.cfg.tmp && chmod <its mode> /usrdata/mode_tmp.cfg.tmp &&
    #   mv /usrdata/mode_tmp.cfg.tmp /usrdata/mode_tmp.cfg; } || { rm -f /usrdata/mode_tmp.cfg.tmp; false; }
    sync
    ```
