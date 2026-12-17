@@ -13,6 +13,11 @@
 *.ndjson
 *.pcap
 *.pcapng
+# QCSuper input converted from a QMDL (scripts/qmdl-to-dlf.py): the same
+# DIAG records, identifiers included.
+*.dlf
+# orx pull-logs device snapshot (versions, capture profile, detectors).
+pull-metadata.json
 # Host databases and GPS tracks (cell observations, fleet/SCAT exports, GPX
 # logs) carry identifiers or precise locations, wherever they are written.
 *.sqlite

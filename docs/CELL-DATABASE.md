@@ -44,30 +44,44 @@ Observations are JSON lines written by `rayhunter-check --cells` (patch 0074), o
 |---|---|---|
 | `recording` | all | recording name (file name without `.qmdl`) |
 | `time` | all | the modem's timestamp, RFC 3339 |
-| `kind` | all | `sib1` (a cell's broadcast identity) or `serving` (an ML1 serving-cell measurement) |
-| `plmn`, `tac`, `eci` | `sib1` | MCC-MNC, tracking area code, 28-bit E-UTRAN cell identity (TAC is **not** part of the ECGI, so a TAC change on the same cell is visible) |
-| `pci`, `earfcn`, `rsrp_dbm` | `serving` | physical cell id, channel, serving RSRP (only when in the reportable range) |
+| `kind` | all | `sib1` (a cell's broadcast identity), `sib2` (a fingerprint of that cell's SIB2), `serving` (an ML1 serving-cell measurement) or `neighbor` (one cell of an ML1 neighbour measurement); `sib2` and `neighbor` from v2.4.3 (patch 0081) |
+| `plmn`, `tac`, `eci` | `sib1`, `sib2` | MCC-MNC, tracking area code, 28-bit E-UTRAN cell identity (TAC is **not** part of the ECGI, so a TAC change on the same cell is visible) |
+| `band` | `sib1` | the E-UTRA band the cell broadcasts: `freqBandIndicator`, or for bands above 64 `freqBandIndicator-v9e0` from SIB1's late non-critical extension. Never derived from the EARFCN by a hand-kept table |
+| `sib2_fp` | `sib2` | FNV-1a-64 of the SIB2's UPER encoding, 16 hex digits, the same in every build. Taken from a SIB2 at most 2 s after the cell's SIB1, once per SIB1 (the pairing `cell_consistency` uses) |
+| `pci`, `earfcn`, `rsrp_dbm` | `serving`, `neighbor` | physical cell id, channel, RSRP (only when in the reportable range) |
+| `rsrq_db` | `serving`, `neighbor` | RSRQ, when the log carries it |
 
 A `plmn` must be `MCC-MNC` with a 3-digit MCC and a 2- or 3-digit MNC; a line with any other PLMN
 is refused on import, as a line missing a field is.
 
 A cell is emitted when it changes and otherwise at most once a minute (`REPEAT_SECONDS`), so a long
 recording stays compact: 7 recordings (11 MB of QMDL) gave 1,836 observations of 39 cells. A cell's
-key is `sib1:<plmn>:<tac>:<eci>`, or `serving:<earfcn>:<pci>` for a measurement (a PCI is reused
-across a network, so that key is weaker).
+key is `sib1:<plmn>:<tac>:<eci>` (a `sib2` row belongs to that cell), or `serving:<earfcn>:<pci>`
+/ `neighbor:<earfcn>:<pci>` for a measurement (a PCI is reused across a network, so those keys are
+weaker). Each neighbour repeats at most once a minute on its own. On the 2026-12-16 trip archive
+(one 12 MB recording) this gave 23,659 observations: 720 SIB1 cells, every one with a band, 19 of
+them sending more than one SIB2 version.
 
 Positions are not stored per row: a GPS track is joined at query time, and an observation is placed
 at the nearest fix within 10 minutes (`MAX_GAP_SECONDS`).
 
-Planned, not in v2.4.0: neighbour cells, RSRQ, band, a SIB parameter fingerprint (T-OR-134), and
-per-recording metadata (device, firmware, configuration).
+**Per-recording metadata (v2.4.3).** `orx pull-logs` writes `pull-metadata.json` into the archive:
+release and Rayhunter versions, OS, device, capture profile and the detectors that are on, picked
+field by field from `/api/system-stats` and `/api/config` so no secret can reach it, with control
+characters stripped. `orx cells import` copies it once to each recording of that archive not yet
+described, in `<db>/cells/recordings.ndjson`. It describes the device at pull time, which is not
+necessarily what it was when a recording was made.
 
 ## Queries
 
 - `orx cells list`: every cell seen, with first and last seen, observation count and recording
-  count.
+  count, and for a SIB1 cell its band and how many SIB2 versions it has sent (more than one means
+  its radio parameters changed). SIB2 fingerprints are not counted as sightings.
+- `orx cells recordings`: each described recording's versions, device, capture profile and
+  detector count.
 - `orx cells new --recording <name>`: cells the recording saw that were never seen in an earlier
-  recording. Once a GPS track exists, it also reports cells seen before but never within 5 km
+  recording (SIB1 identities and serving cells only: neighbours change all the time). Once a GPS
+  track exists, it also reports cells seen before but never within 5 km
   (`NEAR_KM`) of where they are now: "this cell is new here".
 
 ## Known-cell cross-check (T-OR-143)
@@ -110,9 +124,15 @@ The RC400L has no GPS. Positions come from another device's log, imported after 
   archive, each non-Informational warning at the fix nearest its time. Warnings with no fix within
   10 minutes are counted and reported, not guessed. Open the file in any GeoJSON viewer.
 
-A live intake (a companion phone pushing fixes to the daemon while recording, GPSD-style,
-upstream #971/#1047/#1133) is not in v2.4.0. It needs the daemon's API and an authenticated,
-loopback-bound endpoint (see [SECURITY-MODEL.md](SECURITY-MODEL.md)).
+- `orx gps import --dir <pull archive>` (v2.4.3) reads the fixes the device stored with each
+  recording (`<recording>-gps.ndjson`, fetched by `orx pull-logs`; `system_time` is Unix seconds)
+  into the same track. Exactly one of `--from` and `--dir` is given.
+
+**Live intake (v2.4.3, T-OR-215).** A companion phone can push fixes while recording to upstream's
+`POST /api/gps` with `gps_mode = 2`, over the hotspot's Wi-Fi. The daemon accepts them only behind
+an `[api_auth]` password, which then guards the whole web UI and API; see
+[CONFIGURATION.md](CONFIGURATION.md) (`gps_mode`) for what that means in use, and
+[SECURITY-MODEL.md](SECURITY-MODEL.md) for the plaintext-over-WPA2 exposure the owner accepted.
 
 ## Evidence bundles (T-OR-145)
 
@@ -168,11 +188,26 @@ and sub-type between our `--pcapify` output and SCAT's or QCSuper's for the same
 pcapng; Ethernet, raw IP, Linux cooked or loopback framing; GSMTAP v2 and v3).
 `scripts/scat-crosscheck.sh --per-type` runs it per recording (see [TESTING.md](TESTING.md)).
 
+QCSuper reads recordings only as DLF, so convert first (v2.4.3, T-OR-215):
+
+```sh
+python3 -I scripts/qmdl-to-dlf.py r.qmdl r.dlf      # CRC-checked DIAG_LOG_F records only
+qcsuper --dlf-read r.dlf --pcap-dump theirs.pcap --decrypt-nas
+build/rayhunter/target/release/rayhunter-check -p r.qmdl -P   # ours: r.pcapng
+orx interop compare --ours r.pcapng --theirs theirs.pcap
+```
+
+`--decrypt-nas` is what makes QCSuper write the plain NAS logs (0xB0EC/0xB0ED and the ESM pair) as
+GSMTAP. Run on 8 recordings with QCSuper 2.1.4 (2026-12-17): every LTE RRC sub-type and LTE NAS
+count matched ours exactly (10,769 of 10,769 on the largest); QCSuper has no LTE MAC decoder, so
+those rows show as "not decoded by theirs". The `.dlf` holds what the recording holds, identifiers
+included: it is written owner-only and is gitignored.
+
 ## Privacy
 
 Cell identities and GPS tracks locate the unit. The database, the track, maps and raw captures stay
 in gitignored storage: `/data/` and `/archive/` are in `.gitignore`, as are `*.ndjson`, `*.qmdl`,
-`*.pcap`, `*.pcapng`, `*.sqlite*`, `*.gpx` and `*.geojson` anywhere. Keep them out of `backups/`, which holds
+`*.pcap`, `*.pcapng`, `*.dlf`, `*.sqlite*`, `*.gpx`, `*.geojson` and `pull-metadata.json` anywhere. Keep them out of `backups/`, which holds
 immutable device-recovery images.
 
 Two egress paths, not to be conflated:

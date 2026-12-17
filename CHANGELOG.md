@@ -1,5 +1,46 @@
 ## [Unreleased]
 
+### Added
+
+- **Cell database extras** (T-OR-215, patch 0081 and `orx`): `rayhunter-check --cells` adds
+  neighbour-cell observations, RSRQ, the band each cell broadcasts in its SIB1 (with
+  `freqBandIndicator-v9e0` for bands above 64; never guessed from the EARFCN) and a SIB2 fingerprint
+  (FNV-1a over its UPER encoding, the same in every build). `orx cells list` shows each cell's band
+  and how many SIB2 versions it has sent.
+- **Per-recording metadata** (T-OR-215): `orx pull-logs` writes `pull-metadata.json` (versions, OS,
+  device, capture profile, detectors on; allowlisted fields only, no secret), `orx cells import`
+  records it for each recording of the archive, and `orx cells recordings` lists it.
+- **Live GPS from a companion phone** (T-OR-215, patch 0080): `GET /api/gps-records/{name}` serves a
+  recording's stored positions; `orx pull-logs` fetches them into `<name>-gps.ndjson` and
+  `orx gps import --dir <archive>` adds them to the track. Positions reach the daemon through
+  upstream's `POST /api/gps` (`gps_mode = 2`) over the hotspot, which now needs a login (see Security).
+- **QCSuper interop** (T-OR-215): `scripts/qmdl-to-dlf.py` converts a recording for
+  `qcsuper --dlf-read`; on 8 recordings QCSuper 2.1.4 matched our parser exactly on every LTE RRC and
+  NAS kind.
+- **Upstream submission staging** (T-OR-166): `scripts/upstream-prep.py` stages the `[UPSTREAM]`
+  series for EFF with this project's ticket and review references removed (comments and messages
+  only; `patches/` unchanged) and a branch per heuristic group; `docs/UPSTREAM-SUBMISSION.md`
+  summarizes each group. Opening the PRs remains the maintainer's step.
+
+### Security
+
+- **The GPS intake requires a login** (T-OR-215, patch 0080): `POST /api/gps` refuses positions
+  (`403`) unless `[api_auth]` has a password, a config write cannot select `gps_mode = 2` without one
+  (`400`), and startup warns. That password guards the whole web UI and API, is set only in
+  `config.toml`, and crosses the hotspot Wi-Fi as plain HTTP with the positions (WPA2 only): an
+  owner-approved exception to the TLS rule, documented in SECURITY-MODEL.
+- `orx purge --pulled` requires a listed `<name>-gps.ndjson` to match its pulled hash before deleting
+  the recording; pull metadata from the device is stored and printed with control characters
+  stripped.
+
+### Changed
+
+- **Stock UI takeover watch** (T-OR-223, patch 0079): while the stock screen program is paused, the
+  daemon checks every 5 s that it is the same live process and releases the buttons if it is gone;
+  after a pause of 6 h or more a hand-back restarts it under its vendor watchdog instead of resuming
+  it; hand-backs and releases log how long it was paused. The Orbic template keeps the takeover off
+  until a multi-day run confirms the cause.
+
 ### Fixed
 
 - **Concurrent database imports could lose additions** (T-OR-215): `orx cells import`,

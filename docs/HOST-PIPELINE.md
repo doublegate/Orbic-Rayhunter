@@ -25,6 +25,14 @@ report-format version, the analyzer set (name + deployed version), and an alert 
 The index is recomputed from the files on disk, so it never drifts, and it is additive (an entry
 survives even after the recording is purged off the device).
 
+From v2.4.3 (T-OR-215) it also fetches each recording's GPS records into `<name>-gps.ndjson`
+(`GET /api/gps-records/{name}`, owner-only, listed in `PULL-MANIFEST.txt`; a `404` from an older
+daemon or a recording without GPS is not an error, an empty file means GPS was on with no fixes) and
+writes **`pull-metadata.json`** (device versions, capture profile, detectors on; see
+[CELL-DATABASE.md](CELL-DATABASE.md)). `orx purge --pulled` then requires a listed GPS file to match
+its hash, as it does the analysis report. An archive pulled before v2.4.3 has no GPS files: run
+`pull-logs` again before purging, which fetches the missing ones.
+
 ## `orx reanalyze --dir <archive> [--check-bin <path>] [--config <toml>]` (T-OR-090)
 
 Re-scores the archive with **our patched `rayhunter-check`** (the newer/extra detectors), rather than
@@ -83,7 +91,8 @@ runs `orx interop compare` against SCAT's pcap, comparing counts per GSMTAP type
 comparison then decides the verdict and the totals are shown as context. SCAT writes GSMTAP v3 for
 cells whose EARFCN exceeds v2's 14-bit field; orx maps those back to v2 kinds. A kind only we produce
 (SCAT 2.1 has no LTE MAC export) is reported, not failed. First run, SCAT 2.1.2 on 7 real
-recordings: every LTE RRC and NAS kind matched exactly.
+recordings: every LTE RRC and NAS kind matched exactly. QCSuper 2.1.4 on 8 recordings (v2.4.3,
+through `scripts/qmdl-to-dlf.py`): the same, exactly; see [CELL-DATABASE.md](CELL-DATABASE.md).
 
 ```sh
 python3 -m venv build/scat-venv && build/scat-venv/bin/pip install signalcat

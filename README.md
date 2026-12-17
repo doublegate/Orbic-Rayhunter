@@ -75,10 +75,13 @@ for false alarms, but not yet against a real attacker, which needs a shielded te
   --apply` on a snapshot of the config it changes, and `purge --apply` on a verified local copy of
   the recordings unless you pass `--force`.
 - Pull recordings incrementally and re-analyze them with newer detectors.
-- A long-term cell database, a known-cell cross-check against OpenCelliD and beaconDB exports, and
-  GPS track import with GeoJSON maps of cells and warnings.
+- A long-term cell database (serving and neighbour cells, RSRQ, broadcast bands, SIB2 versions,
+  each recording's device facts), a known-cell cross-check against OpenCelliD and beaconDB exports,
+  and GPS track import with GeoJSON maps of cells and warnings. Positions come from a GPS log, or
+  from a companion phone over the hotspot when the web UI has a login password set.
 - Shareable evidence bundles: signed, hash-chained, and free of capture bytes.
-- A cross-decode check of our parser against [SCAT](https://github.com/fgsect/scat).
+- A cross-decode check of our parser against [SCAT](https://github.com/fgsect/scat) and
+  [QCSuper](https://github.com/P1sec/QCSuper).
 
 ### Safety
 
@@ -209,7 +212,7 @@ flowchart TD
 | Security and hardening | [SECURITY.md](SECURITY.md), [docs/SECURITY-MODEL.md](docs/SECURITY-MODEL.md), [docs/STOCK-HARDENING.md](docs/STOCK-HARDENING.md) |
 | Architecture and decisions | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/adr/](docs/adr/) |
 | Device facts | [docs/DEVICE-PROFILE.md](docs/DEVICE-PROFILE.md), [docs/FIRMWARE-MODIFICATION.md](docs/FIRMWARE-MODIFICATION.md) |
-| Building, patches, CI, testing | [docs/BUILD.md](docs/BUILD.md), [docs/PATCH-POLICY.md](docs/PATCH-POLICY.md), [docs/CI.md](docs/CI.md), [docs/TESTING.md](docs/TESTING.md), [docs/PERFORMANCE.md](docs/PERFORMANCE.md), [docs/RELEASE-PROCESS.md](docs/RELEASE-PROCESS.md) |
+| Building, patches, CI, testing | [docs/BUILD.md](docs/BUILD.md), [docs/PATCH-POLICY.md](docs/PATCH-POLICY.md), [docs/UPSTREAM-SUBMISSION.md](docs/UPSTREAM-SUBMISSION.md), [docs/CI.md](docs/CI.md), [docs/TESTING.md](docs/TESTING.md), [docs/PERFORMANCE.md](docs/PERFORMANCE.md), [docs/RELEASE-PROCESS.md](docs/RELEASE-PROCESS.md) |
 | Reverse engineering and research | [docs/RE-METHODOLOGY.md](docs/RE-METHODOLOGY.md), [ref-docs/](ref-docs/) (dated, immutable; corrections are separate errata files) |
 
 ## Repository layout

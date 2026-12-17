@@ -88,16 +88,20 @@ The release ships the tested v2.3.0 daemon unchanged. Current state lives in
   RSRQ, band, SIB fingerprint).
 - T-OR-146 acceptance: SCAT 2.1.2 matched every LTE RRC and NAS kind exactly on 7 real recordings,
   after mapping SCAT's GSMTAP v3 output; the run exposed T-OR-214 (EARFCNs above 16383 truncated in
-  our GSMTAP export). A QCSuper run is part of T-OR-215.
+  our GSMTAP export). QCSuper 2.1.4 (v2.4.3, T-OR-215, via `scripts/qmdl-to-dlf.py`) matched every
+  LTE RRC and NAS kind exactly on 8 recordings.
 
 ## Follow-ups
 
 - [x] T-OR-214: write GSMTAP v3 (or otherwise keep the full EARFCN) for cells above EARFCN 16383 in
       pcap exports; daemon rebuild (v2.4.1); export checked on 2026-12-16 against real recordings
       with the release's parser and pcap writer.
-- [ ] T-OR-215: cell-database extras, live GPS intake endpoint, QCSuper interop run, a lock on
-      the `data/` database against concurrent imports, streamed capture hashing and key-value
-      coordinate detection in bundles, and the final-round review suggestions on PR #87 (see
+- [x] T-OR-215 (v2.4.3; patches 0080/0081, `orx`, scripts): cell-database extras (neighbours,
+      RSRQ, broadcast band, SIB2 fingerprint, per-recording metadata), the live GPS intake over
+      the hotspot behind a required `[api_auth]` login (owner-approved exception, SECURITY-MODEL)
+      with per-recording GPS pulled into the track, the QCSuper interop run (8 recordings, every
+      RRC and NAS kind exact), a lock on the `data/` database, streamed capture hashing and
+      key-value coordinate detection in bundles, and the PR #87 final-round suggestions (see
       ROADMAP).
 - [x] T-OR-216 (v2.4.1, patches 0075/0076): raw-DIAG tap and pcap follow-ups from the final PR #89 review: cap concurrent
       503 responders, decide on TCP half-close, correct the pcap comment-order note, and test
@@ -120,7 +124,9 @@ The release ships the tested v2.3.0 daemon unchanged. Current state lives in
 - [x] T-OR-221 (docs, v2.4.2): PR #93 review leftovers for the BACKUP step 2 `mode_tmp.cfg` format-string form.
 - [x] T-OR-222 (daemon, patch 0078, v2.4.2): `POST /api/config` must not reset omitted fields to their defaults.
 - [ ] T-OR-223 (daemon, LOCAL): `stock_ui_takeover` menu hand-back and teardown release of the buttons. Mitigated in v2.4.2 (the Orbic
-      template defaults to `false`); the root cause is still open.
+      template defaults to `false`); hardened in v2.4.3 (patch 0079: a liveness watch on the paused
+      stock program, a restart instead of a resume after 6 h paused, pause lengths logged). Open
+      until a multi-day run with the takeover on confirms the cause.
 - [x] T-OR-224 (daemon, patch 0077, v2.4.2): `cell_consistency` SIB2 fingerprint must not include memory addresses.
 - [x] T-OR-225 (daemon, patch 0078, v2.4.2): `[webdav]` is config-file-only on the API too, and
       `GET /api/config` no longer returns its password.

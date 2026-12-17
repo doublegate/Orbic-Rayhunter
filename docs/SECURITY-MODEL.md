@@ -249,9 +249,21 @@ identifiers or widen the attack surface:
   buffer** so a stalled SCAT/QCSuper reader cannot block the daemon's DIAG capture loop. On the
   single-core armv7 target it also enforces a **low concurrent-client cap (1-2)** to bound memory/CPU,
   rejecting further connections. It is the highest-exposure endpoint in the project and is treated as such.
-- **GPS intake API (T-OR-144) and fleet aggregation endpoint (T-OR-160), host-side.** v2.4.0 ships
-  GPS intake as an offline file import (`orx gps import`) with no listener; the rules below govern
-  the live endpoint when it lands. Authenticated,
+- **Live GPS intake over the hotspot (T-OR-215, v2.4.3): an owner-approved exception to the TLS
+  rule below.** A companion phone posts fixes to upstream's `POST /api/gps` on `:8080` over the
+  hotspot's Wi-Fi, which carries no TLS. The owner chose this (2026-12-17) over a tunnel, with these
+  conditions, enforced by patch 0080: the intake is **fail-closed** -- it refuses positions (`403`)
+  unless `[api_auth]` has a password, a config write cannot select `gps_mode = 2` without one
+  (`400`), and startup warns if `config.toml` does. Residual exposure, accepted: the Basic Auth
+  password and every position cross the Wi-Fi as plaintext HTTP, protected only by WPA2, so anyone
+  holding the hotspot key can read both; the password guards every route, not just GPS; it is set
+  only in `config.toml` through the root shell; and orx reads it only from `ORX_API_PASSWORD_FILE`
+  (mode 600) or `ORX_API_PASSWORD`, never argv. Stored fixes (`<entry>-gps.ndjson`) are precise
+  location history: `orx pull-logs` writes them owner-only and lists them in the pull manifest, and
+  `orx purge --pulled` deletes a recording only when a listed GPS file still matches its hash.
+- **GPS intake API (T-OR-144) and fleet aggregation endpoint (T-OR-160), host-side.** Apart from
+  the hotspot exception above, GPS intake is an offline file import (`orx gps import`) with no
+  listener; the rules below govern any other live endpoint. Authenticated,
   bound to loopback by default, with input validation at the boundary; they never accept or emit raw
   subscriber identifiers (scrubbed per [CELL-DATABASE.md](CELL-DATABASE.md)). **When either binds
   off-loopback** (a companion phone's GPS must cross a network), **TLS is required**, so
