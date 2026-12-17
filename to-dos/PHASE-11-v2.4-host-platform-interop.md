@@ -116,6 +116,10 @@ The release ships the tested v2.3.0 daemon unchanged. Current state lives in
 - [x] T-OR-220 (patch 0076, docs): PR #92 review leftovers: a timeout around `reply_and_close` in
       the stop test, a CR-in-method `classify` case, and BACKUP step 2 guidance for a
       `mode_tmp.cfg` without a final newline or with control bytes (see ROADMAP).
+- [ ] T-OR-221 (docs): PR #93 review leftovers for the BACKUP step 2 `mode_tmp.cfg` format-string form.
+- [ ] T-OR-222 (daemon): `POST /api/config` must not reset omitted fields to their defaults.
+- [ ] T-OR-223 (daemon, LOCAL): `stock_ui_takeover` menu hand-back and teardown release of the buttons.
+- [ ] T-OR-224 (daemon): `cell_consistency` SIB2 fingerprint must not include memory addresses.
 
 ## Verification
 

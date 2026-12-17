@@ -9,9 +9,11 @@ alongside it (upstream issue #984).
 > signalling. Anything you record from it is raw, identifier-bearing capture: keep it in gitignored
 > storage, never share it, and use an evidence bundle (`orx bundle`) to share what it showed.
 
-Status: built and unit-tested in v2.4.1. **The on-device procedure below (USB mode, `adb forward`,
-restore) is pending its first device test**; until then treat the access steps as a plan, not a
-verified recipe.
+Status: shipped in v2.4.1 and device-tested on `ORB400L_V1.2.0_BVZRT` on 2026-12-16: the tap
+listened on `127.0.0.1` only, refused requests without credentials (`401`), streamed to two clients
+at once (byte-identical) and refused a third (`503`), kept the daemon at about 3.6 MB resident with
+two clients, and its capture decoded cleanly with our parser and with SCAT 2.1.2 (every LTE RRC and
+NAS kind matched). The USB procedure below is the one that test used.
 
 ## How it is protected
 
@@ -44,7 +46,7 @@ copy, which now holds the password, in an untracked owner-only file (for example
 gitignored `data/`, mode `0600`), never in the tracked `device/config/config.orbic.toml`. The port
 must not be the web UI's port; the daemon refuses it.
 
-## Reach it over USB (pending device test)
+## Reach it over USB
 
 The tap listens on the device's loopback interface, which only `adb forward` reaches from the host.
 The Orbic's normal USB mode (`05c6:f626`, RNDIS + CDC) has no ADB, so you switch composition first.
@@ -57,17 +59,21 @@ opened with `scripts/orbic-open-shell.py`).
 | Composition | PID | Interfaces | Tethering | Entered by | Use for the tap? |
 |---|---|---|---|---|---|
 | Normal | `f626` | RNDIS + CDC | yes | normal boot | (no ADB) |
-| Mode 9, temporary | `f622` | RNDIS + ADB + DIAG + AT | yes | `AT+SER=9,0` via `atfwd_daemon` (writes `/usrdata/mode_tmp.cfg`) | **planned route** |
+| Mode 9, temporary | `f622` | RNDIS + ADB + DIAG + AT | yes | `printf '9\n' > /usrdata/mode_tmp.cfg` in the `:24` shell, then `reboot` (what `AT+SER=9,0` writes) | **yes** (tested route) |
 | Mode 9, persistent | `f622` | as above | yes | `AT+SER=9,1` (writes `/usrdata/mode.cfg`) | **no**: it survives reboots, so ADB stays exposed until you undo it |
 | Debug | `f601` | ADB + DIAG + AT, **no RNDIS** | **no** | USB vendor request `0xA0` (what `installer orbic-usb` sends; it reboots the device) | **no**: it drops tethering, and this path has bricked units (especially from Windows with replaced drivers) |
 
 The research behind the table is
-[ref-docs/orbic-rc400l-hardware.md](../ref-docs/orbic-rc400l-hardware.md) section 3. Whether the
-temporary form really reverts at the next reboot, and the exact AT-port command sequence on this
-firmware, are what the device test establishes.
+[ref-docs/orbic-rc400l-hardware.md](../ref-docs/orbic-rc400l-hardware.md) section 3. The temporary
+form reverts on its own: at boot `/data/usb/boot_hsusb_composition` applies `mode_tmp.cfg` and then
+deletes it, so the next boot uses `mode.cfg` again (when the unit powered on because USB was plugged
+in, or from off-charging, the script disables USB instead and leaves the file for a later boot). Writing the file and rebooting needs no AT command; it was the route
+tested on 2026-12-16, where the unit came back as `05c6:f622` with RNDIS (and the web UI) still up
+and ADB added, and returned to `05c6:f626` at the following reboot.
 
-**Exposure while switched:** ADB gives a root shell, and the AT interface accepts `AT+SYSCMD` (root
-commands without authentication), to anyone with the USB cable ([SECURITY-MODEL.md](SECURITY-MODEL.md)).
+**Exposure while switched:** ADB gives a shell (the unprivileged `shell` user, uid 2000, on this
+unit as measured on 2026-12-16), and the AT interface accepts `AT+SYSCMD` (root commands without
+authentication), to anyone with the USB cable ([SECURITY-MODEL.md](SECURITY-MODEL.md)).
 Switch back as soon as you are done.
 
 With ADB available (always name the device: other ADB devices may be attached):
