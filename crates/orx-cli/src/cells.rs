@@ -225,7 +225,7 @@ pub fn record_recordings(db: &Path, dir: &Path) -> Result<usize, String> {
                 .strip_suffix(".qmdl")
                 .map(str::to_string)
         })
-        .filter(|n| !n.is_empty())
+        .filter(|n| crate::pull::safe_name(n))
         .collect();
     names.sort();
     let mut lines = load_recordings(db)?;
@@ -748,7 +748,8 @@ fn cells_recordings(rest: &[String]) -> Result<(), CmdError> {
     println!("{} recording(s) described", lines.len());
     for line in lines {
         let v = json::parse(&line).map_err(|e| format!("recordings.ndjson: {e}"))?;
-        let s = |k: &str| v.get(k).and_then(Json::as_str).unwrap_or("?").to_string();
+        // Device-supplied text: strip control and invisible characters before printing.
+        let s = |k: &str| crate::check::san(v.get(k).and_then(Json::as_str).unwrap_or("?"));
         let detectors = v
             .get("detectors")
             .and_then(Json::as_array)

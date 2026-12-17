@@ -880,7 +880,12 @@ fn pull_metadata(stats: &str, config: &str, pulled_at: i64) -> Result<crate::jso
     let stats = crate::json::parse(stats)?;
     let config = crate::json::parse(config)?;
     let meta = stats.get("runtime_metadata");
-    let text = |v: Option<&Json>| v.and_then(Json::as_str).map(|s| Json::Str(s.to_string()));
+    // Device-supplied text, printed later by `orx cells recordings`: stored with
+    // control and invisible characters stripped and the length bounded.
+    let text = |v: Option<&Json>| {
+        v.and_then(Json::as_str)
+            .map(|s| Json::Str(crate::check::san(s)))
+    };
     let mut out = Json::Obj(std::collections::BTreeMap::new());
     out.set("pulled_at", Json::Num(pulled_at as f64))?;
     for (key, value) in [
@@ -904,7 +909,7 @@ fn pull_metadata(stats: &str, config: &str, pulled_at: i64) -> Result<crate::jso
         Some(Json::Obj(map)) => map
             .iter()
             .filter(|(_, v)| v.as_bool() == Some(true))
-            .map(|(k, _)| Json::Str(k.clone()))
+            .map(|(k, _)| Json::Str(crate::check::san(k)))
             .collect(),
         _ => Vec::new(),
     };
@@ -2232,5 +2237,13 @@ mod tests {
         ] {
             assert!(!meta.contains(leaked), "leaked {leaked}: {meta}");
         }
+        // Device text is stored without control characters.
+        let hostile = r#"{"runtime_metadata":{"release_version":"2.4.3\u001b[31m"}}"#;
+        let meta = pull_metadata(hostile, "{}", 0).unwrap();
+        assert_eq!(
+            meta.get("release_version")
+                .and_then(crate::json::Json::as_str),
+            Some("2.4.3[31m")
+        );
     }
 }

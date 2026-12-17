@@ -334,9 +334,12 @@ impl PulledDir {
         if !matches(&format!("{name}.qmdl"))? {
             return Ok(false);
         }
-        let report = format!("{name}.ndjson");
-        if self.hashes.contains_key(&report) && !matches(&report)? {
-            return Ok(false);
+        // A listed analysis report or GPS file (T-OR-215) must verify too: the
+        // device copy of each goes with the recording.
+        for listed in [format!("{name}.ndjson"), format!("{name}-gps.ndjson")] {
+            if self.hashes.contains_key(&listed) && !matches(&listed)? {
+                return Ok(false);
+            }
         }
         Ok(true)
     }
@@ -405,6 +408,25 @@ mod tests {
         let out = apply_at(addr, &gate, Duration::from_secs(2)).unwrap();
         assert_eq!(out.deleted, 1);
         assert_eq!(out.events, vec![PurgeEvent::Deleted("1795".into())]);
+        assert_eq!(deleted.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_listed_gps_file_must_also_verify() {
+        let (addr, deleted) =
+            serve(r#"{"entries":[{"name":"1795","qmdl_size_bytes":100}],"current_entry":null}"#);
+        let dir = pulled_dir("gps", "1795", b"AAAAA", 100);
+        let gps = b"{\"system_time\":1797000000,\"lat\":10.0,\"lon\":-30.0}\n";
+        std::fs::write(dir.join("1795-gps.ndjson"), b"tampered").unwrap();
+        let mut m = std::fs::read_to_string(dir.join("PULL-MANIFEST.txt")).unwrap();
+        m.push_str(&format!("{}  1795-gps.ndjson\n", crate::sha256::hex(gps)));
+        std::fs::write(dir.join("PULL-MANIFEST.txt"), m).unwrap();
+        let gate = PurgeGate::VerifiedPull(dir.to_path_buf());
+        let out = apply_at(addr, &gate, Duration::from_secs(2)).unwrap();
+        assert_eq!((out.deleted, out.skipped), (0, 1));
+        std::fs::write(dir.join("1795-gps.ndjson"), gps).unwrap();
+        let out = apply_at(addr, &gate, Duration::from_secs(2)).unwrap();
+        assert_eq!(out.deleted, 1);
         assert_eq!(deleted.lock().unwrap().len(), 1);
     }
 
