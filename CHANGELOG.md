@@ -64,7 +64,8 @@
   taking the database lock; the lock file is re-checked after opening; bundle verification reads at
   most 16 KiB of `MANIFEST.json.sig`, checks the SSHSIG structure and namespace, decodes base64
   strictly and canonically, finds E7 coordinates of any length and labelled coordinates split by
-  tabs or newlines, matches coordinates in logarithmic time per label, refuses a dangling `--out`
+  tabs or newlines, measures latitude/longitude nearness between the label-to-value spans (a
+  padded value is not out of reach), matches coordinates in logarithmic time per label, refuses a dangling `--out`
   given with a trailing slash, and handles a TOML string closed by four or five quotes; `qmdl-to-dlf.py` skips a frame cut off inside an escape and leaves
   no output file on failure; `upstream-prep.py` drops the `[UPSTREAM]` tag, checks the daemon crate
   too and fails (with cargo's output) when the cleaned series does not build, rewrites continuation

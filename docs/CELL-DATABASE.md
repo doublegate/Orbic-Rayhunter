@@ -176,9 +176,10 @@ re-hashes every file, rejects any file the manifest does not list and anything i
 `--prev` bundle) that is not a regular file, re-runs the scan, checks the chain link and, given an
 allowed-signers file, the signature. A `MANIFEST.json.sig` is checked even without an allowed-signers
 file, since it is exempt from the scan: it must be an armored OpenSSH signature (at most 16 KiB,
-base64 of an `SSHSIG` blob in which every byte has a fixed meaning: version 1, our namespace, an
-empty reserved field, `sha256` or `sha512`, and a key and signature of a known algorithm that match
-each other, with nothing after them) and a valid signature of this manifest by the key it carries
+base64 of an `SSHSIG` blob of fixed structure: version 1, our namespace, an empty reserved field,
+`sha256` or `sha512`, and a key and signature of a known algorithm that match each other, with
+nothing after them; Ed25519 keys and signatures have fixed lengths, while RSA moduli and
+security-key application strings do not) and a valid signature of this manifest by the key it carries
 (`ssh-keygen -Y check-novalidate`; without `ssh-keygen` verification fails, as below); verify then reports "signature
 valid for its own key (signer not checked)". The structure bounds the file to a key and a
 signature, but even an Ed25519 pair is 96 bytes that only a cryptographic check binds to the

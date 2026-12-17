@@ -335,7 +335,7 @@ const COORD_NEAR: usize = 200;
 /// start (as `labelled_number` matches it), separators (see [`skip_separators`])
 /// and a number -- a decimal with a fraction (`10.5`), or for an `e7` label any
 /// whole number -- with an optional sign.
-fn labelled_coordinates(text: &str, labels: &[&str]) -> Vec<usize> {
+fn labelled_coordinates(text: &str, labels: &[&str]) -> Vec<(usize, usize)> {
     let orig = text.as_bytes();
     let lower = text.to_ascii_lowercase();
     let b = lower.as_bytes();
@@ -371,7 +371,8 @@ fn labelled_coordinates(text: &str, labels: &[&str]) -> Vec<usize> {
                     && b.get(frac).is_some_and(u8::is_ascii_digit)
             };
             if ok {
-                out.push(i);
+                // The span from the label to the end of its value's whole part.
+                out.push((i, j));
             }
         }
     }
@@ -387,12 +388,18 @@ fn has_labelled_coordinates(text: &str) -> bool {
         return false;
     }
     let mut lons = labelled_coordinates(text, LON_LABELS);
-    // Sorted, so each latitude needs one binary search, not a pass over every
-    // longitude (a hostile report could hold many of both).
+    // Near means the gap between the two label-to-value spans, not between the
+    // labels: separators may put a value up to 256 bytes after its label.
+    // Sorted by start, so each latitude searches only the window that can reach
+    // it, not every longitude (a hostile report could hold many of both).
     lons.sort_unstable();
-    lats.iter().any(|a| {
-        let from = lons.partition_point(|o| *o + COORD_NEAR < *a);
-        lons.get(from).is_some_and(|o| o.abs_diff(*a) <= COORD_NEAR)
+    let longest = lons.iter().map(|(s, e)| e - s).max().unwrap_or(0);
+    lats.iter().any(|&(a0, a1)| {
+        let from = lons.partition_point(|&(o0, _)| o0 + COORD_NEAR + longest < a0);
+        lons[from..]
+            .iter()
+            .take_while(|&&(o0, _)| o0 <= a1 + COORD_NEAR)
+            .any(|&(_, o1)| o1 + COORD_NEAR >= a0)
     })
 }
 
@@ -1039,11 +1046,11 @@ fn ssh_public_key_alg(b: &[u8]) -> Option<&[u8]> {
         b"ssh-ed25519" => {
             ssh_strings(rest, 1).is_some_and(|(f, tail)| f[0].len() == 32 && tail.is_empty())
         }
-        b"ssh-rsa"
-        | b"ecdsa-sha2-nistp256"
-        | b"ecdsa-sha2-nistp384"
-        | b"ecdsa-sha2-nistp521"
-        | b"sk-ssh-ed25519@openssh.com" => {
+        // A security-key Ed25519 key: the 32-byte key, then its application string.
+        b"sk-ssh-ed25519@openssh.com" => {
+            ssh_strings(rest, 2).is_some_and(|(f, tail)| f[0].len() == 32 && tail.is_empty())
+        }
+        b"ssh-rsa" | b"ecdsa-sha2-nistp256" | b"ecdsa-sha2-nistp384" | b"ecdsa-sha2-nistp521" => {
             ssh_strings(rest, 2).is_some_and(|(_, tail)| tail.is_empty())
         }
         b"sk-ecdsa-sha2-nistp256@openssh.com" => {
@@ -1848,6 +1855,12 @@ mod tests {
         assert!(!scan("r.json", r#"\"pci\":\n\n      101"#.as_bytes()).is_empty());
         let spaced = format!("\"lat\":{}10.1234, \"lon\": -30.5678", " ".repeat(40));
         assert!(has_labelled_coordinates(&spaced));
+        // Padding beyond the 200-byte nearness between label and value: the value is
+        // still right next to the longitude.
+        let padded = format!("\"lat\":{}10.1234, \"lon\": -30.5678", " ".repeat(240));
+        assert!(has_labelled_coordinates(&padded));
+        let padded = format!("\"lat\": 10.1234, \"lon\":{}-30.5678", " ".repeat(240));
+        assert!(has_labelled_coordinates(&padded));
         assert!(has_labelled_coordinates(
             r#"\"lat\":\n  10.1234,\n\"lon\":\t-30.5678"#
         ));
