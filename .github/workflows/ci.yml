@@ -170,6 +170,8 @@ jobs:
           python scripts/orbic-ota-block.py --selftest
           python scripts/soak.py --selftest
           python scripts/calib-snapshot.py --selftest
+          python scripts/qmdl-to-dlf.py --selftest
+          python scripts/upstream-prep.py --selftest
 
   patched-upstream:
     name: patch series + armv7 daemon build
