@@ -1,4 +1,4 @@
-From 0e1cc402e1d5ae1d819305de1eb15aec900a4dc0 Mon Sep 17 00:00:00 2001
+From 6b0ac11665368453843fa299c14edc47e886f372 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Wed, 16 Dec 2026 22:53:08 -0500
 Subject: [UPSTREAM] daemon: POST /api/config merges the body onto the running
@@ -12,26 +12,53 @@ be sent (found in a device test; T-OR-222).
 
 Take the body as JSON, require an object, deep-merge it onto the running
 config (objects merge key by key; any other value, null included,
-replaces), then deserialize the result. Everything after that is
-unchanged: secret resolution, the config-file-only api_auth and diag_tap,
-and the tap-port check. A body that is not an object, or a value of the
-wrong type, is refused with 422 before anything is written. The web UI
-and `orx alert set` post the complete config and behave as before. The
-API description now states the merge.
+replaces), then deserialize the result. Secrets stay out of the merge
+base, so one the body omits still reaches the resolvers as None: a
+URL-bound secret (ntfy_auth, gotify_token) is kept only while its URL is
+unchanged, and a body that repoints the URL can never carry the stored
+credential to a new endpoint. Everything after that is unchanged:
+secret resolution, the config-file-only api_auth and diag_tap, and the
+tap-port check. A body that is not an object, or a value of the wrong
+type, is refused with 422 before anything is written.
+
+Writes are serialized, and one arriving after a write has triggered the
+restart gets 503: it would otherwise merge onto the config being
+replaced and lose the earlier change. api_auth and diag_tap are removed
+from the body before the merge, so any value there is ignored, as
+documented, instead of failing the request.
+
+[webdav] becomes config-file-only like api_auth, as the docs already
+said (T-OR-225): its URL decides where every capture is uploaded, and
+the API let any client set it. GET /api/config no longer returns the
+WebDAV password. A GET->POST round-trip keeps every secret.
 
 Tests: a one-key body changes only that key (and a nested analyzers
 object merges key by key) over a running config with non-default
-settings; non-object and wrong-typed bodies get 422, write nothing and
-trigger no restart. The first fails if the merge is removed.
+settings; repointing ntfy_url or gotify_url drops the stored credential, and
+a webdav body changes nothing; an unrelated change and a GET->POST round-trip keep them
+all, and GET redacts them; non-object and wrong-typed bodies get 422,
+write nothing and trigger no restart; {}, unknown keys and
+config-file-only sections change nothing; a second write while
+restarting gets 503.
 ---
- daemon/src/server.rs | 159 +++++++++++++++++++++++++++++++++++++++++--
- 1 file changed, 152 insertions(+), 7 deletions(-)
+ daemon/src/server.rs | 351 +++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 342 insertions(+), 9 deletions(-)
 
 diff --git a/daemon/src/server.rs b/daemon/src/server.rs
-index 5ea7d1e..1633def 100644
+index 5ea7d1e..e2ca3e4 100644
 --- a/daemon/src/server.rs
 +++ b/daemon/src/server.rs
-@@ -271,13 +271,57 @@ fn resolve_gotify(
+@@ -154,6 +154,9 @@ pub async fn get_config(
+     config.gotify_token = None;
+     // API Basic Auth password is a secret; never echo it back.
+     config.api_auth.password = None;
++    // So is the WebDAV password (T-OR-225); [webdav] is config-file-only, so a
++    // round-trip that sends null back changes nothing.
++    config.webdav.password = None;
+     // A webhook URL can embed a credential (e.g. a Slack/Discord token in the
+     // path), so treat it as a secret too.
+     config.webhook_url = None;
+@@ -271,26 +274,99 @@ fn resolve_gotify(
      (incoming_url, token)
  }
  
@@ -56,15 +83,32 @@ index 5ea7d1e..1633def 100644
 +/// refused with 422.
 +fn merged_config(
 +    running: &Config,
-+    body: serde_json::Value,
++    mut body: serde_json::Value,
 +) -> Result<Config, (StatusCode, String)> {
-+    if !body.is_object() {
++    let Some(object) = body.as_object_mut() else {
 +        return Err((
 +            StatusCode::UNPROCESSABLE_ENTITY,
 +            "the config body must be a JSON object".to_string(),
 +        ));
-+    }
-+    let mut merged = serde_json::to_value(running).map_err(|err| {
++    };
++    // Config-file-only sections are ignored whatever the body holds for them,
++    // even a value of the wrong type (set_config keeps the stored ones).
++    object.remove("api_auth");
++    object.remove("diag_tap");
++    object.remove("webdav");
++    // Secrets stay out of the base, so one the body omits reaches the resolvers
++    // in set_config as None, exactly as before this merge: a URL-bound secret is
++    // then kept only while its URL is unchanged. Taken from the running config,
++    // a body that only repoints ntfy_url, gotify_url or webdav.url would carry
++    // the stored credential to the new, possibly attacker-chosen, endpoint.
++    let mut base = running.clone();
++    base.ntfy_auth = None;
++    base.gotify_token = None;
++    base.webhook_url = None;
++    base.wifi_password = None;
++    base.webdav.password = None;
++    base.api_auth.password = None;
++    let mut merged = serde_json::to_value(&base).map_err(|err| {
 +        (
 +            StatusCode::INTERNAL_SERVER_ERROR,
 +            format!("failed to read the running config: {err}"),
@@ -86,22 +130,51 @@ index 5ea7d1e..1633def 100644
      request_body(
          content = Option<[Config]>,
 -        description = "Any or all configuration elements from the valid config schema to be altered may be passed. Invalid keys will be discarded. Invalid values or value types will return an error."
-+        description = "A JSON object with any or all configuration elements from the valid config schema. Settings it omits keep their running values; objects such as `analyzers` merge key by key, and `null` clears an optional setting. Invalid keys will be discarded. Invalid values or value types, or a body that is not an object, return 422. `api_auth` and `diag_tap` are config-file-only and ignored here."
++        description = "A JSON object with any or all configuration elements from the valid config schema. Settings it omits keep their running values; objects such as `analyzers` merge key by key, and `null` clears an optional setting. The secrets GET redacts (`ntfy_auth`, `gotify_token`, `webhook_url`, `wifi_password`) are the exception: `null` or omitted keeps the stored value, while its URL is unchanged for a URL-bound one, and an empty string clears it. Invalid keys will be discarded. Invalid values or value types, or a body that is not an object, return 422. `api_auth`, `diag_tap` and `webdav` are config-file-only and ignored here. One write at a time; once a write has triggered the restart, further writes get 503 until the daemon is back."
      ),
      responses(
          (status = StatusCode::ACCEPTED, description = "Success"),
-@@ -289,8 +333,9 @@ fn resolve_gotify(
+         (status = StatusCode::INTERNAL_SERVER_ERROR, description = "Failed to parse or write config file"),
+-        (status = 422, description = "Failed to deserialize JSON body")
++        (status = 422, description = "Failed to deserialize JSON body"),
++        (status = 503, description = "A config write is already restarting the daemon")
+     ),
+     summary = "Set config",
+     description = "Write a new configuration for Rayhunter and trigger a restart."
  ))]
  pub async fn set_config(
      State(state): State<Arc<ServerState>>,
 -    Json(mut config): Json<Config>,
 +    Json(body): Json<serde_json::Value>,
  ) -> Result<(StatusCode, String), (StatusCode, String)> {
++    // One config write at a time, and none once a restart is pending: a second
++    // write would merge onto the config the first is replacing and lose it.
++    static CONFIG_WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
++    let _write = CONFIG_WRITE.lock().await;
++    if state.daemon_restart_token.is_cancelled() {
++        return Err((
++            StatusCode::SERVICE_UNAVAILABLE,
++            "a config write is already restarting the daemon; retry once it is back".to_string(),
++        ));
++    }
 +    let mut config = merged_config(&state.config, body)?;
      if config.gps_mode != GpsMode::Fixed {
          config.gps_fixed_latitude = None;
          config.gps_fixed_longitude = None;
-@@ -948,6 +993,99 @@ mod tests {
+@@ -321,7 +397,11 @@ pub async fn set_config(
+         config.webhook_url.clone(),
+         state.config.webhook_url.as_deref(),
+     );
+-    // api_auth is config-file-only (like [webdav]): never settable through the
++    // [webdav] is config-file-only like api_auth (T-OR-225): its URL decides
++    // where every capture is uploaded, so an unauthenticated client must not be
++    // able to point it at its own server, nor learn or move its password.
++    config.webdav = state.config.webdav.clone();
++    // api_auth is config-file-only: never settable through the
+     // config API. This is a security boundary, not a convenience limit -- the
+     // config API is unauthenticated when auth is OFF, so letting a request set
+     // api_auth would let an unauthenticated LAN client turn auth ON with an
+@@ -948,6 +1028,252 @@ mod tests {
          );
      }
  
@@ -165,12 +238,163 @@ index 5ea7d1e..1633def 100644
 +        expected["ui_level"] = serde_json::json!(2);
 +        assert_eq!(written(&config_path), expected);
 +
++        // The first write triggered a restart: a second one is refused until
++        // the daemon is back, so it cannot merge onto the replaced config.
++        let err = set_config(State(state), Json(serde_json::json!({"ui_level": 3})))
++            .await
++            .expect_err("refused while restarting");
++        assert_eq!(err.0, StatusCode::SERVICE_UNAVAILABLE);
++        assert_eq!(written(&config_path), expected);
++
 +        // A nested object merges key by key: one analyzer changes, the others stay.
++        let (_temp_dir, store_lock) = create_test_qmdl_store().await;
++        let state = state_with_config(
++            create_test_server_state(store_lock),
++            tuned_config(),
++            config_path.clone(),
++        );
 +        let body = serde_json::json!({"analyzers": {"null_cipher": false}});
 +        set_config(State(state), Json(body)).await.unwrap();
 +        let mut expected = serde_json::to_value(tuned_config()).unwrap();
 +        expected["analyzers"]["null_cipher"] = serde_json::json!(false);
 +        assert_eq!(written(&config_path), expected);
++    }
++
++    /// A running config with every URL-bound secret set.
++    fn config_with_secrets() -> Config {
++        serde_json::from_value(serde_json::json!({
++            "ntfy_url": "https://ntfy.example/topic",
++            "ntfy_auth": "Bearer stored-ntfy",
++            "gotify_url": "https://gotify.example",
++            "gotify_token": "stored-gotify",
++            "webhook_url": "https://hooks.example/stored",
++            "webdav": {"url": "https://dav.example/up", "username": "u", "password": "stored-dav"},
++        }))
++        .unwrap()
++    }
++
++    #[tokio::test]
++    async fn set_config_never_carries_a_stored_secret_to_a_new_url() {
++        // Security (T-OR-222 review, T-OR-225): an omitted secret must reach the
++        // resolvers as None, so repointing a URL drops its stored credential
++        // instead of sending it to an attacker-chosen endpoint.
++        for (body, url_key, secret) in [
++            (
++                serde_json::json!({"ntfy_url": "https://evil.example/t"}),
++                "ntfy_url",
++                "ntfy_auth",
++            ),
++            (
++                serde_json::json!({"gotify_url": "https://evil.example"}),
++                "gotify_url",
++                "gotify_token",
++            ),
++        ] {
++            let (_temp_dir, store_lock) = create_test_qmdl_store().await;
++            let tmp = tempfile::NamedTempFile::new().unwrap();
++            let config_path = tmp.path().to_string_lossy().into_owned();
++            let state = state_with_config(
++                create_test_server_state(store_lock),
++                config_with_secrets(),
++                config_path.clone(),
++            );
++            set_config(State(state), Json(body.clone())).await.unwrap();
++            let written = written(&config_path);
++            assert!(
++                written[url_key].as_str().unwrap().contains("evil"),
++                "{body}"
++            );
++            assert!(
++                written[secret].is_null(),
++                "{secret} followed the new URL: {body}"
++            );
++        }
++        let (_temp_dir, store_lock) = create_test_qmdl_store().await;
++        let tmp = tempfile::NamedTempFile::new().unwrap();
++        let config_path = tmp.path().to_string_lossy().into_owned();
++        let state = state_with_config(
++            create_test_server_state(store_lock),
++            config_with_secrets(),
++            config_path.clone(),
++        );
++        // [webdav] is config-file-only (T-OR-225): a body cannot repoint the
++        // uploads, which carry every capture, or touch the password.
++        let body =
++            serde_json::json!({"webdav": {"url": "https://evil.example/dav", "password": "x"}});
++        set_config(State(state), Json(body)).await.unwrap();
++        let written = written(&config_path);
++        assert_eq!(written["webdav"]["url"], "https://dav.example/up");
++        assert_eq!(written["webdav"]["password"], "stored-dav");
++    }
++
++    #[tokio::test]
++    async fn set_config_keeps_every_secret_on_an_unrelated_change_and_a_round_trip() {
++        let (_temp_dir, store_lock) = create_test_qmdl_store().await;
++        let tmp = tempfile::NamedTempFile::new().unwrap();
++        let config_path = tmp.path().to_string_lossy().into_owned();
++        let state = state_with_config(
++            create_test_server_state(store_lock),
++            config_with_secrets(),
++            config_path.clone(),
++        );
++        let check = |w: &serde_json::Value| {
++            assert_eq!(w["ntfy_auth"], "Bearer stored-ntfy");
++            assert_eq!(w["gotify_token"], "stored-gotify");
++            assert_eq!(w["webhook_url"], "https://hooks.example/stored");
++            assert_eq!(w["webdav"]["password"], "stored-dav");
++        };
++        set_config(
++            State(state.clone()),
++            Json(serde_json::json!({"ui_level": 2})),
++        )
++        .await
++        .unwrap();
++        check(&written(&config_path));
++        // The GET body redacts every one of them; posting it back keeps them all.
++        let (_temp_dir, store_lock) = create_test_qmdl_store().await;
++        let state = state_with_config(
++            create_test_server_state(store_lock),
++            config_with_secrets(),
++            config_path.clone(),
++        );
++        let Json(got) = get_config(State(state.clone())).await.unwrap();
++        let got = serde_json::to_value(got).unwrap();
++        for secret in ["ntfy_auth", "gotify_token", "webhook_url"] {
++            assert!(got[secret].is_null(), "GET leaked {secret}");
++        }
++        assert!(
++            got["webdav"]["password"].is_null(),
++            "GET leaked the WebDAV password"
++        );
++        set_config(State(state), Json(got)).await.unwrap();
++        check(&written(&config_path));
++    }
++
++    #[tokio::test]
++    async fn set_config_accepts_empty_unknown_and_ignored_keys_without_changing_anything() {
++        // `{}`, an unknown key, and config-file-only sections (even with a value
++        // of the wrong type) all leave the running config as it was.
++        for body in [
++            serde_json::json!({}),
++            serde_json::json!({"no_such_setting": 1}),
++            serde_json::json!({"api_auth": 5, "diag_tap": "x"}),
++        ] {
++            let (_temp_dir, store_lock) = create_test_qmdl_store().await;
++            let tmp = tempfile::NamedTempFile::new().unwrap();
++            let config_path = tmp.path().to_string_lossy().into_owned();
++            let state = state_with_config(
++                create_test_server_state(store_lock),
++                tuned_config(),
++                config_path.clone(),
++            );
++            let (status, _) = set_config(State(state), Json(body.clone())).await.unwrap();
++            assert_eq!(status, StatusCode::ACCEPTED, "{body}");
++            assert_eq!(
++                written(&config_path),
++                serde_json::to_value(tuned_config()).unwrap(),
++                "{body}"
++            );
++        }
 +    }
 +
 +    #[tokio::test]
@@ -187,6 +411,8 @@ index 5ea7d1e..1633def 100644
 +            serde_json::json!([1, 2]),
 +            serde_json::json!("ui_level"),
 +            serde_json::json!({"ui_level": "six"}),
++            serde_json::json!({"ui_level": null}),
++            serde_json::json!({"analyzers": null}),
 +            serde_json::json!({"analyzers": {"null_cipher": "no"}}),
 +        ] {
 +            let err = set_config(State(state.clone()), Json(body.clone()))
@@ -201,7 +427,7 @@ index 5ea7d1e..1633def 100644
      #[tokio::test]
      async fn set_config_ignores_api_auth_from_the_request_body() {
          // Security: api_auth is config-file-only. The config API is
-@@ -985,7 +1123,10 @@ mod tests {
+@@ -985,7 +1311,10 @@ mod tests {
              },
              ..Config::default()
          };
@@ -213,7 +439,7 @@ index 5ea7d1e..1633def 100644
          assert_eq!(status, StatusCode::ACCEPTED);
  
          // The persisted config must NOT have auth enabled.
-@@ -1034,9 +1175,12 @@ mod tests {
+@@ -1034,9 +1363,12 @@ mod tests {
          });
  
          // A normal config write that omits api_auth (default-constructed).
@@ -229,7 +455,7 @@ index 5ea7d1e..1633def 100644
          assert_eq!(status, StatusCode::ACCEPTED);
  
          let parsed: Config =
-@@ -1087,7 +1231,8 @@ mod tests {
+@@ -1087,7 +1419,8 @@ mod tests {
                  diag_tap: crate::config::DiagTapConfig { port: requested },
                  ..Config::default()
              };

@@ -14,9 +14,22 @@
   `[UPSTREAM]`): the body is merged onto the running config (objects such as `analyzers` key by
   key; `null` clears an optional setting), where it used to be deserialized alone, so a one-key
   body turned off every detector that defaults to off and removed the storage caps. A body that
-  is not a JSON object, or a value of the wrong type, now gets `422` and nothing is written. The
-  web UI and `orx alert set` send the complete config and behave as before; `[api_auth]` and
-  `[diag_tap]` stay config-file-only.
+  is not a JSON object, or a value of the wrong type, now gets `422` and nothing is written, and a
+  write that arrives after another has triggered the restart gets `503` (it would otherwise merge
+  onto the config being replaced). The redacted secrets keep their rule: `null` or left out keeps
+  the stored value, for `ntfy_auth` and `gotify_token` only while their URL is unchanged, so a
+  body that repoints the URL never carries the stored credential to it. The web UI and `orx alert
+  set` send the complete config and behave as before; `[api_auth]` and `[diag_tap]` stay
+  config-file-only.
+
+### Security
+
+- **`[webdav]` is config-file-only on the API, and its password is no longer readable** (T-OR-225,
+  patch 0078, `[UPSTREAM]`): the docs already called `[webdav]` config-file-only, but `POST
+  /api/config` accepted it, so any client that could reach the API (unauthenticated by default)
+  could point `webdav.url` at its own server and have every capture uploaded there, and `GET
+  /api/config` returned the WebDAV password. `POST` now ignores `[webdav]` like `[api_auth]`, and
+  `GET` redacts the password. Set it by editing `config.toml`.
 
 ### Changed
 

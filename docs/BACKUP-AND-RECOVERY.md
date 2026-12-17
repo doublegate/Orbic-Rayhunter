@@ -303,7 +303,7 @@ firmware boot its default composition.
    that is not printable text, or a newline before the last byte (`od -c` prints a `\` escape or
    three octal digits for these), use the one-argument form instead: the whole content becomes the
    format string and there is no `'%s\n'` and no second argument. In it write `%` as `%%`, `\` as `\\`,
-   a leading `-` as `\055` (so `printf` does not read it as an option), each other non-printable byte
+   a single quote as `\047`, a leading `-` as `\055` (so `printf` does not read it as an option), each other non-printable byte
    or newline as its three-digit octal escape, and the final newline, when there is one, as `\n`
    (this form adds none). For example, for content that `od -c` shows as `9 001 \n`:
 

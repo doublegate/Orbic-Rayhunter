@@ -13,7 +13,7 @@ mapped to v1.6 tickets (T-OR-081..T-OR-088, [ROADMAP.md](../ROADMAP.md)). Vulner
 | Device backups | `backups/`, off-repo copy | IMEI, NV/RF calibration, keys, Wi-Fi credentials, admin password ([BACKUP-AND-RECOVERY.md](BACKUP-AND-RECOVERY.md)) |
 | Stock admin password | device; equals the Wi-Fi password on Verizon units | grants root through the web-UI injection the installer uses |
 | Wi-Fi AP key | device | network access to every service below |
-| Notification secrets | `ntfy_url` topic, `ntfy_auth`, `gotify_token`, `webhook_url`, WebDAV password in `config.toml` (v1.2.0 adds the notification credentials); Wi-Fi client credentials in `wpa_sta.conf` | topic/URL disclosure lets others read or spoof alerts; a leaked `ntfy_auth`/`gotify_token`/webhook token authenticates to the sink |
+| Notification secrets | `ntfy_url` topic, `ntfy_auth`, `gotify_token`, `webhook_url`, WebDAV password in `config.toml` (v1.2.0 adds the notification credentials; `GET /api/config` returned the WebDAV password, and `POST` could repoint the uploads, through v2.4.1, T-OR-225); Wi-Fi client credentials in `wpa_sta.conf` | topic/URL disclosure lets others read or spoof alerts; a leaked `ntfy_auth`/`gotify_token`/webhook token authenticates to the sink |
 | Device integrity | rootfs, init scripts, daemon binary | a tampered daemon can hide detections or exfiltrate captures |
 | Detection integrity | analyzers, display, notifications | the user's safety decisions depend on alerts being present and accurate |
 | Host | the machine running `orx` and the upstream installer | holds backups and the admin password during install |

@@ -94,8 +94,8 @@ you can reach the unit without USB networking: the hotspot's Wi-Fi and the admin
    ```
 
    The temporary file and rename mean a failed write (a full `/usrdata`, say) leaves no empty or
-   partial `mode_tmp.cfg`. If the write prints `FAILED` after the rename (only the final `sync`
-   can do that), the file may exist: treat it as calling the switch off. If the first command
+   partial `mode_tmp.cfg`. If the write prints `FAILED`, run the removal below before you stop:
+   a failure in its final `sync` comes after the rename, so the file may exist. If the first command
    prints `STOP`, a switch is already pending and the backup's copy of `mode_tmp.cfg` is what you
    restore. To call the switch off before rebooting, run
    `rm -f /usrdata/mode_tmp.cfg && sync && echo OK || echo FAILED` instead of `reboot`, and do not

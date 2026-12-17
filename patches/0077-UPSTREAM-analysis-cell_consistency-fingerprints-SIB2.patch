@@ -1,4 +1,4 @@
-From 67c1d89c022377228207a2bcdc1d2da5234c0798 Mon Sep 17 00:00:00 2001
+From d0bf759f5171e1c18851b436d23b0e2ccc7b647b Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Wed, 16 Dec 2026 22:44:08 -0500
 Subject: [UPSTREAM] analysis: cell_consistency fingerprints SIB2 by its UPER
@@ -24,16 +24,16 @@ never fire. The test SIB2 is the committed identifier-free vector with
 access-class barring added, for a bit string. All three fail with the
 old fingerprint.
 ---
- lib/src/analysis/cell_consistency.rs | 156 +++++++++++++++++++++++++--
+ lib/src/analysis/cell_consistency.rs | 209 ++++++++++++++++++++++++++-
  lib/src/analysis/test_util.rs        |   7 +-
- telcom-parser/src/lib.rs             |  13 +++
- 3 files changed, 167 insertions(+), 9 deletions(-)
+ telcom-parser/src/lib.rs             |  13 ++
+ 3 files changed, 220 insertions(+), 9 deletions(-)
 
 diff --git a/lib/src/analysis/cell_consistency.rs b/lib/src/analysis/cell_consistency.rs
-index a732d7e..3b66d7e 100644
+index a732d7e..9de3b01 100644
 --- a/lib/src/analysis/cell_consistency.rs
 +++ b/lib/src/analysis/cell_consistency.rs
-@@ -149,13 +149,17 @@ impl Ecgi {
+@@ -149,13 +149,26 @@ impl Ecgi {
      }
  }
  
@@ -47,7 +47,16 @@ index a732d7e..3b66d7e 100644
 +/// skipped. The hash is only compared within one run, never stored or reported.
 +fn fingerprint(sib2: &SystemInformationBlockType2) -> Option<u64> {
      use std::hash::{Hash, Hasher};
-+    let bytes = telcom_parser::encode(sib2).ok()?;
++    let bytes = match telcom_parser::encode(sib2) {
++        Ok(bytes) => bytes,
++        Err(err) => {
++            // Logged without the cell or the bytes: the check is skipped, visibly.
++            log::debug!(
++                "cell_consistency: a SIB2 did not re-encode, so its check is skipped: {err}"
++            );
++            return None;
++        }
++    };
      let mut hasher = std::collections::hash_map::DefaultHasher::new();
 -    format!("{sib2:?}").hash(&mut hasher);
 -    hasher.finish()
@@ -56,7 +65,7 @@ index a732d7e..3b66d7e 100644
  }
  
  /// Per-cell state: the first TAC seen, or already reported inconsistent.
-@@ -383,7 +387,15 @@ impl Analyzer for CellConsistencyAnalyzer {
+@@ -383,7 +396,15 @@ impl Analyzer for CellConsistencyAnalyzer {
                          SystemInformation_r8_IEsSib_TypeAndInfo_Entry::Sib2(sib2) => Some(sib2),
                          _ => None,
                      })?;
@@ -73,7 +82,7 @@ index a732d7e..3b66d7e 100644
              }
              _ => return None,
          };
-@@ -439,7 +451,9 @@ fn fold_bits(bits: impl ExactSizeIterator<Item = bool>, len: usize) -> Option<u3
+@@ -439,7 +460,9 @@ fn fold_bits(bits: impl ExactSizeIterator<Item = bool>, len: usize) -> Option<u3
  #[cfg(test)]
  mod tests {
      use super::*;
@@ -84,7 +93,7 @@ index a732d7e..3b66d7e 100644
  
      #[test]
      fn fold_bits_requires_the_exact_length() {
-@@ -656,6 +670,134 @@ mod tests {
+@@ -656,6 +679,178 @@ mod tests {
          assert!(a.report_new_cell().is_none());
      }
  
@@ -195,6 +204,50 @@ index a732d7e..3b66d7e 100644
 +    }
 +
 +    #[test]
++    fn a_sib2_that_does_not_re_encode_is_skipped_and_uses_up_the_pairing() {
++        // A 6-bit ac-BarringForSpecialAC breaks the type's fixed 5-bit size, so
++        // the SIB2 cannot be re-encoded: no fingerprint, no event, and the SIB1
++        // pairing is used up as for a judged SIB2.
++        let mut ie = bcch_dl_sch(&si_with_a_bit_string());
++        {
++            let InformationElement::LTE(lte) = &mut ie else {
++                panic!("LTE")
++            };
++            let LteInformationElement::BcchDlSch(sch) = lte.as_mut() else {
++                panic!("BCCH-DL-SCH")
++            };
++            let BCCH_DL_SCH_MessageType::C1(BCCH_DL_SCH_MessageType_c1::SystemInformation(si)) =
++                &mut sch.message
++            else {
++                panic!("SystemInformation")
++            };
++            let SystemInformationCriticalExtensions::SystemInformation_r8(r8) =
++                &mut si.critical_extensions
++            else {
++                panic!("r8")
++            };
++            for entry in r8.sib_type_and_info.0.iter_mut() {
++                if let SystemInformation_r8_IEsSib_TypeAndInfo_Entry::Sib2(sib2) = entry {
++                    let barring = sib2.ac_barring_info.as_mut().expect("barring");
++                    let data = barring.ac_barring_for_mo_data.as_mut().expect("mo data");
++                    data.ac_barring_for_special_ac.0.resize(6, false);
++                }
++            }
++        }
++        assert!(
++            fingerprint(sib2_of(&ie)).is_none(),
++            "a 6-bit special-AC field must not encode"
++        );
++        let mut a = after_search();
++        a.note_value_tag(synthetic_ecgi(7), 3, packet_time(T));
++        assert!(
++            a.analyze_information_element(&ie, 0, packet_time_ms(T * 1000 + 100))
++                .is_none()
++        );
++        assert!(a.last_sib1.is_none(), "the pairing is used up");
++    }
++
++    #[test]
 +    fn repeated_identical_broadcasts_never_fire_the_sib2_check() {
 +        // End to end: one cell sends the same SIB1 and SIB2 five times, past the
 +        // initial search, with every decoded message kept alive.
@@ -220,21 +273,21 @@ index a732d7e..3b66d7e 100644
  
      /// An analyzer past the initial search: its first SIB1 was at t=0.
 diff --git a/lib/src/analysis/test_util.rs b/lib/src/analysis/test_util.rs
-index 9864596..e6e9140 100644
+index 9864596..adc1588 100644
 --- a/lib/src/analysis/test_util.rs
 +++ b/lib/src/analysis/test_util.rs
-@@ -33,6 +33,11 @@ pub(crate) fn ml1_log_body(id: u16, payload_hex: &str) -> LogBody {
- /// Decode a hex string into bytes, for synthetic PDU test vectors. Operates on
- /// ASCII bytes so a stray non-hex or multi-byte character fails with a clear
- /// message rather than a UTF-8 boundary panic. Shared by every analyzer's tests.
+@@ -30,6 +30,11 @@ pub(crate) fn ml1_log_body(id: u16, payload_hex: &str) -> LogBody {
+     LogBody::from_reader_with_ctx(&mut reader, (id, 0u16)).expect("decodes")
+ }
+ 
 +/// A real BCCH-DL-SCH `SystemInformation` carrying SIB2 (radio-resource parameters
 +/// only, no cell identity; see the vector notes in `tests` below).
 +pub(crate) const REAL_SYSTEM_INFORMATION: &str =
 +    "00025b30542fdb28c44605a28158000c032073bd156124000c026dd096af81c6892003c00310030000";
 +
- pub(crate) fn hex(s: &str) -> Vec<u8> {
-     let (pairs, rest) = s.as_bytes().as_chunks::<2>();
-     assert!(
+ /// Decode a hex string into bytes, for synthetic PDU test vectors. Operates on
+ /// ASCII bytes so a stray non-hex or multi-byte character fails with a clear
+ /// message rather than a UTF-8 boundary panic. Shared by every analyzer's tests.
 @@ -191,8 +196,6 @@ mod tests {
      // Real PCCH paging always carries an S-TMSI/M-TMSI, so a paging vector is not
      // committed here; the IMSI-paging analyzer builds its own synthetic paging
