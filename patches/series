@@ -79,3 +79,6 @@
 0076-UPSTREAM-daemon-opt-in-raw-DIAG-tap-on-a-loopback-li.patch
 0077-UPSTREAM-analysis-cell_consistency-fingerprints-SIB2.patch
 0078-UPSTREAM-daemon-POST-api-config-merges-the-body-onto.patch
+0079-LOCAL-display-watch-the-paused-stock-UI-restart-it-a.patch
+0080-UPSTREAM-daemon-GPS-API-intake-requires-api_auth-ser.patch
+0081-UPSTREAM-check-cells-adds-neighbors-RSRQ-the-band-an.patch
