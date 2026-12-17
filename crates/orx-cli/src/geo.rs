@@ -100,12 +100,27 @@ impl Track {
         db.join("gps").join("track.tsv")
     }
 
-    /// The stored track, or an empty one.
+    /// The stored track, or an empty one. Stored lines with an invalid
+    /// position (out of range, or 0,0) are left out with a warning naming how
+    /// many; a line that does not parse is an error.
     pub fn load(db: &Path) -> Result<Self, String> {
+        let (track, skipped) = Self::load_counted(db)?;
+        if skipped > 0 {
+            eprintln!(
+                "warning: {}: {skipped} stored line(s) with an invalid position (out of range or 0,0) ignored",
+                Self::path(db).display()
+            );
+        }
+        Ok(track)
+    }
+
+    /// The stored track and the number of stored lines left out for an
+    /// invalid position (T-OR-215: reported, not silently dropped).
+    pub fn load_counted(db: &Path) -> Result<(Self, usize), String> {
         let p = Self::path(db);
         let text = match std::fs::read_to_string(&p) {
             Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Self::default(), 0)),
             Err(e) => return Err(format!("read {}: {e}", p.display())),
         };
         let mut fixes = Vec::new();
@@ -120,7 +135,14 @@ impl Track {
             })();
             fixes.push(parsed.ok_or_else(|| format!("{} line {}: malformed", p.display(), n + 1))?);
         }
-        Ok(Self::from_fixes(fixes))
+        // from_fixes drops invalid positions (after the same 7-decimal
+        // rounding) and duplicates; count the invalid ones.
+        let round = |x: f64| (x * 1e7).round() / 1e7;
+        let invalid = fixes
+            .iter()
+            .filter(|f| !valid(round(f.lat), round(f.lon)))
+            .count();
+        Ok((Self::from_fixes(fixes), invalid))
     }
 
     pub fn save(&self, db: &Path) -> Result<(), String> {
@@ -135,24 +157,60 @@ impl Track {
     }
 }
 
-/// The text of the first `<tag ...>` attribute `name="..."` in `s`.
+/// The value of attribute `name` in a tag's attribute text (`s` is what
+/// follows the tag name, up to `>`). Attributes are read one after another,
+/// so only a whole attribute name matches (`latitude=`, `flat=` or `ns:lat=`
+/// is not `lat=`) and text inside another attribute's value never does.
 fn attr(s: &str, name: &str) -> Option<String> {
-    let key = format!("{name}=");
     let b = s.as_bytes();
-    let mut from = 0;
-    while let Some(i) = s[from..].find(&key).map(|i| i + from) {
-        from = i + 1;
-        // A whole attribute name: `flat=` or `ns:lat=` is not `lat=`.
-        if i > 0 && !b[i - 1].is_ascii_whitespace() {
-            continue;
+    let ws = |i: &mut usize| {
+        while b.get(*i).is_some_and(u8::is_ascii_whitespace) {
+            *i += 1;
         }
-        let rest = &s[i + key.len()..];
-        let quote = rest.chars().next()?;
-        if quote != '"' && quote != '\'' {
+    };
+    let mut i = 0;
+    loop {
+        ws(&mut i);
+        if matches!(b.get(i), None | Some(b'/' | b'>')) {
             return None;
         }
-        let rest = &rest[1..];
-        return Some(rest[..rest.find(quote)?].to_string());
+        let start = i;
+        while b
+            .get(i)
+            .is_some_and(|c| !c.is_ascii_whitespace() && !b"=/>".contains(c))
+        {
+            i += 1;
+        }
+        let key = &s[start..i];
+        ws(&mut i);
+        if b.get(i) != Some(&b'=') {
+            continue; // an attribute without a value
+        }
+        i += 1;
+        ws(&mut i);
+        let quote = *b.get(i)?;
+        if quote != b'"' && quote != b'\'' {
+            return None;
+        }
+        i += 1;
+        let len = s[i..].find(quote as char)?;
+        if key == name {
+            return Some(s[i..i + len].to_string());
+        }
+        i += len + 1;
+    }
+}
+
+/// The index of the first `pat` (`<trkpt`, `</trkpt`) in `s` that is a whole
+/// tag name: followed by whitespace, `>` or `/` (`<trkptx` does not count).
+fn find_tag(s: &str, pat: &str) -> Option<usize> {
+    let mut from = 0;
+    while let Some(i) = s[from..].find(pat).map(|i| i + from) {
+        let next = s.as_bytes().get(i + pat.len());
+        if next.is_none_or(|c| c.is_ascii_whitespace() || b">/".contains(c)) {
+            return Some(i);
+        }
+        from = i + 1;
     }
     None
 }
@@ -163,7 +221,7 @@ pub fn parse_gpx(text: &str) -> Vec<Fix> {
     for tag in ["<trkpt", "<wpt", "<rtept"] {
         let closing = format!("</{}", &tag[1..]);
         let mut rest = text;
-        while let Some(i) = rest.find(tag) {
+        while let Some(i) = find_tag(rest, tag) {
             let after = &rest[i + tag.len()..];
             let end = after.find('>').unwrap_or(after.len());
             let head = &after[..end];
@@ -173,7 +231,7 @@ pub fn parse_gpx(text: &str) -> Vec<Fix> {
             if head.trim_end().ends_with('/') {
                 continue;
             }
-            let Some(close) = after.find(&closing) else {
+            let Some(close) = find_tag(after, &closing) else {
                 continue;
             };
             let body = &after[end.min(close)..close];
@@ -215,10 +273,13 @@ pub fn parse_location_history(text: &str) -> Result<Vec<Fix>, String> {
                 .and_then(Json::as_str)
                 .and_then(subcmd::parse_time)
                 .or_else(|| {
-                    l.get("timestampMs")
-                        .and_then(Json::as_str)
-                        .and_then(|ms| ms.parse::<i64>().ok())
-                        .map(|ms| ms / 1000)
+                    // A string in Takeout, a JSON number in some exports.
+                    let ms = l.get("timestampMs")?;
+                    let ms = match ms.as_str() {
+                        Some(text) => text.parse::<i64>().ok()?,
+                        None => ms.as_f64().filter(|x| x.is_finite() && x.abs() < 1e15)? as i64,
+                    };
+                    Some(ms / 1000)
                 });
             if let (Some(lat), Some(lon), Some(t)) = (lat, lon, t) {
                 fixes.push(Fix { t, lat, lon });
@@ -277,6 +338,8 @@ pub fn cmd_gps(args: &[String]) -> ExitCode {
         if new.is_empty() {
             return Err(format!("{from}: no valid timestamped positions found"));
         }
+        // Held from the read to the write (T-OR-215).
+        let _lock = crate::dblock::lock(db)?;
         let mut track = Track::load(db)?;
         let before = track.len();
         let mut all = track.fixes.clone();
@@ -608,6 +671,64 @@ mod tests {
     fn attributes_match_whole_names_only() {
         assert_eq!(attr(r#" flat="1" lat="2""#, "lat"), Some("2".to_string()));
         assert_eq!(attr(r#" flat="1""#, "lat"), None);
+    }
+
+    #[test]
+    fn gpx_tags_and_attributes_match_whole_names_only() {
+        // T-OR-215: `<trkptx>` is not `<trkpt>`, `latitude=` is not `lat=`,
+        // and text inside another attribute's value is not an attribute.
+        let gpx = r#"<gpx><trkptx lat="11.0" lon="-31.0"><time>2025-01-01T00:00:00Z</time></trkptx>
+            <trkpt latitude="12.0" lat="10.0" lon="-30.0"><time>2025-01-01T00:01:00Z</time></trkpt>
+            <trkpt desc=" lat='13.0' lon='-33.0'"><time>2025-01-01T00:02:00Z</time></trkpt>
+            <wptx lat="14.0" lon="-34.0"><time>2025-01-01T00:03:00Z</time></wptx></gpx>"#;
+        assert_eq!(
+            parse_gpx(gpx),
+            vec![Fix {
+                t: 1_735_689_660,
+                lat: 10.0,
+                lon: -30.0
+            }]
+        );
+        assert_eq!(
+            attr(r#" desc=" lat='1'" lat="2""#, "lat"),
+            Some("2".to_string())
+        );
+        assert_eq!(attr(r#" desc=" lat='1'""#, "lat"), None);
+        assert_eq!(attr(r#" latitude="1""#, "lat"), None);
+        assert_eq!(attr(r#" lat = "3""#, "lat"), Some("3".to_string()));
+        // A closing tag of a longer name does not end the point.
+        let gpx = r#"<gpx><trkpt lat="10.0" lon="-30.0"><x></trkptx><time>2025-01-01T00:00:00Z</time></trkpt></gpx>"#;
+        assert_eq!(parse_gpx(gpx).len(), 1);
+    }
+
+    #[test]
+    fn numeric_timestamp_ms_is_read() {
+        let records = r#"{"locations":[
+            {"latitudeE7":100000000,"longitudeE7":-300000000,"timestampMs":1735689600000}]}"#;
+        assert_eq!(
+            parse_location_history(records).unwrap(),
+            vec![Fix {
+                t: 1_735_689_600,
+                lat: 10.0,
+                lon: -30.0
+            }]
+        );
+    }
+
+    #[test]
+    fn invalid_stored_track_lines_are_counted_not_silently_dropped() {
+        let dir = std::env::temp_dir().join(format!("orx-geo-bad-{}", subcmd::unique_suffix()));
+        std::fs::create_dir_all(dir.join("gps")).unwrap();
+        std::fs::write(
+            dir.join("gps/track.tsv"),
+            "1735689600\t10.0000000\t-30.0000000\n1735689660\t95.0000000\t-30.0000000\n1735689720\t0.0000000\t0.0000000\n",
+        )
+        .unwrap();
+        let (track, skipped) = Track::load_counted(&dir).unwrap();
+        assert_eq!((track.len(), skipped), (1, 2));
+        std::fs::write(dir.join("gps/track.tsv"), "1735689600\tx\t-30.0\n").unwrap();
+        assert!(Track::load(&dir).is_err(), "unparsable lines still fail");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

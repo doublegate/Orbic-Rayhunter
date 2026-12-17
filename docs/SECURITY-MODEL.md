@@ -264,10 +264,17 @@ identifiers or widen the attack surface:
 - **Evidence-bundle signing (T-OR-145, v2.4.0).** Bundles are signed with the owner's own OpenSSH key
   (`ssh-keygen -Y sign`, namespace `orx-evidence`, so a signature cannot be replayed as a git or SSH
   signature); orx only passes the key path to `ssh-keygen` and never reads the key. Keys live outside
-  the repo. Verification uses an allowed-signers file and an explicit identity. Signing attests the
-  bundle; it is not scrubbing, which is why the bundle carries no capture bytes.
+  the repo. Verification uses an allowed-signers file and an explicit identity. Without them, a
+  present `MANIFEST.json.sig` is still checked (T-OR-215): it is exempt from the identifier scan, so it
+  must be a bounded, armored `SSHSIG` and, when `ssh-keygen` is installed, a valid signature of the
+  manifest by its embedded key; that proves integrity against that key only, not who signed. Signing
+  attests the bundle; it is not scrubbing, which is why the bundle carries no capture bytes. The
+  unredacted capture snapshot that `bundle create` analyzes is staged owner-only beside `--out`, not
+  in the shared `/tmp`, and removed afterwards.
 - The mutable cell-observation DB lives in a dedicated gitignored `data/`/`archive/` tree, **not** in
   `backups/` (which holds immutable device-recovery images), to avoid mixing live state with recovery backups.
+  Its read-modify-write imports hold an exclusive lock on `<db>/.lock` (`0600`) so concurrent runs
+  cannot lose additions (T-OR-215).
 
 ## Detection blind spots (honesty)
 

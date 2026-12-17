@@ -10,6 +10,7 @@ pub mod backup;
 pub mod bundle;
 pub mod cells;
 pub mod check;
+pub mod dblock;
 pub mod geo;
 pub mod harden;
 pub mod install;

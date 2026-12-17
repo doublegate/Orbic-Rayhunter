@@ -1,5 +1,34 @@
 ## [Unreleased]
 
+### Fixed
+
+- **Concurrent database imports could lose additions** (T-OR-215): `orx cells import`,
+  `orx cells known-import` and `orx gps import` now hold an exclusive advisory lock on `<db>/.lock`
+  (`0600`) from reading a stored file to writing it back. A run that finds the lock held waits up to
+  10 s, then fails naming the lock file.
+- **Evidence bundles** (T-OR-215, from the PR #87 reviews): the capture is copied to its snapshot
+  and hashed through a fixed 64 KiB buffer instead of being read whole into memory; the snapshot is
+  staged owner-only beside `--out` instead of in `/tmp`; a dangling `--out` symlink is refused
+  before any work; a `--prev` bundle must hold only regular files, as the verified bundle must.
+- **Bundle scan gaps** (T-OR-215): the scan now also refuses labelled coordinates
+  (`"lat": 10.1, "lon": -30.2`, `lat=... lng=...`, `latitudeE7`/`longitudeE7`), the labels
+  `cell_identity` and `tracking_area_code`, and 14-digit grouped identifiers (an IMEI without its
+  check digit, `35-209900-176148`, or space-grouped).
+- **Config redaction** (T-OR-215): a boolean whose key looks secret-bearing (`require_auth = true`)
+  is kept instead of being shown as `REDACTED`; a multiline array is skipped to its real closing
+  bracket (brackets inside strings and comments are ignored), so a `]` in an element cannot end it
+  early and a nested array's line is never copied as a table header.
+- **`orx bundle verify` ignored `MANIFEST.json.sig` without `--allowed-signers`** (T-OR-215): the
+  file must now be an armored OpenSSH signature, and when `ssh-keygen` is installed a valid signature
+  of the manifest by its embedded key (`-Y check-novalidate`); verify reports that the signer was not
+  checked.
+- **Cell and GPS intake validation** (T-OR-215): known-cell rows at 0,0 are malformed; a
+  known-import that matches no row fails even when `known.tsv` already exists; an observation whose
+  PLMN is not a 3-digit MCC and 2- or 3-digit MNC is refused; stored track lines with an invalid
+  position are counted and warned about instead of dropped silently; GPX tag and attribute names
+  match whole names only (`<trkptx>`, `latitude=` and text inside another attribute's value no longer
+  match); Google location history accepts a numeric `timestampMs`.
+
 ## [2.4.2] - 2026-12-17
 
 Fixes for the known issues listed in v2.4.1 (T-OR-221..T-OR-224), plus a security fix found while

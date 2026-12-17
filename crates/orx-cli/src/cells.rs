@@ -87,6 +87,13 @@ impl Observation {
             rsrp_dbm: v.get("rsrp_dbm").and_then(Json::as_f64),
             line: line.trim().to_string(),
         };
+        // A PLMN is `MCC-MNC`: 3 digits, then 2 or 3. Anything else would be
+        // skipped silently by the known-cell check and MCC inference.
+        if let Some(p) = &o.plmn
+            && !valid_plmn(p)
+        {
+            return Err(format!("malformed PLMN {}", subcmd::short(p)));
+        }
         let complete = match o.kind.as_str() {
             "sib1" => o.plmn.is_some() && o.tac.is_some() && o.eci.is_some(),
             _ => o.pci.is_some() && o.earfcn.is_some(),
@@ -139,6 +146,15 @@ impl Observation {
         }
         o
     }
+}
+
+/// Whether `plmn` is `MCC-MNC` with a 3-digit MCC and a 2- or 3-digit MNC.
+fn valid_plmn(plmn: &str) -> bool {
+    let digits = |s: &str, n: std::ops::RangeInclusive<usize>| {
+        n.contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit())
+    };
+    plmn.split_once('-')
+        .is_some_and(|(mcc, mnc)| digits(mcc, 3..=3) && digits(mnc, 2..=3))
 }
 
 fn observations_path(db: &Path) -> PathBuf {
@@ -306,19 +322,23 @@ pub fn parse_known_csv(text: &str, mccs: &BTreeSet<u32>) -> (KnownIndex, usize) 
 }
 
 /// Stream an export (the full OpenCelliD file is several GB uncompressed) into
-/// `index`. Returns the rows added and the malformed rows skipped.
+/// `index`. Returns the cells added (new keys), the rows matched (valid LTE
+/// rows of the wanted networks, new or replacing a stored cell) and the
+/// malformed rows skipped.
 pub fn parse_known_reader(
     reader: impl std::io::BufRead,
     mccs: &BTreeSet<u32>,
     index: &mut KnownIndex,
-) -> Result<(usize, usize), String> {
+) -> Result<(usize, usize, usize), String> {
     let before = index.len();
-    let mut bad = 0;
+    let (mut matched, mut bad) = (0, 0);
     for line in reader.lines() {
         let line = line.map_err(|e| format!("read the export: {e}"))?;
-        parse_known_row(&line, mccs, index, &mut bad);
+        if parse_known_row(&line, mccs, index, &mut bad) {
+            matched += 1;
+        }
     }
-    Ok((index.len().saturating_sub(before), bad))
+    Ok((index.len().saturating_sub(before), matched, bad))
 }
 
 /// Validated known-cell values (finite, in range).
@@ -331,14 +351,21 @@ fn known_ok(lat: f64, lon: f64, range_m: f64) -> bool {
         && (-180.0..=180.0).contains(&lon)
 }
 
-fn parse_known_row(line: &str, mccs: &BTreeSet<u32>, index: &mut KnownIndex, bad: &mut usize) {
+/// Parse one export row into `index`. Returns whether it matched (a valid LTE
+/// row of the wanted networks).
+fn parse_known_row(
+    line: &str,
+    mccs: &BTreeSet<u32>,
+    index: &mut KnownIndex,
+    bad: &mut usize,
+) -> bool {
     {
         let f: Vec<&str> = line.split(',').map(str::trim).collect();
         if f.first().is_some_and(|r| r.eq_ignore_ascii_case("radio")) {
-            return; // header
+            return false; // header
         }
         if f.first() != Some(&"LTE") {
-            return;
+            return false;
         }
         let parsed = (|| {
             let mcc: u32 = f.get(1)?.parse().ok()?;
@@ -352,6 +379,8 @@ fn parse_known_row(line: &str, mccs: &BTreeSet<u32>, index: &mut KnownIndex, bad
             // f64 parsing accepts NaN and inf: a non-finite or out-of-range
             // value would make every distance check pass.
             known_ok(lat, lon, range_m).then_some(())?;
+            // A 0,0 position is a placeholder, not a registration (T-OR-215).
+            (lat != 0.0 || lon != 0.0).then_some(())?;
             Some((
                 (mcc, mnc, tac, eci),
                 Known {
@@ -365,9 +394,13 @@ fn parse_known_row(line: &str, mccs: &BTreeSet<u32>, index: &mut KnownIndex, bad
         match parsed {
             Some((k, v)) if mccs.is_empty() || mccs.contains(&k.0) => {
                 index.insert(k, v);
+                true
             }
-            Some(_) => {}
-            None => *bad += 1,
+            Some(_) => false,
+            None => {
+                *bad += 1;
+                false
+            }
         }
     }
 }
@@ -392,6 +425,7 @@ pub fn load_known(db: &Path) -> Result<KnownIndex, String> {
     let text = std::fs::read_to_string(&p)
         .map_err(|e| format!("read {} (run `orx cells known-import`): {e}", p.display()))?;
     let mut index = KnownIndex::new();
+    let mut placeholders = 0;
     for (i, line) in text.lines().enumerate() {
         let f: Vec<&str> = line.split('\t').collect();
         let parsed = (|| {
@@ -413,7 +447,19 @@ pub fn load_known(db: &Path) -> Result<KnownIndex, String> {
         let (k, v) = parsed
             .filter(|(_, v)| known_ok(v.lat, v.lon, v.range_m))
             .ok_or_else(|| format!("{} line {}: malformed", p.display(), i + 1))?;
+        // A 0,0 row stored before imports refused them (T-OR-215): left out
+        // of the check, and reported.
+        if v.lat == 0.0 && v.lon == 0.0 {
+            placeholders += 1;
+            continue;
+        }
         index.insert(k, v);
+    }
+    if placeholders > 0 {
+        eprintln!(
+            "warning: {}: {placeholders} stored row(s) at 0,0 ignored (dropped at the next known-import)",
+            p.display()
+        );
     }
     Ok(index)
 }
@@ -558,7 +604,10 @@ fn cells_import(rest: &[String]) -> Result<(), CmdError> {
         }
         Err(e) => return Err(CmdError::Fail(format!("read the checker output: {e}"))),
     };
+    // Held from merge's read to its write (T-OR-215).
+    let lock = crate::dblock::lock(&db)?;
     let (added, total) = merge(&db, &text)?;
+    drop(lock);
     println!(
         "cells import: {added} new observation(s), {total} stored ({})",
         observations_path(&db).display()
@@ -648,21 +697,26 @@ fn cells_known_import(rest: &[String]) -> Result<(), CmdError> {
     }
     // Merge into what earlier imports stored (OpenCelliD, then beaconDB, or
     // one country file after another); a cell seen again takes the new row.
+    // The database lock is held from this read to the write (T-OR-215).
+    let _lock = crate::dblock::lock(&db)?;
     let mut index = if known_path(&db).is_file() {
         load_known(&db)?
     } else {
         KnownIndex::new()
     };
     let file = std::fs::File::open(from).map_err(|e| format!("read {from}: {e}"))?;
-    let (added, bad) = parse_known_reader(std::io::BufReader::new(file), &mccs, &mut index)?;
-    if added == 0 && index.is_empty() {
+    let (added, matched, bad) =
+        parse_known_reader(std::io::BufReader::new(file), &mccs, &mut index)?;
+    // Fail on a file with no usable row even when known.tsv already holds
+    // cells from an earlier import (T-OR-215).
+    if matched == 0 {
         return Err(CmdError::Fail(format!(
             "{from}: no LTE rows for the selected networks ({bad} malformed); wrong file or --mcc?"
         )));
     }
     save_known(&db, &index)?;
     println!(
-        "cells known-import: {added} new LTE cell(s), {} stored, for MCC {} ({bad} malformed row(s) skipped) -> {}",
+        "cells known-import: {matched} LTE row(s) matched, {added} new cell(s), {} stored, for MCC {} ({bad} malformed row(s) skipped) -> {}",
         index.len(),
         if mccs.is_empty() {
             "all".to_string()
@@ -855,6 +909,81 @@ LTE,1,1,x,5,0,-30.0,10.0,1000,1,1,0,0,0";
     }
 
     #[test]
+    fn a_zero_zero_known_row_is_malformed() {
+        // OpenCelliD placeholder rows at 0,0 would put a cell in the ocean
+        // and make every sighting "far" (T-OR-215).
+        let csv = "LTE,1,1,7,1,0,0,0,1000,1,1,0,0,0\nLTE,1,1,7,2,0,0.0,0.0,1000,1,1,0,0,0";
+        let (index, bad) = parse_known_csv(csv, &BTreeSet::new());
+        assert!(index.is_empty());
+        assert_eq!(bad, 2);
+    }
+
+    #[test]
+    fn a_known_import_that_matches_no_row_counts_zero_matches() {
+        // Re-importing rows already stored adds none but still matches them;
+        // a file with no wanted rows matches none, even into a full index.
+        let mut index = KnownIndex::new();
+        parse_known_reader(CSV.as_bytes(), &BTreeSet::new(), &mut index).unwrap();
+        let (added, matched, _) =
+            parse_known_reader(CSV.as_bytes(), &BTreeSet::new(), &mut index).unwrap();
+        assert_eq!((added, matched), (0, 3));
+        let mccs: BTreeSet<u32> = [7].into();
+        let (added, matched, _) = parse_known_reader(CSV.as_bytes(), &mccs, &mut index).unwrap();
+        assert_eq!((added, matched), (0, 0));
+        assert!(!index.is_empty());
+    }
+
+    #[test]
+    fn a_known_import_matching_nothing_fails_even_with_a_stored_index() {
+        let d = db();
+        let csv = d.join("in.csv");
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(&csv, CSV).unwrap();
+        let args = |mcc: &str| -> Vec<String> {
+            [
+                "--db",
+                d.to_str().unwrap(),
+                "--from",
+                csv.to_str().unwrap(),
+                "--mcc",
+                mcc,
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
+        };
+        assert!(cells_known_import(&args("1")).is_ok());
+        assert!(known_path(&d).is_file());
+        assert!(
+            cells_known_import(&args("7")).is_err(),
+            "no row of MCC 7: fail although known.tsv exists"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn observations_with_a_malformed_plmn_are_refused() {
+        for plmn in ["001-01", "001-001"] {
+            let l = line(
+                "r1",
+                "2025-01-01T00:00:00Z",
+                &format!(r#""kind":"sib1","plmn":"{plmn}","tac":7,"eci":4097"#),
+            );
+            assert!(Observation::parse(&l).is_ok(), "{plmn}");
+        }
+        for plmn in [
+            "", "1-01", "0001-01", "001-1", "001-0001", "001_01", "00a-01", "001-01-",
+        ] {
+            let l = line(
+                "r1",
+                "2025-01-01T00:00:00Z",
+                &format!(r#""kind":"sib1","plmn":"{plmn}","tac":7,"eci":4097"#),
+            );
+            assert!(Observation::parse(&l).is_err(), "{plmn:?}");
+        }
+    }
+
+    #[test]
     fn earlier_means_an_earlier_recording_even_with_a_stale_clock() {
         // The later recording starts on a stale boot clock (1980) and still
         // sees cell 1 from the earlier recording as known.
@@ -869,12 +998,18 @@ LTE,1,1,x,5,0,-30.0,10.0,1000,1,1,0,0,0";
     #[test]
     fn known_imports_stream_and_merge() {
         let mut index = KnownIndex::new();
-        let (added, _) = parse_known_reader(CSV.as_bytes(), &BTreeSet::new(), &mut index).unwrap();
-        assert_eq!(added, 3);
+        let (added, matched, _) =
+            parse_known_reader(CSV.as_bytes(), &BTreeSet::new(), &mut index).unwrap();
+        assert_eq!((added, matched), (3, 3));
         let more =
             "LTE,1,1,7,9,0,-30.0,10.0,1000,1,1,0,0,0\nLTE,1,1,7,1,0,-30.0,10.0,1000,1,1,0,0,0";
-        let (added, _) = parse_known_reader(more.as_bytes(), &BTreeSet::new(), &mut index).unwrap();
-        assert_eq!((added, index.len()), (1, 4), "one new, one replaced");
+        let (added, matched, _) =
+            parse_known_reader(more.as_bytes(), &BTreeSet::new(), &mut index).unwrap();
+        assert_eq!(
+            (added, matched, index.len()),
+            (1, 2, 4),
+            "one new, one replaced"
+        );
     }
 
     #[test]
