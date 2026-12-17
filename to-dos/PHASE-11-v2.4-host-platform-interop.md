@@ -8,7 +8,7 @@ Tickets T-OR-141..146 ([ROADMAP.md](../ROADMAP.md)). See
 
 ## Sprint 11.1: Interop (v2.4.0, part 1)
 
-- [ ] T-OR-141: `[UPSTREAM]`/**device** -- opt-in raw `/dev/diag` fan-out served **by the on-device
+- [x] T-OR-141: `[UPSTREAM]`/**device** -- opt-in raw `/dev/diag` fan-out served **by the on-device
       daemon** (the single DIAG consumer) so a second tool (SCAT/QCSuper) can consume concurrently
       without `EBUSY` (upstream #984) + a live-to-Wireshark path. The stream carries **unredacted
       IMSI/IMEI/ICCID/SMS/signaling**, so: **OFF by default**, behind **HTTP auth (T-OR-081)**, served
@@ -92,8 +92,9 @@ The release ships the tested v2.3.0 daemon unchanged. Current state lives in
 
 ## Follow-ups
 
-- [ ] T-OR-214: write GSMTAP v3 (or otherwise keep the full EARFCN) for cells above EARFCN 16383 in
-      pcap exports; daemon rebuild, device-tested (v2.4.1).
+- [x] T-OR-214: write GSMTAP v3 (or otherwise keep the full EARFCN) for cells above EARFCN 16383 in
+      pcap exports; daemon rebuild (v2.4.1); export checked on 2026-12-16 against real recordings
+      with the release's parser and pcap writer.
 - [ ] T-OR-215: cell-database extras, live GPS intake endpoint, QCSuper interop run, a lock on
       the `data/` database against concurrent imports, streamed capture hashing and key-value
       coordinate detection in bundles, and the final-round review suggestions on PR #87 (see
@@ -116,6 +117,10 @@ The release ships the tested v2.3.0 daemon unchanged. Current state lives in
 - [x] T-OR-220 (patch 0076, docs): PR #92 review leftovers: a timeout around `reply_and_close` in
       the stop test, a CR-in-method `classify` case, and BACKUP step 2 guidance for a
       `mode_tmp.cfg` without a final newline or with control bytes (see ROADMAP).
+- [ ] T-OR-221 (docs): PR #93 review leftovers for the BACKUP step 2 `mode_tmp.cfg` format-string form.
+- [ ] T-OR-222 (daemon): `POST /api/config` must not reset omitted fields to their defaults.
+- [ ] T-OR-223 (daemon, LOCAL): `stock_ui_takeover` menu hand-back and teardown release of the buttons.
+- [ ] T-OR-224 (daemon): `cell_consistency` SIB2 fingerprint must not include memory addresses.
 
 ## Verification
 

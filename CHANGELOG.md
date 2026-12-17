@@ -1,5 +1,16 @@
 ## [Unreleased]
 
+## [2.4.1] - 2026-12-16
+
+The daemon half of Phase 11: an opt-in raw DIAG tap (T-OR-141) so SCAT or QCSuper can read the
+modem alongside Rayhunter, and a GSMTAP fix that keeps EARFCNs above 16383 out of the 14-bit ARFCN
+field (T-OR-214), plus the review follow-ups T-OR-216..T-OR-220 and a full-backup gate for device
+writes. Upstream pin: EFF Rayhunter v0.13.0 (patch series 0001-0076). This release changes the
+on-device daemon; it was device-tested on `ORB400L_V1.2.0_BVZRT` on 2026-12-16: installed over a
+verified full backup, version and recording checked, the tap enabled through `config.toml`,
+reached over `adb forward` after the temporary mode-9 USB switch, capped at two clients (`503` for
+a third), decoded with our parser and SCAT 2.1.2, then disabled and the normal USB mode restored.
+
 ### Added
 
 - **Raw DIAG tap** (T-OR-141, patch 0076, `[UPSTREAM]`; off by default): with `[diag_tap] port` set
@@ -18,8 +29,8 @@
   1 s so curl sees the status code (decided by the request head alone, whatever TCP does with a
   body), never blocks the capture loop, and disconnects its clients if the daemon's DIAG reader
   stops. It forwards only the log codes the active `capture_profile` enables and sends nothing to
-  the modem. See [docs/DIAG-TAP.md](docs/DIAG-TAP.md). Daemon change: the device test, including the
-  USB-mode switch, is pending.
+  the modem. See [docs/DIAG-TAP.md](docs/DIAG-TAP.md). Daemon change, device-tested on 2026-12-16,
+  including the USB-mode switch (see the overview above).
 
 ### Changed
 
@@ -48,7 +59,9 @@
   EARFCN is in a pcapng packet comment, `{"earfcn":N}`, which Wireshark shows on the frame; the
   packets still decode as LTE RRC. The key follows the GSMTAP type (`uarfcn` for UMTS, `arfcn`
   otherwise), so a future non-LTE caller is not mislabelled (T-OR-217). Detection was never
-  affected. Daemon change: device test pending.
+  affected. Daemon change. Checked on 2026-12-16 against the trip recordings from the test unit
+  with the release's own parser and pcap writer (the code behind the daemon's pcap download):
+  all 1,116 packets from cells above 16383 carried `0` in the field and the `earfcn` comment.
 - **Two flaky tests** (development only):
   - `orx`'s `check_bin_runs_with_config_passthrough` failed about once in 300 runs with "Text file
     busy": another test thread could fork while the test still had its fake script open for
@@ -57,6 +70,23 @@
     which still caught the old helper on 8 of 8 measured runs.
   - The tap's busy-reply test assumed each refused client's permit was released before the next
     connected. It now holds the permits on purpose and checks the client past the cap.
+
+### Known issues
+
+- **False "SIB2 changed without a new value tag" alerts** (`cell_consistency`, Low, since v2.2.0):
+  the check fingerprints the decoded SIB2's debug text, which includes a memory address, so two
+  identical broadcasts can look different. It fires once per cell, so a false alert also hides a
+  later real change on that cell in the same recording. Treat this alert as unreliable until
+  T-OR-224 is fixed.
+- **`POST /api/config` resets every omitted API-writable setting to its default** (inherited
+  behaviour; the file-only `[api_auth]` and `[diag_tap]` are kept): a body with one key turns off
+  the detectors that default to off and removes the storage caps it does not mention.
+  Send the complete config, as the web UI and `orx alert set` do (T-OR-222).
+- **`stock_ui_takeover` makes the stock menu button unresponsive** on the test unit (it acts only at
+  the full-screen `ui_level` values, 2 and above; the template's `ui_level = 1` is unaffected). To
+  get the stock menu back, set it to `false` and restart the unit (`reboot` in the `:24` shell, or
+  power it off and on): turning it off through a config restart alone left the buttons dead until
+  the unit restarted (T-OR-223).
 
 ## [2.4.0] - 2026-12-13
 

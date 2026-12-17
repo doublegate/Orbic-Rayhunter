@@ -9,9 +9,11 @@ alongside it (upstream issue #984).
 > signalling. Anything you record from it is raw, identifier-bearing capture: keep it in gitignored
 > storage, never share it, and use an evidence bundle (`orx bundle`) to share what it showed.
 
-Status: built and unit-tested in v2.4.1. **The on-device procedure below (USB mode, `adb forward`,
-restore) is pending its first device test**; until then treat the access steps as a plan, not a
-verified recipe.
+Status: shipped in v2.4.1 and device-tested on `ORB400L_V1.2.0_BVZRT` on 2026-12-16: the tap
+listened on `127.0.0.1` only, refused requests without credentials (`401`), streamed to two clients
+at once (byte-identical) and refused a third (`503`), kept the daemon at about 3.6 MB resident with
+two clients, and its capture decoded cleanly with our parser and with SCAT 2.1.2 (every LTE RRC and
+NAS kind matched). The USB procedure below is the one that test used.
 
 ## How it is protected
 
@@ -44,7 +46,7 @@ copy, which now holds the password, in an untracked owner-only file (for example
 gitignored `data/`, mode `0600`), never in the tracked `device/config/config.orbic.toml`. The port
 must not be the web UI's port; the daemon refuses it.
 
-## Reach it over USB (pending device test)
+## Reach it over USB
 
 The tap listens on the device's loopback interface, which only `adb forward` reaches from the host.
 The Orbic's normal USB mode (`05c6:f626`, RNDIS + CDC) has no ADB, so you switch composition first.
@@ -57,18 +59,65 @@ opened with `scripts/orbic-open-shell.py`).
 | Composition | PID | Interfaces | Tethering | Entered by | Use for the tap? |
 |---|---|---|---|---|---|
 | Normal | `f626` | RNDIS + CDC | yes | normal boot | (no ADB) |
-| Mode 9, temporary | `f622` | RNDIS + ADB + DIAG + AT | yes | `AT+SER=9,0` via `atfwd_daemon` (writes `/usrdata/mode_tmp.cfg`) | **planned route** |
+| Mode 9, temporary | `f622` | RNDIS + ADB + DIAG + AT | yes | writing `/usrdata/mode_tmp.cfg` in the `:24` shell, then `reboot` (what `AT+SER=9,0` writes; steps below) | **yes** (tested route) |
 | Mode 9, persistent | `f622` | as above | yes | `AT+SER=9,1` (writes `/usrdata/mode.cfg`) | **no**: it survives reboots, so ADB stays exposed until you undo it |
 | Debug | `f601` | ADB + DIAG + AT, **no RNDIS** | **no** | USB vendor request `0xA0` (what `installer orbic-usb` sends; it reboots the device) | **no**: it drops tethering, and this path has bricked units (especially from Windows with replaced drivers) |
 
 The research behind the table is
-[ref-docs/orbic-rc400l-hardware.md](../ref-docs/orbic-rc400l-hardware.md) section 3. Whether the
-temporary form really reverts at the next reboot, and the exact AT-port command sequence on this
-firmware, are what the device test establishes.
+[ref-docs/orbic-rc400l-hardware.md](../ref-docs/orbic-rc400l-hardware.md) section 3. The temporary
+form reverts on its own: at boot `/data/usb/boot_hsusb_composition` applies `mode_tmp.cfg` and then
+deletes it, so the next boot uses `mode.cfg` again. When the unit powered on because USB was
+plugged in, or from off-charging, the script disables USB instead and leaves the file for a later
+boot. Writing the file and rebooting needs no AT command; it was the route tested on 2026-12-16,
+where the unit came back as `05c6:f622` with RNDIS (and the web UI) still up and ADB added, and
+returned to `05c6:f626` at the following reboot.
 
-**Exposure while switched:** ADB gives a root shell, and the AT interface accepts `AT+SYSCMD` (root
-commands without authentication), to anyone with the USB cable ([SECURITY-MODEL.md](SECURITY-MODEL.md)).
-Switch back as soon as you are done.
+### Switch to mode 9
+
+Before you start, take and verify a full backup ([BACKUP-AND-RECOVERY.md](BACKUP-AND-RECOVERY.md));
+it records `mode.cfg` and whether `mode_tmp.cfg` exists, which is what you restore. Also make sure
+you can reach the unit without USB networking: the hotspot's Wi-Fi and the admin password for
+`scripts/orbic-open-shell.py`.
+
+1. Open the `:24` root shell with `scripts/orbic-open-shell.py`. It listens on every interface,
+   Wi-Fi included, and needs no password, so keep it open only for the commands below. That shell
+   shows no prompt or exit status, so each command prints its own verdict. Run them one at a time
+   (the braced one spans two lines) and stop at the first that does not print `OK` or the expected
+   bytes:
+
+   ```sh
+   { [ -e /usrdata/mode_tmp.cfg ] || [ -L /usrdata/mode_tmp.cfg ]; } && echo STOP || echo OK
+   { printf '9\n' > /usrdata/mode_tmp.cfg.tmp && mv /usrdata/mode_tmp.cfg.tmp /usrdata/mode_tmp.cfg &&
+     sync && echo OK; } || { rm -f /usrdata/mode_tmp.cfg.tmp; echo FAILED; }
+   od -c /usrdata/mode_tmp.cfg      # must show: 0000000   9  \n, then 0000002
+   reboot
+   ```
+
+   The temporary file and rename mean a failed write (a full `/usrdata`, say) leaves no empty or
+   partial `mode_tmp.cfg`. If the first command prints `STOP`, a switch is already pending and the backup's
+   copy of `mode_tmp.cfg` is what you restore. To call the switch off before rebooting, run
+   `rm -f /usrdata/mode_tmp.cfg && sync` instead of `reboot`. **Whenever you stop before `reboot`,
+   close the `:24` shell** as [INSTALL.md](INSTALL.md) describes (kill its `nc -ll -p 24` listener)
+   and confirm with `orx check` that port 24 is closed; the reboot closes it otherwise.
+2. After the reboot, `lsusb` should show `05c6:f622`. Check that the file was consumed: open the
+   `:24` shell again and run
+   `{ [ -e /usrdata/mode_tmp.cfg ] || [ -L /usrdata/mode_tmp.cfg ]; } && echo PRESENT || echo ABSENT`,
+   which must print `ABSENT` (if it prints `PRESENT`, run
+   `rm -f /usrdata/mode_tmp.cfg && sync && echo OK`). Then close
+   the shell at once and confirm with `orx check`, as above. Use the `:24` shell, not ADB: ADB's
+   `shell` user may not be allowed to look in `/usrdata`, and cannot remove a root-owned file.
+3. If `lsusb` shows no Orbic at all, the boot script disabled USB (the unit powered on from USB or
+   off-charging, see above) and kept the file. Either power the unit off, unplug USB, power it on
+   with its power button (a boot that applies the file), plug USB back in and go back to step 2;
+   or connect over
+   Wi-Fi, open the `:24` shell and run `rm -f /usrdata/mode_tmp.cfg && sync` and then `reboot`, so
+   that no later boot switches to mode 9 and the shell closes.
+
+**Exposure while switched:** ADB gives a shell (the unprivileged `shell` user, uid 2000, on this
+unit as measured on 2026-12-16), and the AT interface accepts `AT+SYSCMD` (root commands without
+authentication), to anyone with the USB cable ([SECURITY-MODEL.md](SECURITY-MODEL.md)). Any time
+the `:24` shell is open, that root shell is also reachable over the hotspot's Wi-Fi. Switch back as
+soon as you are done.
 
 With ADB available (always name the device: other ADB devices may be attached):
 
@@ -121,7 +170,10 @@ test.
    check that nothing listens on the port.
 3. Return USB to the normal composition: restore `/usrdata/mode.cfg` and `/usrdata/mode_tmp.cfg`
    exactly as the backup holds them, which includes removing `mode_tmp.cfg` if the backup has
-   none (a normal-mode backup usually has none; do not leave an empty file). Do not guess a mode
+   none (a normal-mode backup usually has none; do not leave an empty file). After the tested
+   switch above, `mode_tmp.cfg` is normally gone already (the mode-9 boot consumed it). When the
+   backup holds no `mode_tmp.cfg` and you did not change `mode.cfg`, confirm the absence with `ls` in
+   the `:24` shell and this step is just the reboot. Do not guess a mode
    number: this project's sources disagree on which one is "normal". Reboot, and confirm `lsusb`
    shows `05c6:f626` and USB networking works. The steps are in
    [BACKUP-AND-RECOVERY.md, Restore the USB mode files](BACKUP-AND-RECOVERY.md#restore-the-usb-mode-files).
