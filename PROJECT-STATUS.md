@@ -3,8 +3,29 @@
 Single source of truth for the current state of Orbic-Rayhunter. Other files point here instead
 of restating status. Updated at every sprint and phase boundary.
 
-- Last updated: 2026-12-13 (**v2.4.0 released**, host-only; tag v2.4.0 on 13d8ef6, PR #87; the
-  device runs the v2.3.0 release daemon, which is also the daemon v2.4.0 ships).
+- Last updated: 2026-12-17 (**v2.4.1 released and installed**; tag v2.4.1 on c0332a0, PRs #89-#94;
+  the device runs the tested v2.4.1 daemon `cf5a9a36...`).
+  - **Release:** <https://github.com/doublegate/Orbic-Rayhunter/releases/tag/v2.4.1>. Assets: orx,
+    the tested daemon (`cf5a9a36...`; the workflow's rebuild differed by 128 bytes and was replaced,
+    as RELEASE-PROCESS step 10 requires) and `rootshell` (byte-identical). Review: agy (PR #94, six
+    rounds; the last had no blocking issues), Codex and CodeRabbit; every finding fixed or ticketed.
+  - **v2.4.1** (daemon half of Phase 11; patches 0075-0076): T-OR-141 raw DIAG tap and T-OR-214
+    GSMTAP EARFCN fix, plus follow-ups T-OR-216..T-OR-220. Device test on 2026-12-16 (installed over
+    the verified backup `2026-12-16-pre-v2.4.1-install`): version and recording checked, the tap
+    enabled through `config.toml` and reached over `adb forward` after the temporary mode-9 USB
+    switch, auth and the two-client cap confirmed, the capture decoded with our parser and with SCAT
+    2.1.2 (every LTE RRC and NAS kind matched), daemon RSS 3.6 MB with two clients, then the tap
+    disabled and the normal USB mode restored. The unit now runs with `stock_ui_takeover = false`
+    (owner decision, T-OR-223).
+  - **Known issues, fixed in v2.4.2 (in progress):** T-OR-224 (false SIB2 alerts from
+    `cell_consistency`), T-OR-222 (`POST /api/config` resets omitted settings), T-OR-223 (the
+    takeover can leave the stock menu button dead), T-OR-221 (restore-step wording).
+  - **Trip recordings (pulled 2026-12-16, 4 recordings):** 59 alerts, none High. Almost all are
+    tracking-area update rejects (#9, #10) and identity requests on other carriers' cells, consistent
+    with the Fi SIM roaming across networks during the drive. The one "SIB2 changed without a new
+    value tag" alert was traced to T-OR-224: the two SIB2s it compared were byte-identical.
+- 2026-12-13 (**v2.4.0 released**, host-only; tag v2.4.0 on 13d8ef6, PR #87; the device ran the
+  v2.3.0 release daemon, which is also the daemon v2.4.0 ships).
   - **Release:** <https://github.com/doublegate/Orbic-Rayhunter/releases/tag/v2.4.0>. Assets: orx
     2.4.0 (new build), and the tested v2.3.0 daemon (`925ba9aa...`) and `rootshell`, both
     byte-identical to v2.3.0. Review: agy (final round: no blocking issues), Codex and CodeRabbit;

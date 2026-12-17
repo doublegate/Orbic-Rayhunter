@@ -135,3 +135,6 @@ The release ships the tested v2.3.0 daemon unchanged. Current state lives in
   even when the web UI's `bind_address` is 192.168.1.1 / 0.0.0.0**, and rejects a connection past
   the concurrent-client cap. On-device smoke after install: the tap is off by default (nothing
   listens on its port), and when enabled it answers only on loopback via `adb forward`.
+- Done 2026-12-16 (v2.4.1): the on-device smoke passed on the test unit, with the tap off by default,
+  then enabled and reached only through `adb forward` after the mode-9 switch, and the normal USB
+  mode restored (see PROJECT-STATUS and `docs/DIAG-TAP.md`).
