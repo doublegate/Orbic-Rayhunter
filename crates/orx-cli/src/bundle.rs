@@ -826,6 +826,7 @@ pub fn verify_dir(
     // file, which could have been swapped in the meantime.
     let sig = dir.join("MANIFEST.json.sig");
     let present = sig.is_file();
+    let mut sig_key = None;
     if present {
         // Checked whether or not signers are given (T-OR-215): the file is
         // exempt from the scan, so it must be an SSH signature and nothing else.
@@ -840,7 +841,7 @@ pub fn verify_dir(
             &mut bytes,
         )
         .map_err(|e| format!("read MANIFEST.json.sig: {e}"))?;
-        check_signature_armor(&bytes)?;
+        sig_key = Some(check_signature_armor(&bytes)?);
     }
     let status = match (signers, present) {
         (Some(_), false) => return Err("no MANIFEST.json.sig to verify".into()),
@@ -871,7 +872,16 @@ pub fn verify_dir(
                 NAMESPACE.as_ref(),
             ];
             match ssh_keygen_check(&args, &sig, mtext.as_bytes())? {
-                None => Signature::PresentUnchecked,
+                // Only an Ed25519 signature is fully checked by its structure; any
+                // other key type carries bytes only ssh-keygen can vouch for.
+                None if sig_key == Some(SigKey::Ed25519) => Signature::PresentUnchecked,
+                None => {
+                    return Err(
+                        "MANIFEST.json.sig uses a non-Ed25519 key, which needs ssh-keygen to \
+                         verify; install OpenSSH or re-sign with an Ed25519 key"
+                            .into(),
+                    );
+                }
                 Some((false, err)) => {
                     return Err(format!(
                         "MANIFEST.json.sig is not a valid signature of this manifest: {err}"
@@ -971,7 +981,7 @@ const MAX_SIG_BYTES: usize = 16 * 1024;
 /// Check that `bytes` is an armored OpenSSH signature: bounded, ASCII, the
 /// `BEGIN/END SSH SIGNATURE` lines around base64 that decodes to an `SSHSIG`
 /// blob. Nothing else (identifiers, a capture) can ride along in the file.
-fn check_signature_armor(bytes: &[u8]) -> Result<(), String> {
+fn check_signature_armor(bytes: &[u8]) -> Result<SigKey, String> {
     const BAD: &str = "MANIFEST.json.sig is not an OpenSSH signature";
     if bytes.len() > MAX_SIG_BYTES || !bytes.is_ascii() {
         return Err(BAD.into());
@@ -989,10 +999,7 @@ fn check_signature_armor(bytes: &[u8]) -> Result<(), String> {
     }
     let body: String = lines[1..lines.len() - 1].concat();
     let blob = base64_decode(&body).ok_or_else(|| BAD.to_string())?;
-    if !is_sshsig(&blob) {
-        return Err(BAD.into());
-    }
-    Ok(())
+    sshsig_key(&blob).ok_or_else(|| BAD.to_string())
 }
 
 /// Split `n` SSH wire strings (u32 length, then bytes) off `b`; `None` if any
@@ -1012,41 +1019,65 @@ fn ssh_strings(mut b: &[u8], n: usize) -> Option<(Vec<&[u8]>, &[u8])> {
     Some((out, b))
 }
 
-/// An SSH public key blob of a known algorithm, exactly (no trailing bytes):
-/// Ed25519 must hold its 32-byte key; the others their field count.
-fn is_ssh_public_key(b: &[u8]) -> bool {
-    let Some((alg, rest)) = ssh_strings(b, 1) else {
-        return false;
-    };
-    let fields = match alg[0] {
-        b"ssh-ed25519" => {
-            return ssh_strings(rest, 1)
-                .is_some_and(|(f, tail)| f[0].len() == 32 && tail.is_empty());
-        }
-        b"sk-ssh-ed25519@openssh.com" => 2,
-        b"ssh-rsa" | b"ecdsa-sha2-nistp256" | b"ecdsa-sha2-nistp384" | b"ecdsa-sha2-nistp521" => 2,
-        b"sk-ecdsa-sha2-nistp256@openssh.com" => 3,
-        _ => return false,
-    };
-    ssh_strings(rest, fields).is_some_and(|(_, tail)| tail.is_empty())
+/// The key type of a structurally checked `MANIFEST.json.sig`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SigKey {
+    /// Fully checked by structure alone: a 32-byte key and a 64-byte signature,
+    /// so no byte of the file is free to carry anything else.
+    Ed25519,
+    /// RSA, ECDSA or a security key: the modulus, point or application string is
+    /// opaque without cryptographic verification, so only `ssh-keygen` can vouch
+    /// for it (fail closed without it).
+    NeedsKeygen,
 }
 
-/// An SSH signature blob: an algorithm name and one signature string, exactly
-/// (security-key signatures add a flags byte and a counter). Ed25519 is 64 bytes.
-fn is_ssh_signature(b: &[u8]) -> bool {
+/// An SSH public key blob of a known algorithm, exactly (no trailing bytes):
+/// its algorithm name. Ed25519 must hold its 32-byte key.
+fn ssh_public_key_alg(b: &[u8]) -> Option<&[u8]> {
+    let (alg, rest) = ssh_strings(b, 1)?;
+    let alg = alg[0];
+    let ok = match alg {
+        b"ssh-ed25519" => {
+            ssh_strings(rest, 1).is_some_and(|(f, tail)| f[0].len() == 32 && tail.is_empty())
+        }
+        b"ssh-rsa"
+        | b"ecdsa-sha2-nistp256"
+        | b"ecdsa-sha2-nistp384"
+        | b"ecdsa-sha2-nistp521"
+        | b"sk-ssh-ed25519@openssh.com" => {
+            ssh_strings(rest, 2).is_some_and(|(_, tail)| tail.is_empty())
+        }
+        b"sk-ecdsa-sha2-nistp256@openssh.com" => {
+            ssh_strings(rest, 3).is_some_and(|(_, tail)| tail.is_empty())
+        }
+        _ => false,
+    };
+    ok.then_some(alg)
+}
+
+/// An SSH signature blob made with a key of `key_alg`, exactly: the matching
+/// algorithm name (`ssh-rsa` keys sign as `rsa-sha2-256/512`) and one signature
+/// string (security keys add a flags byte and a counter). Ed25519 is 64 bytes.
+fn is_ssh_signature(b: &[u8], key_alg: &[u8]) -> bool {
     let Some((f, tail)) = ssh_strings(b, 2) else {
         return false;
     };
+    let matches = match key_alg {
+        b"ssh-rsa" => f[0] == b"rsa-sha2-256" || f[0] == b"rsa-sha2-512",
+        alg => f[0] == alg,
+    };
+    if !matches || f[1].is_empty() {
+        return false;
+    }
     match f[0] {
         b"ssh-ed25519" => f[1].len() == 64 && tail.is_empty(),
+        b"sk-ssh-ed25519@openssh.com" => f[1].len() == 64 && tail.len() == 5,
+        b"sk-ecdsa-sha2-nistp256@openssh.com" => tail.len() == 5,
         b"rsa-sha2-256"
         | b"rsa-sha2-512"
         | b"ecdsa-sha2-nistp256"
         | b"ecdsa-sha2-nistp384"
-        | b"ecdsa-sha2-nistp521" => !f[1].is_empty() && tail.is_empty(),
-        b"sk-ssh-ed25519@openssh.com" | b"sk-ecdsa-sha2-nistp256@openssh.com" => {
-            !f[1].is_empty() && tail.len() == 5
-        }
+        | b"ecdsa-sha2-nistp521" => tail.is_empty(),
         _ => false,
     }
 }
@@ -1057,35 +1088,24 @@ fn is_ssh_signature(b: &[u8]) -> bool {
 /// nothing after them, with the key and signature well-formed for a known
 /// algorithm. Every byte then has a fixed meaning, so the file cannot carry
 /// anything else past the scan even where ssh-keygen is not installed.
-fn is_sshsig(blob: &[u8]) -> bool {
-    let Some(rest) = blob.strip_prefix(b"SSHSIG") else {
-        return false;
-    };
-    let Some((version, mut rest)) = rest.split_first_chunk::<4>() else {
-        return false;
-    };
+fn sshsig_key(blob: &[u8]) -> Option<SigKey> {
+    let rest = blob.strip_prefix(b"SSHSIG")?;
+    let (version, rest) = rest.split_first_chunk::<4>()?;
     if u32::from_be_bytes(*version) != 1 {
-        return false;
+        return None;
     }
-    let mut fields = Vec::new();
-    for _ in 0..5 {
-        let Some((len, tail)) = rest.split_first_chunk::<4>() else {
-            return false;
-        };
-        let len = u32::from_be_bytes(*len) as usize;
-        if len > tail.len() {
-            return false;
-        }
-        let (field, tail) = tail.split_at(len);
-        fields.push(field);
-        rest = tail;
-    }
-    rest.is_empty()
-        && is_ssh_public_key(fields[0])
+    let (fields, rest) = ssh_strings(rest, 5)?;
+    let key_alg = ssh_public_key_alg(fields[0])?;
+    let ok = rest.is_empty()
         && fields[1] == NAMESPACE.as_bytes()
         && fields[2].is_empty()
         && (fields[3] == b"sha256" || fields[3] == b"sha512")
-        && is_ssh_signature(fields[4])
+        && is_ssh_signature(fields[4], key_alg);
+    ok.then_some(if key_alg == b"ssh-ed25519" {
+        SigKey::Ed25519
+    } else {
+        SigKey::NeedsKeygen
+    })
 }
 
 /// Standard base64 with optional `=` padding; `None` on any other byte.
@@ -1919,30 +1939,51 @@ mod tests {
 
     #[test]
     fn every_byte_of_an_sshsig_has_a_fixed_meaning() {
-        assert!(is_sshsig(&sshsig_blob(NAMESPACE)));
-        assert!(is_sshsig(&sshsig_with(NAMESPACE, b"", b"sha256")));
+        assert_eq!(sshsig_key(&sshsig_blob(NAMESPACE)), Some(SigKey::Ed25519));
+        assert_eq!(
+            sshsig_key(&sshsig_with(NAMESPACE, b"", b"sha256")),
+            Some(SigKey::Ed25519)
+        );
         // Data in the reserved field, an unknown hash, or a key or signature that
         // is not an exact Ed25519 blob could carry anything past the scan.
-        assert!(!is_sshsig(&sshsig_with(
-            NAMESPACE,
-            b"001010123456789",
-            b"sha512"
-        )));
-        assert!(!is_sshsig(&sshsig_with(NAMESPACE, b"", b"md5")));
+        assert!(sshsig_key(&sshsig_with(NAMESPACE, b"001010123456789", b"sha512")).is_none());
+        assert!(sshsig_key(&sshsig_with(NAMESPACE, b"", b"md5")).is_none());
         let mut key = Vec::new();
         ssh_string(&mut key, b"ssh-ed25519");
         ssh_string(&mut key, &[7; 32]);
-        assert!(is_ssh_public_key(&key));
+        assert_eq!(ssh_public_key_alg(&key), Some(&b"ssh-ed25519"[..]));
         key.push(0);
-        assert!(!is_ssh_public_key(&key), "trailing bytes");
+        assert!(ssh_public_key_alg(&key).is_none(), "trailing bytes");
         let mut sig = Vec::new();
         ssh_string(&mut sig, b"ssh-ed25519");
         ssh_string(&mut sig, &[9; 63]);
-        assert!(!is_ssh_signature(&sig), "an Ed25519 signature is 64 bytes");
+        assert!(
+            !is_ssh_signature(&sig, b"ssh-ed25519"),
+            "an Ed25519 signature is 64 bytes"
+        );
         let mut unknown = Vec::new();
         ssh_string(&mut unknown, b"x-unknown");
         ssh_string(&mut unknown, b"payload");
-        assert!(!is_ssh_public_key(&unknown) && !is_ssh_signature(&unknown));
+        assert!(ssh_public_key_alg(&unknown).is_none());
+        assert!(!is_ssh_signature(&unknown, b"x-unknown"));
+        // The signature algorithm must match the key's: an RSA signature under an
+        // Ed25519 key is refused, and ssh-rsa keys sign as rsa-sha2-256/512.
+        let mut rsa_sig = Vec::new();
+        ssh_string(&mut rsa_sig, b"rsa-sha2-512");
+        ssh_string(&mut rsa_sig, &[1; 256]);
+        assert!(!is_ssh_signature(&rsa_sig, b"ssh-ed25519"));
+        assert!(is_ssh_signature(&rsa_sig, b"ssh-rsa"));
+        // A well-formed RSA SSHSIG is accepted only as NeedsKeygen: its modulus and
+        // signature are opaque without ssh-keygen.
+        let (mut k, mut b) = (Vec::new(), b"SSHSIG".to_vec());
+        ssh_string(&mut k, b"ssh-rsa");
+        ssh_string(&mut k, &[1, 0, 1]);
+        ssh_string(&mut k, &[0x55; 257]);
+        b.extend_from_slice(&1u32.to_be_bytes());
+        for f in [&k[..], NAMESPACE.as_bytes(), b"", b"sha512", &rsa_sig[..]] {
+            ssh_string(&mut b, f);
+        }
+        assert_eq!(sshsig_key(&b), Some(SigKey::NeedsKeygen));
     }
 
     fn armor(blob: &[u8]) -> String {

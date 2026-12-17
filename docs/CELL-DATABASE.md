@@ -176,9 +176,13 @@ re-hashes every file, rejects any file the manifest does not list and anything i
 `--prev` bundle) that is not a regular file, re-runs the scan, checks the chain link and, given an
 allowed-signers file, the signature. A `MANIFEST.json.sig` is checked even without an allowed-signers
 file, since it is exempt from the scan: it must be an armored OpenSSH signature (at most 16 KiB,
-base64 of an `SSHSIG` blob) and, when `ssh-keygen` is installed, a valid signature of this manifest
-by the key it carries (`ssh-keygen -Y check-novalidate`); verify then reports "signature valid for its
-own key (signer not checked)". Only `--allowed-signers` and `--identity` establish who signed. Tested
+base64 of an `SSHSIG` blob in which every byte has a fixed meaning: version 1, our namespace, an
+empty reserved field, `sha256` or `sha512`, and a key and signature of a known algorithm that match
+each other, with nothing after them) and, when `ssh-keygen` is installed, a valid signature of this
+manifest by the key it carries (`ssh-keygen -Y check-novalidate`); verify then reports "signature
+valid for its own key (signer not checked)". Only an Ed25519 signature (a 32-byte key, a 64-byte
+signature) is fully checked by that structure; an RSA, ECDSA or security-key signature carries bytes
+only `ssh-keygen` can vouch for, so without it verification fails rather than passing it unchecked. Only `--allowed-signers` and `--identity` establish who signed. Tested
 on all 7 recordings of a real pull.
 
 ## Cross-decode interop (T-OR-146)
