@@ -25,7 +25,7 @@ use crate::json::{self, Json};
 use crate::subcmd::{self, distance_km};
 
 /// The value flags of `orx gps import` and `orx map`.
-pub const GPS_FLAGS: &[&str] = &["--from", "--db"];
+pub const GPS_FLAGS: &[&str] = &["--from", "--dir", "--db"];
 pub const MAP_FLAGS: &[&str] = &["--out", "--db", "--archive"];
 
 /// A fix further than this in time from an observation does not place it.
@@ -319,6 +319,63 @@ pub fn parse_track_file(text: &str) -> Result<Vec<Fix>, String> {
 }
 
 /// `orx gps import --from <file> [--db <dir>]`.
+/// One line of a recording's GPS file as the daemon stores it
+/// (`GET /api/gps-records/{name}`): `system_time` (Unix seconds), `lat`, `lon`.
+pub fn parse_device_gps(text: &str) -> Result<Vec<Fix>, String> {
+    let mut out = Vec::new();
+    for (i, line) in text
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| !l.trim().is_empty())
+    {
+        let v = crate::json::parse(line).map_err(|e| format!("line {}: {e}", i + 1))?;
+        let num = |k: &str| v.get(k).and_then(crate::json::Json::as_f64);
+        match (num("system_time"), num("lat"), num("lon")) {
+            (Some(t), Some(lat), Some(lon)) if t.is_finite() && t.fract() == 0.0 => {
+                out.push(Fix {
+                    t: t as i64,
+                    lat,
+                    lon,
+                });
+            }
+            _ => return Err(format!("line {}: not a GPS record", i + 1)),
+        }
+    }
+    Ok(out)
+}
+
+/// The fixes in every `<recording>-gps.ndjson` of a pulled archive (regular files
+/// only; a symlink is refused, as elsewhere in a pull archive).
+fn device_gps_in(dir: &Path) -> Result<Vec<Fix>, String> {
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map_err(|e| format!("read {}: {e}", dir.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.ends_with("-gps.ndjson"))
+        })
+        .collect();
+    paths.sort();
+    if paths.is_empty() {
+        return Err(format!(
+            "no GPS files (<recording>-gps.ndjson) in {} (pull with orx pull-logs first)",
+            dir.display()
+        ));
+    }
+    let mut fixes = Vec::new();
+    for p in paths {
+        let Some(mut file) = crate::pull::open_regular_nofollow(&p)? else {
+            continue;
+        };
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut file, &mut text)
+            .map_err(|e| format!("read {}: {e}", p.display()))?;
+        fixes.extend(parse_device_gps(&text).map_err(|e| format!("{}: {e}", p.display()))?);
+    }
+    Ok(fixes)
+}
+
 pub fn cmd_gps(args: &[String]) -> ExitCode {
     let Some(("import", rest)) = args.split_first().map(|(a, r)| (a.as_str(), r)) else {
         return crate::subcmd_usage("gps needs a subcommand: import");
@@ -327,16 +384,27 @@ pub fn cmd_gps(args: &[String]) -> ExitCode {
         Ok(f) => f,
         Err(e) => return crate::subcmd_usage(&e),
     };
-    let Some(from) = flags.value("--from") else {
-        return crate::subcmd_usage("gps import needs --from <file>");
-    };
+    let (from, dir) = (flags.value("--from"), flags.value("--dir"));
+    if from.is_some() == dir.is_some() {
+        return crate::subcmd_usage(
+            "gps import needs exactly one of --from <file> or --dir <pull archive>",
+        );
+    }
     let db = Path::new(flags.value("--db").unwrap_or("data"));
     let run = || -> Result<(usize, usize), String> {
-        let text = std::fs::read_to_string(from).map_err(|e| format!("read {from}: {e}"))?;
-        // Validate (range, 0,0) before deciding the file had positions.
-        let new = Track::from_fixes(parse_track_file(&text)?).fixes().to_vec();
+        let (source, fixes) = match (from, dir) {
+            (Some(from), _) => {
+                let text =
+                    std::fs::read_to_string(from).map_err(|e| format!("read {from}: {e}"))?;
+                (from.to_string(), parse_track_file(&text)?)
+            }
+            (_, Some(dir)) => (dir.to_string(), device_gps_in(Path::new(dir))?),
+            _ => unreachable!("exactly one is set"),
+        };
+        // Validate (range, 0,0) before deciding the source had positions.
+        let new = Track::from_fixes(fixes).fixes().to_vec();
         if new.is_empty() {
-            return Err(format!("{from}: no valid timestamped positions found"));
+            return Err(format!("{source}: no valid timestamped positions found"));
         }
         // Held from the read to the write (T-OR-215).
         let _lock = crate::dblock::lock(db)?;
@@ -535,7 +603,9 @@ pub fn cmd_map(args: &[String]) -> ExitCode {
                 .filter(|p| {
                     p.is_file()
                         && p.extension().is_some_and(|x| x == "ndjson")
-                        && p.file_stem().is_some_and(|s| s != "cells")
+                        && p.file_stem()
+                            .and_then(|s| s.to_str())
+                            .is_some_and(|s| s != "cells" && !s.ends_with("-gps"))
                 })
                 .collect();
             names.sort();
@@ -805,5 +875,45 @@ mod tests {
             assert_eq!(mode & 0o777, 0o600);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // --- T-OR-215: GPS records pulled from the device ---
+
+    #[test]
+    fn device_gps_lines_parse_and_a_bad_one_is_refused() {
+        let ok = "{\"latest_packet_timestamp\":null,\"system_time\":1797000000,\"lat\":10.5,\"lon\":-30.25}\n\n";
+        let fixes = parse_device_gps(ok).unwrap();
+        assert_eq!(fixes.len(), 1);
+        assert_eq!(
+            (fixes[0].t, fixes[0].lat, fixes[0].lon),
+            (1797000000, 10.5, -30.25)
+        );
+        assert!(
+            parse_device_gps("{\"system_time\":1,\"lat\":10.0}\n").is_err(),
+            "no lon"
+        );
+        assert!(parse_device_gps("{\"system_time\":1.5,\"lat\":10.0,\"lon\":1.0}\n").is_err());
+        assert!(parse_device_gps("not json\n").is_err());
+    }
+
+    #[test]
+    fn gps_files_in_an_archive_are_read_and_nothing_else() {
+        let dir = crate::testutil::TestDir::new("geo");
+        let line = |t: i64| {
+            format!(
+                "{{\"latest_packet_timestamp\":null,\"system_time\":{t},\"lat\":10.0,\"lon\":-30.0}}\n"
+            )
+        };
+        std::fs::write(dir.join("1795-gps.ndjson"), line(1797000000)).unwrap();
+        std::fs::write(dir.join("1796-gps.ndjson"), line(1797000100)).unwrap();
+        // An analysis report in the same archive is not a GPS file.
+        std::fs::write(dir.join("1795.ndjson"), "{\"report_version\":2}\n").unwrap();
+        let fixes = device_gps_in(&dir).unwrap();
+        assert_eq!(
+            fixes.iter().map(|f| f.t).collect::<Vec<_>>(),
+            vec![1797000000, 1797000100]
+        );
+        let empty = crate::testutil::TestDir::new("geo");
+        assert!(device_gps_in(&empty).is_err(), "no GPS files is an error");
     }
 }
