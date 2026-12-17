@@ -3,8 +3,47 @@
 Single source of truth for the current state of Orbic-Rayhunter. Other files point here instead
 of restating status. Updated at every sprint and phase boundary.
 
-- Last updated: 2026-12-13 (**v2.4.0 released**, host-only; tag v2.4.0 on 13d8ef6, PR #87; the
-  device runs the v2.3.0 release daemon, which is also the daemon v2.4.0 ships).
+- Last updated: 2026-12-17 (**v2.4.2 released and installed**; tag v2.4.2 on c143d68, PR #96; the
+  device runs the tested v2.4.2 daemon `a84b797d...`).
+  - **Release:** <https://github.com/doublegate/Orbic-Rayhunter/releases/tag/v2.4.2>. Assets: orx,
+    the tested daemon (`a84b797d...`, built from a93454f, whose patches, version and device files
+    match the tag; the workflow's rebuild differed and was replaced) and `rootshell`
+    (byte-identical). Review: agy (two rounds of findings, then none blocking), Codex, CodeRabbit
+    and the commit security review, which with agy and Codex caught a credential-forwarding
+    regression in the first T-OR-222 fix before release.
+  - **v2.4.2** (patches 0077-0078): T-OR-224 SIB2 fingerprint by UPER encoding, T-OR-222 config
+    merge (secrets stay URL-bound; 422 for bad bodies, 503 during a restart), T-OR-225 `[webdav]`
+    config-file-only and its password no longer returned by `GET` (a pre-existing hole: any API
+    client could redirect capture uploads), T-OR-223 mitigation (the Orbic template turns
+    `stock_ui_takeover` off), T-OR-221 visible verdicts in the `:24` procedures. Device test on
+    2026-12-17 over the verified backup `2026-12-17-pre-v2.4.2-install`: version and recording
+    checked, a one-key POST kept all 14 detectors and the storage cap, a `[webdav]` POST was
+    ignored, the trip recordings gave no SIB2 alert with the release's parser (v2.4.1's code gave
+    two). T-OR-223 stays open: after 44 minutes with the takeover on, Menu handed over correctly,
+    so the trip failure (after days) is not yet reproduced. Soak not yet run (owner decision).
+- 2026-12-17 (**v2.4.1 released and installed**; tag v2.4.1 on c0332a0, PRs #89-#94; the device
+  ran the tested v2.4.1 daemon `cf5a9a36...` until v2.4.2).
+  - **Release:** <https://github.com/doublegate/Orbic-Rayhunter/releases/tag/v2.4.1>. Assets: orx,
+    the tested daemon (`cf5a9a36...`; the workflow's rebuild differed by 128 bytes and was replaced,
+    as RELEASE-PROCESS step 10 requires) and `rootshell` (byte-identical). Review: agy (PR #94, six
+    rounds; the last had no blocking issues), Codex and CodeRabbit; every finding fixed or ticketed.
+  - **v2.4.1** (daemon half of Phase 11; patches 0075-0076): T-OR-141 raw DIAG tap and T-OR-214
+    GSMTAP EARFCN fix, plus follow-ups T-OR-216..T-OR-220. Device test on 2026-12-16 (installed over
+    the verified backup `2026-12-16-pre-v2.4.1-install`): version and recording checked, the tap
+    enabled through `config.toml` and reached over `adb forward` after the temporary mode-9 USB
+    switch, auth and the two-client cap confirmed, the capture decoded with our parser and with SCAT
+    2.1.2 (every LTE RRC and NAS kind matched), daemon RSS 3.6 MB with two clients, then the tap
+    disabled and the normal USB mode restored. The unit now runs with `stock_ui_takeover = false`
+    (owner decision, T-OR-223).
+  - **Known issues, addressed in v2.4.2:** T-OR-224 (false SIB2 alerts from `cell_consistency`),
+    T-OR-222 (`POST /api/config` resets omitted settings), T-OR-223 (the takeover can leave the
+    stock menu button dead; mitigated), T-OR-221 (restore-step wording).
+  - **Trip recordings (pulled 2026-12-16, 4 recordings):** 59 alerts, none High. Almost all are
+    tracking-area update rejects (#9, #10) and identity requests on other carriers' cells, consistent
+    with the Fi SIM roaming across networks during the drive. The one "SIB2 changed without a new
+    value tag" alert was traced to T-OR-224: the two SIB2s it compared were byte-identical.
+- 2026-12-13 (**v2.4.0 released**, host-only; tag v2.4.0 on 13d8ef6, PR #87; the device ran the
+  v2.3.0 release daemon, which is also the daemon v2.4.0 ships).
   - **Release:** <https://github.com/doublegate/Orbic-Rayhunter/releases/tag/v2.4.0>. Assets: orx
     2.4.0 (new build), and the tested v2.3.0 daemon (`925ba9aa...`) and `rootshell`, both
     byte-identical to v2.3.0. Review: agy (final round: no blocking issues), Codex and CodeRabbit;
