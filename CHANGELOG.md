@@ -1,5 +1,16 @@
 ## [Unreleased]
 
+## [2.4.2] - 2026-12-17
+
+Fixes for the known issues listed in v2.4.1 (T-OR-221..T-OR-224), plus a security fix found while
+reviewing them (T-OR-225). Upstream pin: EFF Rayhunter v0.13.0 (patch series 0001-0078). This
+release changes the on-device daemon; it was device-tested on `ORB400L_V1.2.0_BVZRT` on
+2026-12-17: installed over a verified full backup with the running config, version 2.4.2 and
+recording checked; a one-key `POST /api/config` changed only that key (all 14 detectors and the
+storage cap kept); a `POST` carrying `[webdav]` was ignored and `GET` showed no WebDAV password;
+and the trip recordings re-checked with the release's parser gave no SIB2 alert (v2.4.1's code
+gave two on the same recordings).
+
 ### Fixed
 
 - **False "SIB2 changed without a new value tag" alerts** (T-OR-224, patch 0077, `[UPSTREAM]`):
