@@ -86,11 +86,16 @@ reboot
 ```
 
 The temporary file and rename mean a failed write (a full `/usrdata`, say) leaves no empty or partial
-`mode_tmp.cfg`. To call the switch off before rebooting, remove the file: `rm -f /usrdata/mode_tmp.cfg`.
-After the reboot, check that `lsusb` shows `05c6:f622`, and that the file was consumed: `ls
-/usrdata/mode_tmp.cfg` (over `adb -s <serial> shell` or the `:24` shell) must report it absent. If it
-is still there (the unit powered on from USB or off-charging, see above), remove it the same way, or a
-later boot switches to mode 9 again.
+`mode_tmp.cfg`. To call the switch off before rebooting, remove the file and flush the removal:
+`rm -f /usrdata/mode_tmp.cfg && sync`.
+
+After the reboot, `lsusb` should show `05c6:f622`. Then check that the file was consumed, in the `:24`
+root shell (open it again with `scripts/orbic-open-shell.py`; ADB's `shell` user cannot remove a root
+file and may get `Permission denied`, which is not the same as absent): `ls /usrdata/mode_tmp.cfg` must
+report `No such file or directory`. If `lsusb` shows no Orbic at all, the boot script disabled USB
+(the unit powered on from USB or off-charging, see above) and kept the file: connect over the
+hotspot's Wi-Fi, open the `:24` shell, and either reboot again to switch, or run
+`rm -f /usrdata/mode_tmp.cfg && sync` so that no later boot switches to mode 9.
 
 **Exposure while switched:** ADB gives a shell (the unprivileged `shell` user, uid 2000, on this
 unit as measured on 2026-12-16), and the AT interface accepts `AT+SYSCMD` (root commands without
@@ -149,8 +154,9 @@ test.
 3. Return USB to the normal composition: restore `/usrdata/mode.cfg` and `/usrdata/mode_tmp.cfg`
    exactly as the backup holds them, which includes removing `mode_tmp.cfg` if the backup has
    none (a normal-mode backup usually has none; do not leave an empty file). After the tested
-   switch above, `mode_tmp.cfg` is normally gone already (the mode-9 boot consumed it), so check
-   with `ls` and this is then just the reboot. Do not guess a mode
+   switch above, `mode_tmp.cfg` is normally gone already (the mode-9 boot consumed it). When the
+   backup holds no `mode_tmp.cfg` and you did not change `mode.cfg`, confirm the absence with `ls` in
+   the `:24` shell and this step is just the reboot. Do not guess a mode
    number: this project's sources disagree on which one is "normal". Reboot, and confirm `lsusb`
    shows `05c6:f626` and USB networking works. The steps are in
    [BACKUP-AND-RECOVERY.md, Restore the USB mode files](BACKUP-AND-RECOVERY.md#restore-the-usb-mode-files).

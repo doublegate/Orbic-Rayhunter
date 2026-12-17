@@ -205,7 +205,10 @@ pass it with `--config`; the detectors can also be enabled in the web UI's Confi
 - Edit `device/config/config.orbic.toml` and this file in the same change; mark any deviation from
   upstream with an `ORX:` comment in the TOML.
 - On the device, the web UI's config form writes `config.toml` through `POST /api/config` and
-  restarts the daemon logic in-process. Anyone on the hotspot LAN can do the same unless `[api_auth]`
+  restarts the daemon logic in-process. **Send the complete config** (the object `GET /api/config`
+  returns, with your changes): up to v2.4.1 a body that leaves settings out resets each API-writable
+  one to its default, so a one-key body turns off detectors and removes storage caps (T-OR-222). The
+  file-only `[api_auth]` and `[diag_tap]` are kept either way. Anyone on the hotspot LAN can do the same unless `[api_auth]`
   is set, because the API is unauthenticated by default ([SECURITY-MODEL.md](SECURITY-MODEL.md)).
 - New keys introduced by `[UPSTREAM]` patches (for example notification sinks in v1.2, T-OR-045..
   T-OR-050, or retention in v1.3, T-OR-065) must default to the current behavior when absent.
