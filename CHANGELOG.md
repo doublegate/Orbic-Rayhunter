@@ -1,5 +1,61 @@
 ## [Unreleased]
 
+## [2.4.2] - 2026-12-17
+
+Fixes for the known issues listed in v2.4.1 (T-OR-221..T-OR-224), plus a security fix found while
+reviewing them (T-OR-225). Upstream pin: EFF Rayhunter v0.13.0 (patch series 0001-0078). This
+release changes the on-device daemon; it was device-tested on `ORB400L_V1.2.0_BVZRT` on
+2026-12-17: installed over a verified full backup with the running config, version 2.4.2 and
+recording checked; a one-key `POST /api/config` changed only that key (all 14 detectors and the
+storage cap kept); a `POST` carrying `[webdav]` was ignored and `GET` showed no WebDAV password;
+and the trip recordings re-checked with the release's parser gave no SIB2 alert (v2.4.1's code
+gave two on the same recordings).
+
+### Fixed
+
+- **False "SIB2 changed without a new value tag" alerts** (T-OR-224, patch 0077, `[UPSTREAM]`):
+  `cell_consistency` fingerprinted a SIB2 by its debug text, and the `bitvec` type in it prints a
+  heap address, so two byte-identical broadcasts could look different and fire a Low alert. It
+  fires once per cell, so a false alert also hid a later real change on that cell. It now hashes
+  the SIB2's UPER re-encoding (through a new `telcom_parser::encode`); a SIB2 that does not
+  re-encode is skipped. This caused the one SIB2 alert in the December 2026 trip recordings.
+  Regression tests decode identical SIB2s into separate live allocations, whose debug texts
+  differ, and fail with the old fingerprint.
+- **`POST /api/config` no longer resets the settings a body leaves out** (T-OR-222, patch 0078,
+  `[UPSTREAM]`): the body is merged onto the running config (objects such as `analyzers` key by
+  key; `null` clears an optional setting), where it used to be deserialized alone, so a one-key
+  body turned off every detector that defaults to off and removed the storage caps. A body that
+  is not a JSON object, or a value of the wrong type, now gets `422` and nothing is written, and a
+  write that arrives after another has triggered the restart gets `503` (it would otherwise merge
+  onto the config being replaced). The redacted secrets keep their rule: `null` or left out keeps
+  the stored value, for `ntfy_auth` and `gotify_token` only while their URL is unchanged, so a
+  body that repoints the URL never carries the stored credential to it. The web UI and `orx alert
+  set` send the complete config and behave as before; `[api_auth]` and `[diag_tap]` stay
+  config-file-only.
+
+### Security
+
+- **`[webdav]` is config-file-only on the API, and its password is no longer readable** (T-OR-225,
+  patch 0078, `[UPSTREAM]`): the docs already called `[webdav]` config-file-only, but `POST
+  /api/config` accepted it, so any client that could reach the API (unauthenticated by default)
+  could point `webdav.url` at its own server and have every capture uploaded there, and `GET
+  /api/config` returned the WebDAV password. `POST` now ignores `[webdav]` like `[api_auth]`, and
+  `GET` redacts the password. Set it by editing `config.toml`.
+
+### Changed
+
+- **The Orbic config template turns `stock_ui_takeover` off** (T-OR-223, mitigation): on the test
+  unit, after days with the takeover on, the menu button stopped opening the stock menu, which
+  holds the admin-password screen, and the buttons stayed dead until a restart. The cause is still
+  open; set it to `true` to opt in. Installs that pass their own config are unaffected.
+
+### Documentation
+
+- **Restore steps print their own verdicts** (T-OR-221): the `:24` shell shows no prompt or exit
+  status, so every command in BACKUP-AND-RECOVERY's mode-file restore and DIAG-TAP's mode-9 switch
+  now prints `OK` or `FAILED` (or `PRESENT`/`ABSENT`). The `mode_tmp.cfg` restore explains the
+  one-argument `printf` form for content with non-printable bytes, with an example.
+
 ## [2.4.1] - 2026-12-16
 
 The daemon half of Phase 11: an opt-in raw DIAG tap (T-OR-141) so SCAT or QCSuper can read the

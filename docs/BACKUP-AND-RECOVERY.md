@@ -276,32 +276,49 @@ firmware boot its default composition.
    network is up). Write to a temporary file, set the mode the backup records (`0644` in step 1's
    `-rw-r--r--`), and rename it, so a full `/usrdata` or a power cut cannot leave an empty or
    wrongly-permissioned `mode.cfg`; if a step fails (a full `/usrdata`, say), the temporary file is
-   removed, the old `mode.cfg` stays, and the command still fails. Run each command below on its own
-   (the braced ones span two lines) and stop at the first failure: pasted as one block, the later
-   commands still run and hide it. For a backup whose `mode.cfg` is the digit `D` and a newline:
+   removed and the old `mode.cfg` stays. The `:24` shell shows no prompt or exit status, so each
+   command prints its own verdict: run them one at a time (the braced ones span two lines) and stop
+   at the first that does not print `OK`. Pasted as one block, the later commands still run and hide
+   a failure. For a backup whose `mode.cfg` is the digit `D` and a newline:
 
    ```sh
    { printf 'D\n' > /usrdata/mode.cfg.tmp && chmod 644 /usrdata/mode.cfg.tmp &&
-     mv /usrdata/mode.cfg.tmp /usrdata/mode.cfg; } || { rm -f /usrdata/mode.cfg.tmp; false; }
+     mv /usrdata/mode.cfg.tmp /usrdata/mode.cfg && echo OK; } || { rm -f /usrdata/mode.cfg.tmp; echo FAILED; }
    # or, when the backup has no mode.cfg, instead of the command above:
-   # rm -f /usrdata/mode.cfg
-   rm -f /usrdata/mode_tmp.cfg            # only when the backup has no mode_tmp.cfg
-   # or, when the backup has one, the same way; for a one-line file (step 1's `od -c` shows
-   # the text then `\n`), `printf '%s\n'` writes the text exactly, even a `%` or `\` in it
-   # (write a single quote in the text as '\''). If `od -c` shows no final `\n`, use
-   # `printf '%s'` so none is added; if it shows any other control byte, put the whole content
-   # in the format string instead, each such byte as a three-digit octal escape (`\001`),
-   # with `%` as `%%`, `\` as `\\`, a leading `-` as `\055` (so it is not read as an option)
-   # and the final `\n` written out when `od -c` shows one (this form adds none), then check
-   # the result with `od -c` in step 3:
-   # { printf '%s\n' '<its text>' > /usrdata/mode_tmp.cfg.tmp && chmod <its mode> /usrdata/mode_tmp.cfg.tmp &&
-   #   mv /usrdata/mode_tmp.cfg.tmp /usrdata/mode_tmp.cfg; } || { rm -f /usrdata/mode_tmp.cfg.tmp; false; }
-   sync
+   # rm -f /usrdata/mode.cfg && echo OK || echo FAILED
+   rm -f /usrdata/mode_tmp.cfg && echo OK || echo FAILED    # only when the backup has no mode_tmp.cfg
+   sync && echo OK || echo FAILED
    ```
+
+   When the backup has a `mode_tmp.cfg`, write it back the same way in place of the `rm` line. For a
+   one-line file (step 1's `od -c` shows printable text, then `\n`), `printf '%s\n'` writes the text
+   exactly, even a `%` or `\` in it (write a single quote in the text as `'\''`):
+
+   ```sh
+   { printf '%s\n' '<its text>' > /usrdata/mode_tmp.cfg.tmp && chmod <its mode> /usrdata/mode_tmp.cfg.tmp &&
+     mv /usrdata/mode_tmp.cfg.tmp /usrdata/mode_tmp.cfg && echo OK; } || { rm -f /usrdata/mode_tmp.cfg.tmp; echo FAILED; }
+   ```
+
+   If `od -c` shows no final `\n`, use `printf '%s'` instead, so none is added. If it shows any byte
+   that is not printable text, or a newline before the last byte (`od -c` prints a `\` escape or
+   three octal digits for these), use the one-argument form instead: the whole content becomes the
+   format string and there is no `'%s\n'` and no second argument. In it write `%` as `%%`, `\` as `\\`,
+   a single quote as `\047`, a leading `-` as `\055` (so `printf` does not read it as an option), each other non-printable byte
+   or newline as its three-digit octal escape, and the final newline, when there is one, as `\n`
+   (this form adds none). For example, for content that `od -c` shows as `9 001 \n`:
+
+   ```sh
+   { printf '9\001\n' > /usrdata/mode_tmp.cfg.tmp && chmod <its mode> /usrdata/mode_tmp.cfg.tmp &&
+     mv /usrdata/mode_tmp.cfg.tmp /usrdata/mode_tmp.cfg && echo OK; } || { rm -f /usrdata/mode_tmp.cfg.tmp; echo FAILED; }
+   ```
+
+   Step 3's `od -c` comparison checks the result whichever form you use.
 
 3. Compare before rebooting, for each of the two files: when the backup holds it, `od -c` on the
    device must match step 1 and `ls -l` must show the backup's permissions (`-rw-r--r--` for
-   `mode.cfg`) and owner `root:root`; when the backup does not hold it, `ls` must report it absent.
+   `mode.cfg`) and owner `root:root`; when the backup does not hold it,
+   `{ [ -e /usrdata/<file> ] || [ -L /usrdata/<file> ]; } && echo PRESENT || echo ABSENT` must print
+   `ABSENT` (the `:24` shell does not reliably show `ls`'s error message).
 4. Reboot, then confirm `lsusb` shows `05c6:f626` and USB networking works.
 
 Raw restores (`ubiupdatevol`, `flash_erase`, `nandwrite`) are not part of any procedure in this

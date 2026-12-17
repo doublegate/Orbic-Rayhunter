@@ -117,10 +117,13 @@ The release ships the tested v2.3.0 daemon unchanged. Current state lives in
 - [x] T-OR-220 (patch 0076, docs): PR #92 review leftovers: a timeout around `reply_and_close` in
       the stop test, a CR-in-method `classify` case, and BACKUP step 2 guidance for a
       `mode_tmp.cfg` without a final newline or with control bytes (see ROADMAP).
-- [ ] T-OR-221 (docs): PR #93 review leftovers for the BACKUP step 2 `mode_tmp.cfg` format-string form.
-- [ ] T-OR-222 (daemon): `POST /api/config` must not reset omitted fields to their defaults.
-- [ ] T-OR-223 (daemon, LOCAL): `stock_ui_takeover` menu hand-back and teardown release of the buttons.
-- [ ] T-OR-224 (daemon): `cell_consistency` SIB2 fingerprint must not include memory addresses.
+- [x] T-OR-221 (docs, v2.4.2): PR #93 review leftovers for the BACKUP step 2 `mode_tmp.cfg` format-string form.
+- [x] T-OR-222 (daemon, patch 0078, v2.4.2): `POST /api/config` must not reset omitted fields to their defaults.
+- [ ] T-OR-223 (daemon, LOCAL): `stock_ui_takeover` menu hand-back and teardown release of the buttons. Mitigated in v2.4.2 (the Orbic
+      template defaults to `false`); the root cause is still open.
+- [x] T-OR-224 (daemon, patch 0077, v2.4.2): `cell_consistency` SIB2 fingerprint must not include memory addresses.
+- [x] T-OR-225 (daemon, patch 0078, v2.4.2): `[webdav]` is config-file-only on the API too, and
+      `GET /api/config` no longer returns its password.
 
 ## Verification
 

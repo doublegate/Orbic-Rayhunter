@@ -82,7 +82,7 @@ you can reach the unit without USB networking: the hotspot's Wi-Fi and the admin
 1. Open the `:24` root shell with `scripts/orbic-open-shell.py`. It listens on every interface,
    Wi-Fi included, and needs no password, so keep it open only for the commands below. That shell
    shows no prompt or exit status, so each command prints its own verdict. Run them one at a time
-   (the braced one spans two lines) and stop at the first that does not print `OK` or the expected
+   (the second command spans two lines) and stop at the first that does not print `OK` or the expected
    bytes:
 
    ```sh
@@ -94,24 +94,27 @@ you can reach the unit without USB networking: the hotspot's Wi-Fi and the admin
    ```
 
    The temporary file and rename mean a failed write (a full `/usrdata`, say) leaves no empty or
-   partial `mode_tmp.cfg`. If the first command prints `STOP`, a switch is already pending and the backup's
-   copy of `mode_tmp.cfg` is what you restore. To call the switch off before rebooting, run
-   `rm -f /usrdata/mode_tmp.cfg && sync` instead of `reboot`. **Whenever you stop before `reboot`,
+   partial `mode_tmp.cfg`. If the write prints `FAILED`, run the removal below before you stop:
+   a failure in its final `sync` comes after the rename, so the file may exist. If the first command
+   prints `STOP`, a switch is already pending and the backup's copy of `mode_tmp.cfg` is what you
+   restore. To call the switch off before rebooting, run
+   `rm -f /usrdata/mode_tmp.cfg && sync && echo OK || echo FAILED` instead of `reboot`, and do not
+   go on until it prints `OK`. **Whenever you stop before `reboot`,
    close the `:24` shell** as [INSTALL.md](INSTALL.md) describes (kill its `nc -ll -p 24` listener)
    and confirm with `orx check` that port 24 is closed; the reboot closes it otherwise.
 2. After the reboot, `lsusb` should show `05c6:f622`. Check that the file was consumed: open the
    `:24` shell again and run
    `{ [ -e /usrdata/mode_tmp.cfg ] || [ -L /usrdata/mode_tmp.cfg ]; } && echo PRESENT || echo ABSENT`,
    which must print `ABSENT` (if it prints `PRESENT`, run
-   `rm -f /usrdata/mode_tmp.cfg && sync && echo OK`). Then close
+   `rm -f /usrdata/mode_tmp.cfg && sync && echo OK || echo FAILED` until it prints `OK`). Then close
    the shell at once and confirm with `orx check`, as above. Use the `:24` shell, not ADB: ADB's
    `shell` user may not be allowed to look in `/usrdata`, and cannot remove a root-owned file.
 3. If `lsusb` shows no Orbic at all, the boot script disabled USB (the unit powered on from USB or
    off-charging, see above) and kept the file. Either power the unit off, unplug USB, power it on
    with its power button (a boot that applies the file), plug USB back in and go back to step 2;
-   or connect over
-   Wi-Fi, open the `:24` shell and run `rm -f /usrdata/mode_tmp.cfg && sync` and then `reboot`, so
-   that no later boot switches to mode 9 and the shell closes.
+   or connect over Wi-Fi, open the `:24` shell, run
+   `rm -f /usrdata/mode_tmp.cfg && sync && echo OK || echo FAILED`, and once it prints `OK` run
+   `reboot`, so that no later boot switches to mode 9 and the shell closes.
 
 **Exposure while switched:** ADB gives a shell (the unprivileged `shell` user, uid 2000, on this
 unit as measured on 2026-12-16), and the AT interface accepts `AT+SYSCMD` (root commands without
@@ -172,8 +175,9 @@ test.
    exactly as the backup holds them, which includes removing `mode_tmp.cfg` if the backup has
    none (a normal-mode backup usually has none; do not leave an empty file). After the tested
    switch above, `mode_tmp.cfg` is normally gone already (the mode-9 boot consumed it). When the
-   backup holds no `mode_tmp.cfg` and you did not change `mode.cfg`, confirm the absence with `ls` in
-   the `:24` shell and this step is just the reboot. Do not guess a mode
+   backup holds no `mode_tmp.cfg` and you did not change `mode.cfg`, confirm the absence in the `:24`
+   shell with the `PRESENT`/`ABSENT` check from step 2 above (close the shell if you stop there), and
+   this step is just the reboot. Do not guess a mode
    number: this project's sources disagree on which one is "normal". Reboot, and confirm `lsusb`
    shows `05c6:f626` and USB networking works. The steps are in
    [BACKUP-AND-RECOVERY.md, Restore the USB mode files](BACKUP-AND-RECOVERY.md#restore-the-usb-mode-files).

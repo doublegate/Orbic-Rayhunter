@@ -32,7 +32,12 @@ key_input_mode = 1
 # while the screen is dark (config save, crash restart) can leave it plain white
 # until a power cycle; recording is unaffected. Wake the screen before saving the
 # config, or set this to false (the stock screen can then break in again).
-stock_ui_takeover = true
+# ORX: off by default from v2.4.2 (T-OR-223): on the test unit, after days with
+# the takeover on, the Menu button no longer opened the stock menu (which holds
+# the admin-password screen), and the buttons stayed dead until a reboot. Set it
+# to true to opt in; keep a way to reboot the unit without its buttons (the :24
+# shell) if you do.
+stock_ui_takeover = false
 
 # Notifications (upstream supports ntfy). Set a private, unguessable topic.
 # Uncomment ntfy_url here to deliver alerts at install, or set it later on a
