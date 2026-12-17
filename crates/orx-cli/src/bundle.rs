@@ -136,10 +136,31 @@ const CELL_LABELS: &[&str] = &[
     "tracking_area_code",
 ];
 
+/// Skip what may sit between a label and its value: up to six punctuation bytes
+/// from `punct`, and any whitespace -- spaces, tabs, line breaks, and their
+/// JSON-escaped forms (`\n`, `\r`, `\t`) -- which does not count toward the six
+/// (bounded at 256 bytes in all). One rule for every labelled scan.
+fn skip_separators(b: &[u8], mut j: usize, punct: &[u8]) -> usize {
+    let (start, mut punct_seen) = (j, 0);
+    while j - start < 256 {
+        match b.get(j) {
+            Some(b' ' | b'\t' | b'\r' | b'\n') => j += 1,
+            Some(b'\\') if matches!(b.get(j + 1), Some(b'n' | b'r' | b't')) => j += 2,
+            Some(c) if punct_seen < 6 && punct.contains(c) => {
+                j += 1;
+                punct_seen += 1;
+            }
+            _ => break,
+        }
+    }
+    j
+}
+
 /// Whether `label` (lowercase) appears case-insensitively at a word start --
 /// the text start, after a non-alphanumeric byte, after `_` (`serving_pci`) or
 /// at a camelCase boundary (`servingPci`) -- and is followed, directly or after
-/// up to three of `:"'= ([{`, by a digit: `PCI 101`, `"tac":7`, `physCellId(5)`.
+/// separators (whitespace, line breaks and up to six of `:"'=([{\`; see
+/// [`skip_separators`]), by a digit: `PCI 101`, `"tac":7`, `physCellId(5)`.
 /// The bare word in prose ("ECGI/PCI churn") does not count.
 fn labelled_number(text: &str, label: &str) -> bool {
     let orig = text.as_bytes();
@@ -158,13 +179,9 @@ fn labelled_number(text: &str, label: &str) -> bool {
         if b.get(j).is_some_and(u8::is_ascii_alphabetic) {
             continue; // a longer word ("pcie", "tacit")
         }
-        // Up to six separators, a backslash included, so a JSON-escaped
-        // `\"tac\": \"7` inside report.json still counts.
-        let mut skipped = 0;
-        while skipped < 6 && b.get(j).is_some_and(|c| b":\"'= ([{\\".contains(c)) {
-            j += 1;
-            skipped += 1;
-        }
+        // Separators, a backslash included, so a JSON-escaped `\"tac\": \"7`
+        // inside report.json still counts.
+        j = skip_separators(b, j, b":\"'=([{\\");
         if b.get(j).is_some_and(u8::is_ascii_digit) {
             return true;
         }
@@ -334,11 +351,7 @@ fn labelled_coordinates(text: &str, labels: &[&str]) -> Vec<usize> {
             if !starts_word || b.get(j).is_some_and(u8::is_ascii_alphanumeric) {
                 continue; // "latency", "flat", "long", "lat2"
             }
-            let mut skipped = 0;
-            while skipped < 6 && b.get(j).is_some_and(|c| b":\"'= \\\t\r\n".contains(c)) {
-                j += 1;
-                skipped += 1;
-            }
+            j = skip_separators(b, j, b":\"'=\\");
             if matches!(b.get(j), Some(b'-' | b'+')) {
                 j += 1;
             }
@@ -1824,6 +1837,20 @@ mod tests {
                 String::from_utf8_lossy(fine)
             );
         }
+    }
+
+    #[test]
+    fn labels_and_values_split_by_whitespace_or_escapes_are_caught() {
+        // Cell labels and coordinates share one separator rule: line breaks, tabs,
+        // long runs of spaces, and JSON-escaped line breaks between label and value.
+        assert!(!scan("r.json", "\"tac\":\n 7".as_bytes()).is_empty());
+        assert!(!scan("r.json", "eci\t4097".as_bytes()).is_empty());
+        assert!(!scan("r.json", r#"\"pci\":\n\n      101"#.as_bytes()).is_empty());
+        let spaced = format!("\"lat\":{}10.1234, \"lon\": -30.5678", " ".repeat(40));
+        assert!(has_labelled_coordinates(&spaced));
+        assert!(has_labelled_coordinates(
+            r#"\"lat\":\n  10.1234,\n\"lon\":\t-30.5678"#
+        ));
     }
 
     #[test]
