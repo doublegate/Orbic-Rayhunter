@@ -53,7 +53,7 @@ v0.13.0 (`upstream/`, commit cd462a1).
 | v2.4.0 | Host data platform & interop (host-only; the device keeps the v2.3.0 daemon) | 11 | T-OR-142 .. T-OR-146, T-OR-092 (2026-12-13; follow-up T-OR-215) |
 | v2.4.1 | Raw-DIAG tap + GSMTAP EARFCN fix (daemon half of Phase 11) | 11 | T-OR-141, T-OR-214, T-OR-216, T-OR-217, T-OR-218, T-OR-219, T-OR-220 (2026-12-16) |
 | v2.4.2 | Fixes for the v2.4.1 known issues (from its device test) and the PR #93 docs leftovers | 11 | T-OR-221, T-OR-222, T-OR-223, T-OR-224, T-OR-225 (2026-12-17) |
-| v2.4.3 | Host-platform follow-ups (cell extras, live GPS behind a login, QCSuper interop), stock-UI takeover hardening, upstream submission staging | 11 | T-OR-215, T-OR-223 (hardening), T-OR-166 (preparation) |
+| v2.4.3 | Host-platform follow-ups (cell extras, live GPS behind a login, QCSuper interop), stock-UI takeover hardening, upstream submission staging | 11 | T-OR-215, T-OR-223 (hardening), T-OR-166 (preparation) (2026-12-17; follow-ups T-OR-226, T-OR-227) |
 | v2.5.0 | Firmware / low-level tier | 12 | T-OR-147 .. T-OR-154, T-OR-194 |
 | v2.6.0 | Lab validation rig + ML + true-positive calibration | 13 | T-OR-155 .. T-OR-159 |
 | v2.7.0 | Fleet + power-user UX | 14 | T-OR-160 .. T-OR-164 |

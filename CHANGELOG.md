@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [2.4.3] - 2026-12-17
+
 ### Added
 
 - **Cell database extras** (T-OR-215, patch 0081 and `orx`): `rayhunter-check --cells` adds
