@@ -1,0 +1,277 @@
+From 67c1d89c022377228207a2bcdc1d2da5234c0798 Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Wed, 16 Dec 2026 22:44:08 -0500
+Subject: [UPSTREAM] analysis: cell_consistency fingerprints SIB2 by its UPER
+ encoding
+
+The SIB2 check (T-OR-134) hashed `format!("{sib2:?}")`. bitvec's Debug
+prints the bit string's heap address, so two byte-identical SIB2
+broadcasts could fingerprint differently and raise "a cell changed its
+SIB2 radio parameters without changing its SIB1 systemInfoValueTag"
+(Low). It fires once per cell, so a false alert also hid a later real
+change on that cell. Replaying a real recording fired it twice, with the
+address as the only difference between the two SIB2s (T-OR-224).
+
+Fingerprint the SIB2's UPER re-encoding instead, through a new
+telcom_parser::encode (the inverse of decode; every generated type
+derives its encoder). A SIB2 that does not re-encode is skipped, and
+still uses up its pairing with the last SIB1.
+
+Tests: identical SIB2s decoded into separate live allocations (their
+Debug texts differ) fingerprint equally; a SIB2 re-encodes to the same
+bytes and a changed field shows; five identical broadcasts end to end
+never fire. The test SIB2 is the committed identifier-free vector with
+access-class barring added, for a bit string. All three fail with the
+old fingerprint.
+---
+ lib/src/analysis/cell_consistency.rs | 156 +++++++++++++++++++++++++--
+ lib/src/analysis/test_util.rs        |   7 +-
+ telcom-parser/src/lib.rs             |  13 +++
+ 3 files changed, 167 insertions(+), 9 deletions(-)
+
+diff --git a/lib/src/analysis/cell_consistency.rs b/lib/src/analysis/cell_consistency.rs
+index a732d7e..3b66d7e 100644
+--- a/lib/src/analysis/cell_consistency.rs
++++ b/lib/src/analysis/cell_consistency.rs
+@@ -149,13 +149,17 @@ impl Ecgi {
+     }
+ }
+ 
+-/// A fingerprint of a SIB2's decoded content. Its `Debug` rendering covers every
+-/// field; the hash is only compared within one run, never stored or reported.
+-fn fingerprint(sib2: &SystemInformationBlockType2) -> u64 {
++/// A fingerprint of a SIB2's content: a hash of its UPER re-encoding, so equal
++/// SIB2s always match. Not its `Debug` text: `bitvec` prints a heap address
++/// there, so two identical broadcasts could differ and fire a false alert
++/// (T-OR-224). `None` when the SIB2 does not re-encode; the check is then
++/// skipped. The hash is only compared within one run, never stored or reported.
++fn fingerprint(sib2: &SystemInformationBlockType2) -> Option<u64> {
+     use std::hash::{Hash, Hasher};
++    let bytes = telcom_parser::encode(sib2).ok()?;
+     let mut hasher = std::collections::hash_map::DefaultHasher::new();
+-    format!("{sib2:?}").hash(&mut hasher);
+-    hasher.finish()
++    bytes.hash(&mut hasher);
++    Some(hasher.finish())
+ }
+ 
+ /// Per-cell state: the first TAC seen, or already reported inconsistent.
+@@ -383,7 +387,15 @@ impl Analyzer for CellConsistencyAnalyzer {
+                         SystemInformation_r8_IEsSib_TypeAndInfo_Entry::Sib2(sib2) => Some(sib2),
+                         _ => None,
+                     })?;
+-                return self.check_sib2(fingerprint(sib2), timestamp);
++                return match fingerprint(sib2) {
++                    Some(fingerprint) => self.check_sib2(fingerprint, timestamp),
++                    // Unencodable: skip it, but it still uses up the pairing with
++                    // the last SIB1, as a judged SIB2 would.
++                    None => {
++                        self.last_sib1 = None;
++                        None
++                    }
++                };
+             }
+             _ => return None,
+         };
+@@ -439,7 +451,9 @@ fn fold_bits(bits: impl ExactSizeIterator<Item = bool>, len: usize) -> Option<u3
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+-    use crate::analysis::test_util::{bcch_dl_sch, hex, packet_time, packet_time_ms};
++    use crate::analysis::test_util::{
++        REAL_SYSTEM_INFORMATION, bcch_dl_sch, hex, packet_time, packet_time_ms,
++    };
+ 
+     #[test]
+     fn fold_bits_requires_the_exact_length() {
+@@ -656,6 +670,134 @@ mod tests {
+         assert!(a.report_new_cell().is_none());
+     }
+ 
++    // --- T-OR-224: the SIB2 fingerprint is content-only ---
++
++    use telcom_parser::lte_rrc::{
++        AC_BarringConfig, AC_BarringConfigAc_BarringFactor, AC_BarringConfigAc_BarringForSpecialAC,
++        AC_BarringConfigAc_BarringTime, BCCH_DL_SCH_Message,
++        SystemInformationBlockType2Ac_BarringInfo,
++        SystemInformationBlockType2Ac_BarringInfoAc_BarringForEmergency,
++    };
++
++    fn sib2_of(ie: &InformationElement) -> &SystemInformationBlockType2 {
++        let InformationElement::LTE(lte) = ie else {
++            panic!("LTE")
++        };
++        let LteInformationElement::BcchDlSch(sch) = lte.as_ref() else {
++            panic!("BCCH-DL-SCH")
++        };
++        let BCCH_DL_SCH_MessageType::C1(BCCH_DL_SCH_MessageType_c1::SystemInformation(si)) =
++            &sch.message
++        else {
++            panic!("SystemInformation")
++        };
++        let SystemInformationCriticalExtensions::SystemInformation_r8(r8) = &si.critical_extensions
++        else {
++            panic!("r8")
++        };
++        r8.sib_type_and_info
++            .0
++            .iter()
++            .find_map(|entry| match entry {
++                SystemInformation_r8_IEsSib_TypeAndInfo_Entry::Sib2(sib2) => Some(sib2),
++                _ => None,
++            })
++            .expect("the message carries SIB2")
++    }
++
++    /// The real SystemInformation vector with access-class barring for mobile-
++    /// originated data added to its SIB2, UPER-encoded. That adds a BIT STRING
++    /// (`ac-BarringForSpecialAC`), the type whose `Debug` text includes a heap
++    /// address; the trip's SIB2s carried one. Synthetic, and identifier-free like
++    /// the vector it extends (which has no bit string of its own).
++    fn si_with_a_bit_string() -> Vec<u8> {
++        let mut msg: BCCH_DL_SCH_Message =
++            telcom_parser::decode(&hex(REAL_SYSTEM_INFORMATION)).expect("decodes");
++        let BCCH_DL_SCH_MessageType::C1(BCCH_DL_SCH_MessageType_c1::SystemInformation(si)) =
++            &mut msg.message
++        else {
++            panic!("SystemInformation")
++        };
++        let SystemInformationCriticalExtensions::SystemInformation_r8(r8) =
++            &mut si.critical_extensions
++        else {
++            panic!("r8")
++        };
++        let sib2 = r8
++            .sib_type_and_info
++            .0
++            .iter_mut()
++            .find_map(|entry| match entry {
++                SystemInformation_r8_IEsSib_TypeAndInfo_Entry::Sib2(sib2) => Some(sib2),
++                _ => None,
++            })
++            .expect("the vector carries SIB2");
++        let mut special = AC_BarringConfigAc_BarringForSpecialAC(Default::default());
++        special.0.resize(5, false);
++        sib2.ac_barring_info = Some(SystemInformationBlockType2Ac_BarringInfo {
++            ac_barring_for_emergency:
++                SystemInformationBlockType2Ac_BarringInfoAc_BarringForEmergency(false),
++            ac_barring_for_mo_signalling: None,
++            ac_barring_for_mo_data: Some(AC_BarringConfig {
++                ac_barring_factor: AC_BarringConfigAc_BarringFactor(0),
++                ac_barring_time: AC_BarringConfigAc_BarringTime(0),
++                ac_barring_for_special_ac: special,
++            }),
++        });
++        telcom_parser::encode(&msg).expect("encodes")
++    }
++
++    #[test]
++    fn identical_sib2s_fingerprint_equally_whatever_their_addresses() {
++        // Both decodes stay alive, so their bit strings sit at different heap
++        // addresses. The old fingerprint hashed the Debug text, which includes
++        // those addresses, and so differed here: the trip's false alert.
++        let bytes = si_with_a_bit_string();
++        let (a, b) = (bcch_dl_sch(&bytes), bcch_dl_sch(&bytes));
++        let (sa, sb) = (sib2_of(&a), sib2_of(&b));
++        assert_ne!(
++            format!("{sa:?}"),
++            format!("{sb:?}"),
++            "the Debug text carries an address, so this test exercises the bug"
++        );
++        assert!(fingerprint(sa).is_some(), "the SIB2 re-encodes");
++        assert_eq!(fingerprint(sa), fingerprint(sb));
++    }
++
++    #[test]
++    fn a_sib2_re_encodes_to_the_same_bytes_and_a_change_shows() {
++        let si = bcch_dl_sch(&si_with_a_bit_string());
++        let bytes = telcom_parser::encode(sib2_of(&si)).expect("encodes");
++        let mut copy: SystemInformationBlockType2 =
++            telcom_parser::decode(&bytes).expect("its own encoding decodes");
++        assert_eq!(telcom_parser::encode(&copy).expect("encodes"), bytes);
++        assert_eq!(fingerprint(&copy), fingerprint(sib2_of(&si)));
++        copy.time_alignment_timer_common.0 = (copy.time_alignment_timer_common.0 + 1) % 8;
++        assert_ne!(fingerprint(&copy), fingerprint(sib2_of(&si)));
++    }
++
++    #[test]
++    fn repeated_identical_broadcasts_never_fire_the_sib2_check() {
++        // End to end: one cell sends the same SIB1 and SIB2 five times, past the
++        // initial search, with every decoded message kept alive.
++        let bytes = si_with_a_bit_string();
++        let mut a = after_search();
++        let mut kept = Vec::new();
++        for i in 0..5 {
++            let t = (T + i) * 1000;
++            let sib1 = bcch_dl_sch(&hex(A_PLMN1_TAC1));
++            // The first SIB1 may be reported as a new cell; that is not this check.
++            let _ = a.analyze_information_element(&sib1, 0, packet_time_ms(t));
++            let si = bcch_dl_sch(&bytes);
++            assert!(
++                a.analyze_information_element(&si, 0, packet_time_ms(t + 100))
++                    .is_none(),
++                "broadcast {i} fired the SIB2 check"
++            );
++            kept.push((sib1, si));
++        }
++    }
++
+     // --- v2 (T-OR-134): SIB2 changed without a new value tag ---
+ 
+     /// An analyzer past the initial search: its first SIB1 was at t=0.
+diff --git a/lib/src/analysis/test_util.rs b/lib/src/analysis/test_util.rs
+index 9864596..e6e9140 100644
+--- a/lib/src/analysis/test_util.rs
++++ b/lib/src/analysis/test_util.rs
+@@ -33,6 +33,11 @@ pub(crate) fn ml1_log_body(id: u16, payload_hex: &str) -> LogBody {
+ /// Decode a hex string into bytes, for synthetic PDU test vectors. Operates on
+ /// ASCII bytes so a stray non-hex or multi-byte character fails with a clear
+ /// message rather than a UTF-8 boundary panic. Shared by every analyzer's tests.
++/// A real BCCH-DL-SCH `SystemInformation` carrying SIB2 (radio-resource parameters
++/// only, no cell identity; see the vector notes in `tests` below).
++pub(crate) const REAL_SYSTEM_INFORMATION: &str =
++    "00025b30542fdb28c44605a28158000c032073bd156124000c026dd096af81c6892003c00310030000";
++
+ pub(crate) fn hex(s: &str) -> Vec<u8> {
+     let (pairs, rest) = s.as_bytes().as_chunks::<2>();
+     assert!(
+@@ -191,8 +196,6 @@ mod tests {
+     // Real PCCH paging always carries an S-TMSI/M-TMSI, so a paging vector is not
+     // committed here; the IMSI-paging analyzer builds its own synthetic paging
+     // via `lte_rrc(LteRrcSubtype::PCCH, ..)` with a test identity.
+-    const REAL_SYSTEM_INFORMATION: &str =
+-        "00025b30542fdb28c44605a28158000c032073bd156124000c026dd096af81c6892003c00310030000";
+     const REAL_DL_INFORMATION_TRANSFER: &str = "0a00183a2040074408";
+ 
+     #[test]
+diff --git a/telcom-parser/src/lib.rs b/telcom-parser/src/lib.rs
+index b58ae02..becdfcc 100644
+--- a/telcom-parser/src/lib.rs
++++ b/telcom-parser/src/lib.rs
+@@ -7,6 +7,8 @@ pub mod lte_rrc;
+ pub enum ParsingError {
+     #[error("Failed to decode UPER data: {0}")]
+     UperDecodeError(PerCodecError),
++    #[error("Failed to encode UPER data: {0}")]
++    UperEncodeError(PerCodecError),
+ }
+ 
+ pub fn decode<T>(data: &[u8]) -> Result<T, ParsingError>
+@@ -16,3 +18,14 @@ where
+     let mut asn_data = PerCodecData::from_slice_uper(data);
+     T::uper_decode(&mut asn_data).map_err(ParsingError::UperDecodeError)
+ }
++
++/// UPER-encodes `value`: the inverse of [`decode`]. The bytes depend only on the
++/// value, so they can stand for it (unlike its `Debug` text, where `bitvec`
++/// prints a heap address).
++pub fn encode<T: UperCodec>(value: &T) -> Result<Vec<u8>, ParsingError> {
++    let mut asn_data = PerCodecData::new_uper();
++    value
++        .uper_encode(&mut asn_data)
++        .map_err(ParsingError::UperEncodeError)?;
++    Ok(asn_data.into_bytes())
++}
+-- 
+2.56.1
+

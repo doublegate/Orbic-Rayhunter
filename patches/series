@@ -77,3 +77,5 @@
 0074-UPSTREAM-check-export-cell-observations-cells.patch
 0075-UPSTREAM-gsmtap-keep-EARFCNs-above-16383-out-of-the-.patch
 0076-UPSTREAM-daemon-opt-in-raw-DIAG-tap-on-a-loopback-li.patch
+0077-UPSTREAM-analysis-cell_consistency-fingerprints-SIB2.patch
+0078-UPSTREAM-daemon-POST-api-config-merges-the-body-onto.patch

@@ -1,0 +1,244 @@
+From 0e1cc402e1d5ae1d819305de1eb15aec900a4dc0 Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Wed, 16 Dec 2026 22:53:08 -0500
+Subject: [UPSTREAM] daemon: POST /api/config merges the body onto the running
+ config
+
+set_config deserialized the body into a fresh Config, and #[serde(default)]
+filled every omitted setting with its default. A body carrying one key
+therefore turned off every detector that defaults to off and removed the
+storage caps, although the API description says any subset of keys may
+be sent (found in a device test; T-OR-222).
+
+Take the body as JSON, require an object, deep-merge it onto the running
+config (objects merge key by key; any other value, null included,
+replaces), then deserialize the result. Everything after that is
+unchanged: secret resolution, the config-file-only api_auth and diag_tap,
+and the tap-port check. A body that is not an object, or a value of the
+wrong type, is refused with 422 before anything is written. The web UI
+and `orx alert set` post the complete config and behave as before. The
+API description now states the merge.
+
+Tests: a one-key body changes only that key (and a nested analyzers
+object merges key by key) over a running config with non-default
+settings; non-object and wrong-typed bodies get 422, write nothing and
+trigger no restart. The first fails if the merge is removed.
+---
+ daemon/src/server.rs | 159 +++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 152 insertions(+), 7 deletions(-)
+
+diff --git a/daemon/src/server.rs b/daemon/src/server.rs
+index 5ea7d1e..1633def 100644
+--- a/daemon/src/server.rs
++++ b/daemon/src/server.rs
+@@ -271,13 +271,57 @@ fn resolve_gotify(
+     (incoming_url, token)
+ }
+ 
++/// Overlay `patch` onto `base`: objects merge key by key (recursively); any
++/// other value, `null` included, replaces what was there.
++fn merge_json(base: &mut serde_json::Value, patch: serde_json::Value) {
++    match (base, patch) {
++        (serde_json::Value::Object(base), serde_json::Value::Object(patch)) => {
++            for (key, value) in patch {
++                merge_json(base.entry(key).or_insert(serde_json::Value::Null), value);
++            }
++        }
++        (base, patch) => *base = patch,
++    }
++}
++
++/// The config a `POST /api/config` body asks for: the body merged onto the
++/// running config, so a setting the body omits keeps its value. Deserializing
++/// the body alone filled every omitted setting with its default, so a body
++/// with one key turned off the detectors and storage caps it did not mention
++/// (T-OR-222). A body that is not an object, or a value of the wrong type, is
++/// refused with 422.
++fn merged_config(
++    running: &Config,
++    body: serde_json::Value,
++) -> Result<Config, (StatusCode, String)> {
++    if !body.is_object() {
++        return Err((
++            StatusCode::UNPROCESSABLE_ENTITY,
++            "the config body must be a JSON object".to_string(),
++        ));
++    }
++    let mut merged = serde_json::to_value(running).map_err(|err| {
++        (
++            StatusCode::INTERNAL_SERVER_ERROR,
++            format!("failed to read the running config: {err}"),
++        )
++    })?;
++    merge_json(&mut merged, body);
++    serde_json::from_value(merged).map_err(|err| {
++        (
++            StatusCode::UNPROCESSABLE_ENTITY,
++            format!("invalid config: {err}"),
++        )
++    })
++}
++
+ #[cfg_attr(feature = "apidocs", utoipa::path(
+     post,
+     path = "/api/config",
+     tag = "Configuration",
+     request_body(
+         content = Option<[Config]>,
+-        description = "Any or all configuration elements from the valid config schema to be altered may be passed. Invalid keys will be discarded. Invalid values or value types will return an error."
++        description = "A JSON object with any or all configuration elements from the valid config schema. Settings it omits keep their running values; objects such as `analyzers` merge key by key, and `null` clears an optional setting. Invalid keys will be discarded. Invalid values or value types, or a body that is not an object, return 422. `api_auth` and `diag_tap` are config-file-only and ignored here."
+     ),
+     responses(
+         (status = StatusCode::ACCEPTED, description = "Success"),
+@@ -289,8 +333,9 @@ fn resolve_gotify(
+ ))]
+ pub async fn set_config(
+     State(state): State<Arc<ServerState>>,
+-    Json(mut config): Json<Config>,
++    Json(body): Json<serde_json::Value>,
+ ) -> Result<(StatusCode, String), (StatusCode, String)> {
++    let mut config = merged_config(&state.config, body)?;
+     if config.gps_mode != GpsMode::Fixed {
+         config.gps_fixed_latitude = None;
+         config.gps_fixed_longitude = None;
+@@ -948,6 +993,99 @@ mod tests {
+         );
+     }
+ 
++    /// A server state whose running config is `config`, persisted at `config_path`.
++    fn state_with_config(
++        base: Arc<ServerState>,
++        config: Config,
++        config_path: String,
++    ) -> Arc<ServerState> {
++        Arc::new(ServerState {
++            config_path,
++            config,
++            qmdl_store_lock: base.qmdl_store_lock.clone(),
++            diag_device_ctrl_sender: base.diag_device_ctrl_sender.clone(),
++            analysis_status_lock: base.analysis_status_lock.clone(),
++            analysis_sender: base.analysis_sender.clone(),
++            daemon_restart_token: base.daemon_restart_token.clone(),
++            ui_update_sender: base.ui_update_sender.clone(),
++            wifi_status: base.wifi_status.clone(),
++            wifi_scan_lock: tokio::sync::Mutex::new(()),
++            gps_state: base.gps_state.clone(),
++            update_status_lock: base.update_status_lock.clone(),
++        })
++    }
++
++    /// A running config with settings away from their defaults: a full-screen
++    /// UI, storage caps and two detectors that are off by default.
++    fn tuned_config() -> Config {
++        serde_json::from_value(serde_json::json!({
++            "ui_level": 6,
++            "max_recording_store_size_mb": 128,
++            "min_space_to_start_recording_mb": 64,
++            "analyzers": {"nas_reject_identity": true, "cell_consistency": true},
++        }))
++        .unwrap()
++    }
++
++    fn written(config_path: &str) -> serde_json::Value {
++        let parsed: Config =
++            toml::from_str(&std::fs::read_to_string(config_path).unwrap()).unwrap();
++        serde_json::to_value(parsed).unwrap()
++    }
++
++    #[tokio::test]
++    async fn set_config_with_one_key_changes_only_that_key() {
++        // T-OR-222: deserializing the body alone reset every omitted setting to
++        // its default, so this body turned off detectors and the storage caps.
++        let (_temp_dir, store_lock) = create_test_qmdl_store().await;
++        let tmp = tempfile::NamedTempFile::new().unwrap();
++        let config_path = tmp.path().to_string_lossy().into_owned();
++        let state = state_with_config(
++            create_test_server_state(store_lock),
++            tuned_config(),
++            config_path.clone(),
++        );
++
++        let body = serde_json::json!({"ui_level": 2});
++        let (status, _) = set_config(State(state.clone()), Json(body)).await.unwrap();
++        assert_eq!(status, StatusCode::ACCEPTED);
++        let mut expected = serde_json::to_value(tuned_config()).unwrap();
++        expected["ui_level"] = serde_json::json!(2);
++        assert_eq!(written(&config_path), expected);
++
++        // A nested object merges key by key: one analyzer changes, the others stay.
++        let body = serde_json::json!({"analyzers": {"null_cipher": false}});
++        set_config(State(state), Json(body)).await.unwrap();
++        let mut expected = serde_json::to_value(tuned_config()).unwrap();
++        expected["analyzers"]["null_cipher"] = serde_json::json!(false);
++        assert_eq!(written(&config_path), expected);
++    }
++
++    #[tokio::test]
++    async fn set_config_refuses_a_non_object_or_a_wrong_type_and_writes_nothing() {
++        let (_temp_dir, store_lock) = create_test_qmdl_store().await;
++        let tmp = tempfile::NamedTempFile::new().unwrap();
++        let config_path = tmp.path().to_string_lossy().into_owned();
++        let state = state_with_config(
++            create_test_server_state(store_lock),
++            tuned_config(),
++            config_path.clone(),
++        );
++        for body in [
++            serde_json::json!([1, 2]),
++            serde_json::json!("ui_level"),
++            serde_json::json!({"ui_level": "six"}),
++            serde_json::json!({"analyzers": {"null_cipher": "no"}}),
++        ] {
++            let err = set_config(State(state.clone()), Json(body.clone()))
++                .await
++                .expect_err("refused");
++            assert_eq!(err.0, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
++        }
++        assert_eq!(std::fs::read_to_string(&config_path).unwrap(), "");
++        assert!(!state.daemon_restart_token.is_cancelled());
++    }
++
+     #[tokio::test]
+     async fn set_config_ignores_api_auth_from_the_request_body() {
+         // Security: api_auth is config-file-only. The config API is
+@@ -985,7 +1123,10 @@ mod tests {
+             },
+             ..Config::default()
+         };
+-        let (status, _body) = set_config(State(state), Json(malicious)).await.unwrap();
++        let (status, _body) =
++            set_config(State(state), Json(serde_json::to_value(malicious).unwrap()))
++                .await
++                .unwrap();
+         assert_eq!(status, StatusCode::ACCEPTED);
+ 
+         // The persisted config must NOT have auth enabled.
+@@ -1034,9 +1175,12 @@ mod tests {
+         });
+ 
+         // A normal config write that omits api_auth (default-constructed).
+-        let (status, _) = set_config(State(state), Json(Config::default()))
+-            .await
+-            .unwrap();
++        let (status, _) = set_config(
++            State(state),
++            Json(serde_json::to_value(Config::default()).unwrap()),
++        )
++        .await
++        .unwrap();
+         assert_eq!(status, StatusCode::ACCEPTED);
+ 
+         let parsed: Config =
+@@ -1087,7 +1231,8 @@ mod tests {
+                 diag_tap: crate::config::DiagTapConfig { port: requested },
+                 ..Config::default()
+             };
+-            let result = set_config(State(state), Json(request)).await;
++            let result =
++                set_config(State(state), Json(serde_json::to_value(request).unwrap())).await;
+             if stored == Some(web) {
+                 let (status, message) = result.unwrap_err();
+                 assert_eq!(status, StatusCode::BAD_REQUEST);
+-- 
+2.56.1
+
