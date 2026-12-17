@@ -74,33 +74,44 @@ returned to `05c6:f626` at the following reboot.
 
 ### Switch to mode 9
 
-First take and verify a full backup ([BACKUP-AND-RECOVERY.md](BACKUP-AND-RECOVERY.md)): it records
-`mode.cfg` and whether `mode_tmp.cfg` exists, which is what you restore. Then, in the `:24` shell,
-run each command on its own (the braced one spans two lines) and stop at the first failure:
+Before you start, take and verify a full backup ([BACKUP-AND-RECOVERY.md](BACKUP-AND-RECOVERY.md));
+it records `mode.cfg` and whether `mode_tmp.cfg` exists, which is what you restore. Also make sure
+you can reach the unit without USB networking: the hotspot's Wi-Fi and the admin password for
+`scripts/orbic-open-shell.py`.
 
-```sh
-{ printf '9\n' > /usrdata/mode_tmp.cfg.tmp && mv /usrdata/mode_tmp.cfg.tmp /usrdata/mode_tmp.cfg &&
-  sync; } || { rm -f /usrdata/mode_tmp.cfg.tmp; false; }
-od -c /usrdata/mode_tmp.cfg      # must show: 9 \n
-reboot
-```
+1. Open the `:24` root shell with `scripts/orbic-open-shell.py`. It listens on every interface,
+   Wi-Fi included, and needs no password, so keep it open only for the commands below. Run each one
+   on its own (the braced one spans two lines) and stop at the first failure:
 
-The temporary file and rename mean a failed write (a full `/usrdata`, say) leaves no empty or partial
-`mode_tmp.cfg`. To call the switch off before rebooting, remove the file and flush the removal:
-`rm -f /usrdata/mode_tmp.cfg && sync`.
+   ```sh
+   ls /usrdata/mode_tmp.cfg         # must report: No such file or directory
+   { printf '9\n' > /usrdata/mode_tmp.cfg.tmp && mv /usrdata/mode_tmp.cfg.tmp /usrdata/mode_tmp.cfg &&
+     sync; } || { rm -f /usrdata/mode_tmp.cfg.tmp; false; }
+   od -c /usrdata/mode_tmp.cfg      # must show: 9 \n
+   reboot
+   ```
 
-After the reboot, `lsusb` should show `05c6:f622`. Then check that the file was consumed, in the `:24`
-root shell (open it again with `scripts/orbic-open-shell.py`; ADB's `shell` user cannot remove a root
-file and may get `Permission denied`, which is not the same as absent): `ls /usrdata/mode_tmp.cfg` must
-report `No such file or directory`. If `lsusb` shows no Orbic at all, the boot script disabled USB
-(the unit powered on from USB or off-charging, see above) and kept the file: connect over the
-hotspot's Wi-Fi, open the `:24` shell, and either reboot again to switch, or run
-`rm -f /usrdata/mode_tmp.cfg && sync` so that no later boot switches to mode 9.
+   If `mode_tmp.cfg` already exists, stop: the unit is mid-switch already, and the backup's copy of
+   it is what you restore. The temporary file and rename mean a failed write (a full `/usrdata`,
+   say) leaves no empty or partial `mode_tmp.cfg`. To call the switch off before rebooting, run
+   `rm -f /usrdata/mode_tmp.cfg && sync` instead of `reboot`. The reboot closes the `:24` shell.
+2. After the reboot, `lsusb` should show `05c6:f622`. Check that the file was consumed: open the
+   `:24` shell again, run `ls /usrdata/mode_tmp.cfg` (it must report `No such file or directory`),
+   then close the shell at once as [INSTALL.md](INSTALL.md) describes (kill its `nc -ll -p 24`
+   listener) and confirm with `orx check` that port 24 is closed. Use the `:24` shell, not ADB: ADB's
+   `shell` user may get `Permission denied` on that `ls`, which is not the same as absent, and cannot
+   remove a root-owned file.
+3. If `lsusb` shows no Orbic at all, the boot script disabled USB (the unit powered on from USB or
+   off-charging, see above) and kept the file. Either unplug USB and power the unit on with its power
+   button (a boot that applies the file), or connect over Wi-Fi, open the `:24` shell and run
+   `rm -f /usrdata/mode_tmp.cfg && sync` and then `reboot`, so that no later boot switches to mode 9
+   and the shell closes.
 
 **Exposure while switched:** ADB gives a shell (the unprivileged `shell` user, uid 2000, on this
 unit as measured on 2026-12-16), and the AT interface accepts `AT+SYSCMD` (root commands without
-authentication), to anyone with the USB cable ([SECURITY-MODEL.md](SECURITY-MODEL.md)).
-Switch back as soon as you are done.
+authentication), to anyone with the USB cable ([SECURITY-MODEL.md](SECURITY-MODEL.md)). Any time
+the `:24` shell is open, that root shell is also reachable over the hotspot's Wi-Fi. Switch back as
+soon as you are done.
 
 With ADB available (always name the device: other ADB devices may be attached):
 

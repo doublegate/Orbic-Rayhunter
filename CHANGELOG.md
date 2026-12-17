@@ -80,11 +80,12 @@ a third), decoded with our parser and SCAT 2.1.2, then disabled and the normal U
   T-OR-224 is fixed.
 - **`POST /api/config` resets every API-writable setting it is not sent to its default** (inherited
   behaviour; the file-only `[api_auth]` and `[diag_tap]` are kept): a body with one key turns off
-  the detectors and removes the storage caps it does not mention.
+  the detectors that default to off and removes the storage caps it does not mention.
   Send the complete config, as the web UI and `orx alert set` do (T-OR-222).
 - **`stock_ui_takeover` makes the stock menu button unresponsive** on the test unit (it acts only at
   the full-screen `ui_level` values, 2 and above; the template's `ui_level = 1` is unaffected). To get the
-  stock menu back, set it to `false` and then power-cycle the unit: turning it off through a config
+  stock menu back, set it to `false` and then power the unit off and on (a `reboot` from the `:24` shell does
+  the same): turning it off through a config
   restart alone left the buttons dead (T-OR-223).
 
 ## [2.4.0] - 2026-12-13
