@@ -995,9 +995,68 @@ fn check_signature_armor(bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// Split `n` SSH wire strings (u32 length, then bytes) off `b`; `None` if any
+/// is cut short. Returns the strings and what follows them.
+fn ssh_strings(mut b: &[u8], n: usize) -> Option<(Vec<&[u8]>, &[u8])> {
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        let (len, tail) = b.split_first_chunk::<4>()?;
+        let len = u32::from_be_bytes(*len) as usize;
+        if len > tail.len() {
+            return None;
+        }
+        let (s, tail) = tail.split_at(len);
+        out.push(s);
+        b = tail;
+    }
+    Some((out, b))
+}
+
+/// An SSH public key blob of a known algorithm, exactly (no trailing bytes):
+/// Ed25519 must hold its 32-byte key; the others their field count.
+fn is_ssh_public_key(b: &[u8]) -> bool {
+    let Some((alg, rest)) = ssh_strings(b, 1) else {
+        return false;
+    };
+    let fields = match alg[0] {
+        b"ssh-ed25519" => {
+            return ssh_strings(rest, 1)
+                .is_some_and(|(f, tail)| f[0].len() == 32 && tail.is_empty());
+        }
+        b"sk-ssh-ed25519@openssh.com" => 2,
+        b"ssh-rsa" | b"ecdsa-sha2-nistp256" | b"ecdsa-sha2-nistp384" | b"ecdsa-sha2-nistp521" => 2,
+        b"sk-ecdsa-sha2-nistp256@openssh.com" => 3,
+        _ => return false,
+    };
+    ssh_strings(rest, fields).is_some_and(|(_, tail)| tail.is_empty())
+}
+
+/// An SSH signature blob: an algorithm name and one signature string, exactly
+/// (security-key signatures add a flags byte and a counter). Ed25519 is 64 bytes.
+fn is_ssh_signature(b: &[u8]) -> bool {
+    let Some((f, tail)) = ssh_strings(b, 2) else {
+        return false;
+    };
+    match f[0] {
+        b"ssh-ed25519" => f[1].len() == 64 && tail.is_empty(),
+        b"rsa-sha2-256"
+        | b"rsa-sha2-512"
+        | b"ecdsa-sha2-nistp256"
+        | b"ecdsa-sha2-nistp384"
+        | b"ecdsa-sha2-nistp521" => !f[1].is_empty() && tail.is_empty(),
+        b"sk-ssh-ed25519@openssh.com" | b"sk-ecdsa-sha2-nistp256@openssh.com" => {
+            !f[1].is_empty() && tail.len() == 5
+        }
+        _ => false,
+    }
+}
+
 /// Whether `blob` is an SSHSIG (PROTOCOL.sshsig): the magic, version 1, then
 /// exactly five length-prefixed strings -- public key, namespace (ours),
-/// reserved, hash algorithm, signature -- and nothing after them.
+/// reserved (empty), hash algorithm (sha256 or sha512), signature -- and
+/// nothing after them, with the key and signature well-formed for a known
+/// algorithm. Every byte then has a fixed meaning, so the file cannot carry
+/// anything else past the scan even where ssh-keygen is not installed.
 fn is_sshsig(blob: &[u8]) -> bool {
     let Some(rest) = blob.strip_prefix(b"SSHSIG") else {
         return false;
@@ -1022,9 +1081,11 @@ fn is_sshsig(blob: &[u8]) -> bool {
         rest = tail;
     }
     rest.is_empty()
-        && !fields[0].is_empty()
+        && is_ssh_public_key(fields[0])
         && fields[1] == NAMESPACE.as_bytes()
-        && !fields[4].is_empty()
+        && fields[2].is_empty()
+        && (fields[3] == b"sha256" || fields[3] == b"sha512")
+        && is_ssh_signature(fields[4])
 }
 
 /// Standard base64 with optional `=` padding; `None` on any other byte.
@@ -1831,15 +1892,57 @@ mod tests {
         let _ = std::fs::remove_dir_all(&p);
     }
 
-    /// A structurally valid SSHSIG blob (dummy key and signature bytes).
-    fn sshsig_blob(namespace: &str) -> Vec<u8> {
+    fn ssh_string(out: &mut Vec<u8>, s: &[u8]) {
+        out.extend_from_slice(&(s.len() as u32).to_be_bytes());
+        out.extend_from_slice(s);
+    }
+
+    /// A structurally valid Ed25519 SSHSIG blob (dummy key and signature
+    /// bytes), with the given namespace, reserved field and hash algorithm.
+    fn sshsig_with(namespace: &str, reserved: &[u8], hash: &[u8]) -> Vec<u8> {
+        let (mut key, mut sig) = (Vec::new(), Vec::new());
+        ssh_string(&mut key, b"ssh-ed25519");
+        ssh_string(&mut key, &[7; 32]);
+        ssh_string(&mut sig, b"ssh-ed25519");
+        ssh_string(&mut sig, &[9; 64]);
         let mut b = b"SSHSIG".to_vec();
         b.extend_from_slice(&1u32.to_be_bytes());
-        for field in [&b"key"[..], namespace.as_bytes(), b"", b"sha512", b"sig"] {
-            b.extend_from_slice(&(field.len() as u32).to_be_bytes());
-            b.extend_from_slice(field);
+        for field in [&key[..], namespace.as_bytes(), reserved, hash, &sig[..]] {
+            ssh_string(&mut b, field);
         }
         b
+    }
+
+    fn sshsig_blob(namespace: &str) -> Vec<u8> {
+        sshsig_with(namespace, b"", b"sha512")
+    }
+
+    #[test]
+    fn every_byte_of_an_sshsig_has_a_fixed_meaning() {
+        assert!(is_sshsig(&sshsig_blob(NAMESPACE)));
+        assert!(is_sshsig(&sshsig_with(NAMESPACE, b"", b"sha256")));
+        // Data in the reserved field, an unknown hash, or a key or signature that
+        // is not an exact Ed25519 blob could carry anything past the scan.
+        assert!(!is_sshsig(&sshsig_with(
+            NAMESPACE,
+            b"001010123456789",
+            b"sha512"
+        )));
+        assert!(!is_sshsig(&sshsig_with(NAMESPACE, b"", b"md5")));
+        let mut key = Vec::new();
+        ssh_string(&mut key, b"ssh-ed25519");
+        ssh_string(&mut key, &[7; 32]);
+        assert!(is_ssh_public_key(&key));
+        key.push(0);
+        assert!(!is_ssh_public_key(&key), "trailing bytes");
+        let mut sig = Vec::new();
+        ssh_string(&mut sig, b"ssh-ed25519");
+        ssh_string(&mut sig, &[9; 63]);
+        assert!(!is_ssh_signature(&sig), "an Ed25519 signature is 64 bytes");
+        let mut unknown = Vec::new();
+        ssh_string(&mut unknown, b"x-unknown");
+        ssh_string(&mut unknown, b"payload");
+        assert!(!is_ssh_public_key(&unknown) && !is_ssh_signature(&unknown));
     }
 
     fn armor(blob: &[u8]) -> String {
