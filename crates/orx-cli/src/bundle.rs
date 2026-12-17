@@ -389,17 +389,20 @@ fn has_labelled_coordinates(text: &str) -> bool {
     }
     let mut lons = labelled_coordinates(text, LON_LABELS);
     // Near means the gap between the two label-to-value spans, not between the
-    // labels: separators may put a value up to 256 bytes after its label.
-    // Sorted by start, so each latitude searches only the window that can reach
-    // it, not every longitude (a hostile report could hold many of both).
+    // labels: separators may put a value up to 256 bytes after its label. A
+    // longitude span is near a latitude span when it starts at most COORD_NEAR
+    // after the latitude ends and ends at most COORD_NEAR before it starts. With
+    // longitudes sorted by start and a running maximum of their ends, each
+    // latitude is one binary search, whatever the spans' lengths (a hostile
+    // report could hold many labels or one very long value).
     lons.sort_unstable();
-    let longest = lons.iter().map(|(s, e)| e - s).max().unwrap_or(0);
+    let mut max_end = Vec::with_capacity(lons.len());
+    for &(_, e) in &lons {
+        max_end.push(max_end.last().map_or(e, |m: &usize| (*m).max(e)));
+    }
     lats.iter().any(|&(a0, a1)| {
-        let from = lons.partition_point(|&(o0, _)| o0 + COORD_NEAR + longest < a0);
-        lons[from..]
-            .iter()
-            .take_while(|&&(o0, _)| o0 <= a1 + COORD_NEAR)
-            .any(|&(_, o1)| o1 + COORD_NEAR >= a0)
+        let upto = lons.partition_point(|&(o0, _)| o0 <= a1 + COORD_NEAR);
+        upto > 0 && max_end[upto - 1] + COORD_NEAR >= a0
     })
 }
 
@@ -1861,6 +1864,24 @@ mod tests {
         assert!(has_labelled_coordinates(&padded));
         let padded = format!("\"lat\": 10.1234, \"lon\":{}-30.5678", " ".repeat(240));
         assert!(has_labelled_coordinates(&padded));
+        // One very long E7 value and many far longitudes stay fast (no window
+        // sized by the longest span).
+        let mut hostile = format!("\"latitudeE7\": {}, \"lon\": -30.5", "9".repeat(200_000));
+        for _ in 0..20_000 {
+            hostile.push_str(&format!("{}\"lon\": -30.5 ", " ".repeat(300)));
+        }
+        let started = std::time::Instant::now();
+        assert!(
+            has_labelled_coordinates(&hostile),
+            "the first longitude is near the long value"
+        );
+        let mut far = format!("\"latitudeE7\": {}{}", "9".repeat(200_000), " ".repeat(500));
+        for _ in 0..20_000 {
+            far.push_str(&format!("{}\"lat\": 10.5 ", " ".repeat(300)));
+        }
+        far.push_str("\"longitudeE7\": 5");
+        has_labelled_coordinates(&far);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
         assert!(has_labelled_coordinates(
             r#"\"lat\":\n  10.1234,\n\"lon\":\t-30.5678"#
         ));
