@@ -84,9 +84,9 @@ a third), decoded with our parser and SCAT 2.1.2, then disabled and the normal U
   Send the complete config, as the web UI and `orx alert set` do (T-OR-222).
 - **`stock_ui_takeover` makes the stock menu button unresponsive** on the test unit (it acts only at
   the full-screen `ui_level` values, 2 and above; the template's `ui_level = 1` is unaffected). To
-  get the stock menu back, set it to `false` and reboot the unit with `reboot` in the `:24` shell,
-  since the buttons may not respond: turning it off through a config restart alone left them dead
-  (T-OR-223).
+  get the stock menu back, set it to `false` and restart the unit (`reboot` in the `:24` shell, or
+  power it off and on): turning it off through a config restart alone left the buttons dead until
+  the unit restarted (T-OR-223).
 
 ## [2.4.0] - 2026-12-13
 

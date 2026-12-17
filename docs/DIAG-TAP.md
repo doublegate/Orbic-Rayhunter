@@ -80,32 +80,36 @@ you can reach the unit without USB networking: the hotspot's Wi-Fi and the admin
 `scripts/orbic-open-shell.py`.
 
 1. Open the `:24` root shell with `scripts/orbic-open-shell.py`. It listens on every interface,
-   Wi-Fi included, and needs no password, so keep it open only for the commands below. Run each one
-   on its own (the braced one spans two lines) and stop at the first that fails:
+   Wi-Fi included, and needs no password, so keep it open only for the commands below. That shell
+   shows no prompt or exit status, so each command prints its own verdict. Run them one at a time
+   (the braced one spans two lines) and stop at the first that does not print `OK` or the expected
+   bytes:
 
    ```sh
-   [ ! -e /usrdata/mode_tmp.cfg ]   # fails if a switch is already pending: stop
+   { [ -e /usrdata/mode_tmp.cfg ] || [ -L /usrdata/mode_tmp.cfg ]; } && echo STOP || echo OK
    { printf '9\n' > /usrdata/mode_tmp.cfg.tmp && mv /usrdata/mode_tmp.cfg.tmp /usrdata/mode_tmp.cfg &&
-     sync; } || { rm -f /usrdata/mode_tmp.cfg.tmp; false; }
-   od -c /usrdata/mode_tmp.cfg      # must show: 9 \n
+     sync && echo OK; } || { rm -f /usrdata/mode_tmp.cfg.tmp; echo FAILED; }
+   od -c /usrdata/mode_tmp.cfg      # must show: 0000000   9  \n, then 0000002
    reboot
    ```
 
    The temporary file and rename mean a failed write (a full `/usrdata`, say) leaves no empty or
-   partial `mode_tmp.cfg`. If the first test fails, a switch is already pending and the backup's
+   partial `mode_tmp.cfg`. If the first command prints `STOP`, a switch is already pending and the backup's
    copy of `mode_tmp.cfg` is what you restore. To call the switch off before rebooting, run
    `rm -f /usrdata/mode_tmp.cfg && sync` instead of `reboot`. **Whenever you stop before `reboot`,
    close the `:24` shell** as [INSTALL.md](INSTALL.md) describes (kill its `nc -ll -p 24` listener)
    and confirm with `orx check` that port 24 is closed; the reboot closes it otherwise.
 2. After the reboot, `lsusb` should show `05c6:f622`. Check that the file was consumed: open the
-   `:24` shell again and run `ls /usrdata/mode_tmp.cfg`, which must report `No such file or
-   directory` (if the file is still there, run `rm -f /usrdata/mode_tmp.cfg && sync`). Then close
+   `:24` shell again and run
+   `{ [ -e /usrdata/mode_tmp.cfg ] || [ -L /usrdata/mode_tmp.cfg ]; } && echo PRESENT || echo ABSENT`,
+   which must print `ABSENT` (if it prints `PRESENT`, run
+   `rm -f /usrdata/mode_tmp.cfg && sync && echo OK`). Then close
    the shell at once and confirm with `orx check`, as above. Use the `:24` shell, not ADB: ADB's
-   `shell` user may get `Permission denied` on that `ls`, which is not the same as absent, and cannot
-   remove a root-owned file.
+   `shell` user may not be allowed to look in `/usrdata`, and cannot remove a root-owned file.
 3. If `lsusb` shows no Orbic at all, the boot script disabled USB (the unit powered on from USB or
    off-charging, see above) and kept the file. Either power the unit off, unplug USB, power it on
-   with its power button (a boot that applies the file) and plug USB back in; or connect over
+   with its power button (a boot that applies the file), plug USB back in and go back to step 2;
+   or connect over
    Wi-Fi, open the `:24` shell and run `rm -f /usrdata/mode_tmp.cfg && sync` and then `reboot`, so
    that no later boot switches to mode 9 and the shell closes.
 
