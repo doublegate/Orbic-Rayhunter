@@ -59,7 +59,9 @@ a third), decoded with our parser and SCAT 2.1.2, then disabled and the normal U
   EARFCN is in a pcapng packet comment, `{"earfcn":N}`, which Wireshark shows on the frame; the
   packets still decode as LTE RRC. The key follows the GSMTAP type (`uarfcn` for UMTS, `arfcn`
   otherwise), so a future non-LTE caller is not mislabelled (T-OR-217). Detection was never
-  affected. Daemon change, device-tested on 2026-12-16.
+  affected. Daemon change. Checked on 2026-12-16 against the trip recordings from the test unit
+  with the release's own parser and pcap writer (the code behind the daemon's pcap download):
+  all 1,116 packets from cells above 16383 carried `0` in the field and the `earfcn` comment.
 - **Two flaky tests** (development only):
   - `orx`'s `check_bin_runs_with_config_passthrough` failed about once in 300 runs with "Text file
     busy": another test thread could fork while the test still had its fake script open for
@@ -73,11 +75,15 @@ a third), decoded with our parser and SCAT 2.1.2, then disabled and the normal U
 
 - **False "SIB2 changed without a new value tag" alerts** (`cell_consistency`, Low, since v2.2.0):
   the check fingerprints the decoded SIB2's debug text, which includes a memory address, so two
-  identical broadcasts can look different. Treat this alert as unreliable until T-OR-224 is fixed.
+  identical broadcasts can look different. It fires once per cell, so a false alert also hides a
+  later real change on that cell in the same recording. Treat this alert as unreliable until
+  T-OR-224 is fixed.
 - **`POST /api/config` resets every setting it is not sent to its default** (inherited behaviour):
-  send the complete config, as the web UI and `orx alert set` do (T-OR-222).
-- **`stock_ui_takeover` makes the stock menu button unresponsive** on the test unit; set it to
-  `false` to keep the stock menu usable (T-OR-223).
+  a body with one key turns off the detectors and removes the storage caps it does not mention.
+  Send the complete config, as the web UI and `orx alert set` do (T-OR-222).
+- **`stock_ui_takeover` makes the stock menu button unresponsive** on the test unit. To get the
+  stock menu back, set it to `false` and then power-cycle the unit: turning it off through a config
+  restart alone left the buttons dead (T-OR-223).
 
 ## [2.4.0] - 2026-12-13
 

@@ -59,17 +59,38 @@ opened with `scripts/orbic-open-shell.py`).
 | Composition | PID | Interfaces | Tethering | Entered by | Use for the tap? |
 |---|---|---|---|---|---|
 | Normal | `f626` | RNDIS + CDC | yes | normal boot | (no ADB) |
-| Mode 9, temporary | `f622` | RNDIS + ADB + DIAG + AT | yes | `printf '9\n' > /usrdata/mode_tmp.cfg` in the `:24` shell, then `reboot` (what `AT+SER=9,0` writes) | **yes** (tested route) |
+| Mode 9, temporary | `f622` | RNDIS + ADB + DIAG + AT | yes | writing `/usrdata/mode_tmp.cfg` in the `:24` shell, then `reboot` (what `AT+SER=9,0` writes; steps below) | **yes** (tested route) |
 | Mode 9, persistent | `f622` | as above | yes | `AT+SER=9,1` (writes `/usrdata/mode.cfg`) | **no**: it survives reboots, so ADB stays exposed until you undo it |
 | Debug | `f601` | ADB + DIAG + AT, **no RNDIS** | **no** | USB vendor request `0xA0` (what `installer orbic-usb` sends; it reboots the device) | **no**: it drops tethering, and this path has bricked units (especially from Windows with replaced drivers) |
 
 The research behind the table is
 [ref-docs/orbic-rc400l-hardware.md](../ref-docs/orbic-rc400l-hardware.md) section 3. The temporary
 form reverts on its own: at boot `/data/usb/boot_hsusb_composition` applies `mode_tmp.cfg` and then
-deletes it, so the next boot uses `mode.cfg` again (when the unit powered on because USB was plugged
-in, or from off-charging, the script disables USB instead and leaves the file for a later boot). Writing the file and rebooting needs no AT command; it was the route
-tested on 2026-12-16, where the unit came back as `05c6:f622` with RNDIS (and the web UI) still up
-and ADB added, and returned to `05c6:f626` at the following reboot.
+deletes it, so the next boot uses `mode.cfg` again. When the unit powered on because USB was
+plugged in, or from off-charging, the script disables USB instead and leaves the file for a later
+boot. Writing the file and rebooting needs no AT command; it was the route tested on 2026-12-16,
+where the unit came back as `05c6:f622` with RNDIS (and the web UI) still up and ADB added, and
+returned to `05c6:f626` at the following reboot.
+
+### Switch to mode 9
+
+First take and verify a full backup ([BACKUP-AND-RECOVERY.md](BACKUP-AND-RECOVERY.md)): it records
+`mode.cfg` and whether `mode_tmp.cfg` exists, which is what you restore. Then, in the `:24` shell,
+run each command on its own (the braced one spans two lines) and stop at the first failure:
+
+```sh
+{ printf '9\n' > /usrdata/mode_tmp.cfg.tmp && mv /usrdata/mode_tmp.cfg.tmp /usrdata/mode_tmp.cfg &&
+  sync; } || { rm -f /usrdata/mode_tmp.cfg.tmp; false; }
+od -c /usrdata/mode_tmp.cfg      # must show: 9 \n
+reboot
+```
+
+The temporary file and rename mean a failed write (a full `/usrdata`, say) leaves no empty or partial
+`mode_tmp.cfg`. To call the switch off before rebooting, remove the file: `rm -f /usrdata/mode_tmp.cfg`.
+After the reboot, check that `lsusb` shows `05c6:f622`, and that the file was consumed: `ls
+/usrdata/mode_tmp.cfg` (over `adb -s <serial> shell` or the `:24` shell) must report it absent. If it
+is still there (the unit powered on from USB or off-charging, see above), remove it the same way, or a
+later boot switches to mode 9 again.
 
 **Exposure while switched:** ADB gives a shell (the unprivileged `shell` user, uid 2000, on this
 unit as measured on 2026-12-16), and the AT interface accepts `AT+SYSCMD` (root commands without
@@ -127,7 +148,9 @@ test.
    check that nothing listens on the port.
 3. Return USB to the normal composition: restore `/usrdata/mode.cfg` and `/usrdata/mode_tmp.cfg`
    exactly as the backup holds them, which includes removing `mode_tmp.cfg` if the backup has
-   none (a normal-mode backup usually has none; do not leave an empty file). Do not guess a mode
+   none (a normal-mode backup usually has none; do not leave an empty file). After the tested
+   switch above, `mode_tmp.cfg` is normally gone already (the mode-9 boot consumed it), so check
+   with `ls` and this is then just the reboot. Do not guess a mode
    number: this project's sources disagree on which one is "normal". Reboot, and confirm `lsusb`
    shows `05c6:f626` and USB networking works. The steps are in
    [BACKUP-AND-RECOVERY.md, Restore the USB mode files](BACKUP-AND-RECOVERY.md#restore-the-usb-mode-files).

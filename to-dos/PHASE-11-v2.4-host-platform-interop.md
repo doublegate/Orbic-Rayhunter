@@ -8,7 +8,7 @@ Tickets T-OR-141..146 ([ROADMAP.md](../ROADMAP.md)). See
 
 ## Sprint 11.1: Interop (v2.4.0, part 1)
 
-- [ ] T-OR-141: `[UPSTREAM]`/**device** -- opt-in raw `/dev/diag` fan-out served **by the on-device
+- [x] T-OR-141: `[UPSTREAM]`/**device** -- opt-in raw `/dev/diag` fan-out served **by the on-device
       daemon** (the single DIAG consumer) so a second tool (SCAT/QCSuper) can consume concurrently
       without `EBUSY` (upstream #984) + a live-to-Wireshark path. The stream carries **unredacted
       IMSI/IMEI/ICCID/SMS/signaling**, so: **OFF by default**, behind **HTTP auth (T-OR-081)**, served
@@ -92,7 +92,7 @@ The release ships the tested v2.3.0 daemon unchanged. Current state lives in
 
 ## Follow-ups
 
-- [ ] T-OR-214: write GSMTAP v3 (or otherwise keep the full EARFCN) for cells above EARFCN 16383 in
+- [x] T-OR-214: write GSMTAP v3 (or otherwise keep the full EARFCN) for cells above EARFCN 16383 in
       pcap exports; daemon rebuild, device-tested (v2.4.1).
 - [ ] T-OR-215: cell-database extras, live GPS intake endpoint, QCSuper interop run, a lock on
       the `data/` database against concurrent imports, streamed capture hashing and key-value
