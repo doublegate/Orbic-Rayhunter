@@ -46,7 +46,7 @@ GROUPS = {
 }
 
 REF = re.compile(
-    r"T-OR-\d+|(?<!tokio )PR #\d+|\bagy\b|Codex|CodeRabbit|Orbic-Rayhunter|\bpatch(?:es)? 00\d\d"
+    r"T-OR-\d+|(?<!tokio )PR #\d+|\bagy\b|Codex|CodeRabbit|Orbic-Rayhunter|\bpatch(?:es)? \d{4}"
 )
 TICKET = r"T-OR-\d+(?:\.\.\d+)?"
 # A parenthetical holding only local references: "(T-OR-1)", "(T-OR-1, T-OR-2)",
@@ -131,7 +131,9 @@ REWRITES = [
     ("(T-OR-135 uses it in an analyzer)", "(the timing-advance analyzer uses it)"),
     ("(calibration is T-OR-157)", "(calibration needs live-network data)"),
 ]
-COMMENT = re.compile(r"^(\s*(?://[/!]?|#|\*|/\*)\s?)")
+# A comment line: `//`, `///`, `//!`, a `#` comment (not a Rust attribute
+# `#[...]` / `#![...]`), or a `*` / `/*` block line.
+COMMENT = re.compile(r"^(\s*(?://[/!]?|#(?![!\[])|\*|/\*)\s?)")
 
 
 def clean_text(line: str) -> str:
@@ -345,28 +347,30 @@ def main(argv) -> int:
             os.environ,
             CARGO_TARGET_DIR=os.path.join(ROOT, "build", "upstream-prep-target"),
         )
-        r = subprocess.run(
-            [
-                "cargo",
-                "check",
-                "--locked",
-                "-q",
-                "-p",
-                "rayhunter",
-                "-p",
-                "rayhunter-daemon",
-                "-p",
-                "rayhunter-check",
-                "--all-targets",
-            ],
-            cwd=cwd,
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        # The placeholder web files are not part of any branch.
-        shutil.rmtree(web, ignore_errors=True)
+        try:
+            r = subprocess.run(
+                [
+                    "cargo",
+                    "check",
+                    "--locked",
+                    "-q",
+                    "-p",
+                    "rayhunter",
+                    "-p",
+                    "rayhunter-daemon",
+                    "-p",
+                    "rayhunter-check",
+                    "--all-targets",
+                ],
+                cwd=cwd,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        finally:
+            # The placeholder web files are not part of any branch, whatever happens.
+            shutil.rmtree(web, ignore_errors=True)
         if r.returncode != 0:
             # Why it failed, not just that it did.
             print((r.stdout + r.stderr)[-4000:], file=sys.stderr)

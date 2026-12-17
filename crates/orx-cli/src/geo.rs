@@ -345,6 +345,9 @@ pub fn parse_device_gps(text: &str) -> Result<Vec<Fix>, String> {
     Ok(out)
 }
 
+/// The largest `<recording>-gps.ndjson` read (as `orx pull-logs` downloads).
+const MAX_DEVICE_GPS: u64 = 16 * 1024 * 1024;
+
 /// The fixes in every `<recording>-gps.ndjson` of a pulled archive (regular files
 /// only; a symlink is refused, as elsewhere in a pull archive).
 fn device_gps_in(dir: &Path) -> Result<Vec<Fix>, String> {
@@ -370,8 +373,17 @@ fn device_gps_in(dir: &Path) -> Result<Vec<Fix>, String> {
             continue;
         };
         let mut text = String::new();
-        std::io::Read::read_to_string(&mut file, &mut text)
-            .map_err(|e| format!("read {}: {e}", p.display()))?;
+        std::io::Read::read_to_string(
+            &mut std::io::Read::take(&mut file, MAX_DEVICE_GPS + 1),
+            &mut text,
+        )
+        .map_err(|e| format!("read {}: {e}", p.display()))?;
+        if text.len() as u64 > MAX_DEVICE_GPS {
+            return Err(format!(
+                "{}: larger than {MAX_DEVICE_GPS} bytes",
+                p.display()
+            ));
+        }
         fixes.extend(parse_device_gps(&text).map_err(|e| format!("{}: {e}", p.display()))?);
     }
     Ok(fixes)
@@ -921,6 +933,14 @@ mod tests {
             fixes.iter().map(|f| f.t).collect::<Vec<_>>(),
             vec![1797000000, 1797000100]
         );
+        // An oversized GPS file is refused, not read whole.
+        let big = crate::testutil::TestDir::new("geobig");
+        std::fs::write(
+            big.join("1-gps.ndjson"),
+            vec![b' '; (MAX_DEVICE_GPS + 1) as usize],
+        )
+        .unwrap();
+        assert!(device_gps_in(&big).is_err());
         let empty = crate::testutil::TestDir::new("geo");
         assert!(device_gps_in(&empty).is_err(), "no GPS files is an error");
     }

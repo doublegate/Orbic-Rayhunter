@@ -66,7 +66,11 @@
   given with a trailing slash, and handles a TOML string closed by four or five quotes; `qmdl-to-dlf.py` skips a frame cut off inside an escape and leaves
   no output file on failure; `upstream-prep.py` drops the `[UPSTREAM]` tag, checks the daemon crate
   too and fails (with cargo's output) when the cleaned series does not build, rewrites continuation
-  lines, rejoins a stranded period, and keeps parentheticals that name no ticket.
+  lines, rejoins a stranded period, and keeps parentheticals that name no ticket; it leaves no
+  placeholder files behind when the check is interrupted, and never treats a Rust attribute as a
+  comment. `cells import` validates `pull-metadata.json` before writing anything, reading an
+  archive's GPS files is bounded at 16 MiB each, and a symlinked `--db` is refused even with a
+  trailing slash.
 
 - **Concurrent database imports could lose additions** (T-OR-215): `orx cells import`,
   `orx cells known-import` and `orx gps import` now hold an exclusive advisory lock on `<db>/.lock`
@@ -85,9 +89,9 @@
   bracket (brackets inside strings and comments are ignored), so a `]` in an element cannot end it
   early and a nested array's line is never copied as a table header.
 - **`orx bundle verify` ignored `MANIFEST.json.sig` without `--allowed-signers`** (T-OR-215): the
-  file must now be an armored OpenSSH signature, and when `ssh-keygen` is installed a valid signature
-  of the manifest by its embedded key (`-Y check-novalidate`); verify reports that the signer was not
-  checked.
+  file must now be an armored OpenSSH signature and a valid signature of the manifest by its embedded
+  key (`-Y check-novalidate`); verify reports that the signer was not checked, and fails when
+  `ssh-keygen` is not installed (see Security).
 - **Cell and GPS intake validation** (T-OR-215): known-cell rows at 0,0 are malformed; a
   known-import that matches no row fails even when `known.tsv` already exists; an observation whose
   PLMN is not a 3-digit MCC and 2- or 3-digit MNC is refused; stored track lines with an invalid

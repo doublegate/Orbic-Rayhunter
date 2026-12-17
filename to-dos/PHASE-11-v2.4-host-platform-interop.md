@@ -132,6 +132,8 @@ The release ships the tested v2.3.0 daemon unchanged. Current state lives in
       `GET /api/config` no longer returns its password.
 - [ ] T-OR-226 (daemon, LOCAL): replay the Menu press to the fresh `qt_daemon` after a long-pause
       restart (T-OR-223), so one press opens the stock menu (PR #97 review; see ROADMAP).
+- [ ] T-OR-227 (daemon, patches 0079/0080): PR #97 review leftovers: the GPS flush comment and a
+      test fixture that can orphan its child on a start-up panic (see ROADMAP).
 
 ## Verification
 

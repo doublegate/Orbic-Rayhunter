@@ -332,9 +332,9 @@ const LON_LABELS: &[&str] = &["lon", "lng", "longitude", "longitudee7"];
 const COORD_NEAR: usize = 200;
 
 /// Positions of `label`-ed coordinate values in `text`: the label at a word
-/// start (as `labelled_number` matches it), up to six of `:"'= \` and a
-/// number -- a decimal with a fraction (`10.5`), or for an `e7` label at least
-/// five digits -- with an optional sign.
+/// start (as `labelled_number` matches it), separators (see [`skip_separators`])
+/// and a number -- a decimal with a fraction (`10.5`), or for an `e7` label any
+/// whole number -- with an optional sign.
 fn labelled_coordinates(text: &str, labels: &[&str]) -> Vec<usize> {
     let orig = text.as_bytes();
     let lower = text.to_ascii_lowercase();

@@ -207,18 +207,31 @@ fn load_recordings(db: &Path) -> Result<Vec<String>, String> {
     }
 }
 
-/// Describe each recording of a pull archive (one per `.qmdl`) with the archive's
-/// `pull-metadata.json`, once: a recording already described keeps its first
-/// description. Returns how many were added; none without a metadata file.
-pub fn record_recordings(db: &Path, dir: &Path) -> Result<usize, String> {
+/// The archive's `pull-metadata.json`, if any: a JSON object, at most 256 KiB.
+/// Read and validated before anything is written, so a bad file fails the import
+/// without changing the database.
+pub fn read_pull_metadata(dir: &Path) -> Result<Option<Json>, String> {
     let meta_path = dir.join("pull-metadata.json");
     let Some(mut file) = crate::pull::open_regular_nofollow(&meta_path)? else {
-        return Ok(0);
+        return Ok(None);
     };
     let mut text = String::new();
     std::io::Read::read_to_string(&mut std::io::Read::take(&mut file, 256 * 1024), &mut text)
         .map_err(|e| format!("read {}: {e}", meta_path.display()))?;
     let meta = json::parse(&text).map_err(|e| format!("{}: {e}", meta_path.display()))?;
+    if !matches!(meta, Json::Obj(_)) {
+        return Err(format!("{}: not a JSON object", meta_path.display()));
+    }
+    Ok(Some(meta))
+}
+
+/// Describe each recording of a pull archive (one per `.qmdl`) with the archive's
+/// `pull-metadata.json`, once: a recording already described keeps its first
+/// description. Returns how many were added; none without a metadata file.
+pub fn record_recordings(db: &Path, dir: &Path, meta: Option<&Json>) -> Result<usize, String> {
+    let Some(meta) = meta else {
+        return Ok(0);
+    };
     let mut names: Vec<String> = std::fs::read_dir(dir)
         .map_err(|e| format!("read {}: {e}", dir.display()))?
         .filter_map(|e| e.ok())
@@ -740,10 +753,12 @@ fn cells_import(rest: &[String]) -> Result<(), CmdError> {
         }
         Err(e) => return Err(CmdError::Fail(format!("read the checker output: {e}"))),
     };
+    // Validated before the database is touched, so a bad file changes nothing.
+    let meta = read_pull_metadata(Path::new(dir))?;
     // Held from merge's read to its write (T-OR-215).
     let lock = crate::dblock::lock(&db)?;
     let (added, total) = merge(&db, &text)?;
-    let described = record_recordings(&db, Path::new(dir))?;
+    let described = record_recordings(&db, Path::new(dir), meta.as_ref())?;
     drop(lock);
     println!(
         "cells import: {added} new observation(s), {total} stored ({})",
@@ -1388,6 +1403,25 @@ LTE,1,1,x,5,0,-30.0,10.0,1000,1,1,0,0,0";
     }
 
     #[test]
+    fn pull_metadata_must_be_a_json_object() {
+        let dir = crate::testutil::TestDir::new("cellsmeta");
+        assert!(
+            read_pull_metadata(&dir).unwrap().is_none(),
+            "none: nothing to describe"
+        );
+        std::fs::write(dir.join("pull-metadata.json"), "[1, 2]").unwrap();
+        assert!(read_pull_metadata(&dir).is_err(), "not an object");
+        std::fs::write(dir.join("pull-metadata.json"), "{bad").unwrap();
+        assert!(read_pull_metadata(&dir).is_err(), "not JSON");
+        std::fs::write(
+            dir.join("pull-metadata.json"),
+            r#"{"release_version":"2.4.3"}"#,
+        )
+        .unwrap();
+        assert!(read_pull_metadata(&dir).unwrap().is_some());
+    }
+
+    #[test]
     fn recordings_are_described_once_from_the_pull_metadata() {
         let db = crate::testutil::TestDir::new("cells");
         let dir = crate::testutil::TestDir::new("cells");
@@ -1395,14 +1429,24 @@ LTE,1,1,x,5,0,-30.0,10.0,1000,1,1,0,0,0";
             std::fs::write(dir.join(n), b"x").unwrap();
         }
         // No metadata: nothing described.
-        assert_eq!(record_recordings(&db, &dir).unwrap(), 0);
+        assert_eq!(
+            record_recordings(&db, &dir, read_pull_metadata(&dir).unwrap().as_ref()).unwrap(),
+            0
+        );
         std::fs::write(
             dir.join("pull-metadata.json"),
             r#"{"release_version":"2.4.3","capture_profile":"full","detectors":["null_cipher"]}"#,
         )
         .unwrap();
-        assert_eq!(record_recordings(&db, &dir).unwrap(), 2);
-        assert_eq!(record_recordings(&db, &dir).unwrap(), 0, "once each");
+        assert_eq!(
+            record_recordings(&db, &dir, read_pull_metadata(&dir).unwrap().as_ref()).unwrap(),
+            2
+        );
+        assert_eq!(
+            record_recordings(&db, &dir, read_pull_metadata(&dir).unwrap().as_ref()).unwrap(),
+            0,
+            "once each"
+        );
         let lines = load_recordings(&db).unwrap();
         assert_eq!(lines.len(), 2);
         assert!(lines[0].contains("\"recording\":\"1795\"") && lines[0].contains("2.4.3"));

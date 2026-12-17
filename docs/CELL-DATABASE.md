@@ -178,8 +178,8 @@ allowed-signers file, the signature. A `MANIFEST.json.sig` is checked even witho
 file, since it is exempt from the scan: it must be an armored OpenSSH signature (at most 16 KiB,
 base64 of an `SSHSIG` blob in which every byte has a fixed meaning: version 1, our namespace, an
 empty reserved field, `sha256` or `sha512`, and a key and signature of a known algorithm that match
-each other, with nothing after them) and, when `ssh-keygen` is installed, a valid signature of this
-manifest by the key it carries (`ssh-keygen -Y check-novalidate`); verify then reports "signature
+each other, with nothing after them) and a valid signature of this manifest by the key it carries
+(`ssh-keygen -Y check-novalidate`; without `ssh-keygen` verification fails, as below); verify then reports "signature
 valid for its own key (signer not checked)". The structure bounds the file to a key and a
 signature, but even an Ed25519 pair is 96 bytes that only a cryptographic check binds to the
 manifest, so without `ssh-keygen` a bundle with a signature fails verification instead of passing

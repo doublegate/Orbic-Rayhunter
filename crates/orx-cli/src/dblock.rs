@@ -42,7 +42,14 @@ pub fn lock(db: &Path) -> Result<DbLock, String> {
 /// Take the database lock, waiting up to `wait` for another holder.
 pub fn lock_with(db: &Path, wait: Duration) -> Result<DbLock, String> {
     // The database directory: created 0700 when missing, never a symlink (as
-    // `subcmd::private_dir` treats it).
+    // `subcmd::private_dir` treats it). Without trailing slashes: lstat of
+    // `link/` follows the link and would miss it.
+    let db_bare = std::path::PathBuf::from(db.to_string_lossy().trim_end_matches('/'));
+    let db = if db_bare.as_os_str().is_empty() {
+        db
+    } else {
+        db_bare.as_path()
+    };
     if std::fs::symlink_metadata(db).is_err() {
         let mut builder = std::fs::DirBuilder::new();
         builder.recursive(true);
@@ -174,5 +181,23 @@ mod tests {
         std::os::unix::fs::symlink(d.join("elsewhere"), lock_path(&d)).unwrap();
         assert!(lock_with(&d, Duration::ZERO).is_err());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_db_dir_is_refused_even_with_a_trailing_slash() {
+        let real = db();
+        std::fs::create_dir_all(&real).unwrap();
+        let link = real.with_extension("link");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let slashed = std::path::PathBuf::from(format!("{}/", link.display()));
+        assert!(lock_with(&link, Duration::ZERO).is_err());
+        assert!(
+            lock_with(&slashed, Duration::ZERO).is_err(),
+            "link/ follows the link"
+        );
+        let _ = std::fs::remove_file(&link);
+        let _ = std::fs::remove_dir_all(&real);
     }
 }

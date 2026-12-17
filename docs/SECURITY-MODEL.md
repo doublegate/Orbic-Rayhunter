@@ -278,8 +278,10 @@ identifiers or widen the attack surface:
   signature); orx only passes the key path to `ssh-keygen` and never reads the key. Keys live outside
   the repo. Verification uses an allowed-signers file and an explicit identity. Without them, a
   present `MANIFEST.json.sig` is still checked (T-OR-215): it is exempt from the identifier scan, so it
-  must be a bounded, armored `SSHSIG` and, when `ssh-keygen` is installed, a valid signature of the
-  manifest by its embedded key; that proves integrity against that key only, not who signed. Signing
+  must be a bounded, armored `SSHSIG` whose every field is fixed (v2.4.3) and a valid signature of
+  the manifest by its embedded key, checked with `ssh-keygen -Y check-novalidate`; without
+  `ssh-keygen` a signed bundle fails verification (the key and signature bytes are only bound to
+  the manifest by that check). That proves integrity against that key only, not who signed. Signing
   attests the bundle; it is not scrubbing, which is why the bundle carries no capture bytes. The
   unredacted capture snapshot that `bundle create` analyzes is staged owner-only beside `--out`, not
   in the shared `/tmp`, and removed afterwards.
