@@ -22,7 +22,8 @@
 //! cell-identity fields, coordinate pairs, home-directory paths and non-text
 //! bytes. Any hit aborts the bundle. `orx bundle verify` re-hashes every file,
 //! re-runs the scan, checks the chain link and, given an allowed-signers file,
-//! the signature.
+//! the signature; without one, a present signature must still be a valid
+//! OpenSSH signature of the manifest by the key it carries.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -104,7 +105,7 @@ pub fn scan(name: &str, bytes: &[u8]) -> Vec<String> {
             hits.push(format!("{name}: a local home-directory path"));
         }
     }
-    if has_coordinate_pair(text) {
+    if has_coordinate_pair(text) || has_labelled_coordinates(text) {
         hits.push(format!("{name}: a latitude/longitude pair"));
     }
     hits.sort();
@@ -129,14 +130,37 @@ const CELL_LABELS: &[&str] = &[
     "cell_id",
     "cell id",
     "cellidentity",
+    "cell_identity",
     "physcellid",
     "trackingareacode",
+    "tracking_area_code",
 ];
+
+/// Skip what may sit between a label and its value: up to six punctuation bytes
+/// from `punct`, and any whitespace -- spaces, tabs, line breaks, and their
+/// JSON-escaped forms (`\n`, `\r`, `\t`) -- which does not count toward the six
+/// (bounded at 256 bytes in all). One rule for every labelled scan.
+fn skip_separators(b: &[u8], mut j: usize, punct: &[u8]) -> usize {
+    let (start, mut punct_seen) = (j, 0);
+    while j - start < 256 {
+        match b.get(j) {
+            Some(b' ' | b'\t' | b'\r' | b'\n') => j += 1,
+            Some(b'\\') if matches!(b.get(j + 1), Some(b'n' | b'r' | b't')) => j += 2,
+            Some(c) if punct_seen < 6 && punct.contains(c) => {
+                j += 1;
+                punct_seen += 1;
+            }
+            _ => break,
+        }
+    }
+    j
+}
 
 /// Whether `label` (lowercase) appears case-insensitively at a word start --
 /// the text start, after a non-alphanumeric byte, after `_` (`serving_pci`) or
 /// at a camelCase boundary (`servingPci`) -- and is followed, directly or after
-/// up to three of `:"'= ([{`, by a digit: `PCI 101`, `"tac":7`, `physCellId(5)`.
+/// separators (whitespace, line breaks and up to six of `:"'=([{\`; see
+/// [`skip_separators`]), by a digit: `PCI 101`, `"tac":7`, `physCellId(5)`.
 /// The bare word in prose ("ECGI/PCI churn") does not count.
 fn labelled_number(text: &str, label: &str) -> bool {
     let orig = text.as_bytes();
@@ -155,13 +179,9 @@ fn labelled_number(text: &str, label: &str) -> bool {
         if b.get(j).is_some_and(u8::is_ascii_alphabetic) {
             continue; // a longer word ("pcie", "tacit")
         }
-        // Up to six separators, a backslash included, so a JSON-escaped
-        // `\"tac\": \"7` inside report.json still counts.
-        let mut skipped = 0;
-        while skipped < 6 && b.get(j).is_some_and(|c| b":\"'= ([{\\".contains(c)) {
-            j += 1;
-            skipped += 1;
-        }
+        // Separators, a backslash included, so a JSON-escaped `\"tac\": \"7`
+        // inside report.json still counts.
+        j = skip_separators(b, j, b":\"'=([{\\");
         if b.get(j).is_some_and(u8::is_ascii_digit) {
             return true;
         }
@@ -213,9 +233,10 @@ fn has_digit_list(text: &str) -> bool {
     false
 }
 
-/// Digit groups joined by single `-` or ` ` that add up to 15 or more digits:
-/// an IMSI or IMEI written in groups. Timestamps (`2026-12-13 15:00:23`) stop
-/// at the `:` long before that.
+/// Digit groups joined by single `-` or ` ` that add up to 14 or more digits
+/// (the unbroken-run threshold): an IMSI or IMEI written in groups, the IMEI
+/// with or without its check digit (`35-209900-176148`). Timestamps
+/// (`2026-12-13 15:00:23`) stop at the `:` long before that.
 fn has_grouped_identifier(text: &str) -> bool {
     // Blank out real SHA-256 digests first (a digest can hold 15 decimal
     // digits in a row), with a byte that breaks any chain; then count digit
@@ -241,7 +262,7 @@ fn has_grouped_identifier(text: &str) -> bool {
     while i < b.len() {
         if b[i].is_ascii_digit() {
             digits += 1;
-            if digits >= 15 && seps > 0 {
+            if digits >= 14 && seps > 0 {
                 return true;
             }
         } else if digits > 0
@@ -299,6 +320,90 @@ fn has_coordinate_pair(text: &str) -> bool {
         }
     }
     false
+}
+
+/// Latitude labels and longitude labels (lowercase) of the key-value
+/// coordinate forms; an `e7` label takes an integer (degrees x 10^7).
+const LAT_LABELS: &[&str] = &["lat", "latitude", "latitudee7"];
+const LON_LABELS: &[&str] = &["lon", "lng", "longitude", "longitudee7"];
+
+/// How far apart (in bytes) a latitude and a longitude value may be and still
+/// be one position.
+const COORD_NEAR: usize = 200;
+
+/// Positions of `label`-ed coordinate values in `text`: the label at a word
+/// start (as `labelled_number` matches it), separators (see [`skip_separators`])
+/// and a number -- a decimal with a fraction (`10.5`), or for an `e7` label any
+/// whole number -- with an optional sign.
+fn labelled_coordinates(text: &str, labels: &[&str]) -> Vec<(usize, usize)> {
+    let orig = text.as_bytes();
+    let lower = text.to_ascii_lowercase();
+    let b = lower.as_bytes();
+    let mut out = Vec::new();
+    for label in labels {
+        let mut from = 0;
+        while let Some(i) = lower[from..].find(label).map(|i| i + from) {
+            from = i + 1;
+            let starts_word = i == 0
+                || !orig[i - 1].is_ascii_alphanumeric()
+                || (orig[i - 1].is_ascii_lowercase() && orig[i].is_ascii_uppercase());
+            let mut j = i + label.len();
+            if !starts_word || b.get(j).is_some_and(u8::is_ascii_alphanumeric) {
+                continue; // "latency", "flat", "long", "lat2"
+            }
+            j = skip_separators(b, j, b":\"'=\\");
+            if matches!(b.get(j), Some(b'-' | b'+')) {
+                j += 1;
+            }
+            let start = j;
+            while b.get(j).is_some_and(u8::is_ascii_digit) {
+                j += 1;
+            }
+            let whole = j - start;
+            let ok = if label.ends_with("e7") {
+                // An E7 label names a coordinate whatever its digit count: near the
+                // equator or the prime meridian it is short (or a bare 0).
+                whole >= 1
+            } else {
+                let frac = j + 1;
+                (1..=3).contains(&whole)
+                    && b.get(j) == Some(&b'.')
+                    && b.get(frac).is_some_and(u8::is_ascii_digit)
+            };
+            if ok {
+                // The span from the label to the end of its value's whole part.
+                out.push((i, j));
+            }
+        }
+    }
+    out
+}
+
+/// A latitude and a longitude given as key-value pairs near each other:
+/// `"lat": 10.1234, "lon": -30.5678`, `lat=10.1 lon=-30.2`,
+/// `"latitudeE7": 100000000, "longitudeE7": -300000000`.
+fn has_labelled_coordinates(text: &str) -> bool {
+    let lats = labelled_coordinates(text, LAT_LABELS);
+    if lats.is_empty() {
+        return false;
+    }
+    let mut lons = labelled_coordinates(text, LON_LABELS);
+    // Near means the gap between the two label-to-value spans, not between the
+    // labels: separators may put a value up to 256 bytes after its label. A
+    // longitude span is near a latitude span when it starts at most COORD_NEAR
+    // after the latitude ends and ends at most COORD_NEAR before it starts. With
+    // longitudes sorted by start and a running maximum of their ends, each
+    // latitude is one binary search, whatever the spans' lengths (a hostile
+    // report could hold many labels or one very long value).
+    lons.sort_unstable();
+    let mut max_end = Vec::with_capacity(lons.len());
+    for &(_, e) in &lons {
+        max_end.push(max_end.last().map_or(e, |m: &usize| (*m).max(e)));
+    }
+    lats.iter().any(|&(a0, a1)| {
+        let upto = lons.partition_point(|&(o0, _)| o0 <= a1 + COORD_NEAR);
+        upto > 0 && max_end[upto - 1] + COORD_NEAR >= a0
+    })
 }
 
 /// The analyzer report with local paths reduced to file names.
@@ -442,11 +547,18 @@ pub fn redact_config(text: &str) -> String {
     // cannot carry a secret; numbers and strings (PINs, topics, URLs) can.
     let plain = |v: &str| v == "true" || v == "false";
     let mut out = Vec::new();
-    // Inside a multiline string (triple quotes) or a multiline array: its lines
-    // are dropped.
+    // Inside a multiline string (triple quotes): its lines are dropped.
     let mut open: Option<&str> = None;
+    // Inside a multiline array: its lines are dropped until its brackets
+    // balance, counted outside strings and comments (T-OR-215).
+    let mut array: Option<ArrayScan> = None;
     for line in text.lines() {
         let t = line.trim();
+        if let Some(st) = array {
+            let st = st.feed(t);
+            array = (st.depth > 0).then_some(st);
+            continue;
+        }
         if let Some(close) = open {
             if t.contains(close) {
                 open = None;
@@ -482,9 +594,13 @@ pub fn redact_config(text: &str) -> String {
                 open = Some(delim);
             }
         }
-        if open.is_none() && value.starts_with('[') && !value.contains(']') {
-            open = Some("]");
+        if open.is_none() && value.starts_with('[') {
+            let st = ArrayScan::default().feed(value);
+            if st.depth > 0 {
+                array = Some(st);
+            }
         }
+        let multiline = open.is_some() || array.is_some();
         // A bare key only; a quoted or dotted-quoted key, or anything with a
         // comment marker in it, is dropped.
         if key.is_empty()
@@ -494,19 +610,90 @@ pub fn redact_config(text: &str) -> String {
         {
             continue; // its value, multiline or not, is skipped with it
         }
-        if secretish(key) {
+        // `true # note` is still `true`; the comment is never copied.
+        let bare = value.split('#').next().unwrap_or("").trim();
+        if !multiline && plain(bare) {
+            // A boolean is kept even under a secret-looking key
+            // (`require_auth = true`): it cannot carry a secret (T-OR-215).
+            out.push(format!("{key} = {bare}"));
+        } else if secretish(key) {
             out.push(format!("{key} = \"REDACTED\""));
-        } else if open.is_none() {
-            // `true # note` is still `true`; the comment is never copied.
-            let bare = value.split('#').next().unwrap_or("").trim();
-            if plain(bare) {
-                out.push(format!("{key} = {bare}"));
-            }
         }
         // Anything else (a long or free-form string, an inline table or
         // array, a multiline value) is left out rather than risked.
     }
     out.join("\n") + "\n"
+}
+
+/// Bracket depth of a TOML array value across lines, ignoring brackets inside
+/// strings (basic, literal and their multiline forms) and comments.
+#[derive(Debug, Default, Clone, Copy)]
+struct ArrayScan {
+    depth: usize,
+    /// Inside a multiline string: its closing delimiter.
+    string: Option<&'static str>,
+}
+
+impl ArrayScan {
+    /// The state after one more line of the value.
+    fn feed(mut self, line: &str) -> Self {
+        let b = line.as_bytes();
+        let mut i = 0;
+        while i < b.len() {
+            if let Some(close) = self.string {
+                if close == "\"\"\"" && b[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                // Byte comparisons: `i` need not be on a char boundary.
+                if b[i..].starts_with(close.as_bytes()) {
+                    self.string = None;
+                    i += 3;
+                    // Up to two more quotes belong to the string (`"""a""""` ends
+                    // with a quote), not to a new one-line string.
+                    let q = close.as_bytes()[0];
+                    let mut extra = 0;
+                    while extra < 2 && b.get(i) == Some(&q) {
+                        i += 1;
+                        extra += 1;
+                    }
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            match b[i] {
+                b'#' => break, // a comment, to the end of the line
+                b'[' => self.depth += 1,
+                b']' => {
+                    self.depth = self.depth.saturating_sub(1);
+                    if self.depth == 0 {
+                        break; // the array ends; the rest is not its body
+                    }
+                }
+                q @ (b'"' | b'\'') => {
+                    let triple = if q == b'"' { "\"\"\"" } else { "'''" };
+                    if b[i..].starts_with(triple.as_bytes()) {
+                        self.string = Some(triple);
+                        i += 3;
+                        continue;
+                    }
+                    // A one-line string: skip to its end (a basic string
+                    // honours backslash escapes).
+                    i += 1;
+                    while i < b.len() && b[i] != q {
+                        if q == b'"' && b[i] == b'\\' {
+                            i += 1;
+                        }
+                        i += 1;
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        self
+    }
 }
 
 /// Canonical manifest JSON for the given files.
@@ -555,6 +742,9 @@ pub fn assemble(
 
 /// Read a bundle's hash (`BUNDLE-HASH`), checking its shape.
 fn read_bundle_hash(dir: &Path) -> Result<String, String> {
+    // The same check as the bundle being verified: a previous bundle (`--prev`)
+    // is as untrusted (T-OR-215).
+    regular_files_only(dir)?;
     let p = dir.join("BUNDLE-HASH");
     let h = std::fs::read_to_string(&p).map_err(|e| format!("read {}: {e}", p.display()))?;
     let h = h.trim().to_string();
@@ -571,25 +761,16 @@ fn read_bundle_hash(dir: &Path) -> Result<String, String> {
     Ok(h)
 }
 
-/// Verify a bundle directory. Returns the bundle hash and whether it was
-/// signature-checked.
+/// Verify a bundle directory. Returns the bundle hash and what was
+/// established about its signature.
 pub fn verify_dir(
     dir: &Path,
     prev: Option<&Path>,
     signers: Option<(&Path, &str)>,
-) -> Result<(String, bool), String> {
+) -> Result<(String, Signature), String> {
     // An untrusted bundle: refuse anything but regular files before reading
     // any (a symlink would be followed, a FIFO would block).
-    for entry in std::fs::read_dir(dir).map_err(|e| format!("read {}: {e}", dir.display()))? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        let kind = entry.file_type().map_err(|e| e.to_string())?;
-        if !kind.is_file() {
-            return Err(format!(
-                "{} is not a regular file",
-                subcmd::short(&entry.file_name().to_string_lossy())
-            ));
-        }
-    }
+    regular_files_only(dir)?;
     let mtext = std::fs::read_to_string(dir.join("MANIFEST.json"))
         .map_err(|e| format!("read MANIFEST.json: {e}"))?;
     let m = json::parse(&mtext)?;
@@ -665,43 +846,365 @@ pub fn verify_dir(
             return Err("the chain link does not match the previous bundle".into());
         }
     }
-    let mut signed = false;
-    if let Some((allowed, identity)) = signers {
-        let sig = dir.join("MANIFEST.json.sig");
-        if !sig.is_file() {
-            return Err("no MANIFEST.json.sig to verify".into());
+    // Verify the manifest bytes already checked above, not a re-read of the
+    // file, which could have been swapped in the meantime.
+    let sig = dir.join("MANIFEST.json.sig");
+    let present = sig.is_file();
+    if present {
+        // Checked whether or not signers are given (T-OR-215): the file is
+        // exempt from the scan, so it must be an SSH signature and nothing else.
+        // Read at most one byte past the limit, so an oversized file is refused
+        // without being loaded.
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(
+            &mut std::io::Read::take(
+                std::fs::File::open(&sig).map_err(|e| format!("read MANIFEST.json.sig: {e}"))?,
+                MAX_SIG_BYTES as u64 + 1,
+            ),
+            &mut bytes,
+        )
+        .map_err(|e| format!("read MANIFEST.json.sig: {e}"))?;
+        check_signature_armor(&bytes)?;
+    }
+    let status = match (signers, present) {
+        (Some(_), false) => return Err("no MANIFEST.json.sig to verify".into()),
+        (None, false) => Signature::Absent,
+        (Some((allowed, identity)), true) => {
+            let args: [&std::ffi::OsStr; 7] = [
+                "verify".as_ref(),
+                "-n".as_ref(),
+                NAMESPACE.as_ref(),
+                "-I".as_ref(),
+                identity.as_ref(),
+                "-f".as_ref(),
+                allowed.as_os_str(),
+            ];
+            match ssh_keygen_check(&args, &sig, mtext.as_bytes())? {
+                None => return Err("run ssh-keygen: not found".into()),
+                Some((false, err)) => return Err(format!("signature does not verify: {err}")),
+                Some((true, _)) => Signature::Verified,
+            }
         }
-        // Verify the manifest bytes already checked above, not a re-read of
-        // the file, which could have been swapped in the meantime.
-        let mut child = std::process::Command::new("ssh-keygen")
-            .args(["-Y", "verify", "-n", NAMESPACE, "-I", identity, "-f"])
-            .arg(allowed)
-            .arg("-s")
-            .arg(&sig)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("run ssh-keygen: {e}"))?;
+        (None, true) => {
+            // No allowed signers: check that the signature is a valid one of
+            // these manifest bytes by the key it carries; who holds that key
+            // is left to the caller (`--allowed-signers`).
+            let args: [&std::ffi::OsStr; 3] = [
+                "check-novalidate".as_ref(),
+                "-n".as_ref(),
+                NAMESPACE.as_ref(),
+            ];
+            match ssh_keygen_check(&args, &sig, mtext.as_bytes())? {
+                // Structure alone cannot vouch for a key and signature: even an
+                // Ed25519 pair is 96 bytes that only a cryptographic check binds to
+                // this manifest. A signature that cannot be checked is refused.
+                None => {
+                    return Err(
+                        "MANIFEST.json.sig cannot be checked without ssh-keygen; install \
+                         OpenSSH to verify this bundle"
+                            .into(),
+                    );
+                }
+                Some((false, err)) => {
+                    return Err(format!(
+                        "MANIFEST.json.sig is not a valid signature of this manifest: {err}"
+                    ));
+                }
+                Some((true, _)) => Signature::ValidSignerUnchecked,
+            }
+        }
+    };
+    Ok((hash, status))
+}
+
+/// Copy `src` into a new owner-only file `dst` (never an existing path) with a
+/// fixed-size buffer, hashing the bytes as they pass: a capture of any size is
+/// snapshotted and hashed without being held in memory. Returns the SHA-256
+/// and the number of bytes, both of exactly what `dst` holds.
+fn snapshot_hashed(mut src: impl std::io::Read, dst: &Path) -> Result<(String, u64), String> {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut out = opts
+        .open(dst)
+        .map_err(|e| format!("create {}: {e}", dst.display()))?;
+    let mut h = crate::sha256::Sha256::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    let mut len = 0u64;
+    loop {
+        let n = src
+            .read(&mut buf)
+            .map_err(|e| format!("read the capture: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+        out.write_all(&buf[..n])
+            .map_err(|e| format!("write {}: {e}", dst.display()))?;
+        len += n as u64;
+    }
+    out.sync_all()
+        .map_err(|e| format!("write {}: {e}", dst.display()))?;
+    Ok((crate::sha256::hex_of(h), len))
+}
+
+/// A new owner-only staging directory beside the bundle output (in the
+/// directory that will hold it), not in the system temp directory: the
+/// unredacted capture snapshot is never written to a shared `/tmp`, and a run
+/// killed before its cleanup leaves it next to the output, where the owner
+/// looks. Created 0700 in one step; never an existing path.
+fn staging_dir_beside(out: &Path) -> Result<PathBuf, String> {
+    let parent = out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    for _ in 0..8 {
+        let d = parent.join(format!(".orx-bundle-staging-{}", subcmd::unique_suffix()));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
         {
-            use std::io::Write;
-            let mut stdin = child.stdin.take().ok_or("ssh-keygen stdin")?;
-            stdin
-                .write_all(mtext.as_bytes())
-                .map_err(|e| format!("write to ssh-keygen: {e}"))?;
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
         }
-        let out = child
-            .wait_with_output()
-            .map_err(|e| format!("run ssh-keygen: {e}"))?;
-        if !out.status.success() {
+        match builder.create(&d) {
+            Ok(()) => return Ok(d),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("create {}: {e}", d.display())),
+        }
+    }
+    Err(format!(
+        "could not create a staging directory in {}",
+        parent.display()
+    ))
+}
+
+/// What `verify_dir` established about `MANIFEST.json.sig`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Signature {
+    /// No signature file.
+    Absent,
+    /// Verified against the allowed-signers file for the identity.
+    Verified,
+    /// A valid signature of this manifest by the key embedded in it
+    /// (`ssh-keygen -Y check-novalidate`); who holds that key was not checked.
+    ValidSignerUnchecked,
+}
+
+/// The largest `MANIFEST.json.sig` accepted (an Ed25519 or RSA-4096 SSHSIG is
+/// well under 2 KiB).
+const MAX_SIG_BYTES: usize = 16 * 1024;
+
+/// Check that `bytes` is an armored OpenSSH signature: bounded, ASCII, the
+/// `BEGIN/END SSH SIGNATURE` lines around base64 that decodes to an `SSHSIG`
+/// blob. Nothing else (identifiers, a capture) can ride along in the file.
+fn check_signature_armor(bytes: &[u8]) -> Result<(), String> {
+    const BAD: &str = "MANIFEST.json.sig is not an OpenSSH signature";
+    if bytes.len() > MAX_SIG_BYTES || !bytes.is_ascii() {
+        return Err(BAD.into());
+    }
+    let text = std::str::from_utf8(bytes).map_err(|_| BAD.to_string())?;
+    let lines: Vec<&str> = text.lines().map(|l| l.trim_end_matches('\r')).collect();
+    let (Some(&first), Some(&last)) = (lines.first(), lines.last()) else {
+        return Err(BAD.into());
+    };
+    if first != "-----BEGIN SSH SIGNATURE-----"
+        || last != "-----END SSH SIGNATURE-----"
+        || lines.len() < 3
+    {
+        return Err(BAD.into());
+    }
+    let body: String = lines[1..lines.len() - 1].concat();
+    let blob = base64_decode(&body).ok_or_else(|| BAD.to_string())?;
+    check_sshsig(&blob).ok_or_else(|| BAD.to_string())
+}
+
+/// Split `n` SSH wire strings (u32 length, then bytes) off `b`; `None` if any
+/// is cut short. Returns the strings and what follows them.
+fn ssh_strings(mut b: &[u8], n: usize) -> Option<(Vec<&[u8]>, &[u8])> {
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        let (len, tail) = b.split_first_chunk::<4>()?;
+        let len = u32::from_be_bytes(*len) as usize;
+        if len > tail.len() {
+            return None;
+        }
+        let (s, tail) = tail.split_at(len);
+        out.push(s);
+        b = tail;
+    }
+    Some((out, b))
+}
+
+/// An SSH public key blob of a known algorithm, exactly (no trailing bytes):
+/// its algorithm name. Ed25519 must hold its 32-byte key.
+fn ssh_public_key_alg(b: &[u8]) -> Option<&[u8]> {
+    let (alg, rest) = ssh_strings(b, 1)?;
+    let alg = alg[0];
+    let ok = match alg {
+        b"ssh-ed25519" => {
+            ssh_strings(rest, 1).is_some_and(|(f, tail)| f[0].len() == 32 && tail.is_empty())
+        }
+        // A security-key Ed25519 key: the 32-byte key, then its application string.
+        b"sk-ssh-ed25519@openssh.com" => {
+            ssh_strings(rest, 2).is_some_and(|(f, tail)| f[0].len() == 32 && tail.is_empty())
+        }
+        b"ssh-rsa" | b"ecdsa-sha2-nistp256" | b"ecdsa-sha2-nistp384" | b"ecdsa-sha2-nistp521" => {
+            ssh_strings(rest, 2).is_some_and(|(_, tail)| tail.is_empty())
+        }
+        b"sk-ecdsa-sha2-nistp256@openssh.com" => {
+            ssh_strings(rest, 3).is_some_and(|(_, tail)| tail.is_empty())
+        }
+        _ => false,
+    };
+    ok.then_some(alg)
+}
+
+/// An SSH signature blob made with a key of `key_alg`, exactly: the matching
+/// algorithm name (`ssh-rsa` keys sign as `rsa-sha2-256/512`) and one signature
+/// string (security keys add a flags byte and a counter). Ed25519 is 64 bytes.
+fn is_ssh_signature(b: &[u8], key_alg: &[u8]) -> bool {
+    let Some((f, tail)) = ssh_strings(b, 2) else {
+        return false;
+    };
+    let matches = match key_alg {
+        b"ssh-rsa" => f[0] == b"rsa-sha2-256" || f[0] == b"rsa-sha2-512",
+        alg => f[0] == alg,
+    };
+    if !matches || f[1].is_empty() {
+        return false;
+    }
+    match f[0] {
+        b"ssh-ed25519" => f[1].len() == 64 && tail.is_empty(),
+        b"sk-ssh-ed25519@openssh.com" => f[1].len() == 64 && tail.len() == 5,
+        b"sk-ecdsa-sha2-nistp256@openssh.com" => tail.len() == 5,
+        b"rsa-sha2-256"
+        | b"rsa-sha2-512"
+        | b"ecdsa-sha2-nistp256"
+        | b"ecdsa-sha2-nistp384"
+        | b"ecdsa-sha2-nistp521" => tail.is_empty(),
+        _ => false,
+    }
+}
+
+/// Whether `blob` is an SSHSIG (PROTOCOL.sshsig): the magic, version 1, then
+/// exactly five length-prefixed strings -- public key, namespace (ours),
+/// reserved (empty), hash algorithm (sha256 or sha512), signature -- and
+/// nothing after them, with the key and signature well-formed for a known
+/// algorithm and matching each other. That bounds what the file can hold to a
+/// key and a signature; only ssh-keygen binds those to the manifest, so a
+/// signature it cannot check is refused (see verify_dir).
+fn check_sshsig(blob: &[u8]) -> Option<()> {
+    let rest = blob.strip_prefix(b"SSHSIG")?;
+    let (version, rest) = rest.split_first_chunk::<4>()?;
+    if u32::from_be_bytes(*version) != 1 {
+        return None;
+    }
+    let (fields, rest) = ssh_strings(rest, 5)?;
+    let key_alg = ssh_public_key_alg(fields[0])?;
+    let ok = rest.is_empty()
+        && fields[1] == NAMESPACE.as_bytes()
+        && fields[2].is_empty()
+        && (fields[3] == b"sha256" || fields[3] == b"sha512")
+        && is_ssh_signature(fields[4], key_alg);
+    ok.then_some(())
+}
+
+/// Standard base64 with optional `=` padding; `None` on any other byte.
+fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    let val = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        } as u32)
+    };
+    // At most two `=`, only at the end, and only to complete a 4-character group;
+    // one leftover character cannot encode a byte.
+    let data = s.trim_end_matches('=');
+    let pad = s.len() - data.len();
+    if pad > 2 || (pad > 0 && !s.len().is_multiple_of(4)) || data.len() % 4 == 1 {
+        return None;
+    }
+    let s = data;
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let (mut acc, mut bits) = (0u32, 0);
+    for c in s.bytes() {
+        acc = (acc << 6) | val(c)?;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    // Canonical only: the bits left over after the last byte must be zero.
+    (acc == 0).then_some(out)
+}
+
+/// Run `ssh-keygen -Y <args...> -s <sig>` with `message` on stdin. `Ok(None)`
+/// when ssh-keygen is not installed; otherwise whether it succeeded, and its
+/// standard error.
+fn ssh_keygen_check(
+    args: &[&std::ffi::OsStr],
+    sig: &Path,
+    message: &[u8],
+) -> Result<Option<(bool, String)>, String> {
+    let mut child = match std::process::Command::new("ssh-keygen")
+        .arg("-Y")
+        .args(args)
+        .arg("-s")
+        .arg(sig)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("run ssh-keygen: {e}")),
+    };
+    {
+        use std::io::Write;
+        let mut stdin = child.stdin.take().ok_or("ssh-keygen stdin")?;
+        // ssh-keygen may refuse the signature and exit before reading the message:
+        // that is its verdict (on stderr), not an error of ours.
+        if let Err(e) = stdin.write_all(message)
+            && e.kind() != std::io::ErrorKind::BrokenPipe
+        {
+            return Err(format!("write to ssh-keygen: {e}"));
+        }
+    }
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("run ssh-keygen: {e}"))?;
+    Ok(Some((
+        out.status.success(),
+        String::from_utf8_lossy(&out.stderr).trim().to_string(),
+    )))
+}
+
+/// Refuse a directory holding anything but regular files (a symlink would be
+/// followed, a FIFO would block, a subdirectory could carry anything).
+fn regular_files_only(dir: &Path) -> Result<(), String> {
+    for entry in std::fs::read_dir(dir).map_err(|e| format!("read {}: {e}", dir.display()))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        if !kind.is_file() {
             return Err(format!(
-                "signature does not verify: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
+                "{} is not a regular file",
+                subcmd::short(&entry.file_name().to_string_lossy())
             ));
         }
-        signed = true;
     }
-    Ok((hash, signed))
+    Ok(())
 }
 
 /// `orx bundle <create|verify> ...`.
@@ -770,7 +1273,12 @@ fn create(rest: &[String]) -> Result<(), Err2> {
     {
         return Err(Err2::Usage("--recording must be a recording name".into()));
     }
-    if out.exists() {
+    // lstat, not exists(): a dangling symlink at --out must fail here, before
+    // the analysis runs, not at the final mkdir (T-OR-215).
+    // Also without a trailing slash: lstat of `link/` follows the link and so
+    // misses a dangling one.
+    let out_bare = PathBuf::from(out.to_string_lossy().trim_end_matches('/'));
+    if std::fs::symlink_metadata(&out_bare).is_ok() || std::fs::symlink_metadata(&out).is_ok() {
         return Err(Err2::Usage(format!("{} already exists", out.display())));
     }
     // Uncompressed recordings only (what pull-logs writes); rayhunter-check's
@@ -787,20 +1295,29 @@ fn create(rest: &[String]) -> Result<(), Err2> {
     // Snapshot the capture once into a new private directory (so a concurrent
     // pull replacing the recording cannot make the report and the hash describe
     // different captures, and no path can be a planted symlink); analyze and
-    // hash that same snapshot.
-    let capture = std::fs::read(&qmdl).map_err(|e| format!("read {}: {e}", qmdl.display()))?;
+    // hash that same snapshot. The copy streams through a fixed buffer and is
+    // hashed on the way, so a large capture is never held in memory; the
+    // staging directory sits beside the output, not in /tmp (T-OR-215).
+    let source = crate::pull::open_regular_nofollow(&qmdl)?
+        .ok_or_else(|| Err2::Fail(format!("no {rec}.qmdl in {dir}")))?;
     let qname = qmdl
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("capture.qmdl")
         .to_string();
-    let staging_dir = subcmd::private_temp_dir("bundle")?;
+    if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+    let staging_dir = staging_dir_beside(&out)?;
     let snapshot = staging_dir.join(&qname);
     let staging = staging_dir.join("report.json");
-    if let Err(e) = subcmd::write_private(&snapshot, &capture) {
-        let _ = std::fs::remove_dir_all(&staging_dir);
-        return Err(Err2::Fail(e));
-    }
+    let (capture_hash, capture_len) = match snapshot_hashed(source, &snapshot) {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&staging_dir);
+            return Err(Err2::Fail(e));
+        }
+    };
     // The config is snapshotted too, so the analysis and the bundled copy
     // come from the same bytes.
     let config_text = match f.value("--config") {
@@ -846,12 +1363,7 @@ fn create(rest: &[String]) -> Result<(), Err2> {
     files.insert("report.json".into(), report.into_bytes());
     files.insert(
         "capture.txt".into(),
-        format!(
-            "{qname}\tsha256 {}\tsize {}\n",
-            sha256_hex(&capture),
-            capture.len()
-        )
-        .into_bytes(),
+        format!("{qname}\tsha256 {capture_hash}\tsize {capture_len}\n").into_bytes(),
     );
     files.insert(
         "versions.txt".into(),
@@ -874,10 +1386,8 @@ fn create(rest: &[String]) -> Result<(), Err2> {
         .map_err(|hits| Err2::Fail(format!("refusing to bundle:\n  {}", hits.join("\n  "))))?;
 
     // Create the output directory exclusively (mkdir fails on any existing name,
-    // a planted symlink included) and owner-only.
-    if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
-    }
+    // a planted symlink included) and owner-only. Its parent exists (created
+    // above for the staging directory).
     {
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
@@ -937,13 +1447,14 @@ fn verify(rest: &[String]) -> Result<(), Err2> {
             ));
         }
     };
-    let (hash, signed) = verify_dir(Path::new(dir), f.value("--prev").map(Path::new), signers)?;
+    let (hash, sig) = verify_dir(Path::new(dir), f.value("--prev").map(Path::new), signers)?;
     println!(
         "bundle {dir}: OK, hash {hash}{}{}",
-        if signed {
-            ", signature verified"
-        } else {
-            " (signature not checked)"
+        match sig {
+            Signature::Verified => ", signature verified",
+            Signature::ValidSignerUnchecked =>
+                ", signature valid for its own key (signer not checked: give --allowed-signers and --identity)",
+            Signature::Absent => " (unsigned)",
         },
         if f.value("--prev").is_some() {
             ", chain link verified"
@@ -1237,9 +1748,445 @@ mod tests {
         let pubkey = std::fs::read_to_string(keydir.join("k.pub")).unwrap();
         let allowed = keydir.join("allowed");
         std::fs::write(&allowed, format!("tester {pubkey}")).unwrap();
-        assert!(verify_dir(&d, None, Some((&allowed, "tester"))).unwrap().1);
+        assert_eq!(
+            verify_dir(&d, None, Some((&allowed, "tester"))).unwrap().1,
+            Signature::Verified
+        );
         assert!(verify_dir(&d, None, Some((&allowed, "someone-else"))).is_err());
         let _ = std::fs::remove_dir_all(&d);
         let _ = std::fs::remove_dir_all(&keydir);
+    }
+
+    // --- T-OR-215 ---
+
+    #[test]
+    fn a_capture_is_hashed_while_streamed_into_its_snapshot() {
+        let d = tmp("stream");
+        std::fs::create_dir_all(&d).unwrap();
+        // Larger than the copy buffer, and not a multiple of it.
+        let data: Vec<u8> = (0..300_001u32).map(|i| (i % 251) as u8).collect();
+        let dst = d.join("snap.qmdl");
+        let (hash, len) = snapshot_hashed(&data[..], &dst).unwrap();
+        assert_eq!(hash, sha256_hex(&data));
+        assert_eq!(len, data.len() as u64);
+        assert_eq!(std::fs::read(&dst).unwrap(), data);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&dst).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        assert!(
+            snapshot_hashed(&b"x"[..], &dst).is_err(),
+            "never overwrites an existing path"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn e7_coordinates_on_the_equator_or_meridian_are_caught() {
+        assert!(has_labelled_coordinates(
+            r#"{"latitudeE7": 0, "longitudeE7": -300000000}"#
+        ));
+        assert!(has_labelled_coordinates(
+            r#"{"latitudeE7": 101000000, "longitudeE7": 0}"#
+        ));
+        // Short E7 values (near the equator or meridian), and separators across
+        // lines or tabs.
+        assert!(has_labelled_coordinates(
+            r#"{"latitudeE7": 1234, "longitudeE7": -30}"#
+        ));
+        assert!(has_labelled_coordinates(
+            "\"lat\":\n  10.1234,\n\"lon\":\t-30.5678"
+        ));
+    }
+
+    #[test]
+    fn many_far_apart_labels_are_scanned_in_reasonable_time() {
+        let mut text = String::new();
+        for _ in 0..20_000 {
+            text.push_str("\"lat\": 10.1 ");
+        }
+        text.push_str(&" ".repeat(500));
+        for _ in 0..20_000 {
+            text.push_str("\"lon\": -30.2 ");
+        }
+        let started = std::time::Instant::now();
+        assert!(!has_labelled_coordinates(&text), "none within 200 bytes");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        text.push_str("\"lat\": 10.1");
+        assert!(has_labelled_coordinates(&text));
+    }
+
+    #[test]
+    fn the_scan_catches_key_value_coordinates() {
+        for leak in [
+            &br#"{"lat": 10.1234, "lon": -30.5678}"#[..],
+            b"lat=10.1234 lon=-30.5678",
+            br#"{"latitude": -30.5, "longitude": 10.25}"#,
+            br#"{"lng": -30.5, "lat": 10.25}"#,
+            br#"{"latitudeE7": 100000000, "longitudeE7": -300000000}"#,
+            br#"{"message":"at \"lat\": 10.1, \"lon\": -30.2"}"#,
+            b"Lat: +10.5, Lon: -30.5",
+        ] {
+            assert!(
+                !scan("a", leak).is_empty(),
+                "{}",
+                String::from_utf8_lossy(leak)
+            );
+        }
+        for fine in [
+            &b"latency=10.5 ms, lon=3.25"[..],
+            br#"{"lat": 10, "lon": 20}"#,
+            b"lat 10.5 alone",
+            b"Watches lat/lon fields",
+        ] {
+            assert!(
+                scan("a", fine).is_empty(),
+                "{}",
+                String::from_utf8_lossy(fine)
+            );
+        }
+    }
+
+    #[test]
+    fn labels_and_values_split_by_whitespace_or_escapes_are_caught() {
+        // Cell labels and coordinates share one separator rule: line breaks, tabs,
+        // long runs of spaces, and JSON-escaped line breaks between label and value.
+        assert!(!scan("r.json", "\"tac\":\n 7".as_bytes()).is_empty());
+        assert!(!scan("r.json", "eci\t4097".as_bytes()).is_empty());
+        assert!(!scan("r.json", r#"\"pci\":\n\n      101"#.as_bytes()).is_empty());
+        let spaced = format!("\"lat\":{}10.1234, \"lon\": -30.5678", " ".repeat(40));
+        assert!(has_labelled_coordinates(&spaced));
+        // Padding beyond the 200-byte nearness between label and value: the value is
+        // still right next to the longitude.
+        let padded = format!("\"lat\":{}10.1234, \"lon\": -30.5678", " ".repeat(240));
+        assert!(has_labelled_coordinates(&padded));
+        let padded = format!("\"lat\": 10.1234, \"lon\":{}-30.5678", " ".repeat(240));
+        assert!(has_labelled_coordinates(&padded));
+        // One very long E7 value and many far longitudes stay fast (no window
+        // sized by the longest span).
+        let mut hostile = format!("\"latitudeE7\": {}, \"lon\": -30.5", "9".repeat(200_000));
+        for _ in 0..20_000 {
+            hostile.push_str(&format!("{}\"lon\": -30.5 ", " ".repeat(300)));
+        }
+        let started = std::time::Instant::now();
+        assert!(
+            has_labelled_coordinates(&hostile),
+            "the first longitude is near the long value"
+        );
+        let mut far = format!("\"latitudeE7\": {}{}", "9".repeat(200_000), " ".repeat(500));
+        for _ in 0..20_000 {
+            far.push_str(&format!("{}\"lat\": 10.5 ", " ".repeat(300)));
+        }
+        far.push_str("\"longitudeE7\": 5");
+        has_labelled_coordinates(&far);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert!(has_labelled_coordinates(
+            r#"\"lat\":\n  10.1234,\n\"lon\":\t-30.5678"#
+        ));
+    }
+
+    #[test]
+    fn the_scan_catches_snake_case_labels_and_14_digit_grouped_imeis() {
+        for leak in [
+            &b"cell_identity: 4097"[..],
+            br#"{"tracking_area_code": 7}"#,
+            b"imei 35-209900-176148",
+            b"imei 35 209900 176148",
+        ] {
+            assert!(
+                !scan("a", leak).is_empty(),
+                "{}",
+                String::from_utf8_lossy(leak)
+            );
+        }
+        assert!(scan("a", b"2026-12-13 15:00:23 PLMN 001-01").is_empty());
+        assert!(scan("a", b"cell_identity and tracking_area_code fields").is_empty());
+    }
+
+    #[test]
+    fn secret_looking_boolean_settings_are_kept() {
+        let red = redact_config(
+            "[api_auth]\nrequire_auth = true\nauth_enabled = false # note\npassword = \"true\"\nntfy_key = 1234\n",
+        );
+        assert!(red.contains("require_auth = true"), "{red}");
+        assert!(red.contains("auth_enabled = false"), "{red}");
+        assert!(red.contains("password = \"REDACTED\""), "{red}");
+        assert!(
+            red.contains("ntfy_key = \"REDACTED\"") && !red.contains("1234"),
+            "{red}"
+        );
+    }
+
+    #[test]
+    fn multiline_arrays_are_redacted_whole_and_end_where_they_end() {
+        // A `]` inside an element string does not end the array, and a nested
+        // array's line is never read as a table header.
+        let red = redact_config("tokens = [\n  \"a]b\",\n  \"c\",\n  [1234]\n]\non6 = true\n");
+        assert!(red.contains("tokens = \"REDACTED\""), "{red}");
+        assert!(!red.contains("1234") && red.contains("on6 = true"), "{red}");
+        // A `[` inside a string does not keep the array open past its end.
+        let red = redact_config("list = [\n  \"[é\",\n  'é[[', # é ]\n]\non7 = true\n");
+        assert!(red.contains("on7 = true"), "{red}");
+        // A nested array opening on the first line.
+        let red = redact_config("ids = [[1],\n  [5678]\n]\non8 = true\n");
+        assert!(!red.contains("5678") && red.contains("on8 = true"), "{red}");
+        // A comment holding a bracket.
+        let red = redact_config("hosts = [ # [old]\n  [9012]\n]\non9 = false\n");
+        assert!(
+            !red.contains("9012") && red.contains("on9 = false"),
+            "{red}"
+        );
+        // A multiline string closed by four or five quotes: the extra quotes end it,
+        // they do not open a one-line string that swallows the closing `]`.
+        let red = redact_config("arr = [\"\"\"abc\"\"\"\"]\nimsi_requested = true\n");
+        assert!(red.contains("imsi_requested = true"), "{red}");
+        let red = redact_config("arr = ['''abc''''']\nnull_cipher = true\n");
+        assert!(red.contains("null_cipher = true"), "{red}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_prev_bundle_must_hold_regular_files() {
+        let (a, p) = (tmp("preva"), tmp("prevp"));
+        write_bundle(&a, "{\"x\":1}", None);
+        std::fs::create_dir_all(&p).unwrap();
+        for n in ["BUNDLE-HASH", "MANIFEST.json"] {
+            std::os::unix::fs::symlink(a.join(n), p.join(n)).unwrap();
+        }
+        let e = read_bundle_hash(&p).unwrap_err();
+        assert!(e.contains("not a regular file"), "{e}");
+        assert!(read_bundle_hash(&a).is_ok());
+        let _ = std::fs::remove_dir_all(&a);
+        let _ = std::fs::remove_dir_all(&p);
+    }
+
+    fn ssh_string(out: &mut Vec<u8>, s: &[u8]) {
+        out.extend_from_slice(&(s.len() as u32).to_be_bytes());
+        out.extend_from_slice(s);
+    }
+
+    /// A structurally valid Ed25519 SSHSIG blob (dummy key and signature
+    /// bytes), with the given namespace, reserved field and hash algorithm.
+    fn sshsig_with(namespace: &str, reserved: &[u8], hash: &[u8]) -> Vec<u8> {
+        let (mut key, mut sig) = (Vec::new(), Vec::new());
+        ssh_string(&mut key, b"ssh-ed25519");
+        ssh_string(&mut key, &[7; 32]);
+        ssh_string(&mut sig, b"ssh-ed25519");
+        ssh_string(&mut sig, &[9; 64]);
+        let mut b = b"SSHSIG".to_vec();
+        b.extend_from_slice(&1u32.to_be_bytes());
+        for field in [&key[..], namespace.as_bytes(), reserved, hash, &sig[..]] {
+            ssh_string(&mut b, field);
+        }
+        b
+    }
+
+    fn sshsig_blob(namespace: &str) -> Vec<u8> {
+        sshsig_with(namespace, b"", b"sha512")
+    }
+
+    #[test]
+    fn every_byte_of_an_sshsig_has_a_fixed_meaning() {
+        assert_eq!(check_sshsig(&sshsig_blob(NAMESPACE)), Some(()));
+        assert_eq!(
+            check_sshsig(&sshsig_with(NAMESPACE, b"", b"sha256")),
+            Some(())
+        );
+        // Data in the reserved field, an unknown hash, or a key or signature that
+        // is not an exact Ed25519 blob could carry anything past the scan.
+        assert!(check_sshsig(&sshsig_with(NAMESPACE, b"001010123456789", b"sha512")).is_none());
+        assert!(check_sshsig(&sshsig_with(NAMESPACE, b"", b"md5")).is_none());
+        let mut key = Vec::new();
+        ssh_string(&mut key, b"ssh-ed25519");
+        ssh_string(&mut key, &[7; 32]);
+        assert_eq!(ssh_public_key_alg(&key), Some(&b"ssh-ed25519"[..]));
+        key.push(0);
+        assert!(ssh_public_key_alg(&key).is_none(), "trailing bytes");
+        let mut sig = Vec::new();
+        ssh_string(&mut sig, b"ssh-ed25519");
+        ssh_string(&mut sig, &[9; 63]);
+        assert!(
+            !is_ssh_signature(&sig, b"ssh-ed25519"),
+            "an Ed25519 signature is 64 bytes"
+        );
+        let mut unknown = Vec::new();
+        ssh_string(&mut unknown, b"x-unknown");
+        ssh_string(&mut unknown, b"payload");
+        assert!(ssh_public_key_alg(&unknown).is_none());
+        assert!(!is_ssh_signature(&unknown, b"x-unknown"));
+        // The signature algorithm must match the key's: an RSA signature under an
+        // Ed25519 key is refused, and ssh-rsa keys sign as rsa-sha2-256/512.
+        let mut rsa_sig = Vec::new();
+        ssh_string(&mut rsa_sig, b"rsa-sha2-512");
+        ssh_string(&mut rsa_sig, &[1; 256]);
+        assert!(!is_ssh_signature(&rsa_sig, b"ssh-ed25519"));
+        assert!(is_ssh_signature(&rsa_sig, b"ssh-rsa"));
+        // A well-formed RSA SSHSIG passes the structure check; like any signature it
+        // is accepted only once ssh-keygen has checked it (verify_dir).
+        let (mut k, mut b) = (Vec::new(), b"SSHSIG".to_vec());
+        ssh_string(&mut k, b"ssh-rsa");
+        ssh_string(&mut k, &[1, 0, 1]);
+        ssh_string(&mut k, &[0x55; 257]);
+        b.extend_from_slice(&1u32.to_be_bytes());
+        for f in [&k[..], NAMESPACE.as_bytes(), b"", b"sha512", &rsa_sig[..]] {
+            ssh_string(&mut b, f);
+        }
+        assert_eq!(check_sshsig(&b), Some(()));
+    }
+
+    fn armor(blob: &[u8]) -> String {
+        format!(
+            "-----BEGIN SSH SIGNATURE-----\n{}\n-----END SSH SIGNATURE-----\n",
+            crate::pull::base64_encode(blob)
+        )
+    }
+
+    #[test]
+    fn base64_refuses_misplaced_or_excess_padding() {
+        assert_eq!(base64_decode("TWFu").as_deref(), Some(&b"Man"[..]));
+        assert_eq!(base64_decode("TWE=").as_deref(), Some(&b"Ma"[..]));
+        assert_eq!(base64_decode("TQ==").as_deref(), Some(&b"M"[..]));
+        assert!(base64_decode("TQ===").is_none(), "three pads");
+        assert!(base64_decode("TWFuT").is_none(), "one leftover character");
+        assert!(
+            base64_decode("TQ=").is_none(),
+            "padding that does not complete a group"
+        );
+        assert!(base64_decode("T=Q=").is_none(), "padding inside");
+        assert!(base64_decode("TR==").is_none(), "non-zero leftover bits");
+    }
+
+    #[test]
+    fn a_signature_file_is_checked_without_allowed_signers() {
+        let d = tmp("sigjunk");
+        write_bundle(&d, "{\"x\":1}", None);
+        assert_eq!(verify_dir(&d, None, None).unwrap().1, Signature::Absent);
+        std::fs::write(d.join("MANIFEST.json.sig"), "imsi 001010123456789\n").unwrap();
+        assert!(verify_dir(&d, None, None).is_err(), "not an SSH signature");
+        let armored = armor(&sshsig_blob(NAMESPACE));
+        std::fs::write(d.join("MANIFEST.json.sig"), &armored).unwrap();
+        assert!(check_signature_armor(armored.as_bytes()).is_ok());
+        // The magic alone, another namespace, or trailing bytes are not a signature.
+        assert!(check_signature_armor(armor(b"SSHSIG").as_bytes()).is_err());
+        assert!(check_signature_armor(armor(&sshsig_blob("git")).as_bytes()).is_err());
+        let mut trailing = sshsig_blob(NAMESPACE);
+        trailing.push(0);
+        assert!(check_signature_armor(armor(&trailing).as_bytes()).is_err());
+        // An oversized file is refused without being read whole.
+        std::fs::write(d.join("MANIFEST.json.sig"), vec![b'A'; MAX_SIG_BYTES * 4]).unwrap();
+        assert!(verify_dir(&d, None, None).is_err());
+        std::fs::write(d.join("MANIFEST.json.sig"), &armored).unwrap();
+        assert!(
+            check_signature_armor(
+                b"-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----\n"
+            )
+            .is_err(),
+            "no SSHSIG magic"
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_valid_signature_is_checked_against_its_own_key_without_allowed_signers() {
+        let have = std::process::Command::new("ssh-keygen")
+            .arg("-?")
+            .output()
+            .is_ok();
+        if !have {
+            return;
+        }
+        let (d, other, keydir) = (tmp("sigself"), tmp("sigother"), tmp("sigkey"));
+        write_bundle(&d, "{\"x\":1}", None);
+        write_bundle(&other, "{\"x\":2}", None);
+        std::fs::create_dir_all(&keydir).unwrap();
+        let key = keydir.join("k");
+        assert!(
+            std::process::Command::new("ssh-keygen")
+                .args(["-q", "-t", "ed25519", "-N", "", "-C", "test", "-f"])
+                .arg(&key)
+                .status()
+                .unwrap()
+                .success()
+        );
+        for b in [&d, &other] {
+            assert!(
+                std::process::Command::new("ssh-keygen")
+                    .args(["-Y", "sign", "-n", NAMESPACE, "-f"])
+                    .arg(&key)
+                    .arg(b.join("MANIFEST.json"))
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+        }
+        assert_eq!(
+            verify_dir(&d, None, None).unwrap().1,
+            Signature::ValidSignerUnchecked
+        );
+        // Another manifest's signature does not verify for this one.
+        std::fs::copy(other.join("MANIFEST.json.sig"), d.join("MANIFEST.json.sig")).unwrap();
+        assert!(verify_dir(&d, None, None).is_err());
+        for x in [&d, &other, &keydir] {
+            let _ = std::fs::remove_dir_all(x);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_out_symlink_fails_before_any_work() {
+        let d = tmp("dangle");
+        std::fs::create_dir_all(&d).unwrap();
+        let out = d.join("out");
+        std::os::unix::fs::symlink(d.join("nowhere"), &out).unwrap();
+        let args: Vec<String> = [
+            "--dir",
+            d.to_str().unwrap(),
+            "--recording",
+            "r1",
+            "--out",
+            out.to_str().unwrap(),
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        // Also when --out is given with a trailing slash.
+        for o in [
+            out.to_str().unwrap().to_string(),
+            format!("{}/", out.display()),
+        ] {
+            let mut args = args.clone();
+            *args.last_mut().unwrap() = o;
+            match create(&args) {
+                Err(Err2::Usage(e)) => assert!(e.contains("already exists"), "{e}"),
+                Err(Err2::Fail(e)) => panic!("ran on past the --out check: {e}"),
+                Ok(()) => panic!("created"),
+            }
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn the_capture_is_staged_beside_the_output_not_in_the_temp_dir() {
+        let d = tmp("stage");
+        std::fs::create_dir_all(&d).unwrap();
+        let out = d.join("bundle-out");
+        let s = staging_dir_beside(&out).unwrap();
+        assert_eq!(s.parent(), Some(d.as_path()));
+        assert!(
+            s.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(".orx-bundle-staging-")
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&s).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

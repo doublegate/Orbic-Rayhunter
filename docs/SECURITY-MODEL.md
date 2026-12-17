@@ -249,9 +249,21 @@ identifiers or widen the attack surface:
   buffer** so a stalled SCAT/QCSuper reader cannot block the daemon's DIAG capture loop. On the
   single-core armv7 target it also enforces a **low concurrent-client cap (1-2)** to bound memory/CPU,
   rejecting further connections. It is the highest-exposure endpoint in the project and is treated as such.
-- **GPS intake API (T-OR-144) and fleet aggregation endpoint (T-OR-160), host-side.** v2.4.0 ships
-  GPS intake as an offline file import (`orx gps import`) with no listener; the rules below govern
-  the live endpoint when it lands. Authenticated,
+- **Live GPS intake over the hotspot (T-OR-215, v2.4.3): an owner-approved exception to the TLS
+  rule below.** A companion phone posts fixes to upstream's `POST /api/gps` on `:8080` over the
+  hotspot's Wi-Fi, which carries no TLS. The owner chose this (2026-12-17) over a tunnel, with these
+  conditions, enforced by patch 0080: the intake is **fail-closed** -- it refuses positions (`403`)
+  unless `[api_auth]` has a password, a config write cannot select `gps_mode = 2` without one
+  (`400`), and startup warns if `config.toml` does. Residual exposure, accepted: the Basic Auth
+  password and every position cross the Wi-Fi as plaintext HTTP, protected only by WPA2, so anyone
+  holding the hotspot key can read both; the password guards every route, not just GPS; it is set
+  only in `config.toml` through the root shell; and orx reads it only from `ORX_API_PASSWORD_FILE`
+  (mode 600) or `ORX_API_PASSWORD`, never argv. Stored fixes (`<entry>-gps.ndjson`) are precise
+  location history: `orx pull-logs` writes them owner-only and lists them in the pull manifest, and
+  `orx purge --pulled` deletes a recording only when a listed GPS file still matches its hash.
+- **GPS intake API (T-OR-144) and fleet aggregation endpoint (T-OR-160), host-side.** Apart from
+  the hotspot exception above, GPS intake is an offline file import (`orx gps import`) with no
+  listener; the rules below govern any other live endpoint. Authenticated,
   bound to loopback by default, with input validation at the boundary; they never accept or emit raw
   subscriber identifiers (scrubbed per [CELL-DATABASE.md](CELL-DATABASE.md)). **When either binds
   off-loopback** (a companion phone's GPS must cross a network), **TLS is required**, so
@@ -264,10 +276,19 @@ identifiers or widen the attack surface:
 - **Evidence-bundle signing (T-OR-145, v2.4.0).** Bundles are signed with the owner's own OpenSSH key
   (`ssh-keygen -Y sign`, namespace `orx-evidence`, so a signature cannot be replayed as a git or SSH
   signature); orx only passes the key path to `ssh-keygen` and never reads the key. Keys live outside
-  the repo. Verification uses an allowed-signers file and an explicit identity. Signing attests the
-  bundle; it is not scrubbing, which is why the bundle carries no capture bytes.
+  the repo. Verification uses an allowed-signers file and an explicit identity. Without them, a
+  present `MANIFEST.json.sig` is still checked (T-OR-215): it is exempt from the identifier scan, so it
+  must be a bounded, armored `SSHSIG` whose every field is fixed (v2.4.3) and a valid signature of
+  the manifest by its embedded key, checked with `ssh-keygen -Y check-novalidate`; without
+  `ssh-keygen` a signed bundle fails verification (the key and signature bytes are only bound to
+  the manifest by that check). That proves integrity against that key only, not who signed. Signing
+  attests the bundle; it is not scrubbing, which is why the bundle carries no capture bytes. The
+  unredacted capture snapshot that `bundle create` analyzes is staged owner-only beside `--out`, not
+  in the shared `/tmp`, and removed afterwards.
 - The mutable cell-observation DB lives in a dedicated gitignored `data/`/`archive/` tree, **not** in
   `backups/` (which holds immutable device-recovery images), to avoid mixing live state with recovery backups.
+  Its read-modify-write imports hold an exclusive lock on `<db>/.lock` (`0600`) so concurrent runs
+  cannot lose additions (T-OR-215).
 
 ## Detection blind spots (honesty)
 

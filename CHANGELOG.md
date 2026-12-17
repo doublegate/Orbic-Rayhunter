@@ -1,5 +1,107 @@
 ## [Unreleased]
 
+## [2.4.3] - 2026-12-17
+
+### Added
+
+- **Cell database extras** (T-OR-215, patch 0081 and `orx`): `rayhunter-check --cells` adds
+  neighbour-cell observations, RSRQ, the band each cell broadcasts in its SIB1 (with
+  `freqBandIndicator-v9e0` for bands above 64; never guessed from the EARFCN) and a SIB2 fingerprint
+  (FNV-1a over its UPER encoding, the same in every build). `orx cells list` shows each cell's band
+  and how many SIB2 versions it has sent.
+- **Per-recording metadata** (T-OR-215): `orx pull-logs` writes `pull-metadata.json` (versions, OS,
+  device, capture profile, detectors on; allowlisted fields only, no secret), `orx cells import`
+  records it for each recording of the archive, and `orx cells recordings` lists it.
+- **Live GPS from a companion phone** (T-OR-215, patch 0080): `GET /api/gps-records/{name}` serves a
+  recording's stored positions; `orx pull-logs` fetches them into `<name>-gps.ndjson` and
+  `orx gps import --dir <archive>` adds them to the track. Positions reach the daemon through
+  upstream's `POST /api/gps` (`gps_mode = 2`) over the hotspot, which now needs a login (see Security).
+- **QCSuper interop** (T-OR-215): `scripts/qmdl-to-dlf.py` converts a recording for
+  `qcsuper --dlf-read`; on 8 recordings QCSuper 2.1.4 matched our parser exactly on every LTE RRC and
+  NAS kind.
+- **Upstream submission staging** (T-OR-166): `scripts/upstream-prep.py` stages the `[UPSTREAM]`
+  series for EFF with this project's ticket and review references removed (comments and messages
+  only; `patches/` unchanged) and a branch per heuristic group; `docs/UPSTREAM-SUBMISSION.md`
+  summarizes each group. Opening the PRs remains the maintainer's step.
+
+### Security
+
+- **The GPS intake requires a login** (T-OR-215, patch 0080): `POST /api/gps` refuses positions
+  (`403`) unless `[api_auth]` has a password, a config write cannot select `gps_mode = 2` without one
+  (`400`), and startup warns. That password guards the whole web UI and API, is set only in
+  `config.toml`, and crosses the hotspot Wi-Fi as plain HTTP with the positions (WPA2 only): an
+  owner-approved exception to the TLS rule, documented in SECURITY-MODEL.
+- `orx purge --pulled` requires a listed `<name>-gps.ndjson` to match its pulled hash before deleting
+  the recording; pull metadata from the device is stored and printed with control characters
+  stripped.
+- `orx bundle verify` no longer passes a `MANIFEST.json.sig` it cannot check: the file is exempt
+  from the scan, and even a well-formed Ed25519 key and signature are 96 bytes only `ssh-keygen`
+  binds to the manifest, so without `ssh-keygen` a signed bundle fails verification. The structure
+  check also requires an empty reserved field, `sha256`/`sha512`, a known key algorithm and a
+  matching signature algorithm.
+
+### Changed
+
+- **Stock UI takeover watch** (T-OR-223, patch 0079): while the stock screen program is paused, the
+  daemon checks every 5 s that it is the same live process and releases the buttons if it is gone;
+  after a pause of 6 h or more a hand-back restarts it under its vendor watchdog instead of resuming
+  it; hand-backs and releases log how long it was paused. The Orbic template keeps the takeover off
+  until a multi-day run confirms the cause. Only a live program is signalled: a zombie is neither
+  resumed nor killed, and a hand-back to a program that died since the last check ends the
+  takeover; a failed restart resumes the program instead; its watchdog is recognized by exact name. After a restart the Menu press
+  is not replayed yet, so the stock menu opens on a second press (T-OR-226).
+
+### Fixed
+
+- **PR #97 review** (T-OR-215): a recording's GPS records are streamed rather than read into
+  memory, and each fix is flushed when written; a unit already set to `gps_mode = 2` without a login
+  can still take unrelated config changes; a SIB2 pairs only with the SIB1 just before it, even when
+  that SIB1 was not stored, and its repeat key includes the TAC; `orx map` places only SIB1 and
+  serving-cell sightings; a pull removes the previous `pull-metadata.json` before it writes any
+  recording; `orx` requires a TAC and lowercase
+  fingerprint on SIB2 rows, reports each cell's band from its latest SIB1, and drops a previous
+  `pull-metadata.json` when a new snapshot fails; `cells known-import` parses the export before
+  taking the database lock; the lock file is re-checked after opening; bundle verification reads at
+  most 16 KiB of `MANIFEST.json.sig`, checks the SSHSIG structure and namespace, decodes base64
+  strictly and canonically, finds E7 coordinates of any length and labelled coordinates split by
+  tabs or newlines, measures latitude/longitude nearness between the label-to-value spans (a
+  padded value is not out of reach), matches coordinates in logarithmic time per label, refuses a dangling `--out`
+  given with a trailing slash, and handles a TOML string closed by four or five quotes; `qmdl-to-dlf.py` skips a frame cut off inside an escape and leaves
+  no output file on failure; `upstream-prep.py` drops the `[UPSTREAM]` tag, checks the daemon crate
+  too and fails (with cargo's output) when the cleaned series does not build, rewrites continuation
+  lines, rejoins a stranded period, and keeps parentheticals that name no ticket; it leaves no
+  placeholder files behind when the check is interrupted, and never treats a Rust attribute as a
+  comment. `cells import` validates `pull-metadata.json` before writing anything, reading an
+  archive's GPS files is bounded at 16 MiB each, and a symlinked `--db` is refused even with a
+  trailing slash.
+
+- **Concurrent database imports could lose additions** (T-OR-215): `orx cells import`,
+  `orx cells known-import` and `orx gps import` now hold an exclusive advisory lock on `<db>/.lock`
+  (`0600`) from reading a stored file to writing it back. A run that finds the lock held waits up to
+  10 s, then fails naming the lock file.
+- **Evidence bundles** (T-OR-215, from the PR #87 reviews): the capture is copied to its snapshot
+  and hashed through a fixed 64 KiB buffer instead of being read whole into memory; the snapshot is
+  staged owner-only beside `--out` instead of in `/tmp`; a dangling `--out` symlink is refused
+  before any work; a `--prev` bundle must hold only regular files, as the verified bundle must.
+- **Bundle scan gaps** (T-OR-215): the scan now also refuses labelled coordinates
+  (`"lat": 10.1, "lon": -30.2`, `lat=... lng=...`, `latitudeE7`/`longitudeE7`), the labels
+  `cell_identity` and `tracking_area_code`, and 14-digit grouped identifiers (an IMEI without its
+  check digit, `35-209900-176148`, or space-grouped).
+- **Config redaction** (T-OR-215): a boolean whose key looks secret-bearing (`require_auth = true`)
+  is kept instead of being shown as `REDACTED`; a multiline array is skipped to its real closing
+  bracket (brackets inside strings and comments are ignored), so a `]` in an element cannot end it
+  early and a nested array's line is never copied as a table header.
+- **`orx bundle verify` ignored `MANIFEST.json.sig` without `--allowed-signers`** (T-OR-215): the
+  file must now be an armored OpenSSH signature and a valid signature of the manifest by its embedded
+  key (`-Y check-novalidate`); verify reports that the signer was not checked, and fails when
+  `ssh-keygen` is not installed (see Security).
+- **Cell and GPS intake validation** (T-OR-215): known-cell rows at 0,0 are malformed; a
+  known-import that matches no row fails even when `known.tsv` already exists; an observation whose
+  PLMN is not a 3-digit MCC and 2- or 3-digit MNC is refused; stored track lines with an invalid
+  position are counted and warned about instead of dropped silently; GPX tag and attribute names
+  match whole names only (`<trkptx>`, `latitude=` and text inside another attribute's value no longer
+  match); Google location history accepts a numeric `timestampMs`.
+
 ## [2.4.2] - 2026-12-17
 
 Fixes for the known issues listed in v2.4.1 (T-OR-221..T-OR-224), plus a security fix found while

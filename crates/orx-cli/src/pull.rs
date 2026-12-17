@@ -224,7 +224,7 @@ fn body_framing(head_str: &str) -> Result<(bool, Option<u64>), String> {
 
 /// Minimal standard-alphabet (RFC 4648) base64 encoder with padding. Encoding
 /// only -- it never parses untrusted input -- so orx-cli stays dependency-free.
-fn base64_encode(input: &[u8]) -> String {
+pub(crate) fn base64_encode(input: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
@@ -844,6 +844,111 @@ pub fn pull_logs(ip: &str, dir: &Path, timeout: Duration) -> Result<PullOutcome,
 
 /// As [`pull_logs`] but against an explicit address (so tests can use a loopback
 /// server on an arbitrary port).
+/// Fetch a recording's GPS records (`GET /api/gps-records/{name}`, v2.4.3) into
+/// `<name>-gps.ndjson`. A 404 is not an error: an older daemon has no such route,
+/// and a recording made before the file existed has none. An empty file is kept:
+/// the daemon creates one for every recording, so empty means no fixes (whether or
+/// not GPS was on), never that GPS was enabled.
+#[allow(clippy::too_many_arguments)]
+fn fetch_gps(
+    addr: SocketAddr,
+    path: &str,
+    to: &Path,
+    max: u64,
+    timeout: Duration,
+    outcome: &mut PullOutcome,
+    fresh: &mut std::collections::BTreeSet<String>,
+    name: &str,
+) -> Result<(), String> {
+    match download_to(addr, path, to, max, timeout) {
+        Ok(n) => {
+            outcome.bytes += n;
+            fresh.insert(format!("{name}-gps.ndjson"));
+            Ok(())
+        }
+        Err(PullError::NotFound) => Ok(()),
+        Err(e) => Err(format!("fetch {name}-gps.ndjson: {e}")),
+    }
+}
+
+/// The device facts recorded with a pull (`pull-metadata.json`), picked field by
+/// field from `/api/system-stats` and `/api/config` so no secret can reach it:
+/// versions, OS, device type, capture profile and the detectors that are on. They
+/// describe the device when it was pulled, not necessarily when each recording was
+/// made. Best effort: a failure is reported and the pull goes on.
+fn pull_metadata(stats: &str, config: &str, pulled_at: i64) -> Result<crate::json::Json, String> {
+    use crate::json::Json;
+    let stats = crate::json::parse(stats)?;
+    let config = crate::json::parse(config)?;
+    let meta = stats.get("runtime_metadata");
+    // Device-supplied text, printed later by `orx cells recordings`: stored with
+    // control and invisible characters stripped and the length bounded.
+    let text = |v: Option<&Json>| {
+        v.and_then(Json::as_str)
+            .map(|s| Json::Str(crate::check::san(s)))
+    };
+    let mut out = Json::Obj(std::collections::BTreeMap::new());
+    out.set("pulled_at", Json::Num(pulled_at as f64))?;
+    for (key, value) in [
+        (
+            "release_version",
+            text(meta.and_then(|m| m.get("release_version"))),
+        ),
+        (
+            "rayhunter_version",
+            text(meta.and_then(|m| m.get("rayhunter_version"))),
+        ),
+        ("system_os", text(meta.and_then(|m| m.get("system_os")))),
+        ("device", text(config.get("device"))),
+        ("capture_profile", text(config.get("capture_profile"))),
+    ] {
+        if let Some(value) = value {
+            out.set(key, value)?;
+        }
+    }
+    let detectors: Vec<Json> = match config.get("analyzers") {
+        Some(Json::Obj(map)) => map
+            .iter()
+            .filter(|(_, v)| v.as_bool() == Some(true))
+            .map(|(k, _)| Json::Str(crate::check::san(k)))
+            .collect(),
+        _ => Vec::new(),
+    };
+    out.set("detectors", Json::Arr(detectors))?;
+    Ok(out)
+}
+
+/// Remove a previous pull's `pull-metadata.json` before this pull writes anything,
+/// so no new recording can sit beside an earlier pull's facts, even if the pull
+/// fails part-way or the new snapshot cannot be taken.
+fn drop_pull_metadata(dir: &Path) -> Result<(), String> {
+    let path = dir.join("pull-metadata.json");
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("remove the old {}: {e}", path.display())),
+    }
+}
+
+fn write_pull_metadata(addr: SocketAddr, dir: &Path, timeout: Duration) {
+    const MAX: usize = 256 * 1024;
+    let path = dir.join("pull-metadata.json");
+    let result = (|| -> Result<(), String> {
+        let stats = http_get_string(addr, "/api/system-stats", MAX, timeout)
+            .map_err(|e| format!("fetch system stats: {e}"))?;
+        let config = http_get_string(addr, "/api/config", MAX, timeout)
+            .map_err(|e| format!("fetch config: {e}"))?;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        let meta = pull_metadata(&stats, &config, now)?;
+        write_atomic(&path, meta.to_json().as_bytes())
+    })();
+    if let Err(e) = result {
+        eprintln!("warning: pull metadata not recorded: {e}");
+    }
+}
+
 pub fn pull_logs_at(
     addr: SocketAddr,
     dir: &Path,
@@ -851,6 +956,7 @@ pub fn pull_logs_at(
 ) -> Result<PullOutcome, String> {
     const MAX_MANIFEST: usize = 4 * 1024 * 1024;
     const MAX_QMDL: u64 = 512 * 1024 * 1024;
+    const MAX_GPS: u64 = 16 * 1024 * 1024;
     // Any directory this creates is 0700: the captures inside hold subscriber
     // identifiers. (An existing directory keeps the permissions its owner chose.)
     {
@@ -885,10 +991,13 @@ pub fn pull_logs_at(
     let mut fresh: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let manifest_path = dir.join("PULL-MANIFEST.txt");
     let prior_manifest = read_pull_manifest(&manifest_path)?;
+    drop_pull_metadata(dir)?;
     for r in &recordings {
         let qmdl = dir.join(format!("{}.qmdl", r.name));
         let nd = dir.join(format!("{}.ndjson", r.name));
         let nd_path = format!("/api/analysis-report/{}", r.name);
+        let gps = dir.join(format!("{}-gps.ndjson", r.name));
+        let gps_path = format!("/api/gps-records/{}", r.name);
         // Skippable only when the recording is completed, its manifest size is
         // known and unchanged since the last pull, and its QMDL is on disk.
         let unchanged = r.completed
@@ -911,6 +1020,18 @@ pub fn pull_logs_at(
                     Err(PullError::NotFound) => {}
                     Err(e) => return Err(format!("fetch {}.ndjson: {e}", r.name)),
                 }
+            }
+            if !is_regular_file(&gps) {
+                fetch_gps(
+                    addr,
+                    &gps_path,
+                    &gps,
+                    MAX_GPS,
+                    timeout,
+                    &mut outcome,
+                    &mut fresh,
+                    &r.name,
+                )?;
             }
         } else {
             let nq = download_to(
@@ -937,6 +1058,16 @@ pub fn pull_logs_at(
                 }
                 Err(e) => return Err(format!("fetch {}.ndjson: {e}", r.name)),
             }
+            fetch_gps(
+                addr,
+                &gps_path,
+                &gps,
+                MAX_GPS,
+                timeout,
+                &mut outcome,
+                &mut fresh,
+                &r.name,
+            )?;
         }
         // Record skippable state for a completed recording whose QMDL is present
         // at a known size, so the live recording is re-pulled next run. A missing
@@ -946,6 +1077,7 @@ pub fn pull_logs_at(
             new_state.push((r.name.clone(), sz));
         }
     }
+    write_pull_metadata(addr, dir, timeout);
     // Build the manifest from EVERY .qmdl/.ndjson present in `dir`, not only this
     // run's recordings, so a previously pulled capture that has since been purged
     // off the device keeps its entry (its file is still here). Written atomically.
@@ -1755,9 +1887,10 @@ mod tests {
             ("/api/qmdl/1796", "BBBB"),
             ("/api/analysis-report/1796", "{\"report_version\":2}\n"),
         ];
-        // Run 1: manifest + both recordings' qmdl+ndjson = 5 connections.
-        // Run 2: manifest + only the live 1796's qmdl+ndjson (1795 is skipped) = 3.
-        let addr = serve(8, routes);
+        // Run 1: manifest + both recordings' qmdl+ndjson+gps(404) + 2 metadata = 9.
+        // Run 2: manifest + 1795's missing gps(404) + the live 1796's
+        // qmdl+ndjson+gps(404) + 2 metadata = 7 (1795's QMDL is skipped).
+        let addr = serve(16, routes);
         let dir = tmp();
 
         let o1 = pull_logs_at(addr, &dir, Duration::from_secs(3)).unwrap();
@@ -1781,9 +1914,10 @@ mod tests {
             ("/api/qmdl-manifest", manifest),
             ("/api/qmdl/1795", "AAAAA"),
         ];
-        // Run 1: manifest + qmdl + ndjson(404) = 3. Run 2: manifest + ndjson(404)
-        // = 2 (the QMDL is NOT re-downloaded). Run 3: manifest + ndjson = 2.
-        let addr = serve(7, routes);
+        // Each run also asks for the GPS file (404) and 2 metadata routes (404).
+        // Run 1: manifest + qmdl + ndjson(404) + 3 = 6. Run 2: manifest +
+        // ndjson(404) + 3 = 5 (the QMDL is NOT re-downloaded). Run 3: 5.
+        let addr = serve(16, routes);
         let parent = tmp();
         let dir = parent.join("captures");
 
@@ -2066,5 +2200,111 @@ mod tests {
 
     fn tmp() -> crate::testutil::TestDir {
         crate::testutil::TestDir::new("pull")
+    }
+
+    // --- T-OR-215: GPS records and pull metadata ---
+
+    #[test]
+    fn a_recordings_gps_records_are_pulled_and_manifested() {
+        use std::os::unix::fs::PermissionsExt;
+        let manifest =
+            r#"{"entries":[{"name":"1795","qmdl_size_bytes":5,"stop_reason":"UserRequested"}]}"#;
+        let gps = "{\"latest_packet_timestamp\":null,\"system_time\":1797000000,\"lat\":10.0,\"lon\":-30.0}\n";
+        let routes = vec![
+            ("/api/qmdl-manifest", manifest),
+            ("/api/qmdl/1795", "AAAAA"),
+            ("/api/gps-records/1795", gps),
+        ];
+        let addr = serve(16, routes);
+        let dir = tmp();
+        pull_logs_at(addr, &dir, Duration::from_secs(3)).unwrap();
+        let path = dir.join("1795-gps.ndjson");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), gps);
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "GPS records are location history");
+        let manifest = std::fs::read_to_string(dir.join("PULL-MANIFEST.txt")).unwrap();
+        assert!(manifest.contains("  1795-gps.ndjson"), "{manifest}");
+    }
+
+    #[test]
+    fn a_failed_pull_leaves_no_earlier_metadata_beside_its_recordings() {
+        let dir = tmp();
+        std::fs::write(
+            dir.join("pull-metadata.json"),
+            r#"{"release_version":"old"}"#,
+        )
+        .unwrap();
+        // The new recording's report download fails (500) after its QMDL is written:
+        // the pull fails, and the old snapshot must already be gone.
+        let manifest =
+            r#"{"entries":[{"name":"1795","qmdl_size_bytes":5,"stop_reason":"UserRequested"}]}"#;
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for _ in 0..3 {
+                let Ok((mut s, _)) = l.accept() else { break };
+                let mut req = [0u8; 2048];
+                let n = s.read(&mut req).unwrap_or(0);
+                let line = String::from_utf8_lossy(&req[..n]).to_string();
+                let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
+                let resp = match path.as_str() {
+                    "/api/qmdl-manifest" => format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{manifest}",
+                        manifest.len()
+                    ),
+                    "/api/qmdl/1795" => {
+                        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nAAAAA".to_string()
+                    }
+                    _ => "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n"
+                        .to_string(),
+                };
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+        assert!(pull_logs_at(addr, &dir, Duration::from_secs(3)).is_err());
+        assert!(
+            dir.join("1795.qmdl").is_file(),
+            "the new recording was written"
+        );
+        assert!(
+            !dir.join("pull-metadata.json").exists(),
+            "an earlier pull's facts must not describe this pull"
+        );
+    }
+
+    #[test]
+    fn pull_metadata_keeps_only_the_allowlisted_fields() {
+        let stats = r#"{"runtime_metadata":{"release_version":"2.4.3","rayhunter_version":"0.13.0","system_os":"Linux 3.18.48","arch":"armv7l"},"battery_status":{"level":90}}"#;
+        let config = r#"{"device":"orbic","capture_profile":"full","ntfy_url":"https://ntfy.example/secret-topic","api_auth":{"username":"admin","password":"hunter2"},"analyzers":{"null_cipher":true,"imsi_paging":false,"cell_consistency":true}}"#;
+        let meta = pull_metadata(stats, config, 1797000000).unwrap().to_json();
+        for want in [
+            "2.4.3",
+            "0.13.0",
+            "Linux 3.18.48",
+            "orbic",
+            "full",
+            "null_cipher",
+            "cell_consistency",
+        ] {
+            assert!(meta.contains(want), "missing {want}: {meta}");
+        }
+        for leaked in [
+            "secret-topic",
+            "hunter2",
+            "admin",
+            "ntfy",
+            "imsi_paging",
+            "battery",
+        ] {
+            assert!(!meta.contains(leaked), "leaked {leaked}: {meta}");
+        }
+        // Device text is stored without control characters.
+        let hostile = r#"{"runtime_metadata":{"release_version":"2.4.3\u001b[31m"}}"#;
+        let meta = pull_metadata(hostile, "{}", 0).unwrap();
+        assert_eq!(
+            meta.get("release_version")
+                .and_then(crate::json::Json::as_str),
+            Some("2.4.3[31m")
+        );
     }
 }

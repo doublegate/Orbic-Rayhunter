@@ -57,7 +57,9 @@ UX items have web tests.
       maintainer writes the description + comments and discloses AI assistance). **Ordered after
       T-OR-167:** each heuristic goes upstream only once its live-carrier false-positive baseline
       from the T-OR-167 soak (and its lab TP rate, T-OR-157) is recorded, so EFF receives calibrated
-      detectors, not uncalibrated ones.
+      detectors, not uncalibrated ones. **Prepared in v2.4.3:** `scripts/upstream-prep.py` stages
+      the series with local references stripped and a branch per heuristic group;
+      [docs/UPSTREAM-SUBMISSION.md](../docs/UPSTREAM-SUBMISSION.md) summarizes each group.
 - [ ] T-OR-167: extended multi-day soak with an active SIM; hourly PERFORMANCE.md samples; confirm no
       regression in CPU/RSS/battery/storage with the full detector set on. **This soak also produces
       the real-carrier false-positive baseline** that completes T-OR-061 (the half T-OR-157's lab

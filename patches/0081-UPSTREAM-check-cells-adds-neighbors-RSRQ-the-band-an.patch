@@ -1,0 +1,509 @@
+From 98d05f15095d879354b3ca038d386ea6cc1cb3dc Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Thu, 17 Dec 2026 01:00:29 -0500
+Subject: [UPSTREAM] check: --cells adds neighbors, RSRQ, the band and a SIB2
+ fingerprint
+
+The cell export (--cells) gave each cell's identity (SIB1) and serving
+measurements only. It now also emits (T-OR-215):
+
+- neighbor: one line per cell of an ML1 neighbor measurement (PCI,
+  EARFCN, RSRP, RSRQ), each repeated at most once a minute;
+- RSRQ on serving measurements;
+- the band a cell broadcasts in its SIB1 (freqBandIndicator, or for
+  bands above 64 freqBandIndicator-v9e0 from the encoded late
+  non-critical extension). Measurements carry the EARFCN and no band:
+  the band comes only from the broadcast, never from a hand-kept
+  EARFCN table;
+- sib2: a fingerprint of the SIB2 that follows a cell's SIB1 (within
+  2 s, once per SIB1, the pairing cell_consistency uses), FNV-1a-64 over
+  its UPER encoding so a stored value means the same in every build.
+
+observe() now returns every observation a message yields.
+
+Tests: FNV-1a reference values; the band from a plain SIB1, from the
+v9e0 extension, and none when the extension is missing; the SIB2
+fingerprint is equal across decodes and pinned; SIB2 pairing within
+2 s and once per SIB1; the neighbor repeat window. On a real recording:
+all four kinds appear, including band 66 from the v9e0 extension.
+---
+ check/src/cells.rs | 368 +++++++++++++++++++++++++++++++++++++++++----
+ check/src/main.rs  |   2 +-
+ 2 files changed, 339 insertions(+), 31 deletions(-)
+
+diff --git a/check/src/cells.rs b/check/src/cells.rs
+index c718686..5838ebe 100644
+--- a/check/src/cells.rs
++++ b/check/src/cells.rs
+@@ -1,14 +1,22 @@
+ //! Cell-observation export (`--cells`): one JSON line per observed cell, for a
+ //! long-term cell database on the host (T-OR-142).
+ //!
+-//! Two kinds of observation come out of a QMDL recording:
++//! Four kinds of observation come out of a QMDL recording:
+ //!
+ //! - `sib1`: a cell's identity from its SIB1 broadcast -- PLMN (MCC-MNC),
+-//!   tracking area code and E-UTRAN cell identity (ECI);
+-//! - `serving`: an ML1 serving-cell measurement -- PCI, EARFCN and RSRP.
++//!   tracking area code, E-UTRAN cell identity (ECI) and the band it
++//!   broadcasts (`freqBandIndicator`, or `freqBandIndicator-v9e0` above 64);
++//! - `sib2`: a fingerprint of the SIB2 that follows a cell's SIB1 (FNV-1a over
++//!   its UPER encoding, stable across builds), with that cell's identity, so a
++//!   change in a cell's radio parameters shows in the database (T-OR-215);
++//! - `serving`: an ML1 serving-cell measurement -- PCI, EARFCN, RSRP and RSRQ;
++//! - `neighbor`: one cell of an ML1 neighbor measurement -- PCI, EARFCN, RSRP
++//!   and RSRQ.
+ //!
+-//! Each kind is emitted when the cell changes, and otherwise at most once per
++//! Each is emitted when it changes, and otherwise at most once per
+ //! `REPEAT_SECONDS` per cell, so a long recording yields a compact series.
++//! Measurements carry the EARFCN and no band: the band comes only from what
++//! the cells broadcast, never from a hand-kept EARFCN table.
+ //!
+ //! **The output identifies cells, which locates the unit.** Keep it in
+ //! gitignored storage; never commit or share it unscrubbed.
+@@ -20,12 +28,23 @@ use rayhunter::analysis::information_element::{InformationElement, LteInformatio
+ use rayhunter::analysis::measurement::Ml1Measurement;
+ use rayhunter::diag::Message;
+ use rayhunter::gsmtap::parser as gsmtap_parser;
+-use rayhunter::telcom_parser::lte_rrc::{BCCH_DL_SCH_MessageType, BCCH_DL_SCH_MessageType_c1};
++use rayhunter::telcom_parser::lte_rrc::{
++    BCCH_DL_SCH_MessageType, BCCH_DL_SCH_MessageType_c1, SystemInformation,
++    SystemInformation_r8_IEsSib_TypeAndInfo_Entry, SystemInformationBlockType1,
++    SystemInformationBlockType1_v8h0_IEs, SystemInformationCriticalExtensions,
++};
+ use serde::Serialize;
+ 
+ /// A repeat of an unchanged cell is emitted at most this often.
+ pub const REPEAT_SECONDS: i64 = 60;
+ 
++/// A SIB2 is attributed to the cell whose SIB1 came at most this long before it
++/// (the pairing `cell_consistency` uses).
++const SIB2_PAIRING_MILLIS: i64 = 2000;
++
++/// The SIB1 band value that means "see `freqBandIndicator-v9e0`" (bands above 64).
++const BAND_SEE_V9E0: u8 = 64;
++
+ #[derive(Debug, Clone, PartialEq, Serialize)]
+ pub struct CellObservation {
+     /// The recording the observation came from (file name without extension).
+@@ -46,6 +65,14 @@ pub struct CellObservation {
+     pub earfcn: Option<u32>,
+     #[serde(skip_serializing_if = "Option::is_none")]
+     pub rsrp_dbm: Option<f32>,
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub rsrq_db: Option<f32>,
++    /// The E-UTRA band a cell broadcasts in its SIB1.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub band: Option<u16>,
++    /// FNV-1a-64 of the SIB2's UPER encoding, as 16 hex digits.
++    #[serde(skip_serializing_if = "Option::is_none")]
++    pub sib2_fp: Option<String>,
+ }
+ 
+ /// Turns messages into deduplicated observations for one recording.
+@@ -55,6 +82,58 @@ pub struct CellExtractor {
+     last: HashMap<String, DateTime<FixedOffset>>,
+     /// The last cell key of each kind (a change is always emitted).
+     current: HashMap<&'static str, String>,
++    /// The last SIB1's cell (PLMN, TAC, ECI) and time, for pairing its SIB2.
++    last_sib1: Option<(String, u32, u32, DateTime<FixedOffset>)>,
++}
++
++/// FNV-1a, 64-bit: a fixed, documented hash, so a fingerprint stored in the
++/// database means the same thing whatever build computed it.
++fn fnv1a64(bytes: &[u8]) -> u64 {
++    bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, b| {
++        (hash ^ u64::from(*b)).wrapping_mul(0x0000_0100_0000_01b3)
++    })
++}
++
++/// The band a SIB1 broadcasts: `freqBandIndicator`, or for bands above 64 the
++/// `freqBandIndicator-v9e0` carried in its late non-critical extension
++/// (TS 36.331 sets the first to 64 then). `None` when it cannot be read.
++fn sib1_band(sib1: &SystemInformationBlockType1) -> Option<u16> {
++    let band = sib1.freq_band_indicator.0;
++    if band != BAND_SEE_V9E0 {
++        return (band > 0).then_some(u16::from(band));
++    }
++    let late = sib1
++        .non_critical_extension
++        .as_ref()?
++        .late_non_critical_extension
++        .as_ref()?;
++    let v8h0: SystemInformationBlockType1_v8h0_IEs =
++        rayhunter::telcom_parser::decode(&late.0).ok()?;
++    v8h0.non_critical_extension?
++        .freq_band_indicator_v9e0
++        .map(|b| b.0)
++}
++
++/// The SIB2 a SystemInformation message carries, if any.
++fn sib2_of(
++    si: &SystemInformation,
++) -> Option<&rayhunter::telcom_parser::lte_rrc::SystemInformationBlockType2> {
++    let SystemInformationCriticalExtensions::SystemInformation_r8(r8) = &si.critical_extensions
++    else {
++        return None;
++    };
++    r8.sib_type_and_info.0.iter().find_map(|entry| match entry {
++        SystemInformation_r8_IEsSib_TypeAndInfo_Entry::Sib2(sib2) => Some(sib2),
++        _ => None,
++    })
++}
++
++/// The SIB2 fingerprint: FNV-1a-64 of its UPER encoding, as 16 hex digits.
++fn sib2_fingerprint(
++    sib2: &rayhunter::telcom_parser::lte_rrc::SystemInformationBlockType2,
++) -> Option<String> {
++    let bytes = rayhunter::telcom_parser::encode(sib2).ok()?;
++    Some(format!("{:016x}", fnv1a64(&bytes)))
+ }
+ 
+ /// Fold a big-endian bit string of exactly `len` bits (at most 32).
+@@ -68,9 +147,24 @@ impl CellExtractor {
+             recording: recording.to_string(),
+             last: HashMap::new(),
+             current: HashMap::new(),
++            last_sib1: None,
+         }
+     }
+ 
++    /// Whether an observation of `key` at `time` is due, by key alone (no "current
++    /// cell of this kind"): for neighbor and SIB2 observations, several of which
++    /// are current at once.
++    fn due_each(&mut self, key: String, time: DateTime<FixedOffset>) -> bool {
++        let stale = self
++            .last
++            .get(&key)
++            .is_none_or(|prev| time < *prev || (time - *prev).num_seconds() >= REPEAT_SECONDS);
++        if stale {
++            self.last.insert(key, time);
++        }
++        stale
++    }
++
+     /// Whether an observation of `key` at `time` is due.
+     fn due(&mut self, kind: &'static str, key: String, time: DateTime<FixedOffset>) -> bool {
+         let changed = self.current.get(kind) != Some(&key);
+@@ -98,45 +192,89 @@ impl CellExtractor {
+             pci: None,
+             earfcn: None,
+             rsrp_dbm: None,
++            rsrq_db: None,
++            band: None,
++            sib2_fp: None,
+         }
+     }
+ 
+-    /// The observation one DIAG message yields, if any.
+-    pub fn observe(&mut self, message: Message) -> Option<CellObservation> {
++    /// The observations one DIAG message yields (none, one, or one per neighbor).
++    pub fn observe(&mut self, message: Message) -> Vec<CellObservation> {
+         if let Message::Log {
+             timestamp, body, ..
+         } = &message
+-            && let Some(Ml1Measurement::ServingCell(c)) = Ml1Measurement::from_log_body(body)
+         {
+             let time = timestamp.to_datetime();
+-            if !rayhunter::analysis::measurement::rsrp_in_range(c.rsrp_dbm) {
+-                return None;
+-            }
+-            let key = format!("serving:{}:{}", c.earfcn, c.pci);
+-            if !self.due("serving", key, time) {
+-                return None;
++            match Ml1Measurement::from_log_body(body) {
++                Some(Ml1Measurement::ServingCell(c)) => {
++                    if !rayhunter::analysis::measurement::rsrp_in_range(c.rsrp_dbm) {
++                        return Vec::new();
++                    }
++                    let key = format!("serving:{}:{}", c.earfcn, c.pci);
++                    if !self.due("serving", key, time) {
++                        return Vec::new();
++                    }
++                    let mut o = self.observation(time, "serving");
++                    o.pci = Some(c.pci);
++                    o.earfcn = Some(c.earfcn);
++                    o.rsrp_dbm = Some(c.rsrp_dbm);
++                    o.rsrq_db = c.rsrq_db;
++                    return vec![o];
++                }
++                Some(Ml1Measurement::NeighborCells(n)) => {
++                    let mut out = Vec::new();
++                    for cell in &n.cells {
++                        if !rayhunter::analysis::measurement::rsrp_in_range(cell.rsrp_dbm) {
++                            continue;
++                        }
++                        let key = format!("neighbor:{}:{}", n.earfcn, cell.pci);
++                        if !self.due_each(key, time) {
++                            continue;
++                        }
++                        let mut o = self.observation(time, "neighbor");
++                        o.pci = Some(cell.pci);
++                        o.earfcn = Some(n.earfcn);
++                        o.rsrp_dbm = Some(cell.rsrp_dbm);
++                        o.rsrq_db = cell.rsrq_db;
++                        out.push(o);
++                    }
++                    return out;
++                }
++                _ => {}
+             }
+-            let mut o = self.observation(time, "serving");
+-            o.pci = Some(c.pci);
+-            o.earfcn = Some(c.earfcn);
+-            o.rsrp_dbm = Some(c.rsrp_dbm);
+-            return Some(o);
+         }
+-        let (timestamp, gsmtap) = gsmtap_parser::parse(message).ok()??;
++        let Some((timestamp, gsmtap)) = gsmtap_parser::parse(message).ok().flatten() else {
++            return Vec::new();
++        };
+         let time = timestamp.to_datetime();
+-        let ie = InformationElement::try_from(&gsmtap).ok()?;
++        let Ok(ie) = InformationElement::try_from(&gsmtap) else {
++            return Vec::new();
++        };
+         let InformationElement::LTE(lte) = &ie else {
+-            return None;
++            return Vec::new();
+         };
+         let LteInformationElement::BcchDlSch(sch) = lte.as_ref() else {
+-            return None;
+-        };
+-        let BCCH_DL_SCH_MessageType::C1(BCCH_DL_SCH_MessageType_c1::SystemInformationBlockType1(
+-            sib1,
+-        )) = &sch.message
+-        else {
+-            return None;
++            return Vec::new();
+         };
++        match &sch.message {
++            BCCH_DL_SCH_MessageType::C1(
++                BCCH_DL_SCH_MessageType_c1::SystemInformationBlockType1(sib1),
++            ) => self.sib1(time, sib1).into_iter().collect(),
++            BCCH_DL_SCH_MessageType::C1(BCCH_DL_SCH_MessageType_c1::SystemInformation(si)) => {
++                self.sib2(time, si).into_iter().collect()
++            }
++            _ => Vec::new(),
++        }
++    }
++
++    fn sib1(
++        &mut self,
++        time: DateTime<FixedOffset>,
++        sib1: &SystemInformationBlockType1,
++    ) -> Option<CellObservation> {
++        // Any SIB1 replaces the pending one, even one that is not stored below: a SIB2
++        // pairs only with the SIB1 just before it, never an earlier cell's.
++        self.last_sib1 = None;
+         let cari = &sib1.cell_access_related_info;
+         let eci = fold_bits(cari.cell_identity.0.iter().map(|b| *b), 28)?;
+         let tac = fold_bits(cari.tracking_area_code.0.iter().map(|b| *b), 16)?;
+@@ -154,7 +292,9 @@ impl CellExtractor {
+         let mcc: String = mcc_digits.iter().map(|d| d.0.to_string()).collect();
+         let mnc: String = mnc_digits.iter().map(|d| d.0.to_string()).collect();
+         let plmn = format!("{mcc}-{mnc}");
+-        let key = format!("sib1:{plmn}:{tac}:{eci}");
++        self.last_sib1 = Some((plmn.clone(), tac, eci, time));
++        let band = sib1_band(sib1);
++        let key = format!("sib1:{plmn}:{tac}:{eci}:{}", band.unwrap_or(0));
+         if !self.due("sib1", key, time) {
+             return None;
+         }
+@@ -162,6 +302,32 @@ impl CellExtractor {
+         o.plmn = Some(plmn);
+         o.tac = Some(tac);
+         o.eci = Some(eci);
++        o.band = band;
++        Some(o)
++    }
++
++    /// A SIB2 is attributed to the cell of the SIB1 just before it (within
++    /// `SIB2_PAIRING_MILLIS`), once per SIB1: a second SIB2 may be another cell's.
++    fn sib2(
++        &mut self,
++        time: DateTime<FixedOffset>,
++        si: &SystemInformation,
++    ) -> Option<CellObservation> {
++        let sib2 = sib2_of(si)?;
++        let (plmn, tac, eci, sib1_time) = self.last_sib1.take()?;
++        let gap = (time - sib1_time).num_milliseconds();
++        if !(0..=SIB2_PAIRING_MILLIS).contains(&gap) {
++            return None;
++        }
++        let fp = sib2_fingerprint(sib2)?;
++        if !self.due_each(format!("sib2:{plmn}:{tac}:{eci}:{fp}"), time) {
++            return None;
++        }
++        let mut o = self.observation(time, "sib2");
++        o.plmn = Some(plmn);
++        o.tac = Some(tac);
++        o.eci = Some(eci);
++        o.sib2_fp = Some(fp);
+         Some(o)
+     }
+ }
+@@ -212,4 +378,146 @@ mod tests {
+             r#"{"recording":"1797000000","time":"2025-01-01T00:00:00+00:00","kind":"serving","pci":101,"earfcn":1001,"rsrp_dbm":-90.5}"#
+         );
+     }
++
++    // --- T-OR-215: neighbors, RSRQ, band and the SIB2 fingerprint ---
++
++    use rayhunter::telcom_parser::lte_rrc::{
++        BCCH_DL_SCH_Message, FreqBandIndicator, FreqBandIndicator_v9e0,
++        SystemInformationBlockType1_v9e0_IEs, SystemInformationBlockType1_v890_IEs,
++        SystemInformationBlockType1_v890_IEsLateNonCriticalExtension,
++    };
++
++    /// A synthetic SIB1 (test PLMN, made-up identity) and the committed
++    /// identifier-free SystemInformation carrying SIB2.
++    const SYNTHETIC_SIB1: &str = "4040040300010ABCDEF8000080108280";
++    const REAL_SYSTEM_INFORMATION: &str =
++        "00025b30542fdb28c44605a28158000c032073bd156124000c026dd096af81c6892003c00310030000";
++
++    fn bytes(hex: &str) -> Vec<u8> {
++        (0..hex.len())
++            .step_by(2)
++            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
++            .collect()
++    }
++
++    fn sib1() -> SystemInformationBlockType1 {
++        let msg: BCCH_DL_SCH_Message =
++            rayhunter::telcom_parser::decode(&bytes(SYNTHETIC_SIB1)).unwrap();
++        match msg.message {
++            BCCH_DL_SCH_MessageType::C1(
++                BCCH_DL_SCH_MessageType_c1::SystemInformationBlockType1(sib1),
++            ) => sib1,
++            _ => panic!("SIB1"),
++        }
++    }
++
++    fn system_information() -> SystemInformation {
++        let msg: BCCH_DL_SCH_Message =
++            rayhunter::telcom_parser::decode(&bytes(REAL_SYSTEM_INFORMATION)).unwrap();
++        match msg.message {
++            BCCH_DL_SCH_MessageType::C1(BCCH_DL_SCH_MessageType_c1::SystemInformation(si)) => si,
++            _ => panic!("SystemInformation"),
++        }
++    }
++
++    #[test]
++    fn fnv1a64_matches_its_reference_values() {
++        assert_eq!(fnv1a64(b""), 0xcbf2_9ce4_8422_2325);
++        assert_eq!(fnv1a64(b"a"), 0xaf63_dc4c_8601_ec8c);
++        assert_eq!(fnv1a64(b"foobar"), 0x8594_4171_f739_67e8);
++    }
++
++    #[test]
++    fn the_band_comes_from_the_sib1_or_its_v9e0_extension() {
++        let mut s = sib1();
++        s.freq_band_indicator = FreqBandIndicator(4);
++        assert_eq!(sib1_band(&s), Some(4));
++        // 64 means "see freqBandIndicator-v9e0", carried encoded in the late extension.
++        s.freq_band_indicator = FreqBandIndicator(BAND_SEE_V9E0);
++        s.non_critical_extension = None;
++        assert_eq!(sib1_band(&s), None, "no extension: unknown, not 64");
++        let v8h0 = SystemInformationBlockType1_v8h0_IEs {
++            multi_band_info_list: None,
++            non_critical_extension: Some(SystemInformationBlockType1_v9e0_IEs {
++                freq_band_indicator_v9e0: Some(FreqBandIndicator_v9e0(66)),
++                multi_band_info_list_v9e0: None,
++                non_critical_extension: None,
++            }),
++        };
++        s.non_critical_extension = Some(SystemInformationBlockType1_v890_IEs {
++            late_non_critical_extension: Some(
++                SystemInformationBlockType1_v890_IEsLateNonCriticalExtension(
++                    rayhunter::telcom_parser::encode(&v8h0).unwrap(),
++                ),
++            ),
++            non_critical_extension: None,
++        });
++        assert_eq!(sib1_band(&s), Some(66));
++    }
++
++    #[test]
++    fn the_sib2_fingerprint_is_stable_and_pinned() {
++        let (a, b) = (system_information(), system_information());
++        let fa = sib2_fingerprint(sib2_of(&a).unwrap()).unwrap();
++        assert_eq!(fa, sib2_fingerprint(sib2_of(&b).unwrap()).unwrap());
++        // Pinned: a stored fingerprint must mean the same thing in every build.
++        assert_eq!(fa, PINNED_SIB2_FP);
++    }
++
++    const PINNED_SIB2_FP: &str = "bc90b23628189168";
++
++    #[test]
++    fn a_sib2_pairs_once_with_the_sib1_just_before_it() {
++        let mut x = CellExtractor::new("1797000000");
++        let (s1, si) = (sib1(), system_information());
++        assert!(x.sib1(t(0), &s1).is_some());
++        let pair = x
++            .sib2(t(0) + chrono::Duration::milliseconds(100), &si)
++            .expect("paired");
++        assert_eq!(pair.kind, "sib2");
++        assert!(pair.eci.is_some() && pair.sib2_fp.is_some());
++        assert!(
++            x.sib2(t(0) + chrono::Duration::milliseconds(200), &si)
++                .is_none(),
++            "once per SIB1"
++        );
++        // A SIB2 more than 2 s after the SIB1 is not attributed to it.
++        x.sib1(t(100), &s1);
++        assert!(x.sib2(t(103), &si).is_none());
++    }
++
++    #[test]
++    fn a_sib1_that_is_not_stored_still_ends_the_pairing() {
++        let mut x = CellExtractor::new("1797000000");
++        let (s1, si) = (sib1(), system_information());
++        assert!(x.sib1(t(0), &s1).is_some());
++        // A SIB1 that yields nothing (here, one with no PLMN) still replaces the pending
++        // one, so the SIB2 after it is not stored under the first cell.
++        let mut unreadable = sib1();
++        unreadable
++            .cell_access_related_info
++            .plmn_identity_list
++            .0
++            .clear();
++        assert!(
++            x.sib1(t(0) + chrono::Duration::milliseconds(50), &unreadable)
++                .is_none()
++        );
++        assert!(
++            x.sib2(t(0) + chrono::Duration::milliseconds(100), &si)
++                .is_none()
++        );
++    }
++
++    #[test]
++    fn each_neighbor_repeats_at_most_once_a_minute() {
++        let mut x = CellExtractor::new("1797000000");
++        assert!(x.due_each("neighbor:1001:7".into(), t(0)));
++        assert!(
++            x.due_each("neighbor:1001:8".into(), t(1)),
++            "another cell is due at once"
++        );
++        assert!(!x.due_each("neighbor:1001:7".into(), t(30)));
++        assert!(x.due_each("neighbor:1001:7".into(), t(60)));
++    }
+ }
+diff --git a/check/src/main.rs b/check/src/main.rs
+index 9478574..83c5bd4 100644
+--- a/check/src/main.rs
++++ b/check/src/main.rs
+@@ -420,7 +420,7 @@ async fn export_cells(
+             }
+         };
+         let Ok(message) = next else { continue };
+-        if let Some(observation) = extractor.observe(message) {
++        for observation in extractor.observe(message) {
+             let line = serde_json::to_string(&observation)
+                 .map_err(|e| format!("{name}: serialize: {e}"))?;
+             out.push_str(&line);
+-- 
+2.56.1
+

@@ -1,0 +1,612 @@
+From be2699a48e06ef3f003f1c8fde09ef660d8de03e Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Thu, 17 Dec 2026 00:50:20 -0500
+Subject: [LOCAL] display: watch the paused stock UI, restart it after a long
+ pause
+
+On the test unit, after days with stock_ui_takeover on, Menu no longer
+opened the stock menu and the buttons stayed dead until the unit
+restarted; a 44-minute pause handed over fine (T-OR-223). The paused
+qt_daemon was only checked when the takeover next signalled it, so if
+its vendor watchdog (/etc/init.d/start_qt_daemon, which reruns it a
+second after it exits) had restarted it -- killed by the OOM killer on a
+unit with ~2 MB free, say -- the new instance would sit under our grab
+with no button presses until a Menu press or teardown.
+
+- While paused, check every 5 s that the program is still the same live
+  process (a zombie counts as gone); if not, log it with the pause
+  length and release the grab at once.
+- After a pause of 6 h or more, a hand-back or teardown restarts the
+  stock UI (SIGKILL; its watchdog starts a fresh one) instead of
+  resuming it, but only when that watchdog is its parent; otherwise it
+  is resumed as before. The takeover then ends until the daemon
+  restarts.
+- Hand-back and release log how long the program was paused.
+
+Tests: a fake qt_daemon (a copy of sleep under that name) that dies
+under the takeover is released at the next check, zombie included; a
+long pause without the watchdog resumes and never kills; under a
+script named like the watchdog, a long pause restarts and a short one
+resumes; parsing of stat fields and the watchdog command line. The
+first two fail with the check or the watchdog condition removed.
+---
+ daemon/src/display/stock_ui.rs | 462 ++++++++++++++++++++++++++++++++-
+ 1 file changed, 453 insertions(+), 9 deletions(-)
+
+diff --git a/daemon/src/display/stock_ui.rs b/daemon/src/display/stock_ui.rs
+index 10d4891..89517e0 100644
+--- a/daemon/src/display/stock_ui.rs
++++ b/daemon/src/display/stock_ui.rs
+@@ -32,6 +32,20 @@ pub const STOCK_UI_COMM: &str = "qt_daemon";
+ /// Screen off after this long without a press while the daemon owns the backlight.
+ pub const SCREEN_TIMEOUT: Duration = Duration::from_secs(30);
+ 
++/// How often the takeover checks that the program it paused is still that process.
++const ALIVE_CHECK: Duration = Duration::from_secs(5);
++
++/// A pause at least this long ends in a restart of the stock UI rather than a resume
++/// (T-OR-223): on the test unit, after days paused, the resumed program no longer answered
++/// its buttons until the unit restarted, while a 44-minute pause resumed fine. A restart is
++/// what the vendor watchdog does after a crash, so it is only used when that watchdog is
++/// the program's parent.
++pub const LONG_PAUSE: Duration = Duration::from_secs(6 * 3600);
++
++/// The vendor script whose loop restarts `qt_daemon` a second after it exits
++/// (`/etc/init.d/start_qt_daemon start`).
++const STOCK_UI_WATCHDOG: &str = "start_qt_daemon";
++
+ /// `EVIOCGRAB`: `_IOW('E', 0x90, int)`.
+ const EVIOCGRAB: u32 = 0x4004_4590;
+ 
+@@ -72,6 +86,69 @@ fn parse_start_time(stat: &str) -> Option<u64> {
+     rest.split_whitespace().nth(19)?.parse().ok()
+ }
+ 
++/// The parent PID (field 4) of a `/proc/<pid>/stat` line, counted after the last `)` as
++/// in [`parse_start_time`].
++fn parse_ppid(stat: &str) -> Option<i32> {
++    let (_, rest) = stat.rsplit_once(')')?;
++    rest.split_whitespace().nth(1)?.parse().ok()
++}
++
++/// The state letter (field 3) of a `/proc/<pid>/stat` line: `S`, `T`, `Z` and so on.
++fn parse_state(stat: &str) -> Option<char> {
++    let (_, rest) = stat.rsplit_once(')')?;
++    rest.split_whitespace().next()?.chars().next()
++}
++
++/// True while `pid` is the same stock-UI process and not a zombie: a program that has
++/// exited but not yet been reaped keeps its PID, name and start time, and must count as
++/// gone.
++fn is_live_stock_ui(pid: i32, start_time: u64) -> bool {
++    is_same_stock_ui(pid, start_time)
++        && std::fs::read_to_string(format!("/proc/{pid}/stat"))
++            .ok()
++            .as_deref()
++            .and_then(parse_state)
++            .is_some_and(|state| state != 'Z' && state != 'X')
++}
++
++/// True for the command line (NUL-separated, as in `/proc/<pid>/cmdline`) of the vendor
++/// watchdog that respawns the stock UI.
++fn is_watchdog_cmdline(cmdline: &[u8]) -> bool {
++    cmdline.split(|b| *b == 0).any(|arg| {
++        // The script itself, by name or by a path ending in `/start_qt_daemon`; never
++        // just a suffix (`not_start_qt_daemon`).
++        let name = arg.rsplit(|b| *b == b'/').next().unwrap_or(arg);
++        name == STOCK_UI_WATCHDOG.as_bytes()
++    })
++}
++
++/// True if `pid`'s parent is the vendor watchdog, which starts a fresh stock UI when this
++/// one exits; without it, killing the program would leave the device with no UI.
++fn has_watchdog_parent(pid: i32) -> bool {
++    std::fs::read_to_string(format!("/proc/{pid}/stat"))
++        .ok()
++        .as_deref()
++        .and_then(parse_ppid)
++        .filter(|ppid| *ppid > 1)
++        .and_then(|ppid| std::fs::read(format!("/proc/{ppid}/cmdline")).ok())
++        .is_some_and(|cmdline| is_watchdog_cmdline(&cmdline))
++}
++
++/// Whether a pause of `paused_for` ends in a restart of the stock UI (see [`LONG_PAUSE`]).
++fn should_restart(paused_for: Duration) -> bool {
++    paused_for >= LONG_PAUSE
++}
++
++/// A pause length for the log: seconds, or hours and minutes.
++fn paused_text(paused_for: Duration) -> String {
++    let secs = paused_for.as_secs();
++    if secs < 3600 {
++        format!("{secs} s")
++    } else {
++        format!("{} h {} min", secs / 3600, secs % 3600 / 60)
++    }
++}
++
+ /// True if `pid` is still the very stock-UI process that started at `start_time`.
+ fn is_same_stock_ui(pid: i32, start_time: u64) -> bool {
+     pid > 0 && is_stock_ui(pid) && process_start_time(pid) == Some(start_time)
+@@ -243,6 +320,10 @@ pub struct Takeover {
+     /// Set once the takeover had to be abandoned (a grab failed, or the program restarted):
+     /// the device's own UI keeps the screen from then on.
+     abandoned: bool,
++    /// When the program was last paused; `None` while it runs (handover).
++    paused_since: Option<Instant>,
++    /// When to next check that the paused program is still the same process.
++    next_alive_check: Instant,
+     pub policy: Policy,
+ }
+ 
+@@ -289,6 +370,8 @@ impl Takeover {
+             grabs,
+             menu_device,
+             abandoned: false,
++            paused_since: None,
++            next_alive_check: now + ALIVE_CHECK,
+             policy: Policy::new(now),
+         };
+         // A failed grab_all has already released every grab, and the program was never
+@@ -302,6 +385,7 @@ impl Takeover {
+         if !takeover.signal(libc::SIGSTOP) {
+             return None;
+         }
++        takeover.paused_since = Some(now);
+         if !takeover.inputs_still_grabbed() {
+             takeover.abandon();
+             return None;
+@@ -337,10 +421,31 @@ impl Takeover {
+         if self.abandoned {
+             return false;
+         }
++        // While paused, check every ALIVE_CHECK that the program is still the one we
++        // paused. If its watchdog restarted it (it was killed, say by the OOM killer), the
++        // new instance would otherwise sit under our grab with dead buttons until the next
++        // signal noticed (T-OR-223).
++        if self.policy.paused && now >= self.next_alive_check {
++            self.next_alive_check = now + ALIVE_CHECK;
++            if !is_live_stock_ui(self.pid, self.start_time) {
++                warn!(
++                    "stock_ui_takeover: {STOCK_UI_COMM} (pid {}) exited or was replaced while paused for {}; releasing its buttons",
++                    self.pid,
++                    paused_text(self.paused_for(now))
++                );
++                self.abandon();
++                return false;
++            }
++        }
+         let mut injected = false;
+         match self.policy.next(now, handover, activity, warning) {
+             Action::None => {}
+             Action::Resume => {
++                let paused_for = self.paused_for(now);
++                self.paused_since = None;
++                if should_restart(paused_for) && self.restart_stock_ui(paused_for) {
++                    return false;
++                }
+                 self.set_grab(false);
+                 if !self.signal(libc::SIGCONT) {
+                     return false;
+@@ -349,7 +454,10 @@ impl Takeover {
+                 if let Some(code) = menu_code {
+                     injected = self.inject_menu_press(code);
+                 }
+-                info!("menu: handed the screen to {STOCK_UI_COMM}");
++                info!(
++                    "menu: handed the screen to {STOCK_UI_COMM} after {} paused",
++                    paused_text(paused_for)
++                );
+             }
+             Action::Pause => {
+                 if !self.grab_all() {
+@@ -364,6 +472,8 @@ impl Takeover {
+                     self.abandon();
+                     return false;
+                 }
++                self.paused_since = Some(now);
++                self.next_alive_check = now + ALIVE_CHECK;
+                 set_backlight(true);
+                 info!("menu closed: took the screen back from {STOCK_UI_COMM}");
+             }
+@@ -444,15 +554,17 @@ impl Takeover {
+     /// Signal the stock program; false (and the takeover abandoned, grab released) if it is
+     /// no longer the same process or the signal failed.
+     fn signal(&mut self, signal: i32) -> bool {
+-        if !is_same_stock_ui(self.pid, self.start_time) {
++        // Live, not only the same process: a zombie between two alive checks is gone,
++        // so a hand-back to it ends the takeover rather than "resuming" it.
++        if !is_live_stock_ui(self.pid, self.start_time) {
+             warn!(
+-                "{STOCK_UI_COMM} is no longer pid {}; leaving the screen to it",
++                "{STOCK_UI_COMM} is no longer running as pid {}; leaving the screen to it",
+                 self.pid
+             );
+             self.abandon();
+             return false;
+         }
+-        // SAFETY: kill(2) with a PID (checked > 0 by is_same_stock_ui, so never a process
++        // SAFETY: kill(2) with a PID (checked > 0 by is_live_stock_ui, so never a process
+         // group) and a signal number; no memory is shared.
+         if unsafe { libc::kill(self.pid, signal) } != 0 {
+             warn!(
+@@ -474,13 +586,75 @@ impl Takeover {
+         }
+     }
+ 
+-    /// Grab first released, then the program resumed: never the other way round.
++    /// How long the program has been paused (zero while it runs).
++    fn paused_for(&self, now: Instant) -> Duration {
++        self.paused_since
++            .map_or(Duration::ZERO, |since| now.saturating_duration_since(since))
++    }
++
++    /// After a long pause, restart the stock UI instead of resuming it: release the grabs,
++    /// then SIGKILL it so its vendor watchdog starts a fresh instance. Only when that
++    /// watchdog is its parent; returns whether it restarted it. The takeover ends either
++    /// way the restart happens (the new instance runs unpaused, with its buttons), until
++    /// the daemon next starts.
++    fn restart_stock_ui(&mut self, paused_for: Duration) -> bool {
++        if !is_live_stock_ui(self.pid, self.start_time) || !has_watchdog_parent(self.pid) {
++            return false;
++        }
++        self.set_grab(false);
++        // SAFETY: kill(2) with a PID (checked > 0 by is_live_stock_ui) and a signal
++        // number; no memory is shared.
++        if unsafe { libc::kill(self.pid, libc::SIGKILL) } != 0 {
++            warn!(
++                "stock_ui_takeover: could not restart {STOCK_UI_COMM}: {}; resuming it instead",
++                std::io::Error::last_os_error()
++            );
++            return false;
++        }
++        self.abandoned = true;
++        set_backlight(true);
++        info!(
++            "stock_ui_takeover: restarted {STOCK_UI_COMM} (pid {}) after {} paused instead of resuming it; its watchdog starts a fresh one, and the takeover ends until the daemon restarts",
++            self.pid,
++            paused_text(paused_for)
++        );
++        true
++    }
++
++    /// Grab first released, then the program resumed (or, after a long pause and with its
++    /// watchdog present, restarted): never the other way round.
+     fn release(&self) {
+         self.set_grab(false);
+-        if is_same_stock_ui(self.pid, self.start_time) {
+-            // SAFETY: kill(2) with a PID (checked > 0 by is_same_stock_ui) and a signal
+-            // number; no memory is shared.
+-            unsafe { libc::kill(self.pid, libc::SIGCONT) };
++        // Only a live program: a zombie (exited, not yet reaped) is neither resumed nor
++        // killed, and is not logged as either.
++        if is_live_stock_ui(self.pid, self.start_time) {
++            let paused_for = self.paused_for(Instant::now());
++            if should_restart(paused_for) && has_watchdog_parent(self.pid) {
++                // SAFETY: kill(2) with a PID (checked > 0 by is_live_stock_ui) and a
++                // signal number; no memory is shared.
++                if unsafe { libc::kill(self.pid, libc::SIGKILL) } == 0 {
++                    info!(
++                        "stock_ui_takeover: restarted {STOCK_UI_COMM} after {} paused instead of resuming it",
++                        paused_text(paused_for)
++                    );
++                } else {
++                    warn!(
++                        "stock_ui_takeover: could not restart {STOCK_UI_COMM}: {}; resuming it instead",
++                        std::io::Error::last_os_error()
++                    );
++                    // SAFETY: as above.
++                    unsafe { libc::kill(self.pid, libc::SIGCONT) };
++                }
++            } else {
++                // SAFETY: as above.
++                unsafe { libc::kill(self.pid, libc::SIGCONT) };
++                if self.paused_since.is_some() {
++                    info!(
++                        "stock_ui_takeover: resumed {STOCK_UI_COMM} after {} paused",
++                        paused_text(paused_for)
++                    );
++                }
++            }
+         }
+         set_backlight(true);
+     }
+@@ -659,6 +833,8 @@ mod tests {
+             grabs: Vec::new(),
+             menu_device: None,
+             abandoned: true, // Drop releases nothing
++            paused_since: None,
++            next_alive_check: Instant::now(),
+             policy: Policy::new(Instant::now()),
+         };
+         assert!(!t.inputs_still_grabbed());
+@@ -674,6 +850,8 @@ mod tests {
+             grabs: Vec::new(),
+             menu_device: None,
+             abandoned: true,
++            paused_since: None,
++            next_alive_check: Instant::now(),
+             policy: Policy::new(Instant::now()),
+         };
+         assert!(!t.can_inject_menu());
+@@ -685,6 +863,8 @@ mod tests {
+             grabs: Vec::new(),
+             menu_device: Some(PathBuf::from("/nonexistent/event9")),
+             abandoned: true,
++            paused_since: None,
++            next_alive_check: Instant::now(),
+             policy: Policy::new(Instant::now()),
+         };
+         assert!(t.can_inject_menu());
+@@ -769,4 +949,268 @@ mod tests {
+             Action::None
+         );
+     }
++
++    // --- T-OR-223: the paused program is watched, and a long pause ends in a restart ---
++
++    #[test]
++    fn parent_pid_and_watchdog_command_line() {
++        assert_eq!(parse_ppid("197 (qt_daemon) S 194 147 147 0"), Some(194));
++        assert_eq!(
++            parse_ppid("5 (a) b) S 42 1 1"),
++            Some(42),
++            "counted after the last )"
++        );
++        assert_eq!(parse_state("197 (qt_daemon) T 194 147"), Some('T'));
++        assert_eq!(parse_state("5 (a) b) Z 42"), Some('Z'));
++        assert!(is_watchdog_cmdline(
++            b"/bin/busybox\0/bin/sh\0/etc/init.d/start_qt_daemon\0start\0"
++        ));
++        assert!(!is_watchdog_cmdline(b"/bin/sh\0/etc/init.d/start_qt\0"));
++        assert!(!is_watchdog_cmdline(
++            b"/bin/sh\0/etc/init.d/start_qt_daemon.bak\0"
++        ));
++        assert!(!is_watchdog_cmdline(b"/bin/sh\0/tmp/not_start_qt_daemon\0"));
++        assert!(is_watchdog_cmdline(b"start_qt_daemon\0start\0"));
++    }
++
++    #[test]
++    fn a_pause_of_long_pause_or_more_restarts() {
++        assert!(!should_restart(LONG_PAUSE - Duration::from_secs(1)));
++        assert!(should_restart(LONG_PAUSE));
++        assert_eq!(paused_text(Duration::from_secs(44 * 60)), "2640 s");
++        assert_eq!(
++            paused_text(Duration::from_secs(3 * 86400 + 125)),
++            "72 h 2 min"
++        );
++    }
++
++    /// Spawn, retrying "text file busy": the binary was just copied, and while other tests
++    /// fork, a child can briefly hold the copy's write descriptor (ETXTBSY), which blocks
++    /// executing it until that child execs or exits.
++    fn spawn_retrying(
++        mut spawn: impl FnMut() -> std::io::Result<std::process::Child>,
++    ) -> std::process::Child {
++        for _ in 0..100 {
++            match spawn() {
++                Ok(child) => return child,
++                Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => {
++                    std::thread::sleep(Duration::from_millis(20));
++                }
++                Err(e) => panic!("spawn the fake stock UI: {e}"),
++            }
++        }
++        panic!("spawn the fake stock UI: still busy");
++    }
++
++    /// A child process whose `comm` is `qt_daemon` (a copy of `sleep` under that name),
++    /// started directly or under a script named like the vendor watchdog.
++    struct FakeStockUi {
++        child: std::process::Child,
++        pid: i32,
++        start_time: u64,
++        _dir: tempfile::TempDir,
++    }
++
++    impl FakeStockUi {
++        fn spawn(under_watchdog: bool) -> Self {
++            let dir = tempfile::tempdir().unwrap();
++            let sleep = ["/bin/sleep", "/usr/bin/sleep"]
++                .into_iter()
++                .find(|p| Path::new(p).exists())
++                .expect("sleep");
++            let fake = dir.path().join(STOCK_UI_COMM);
++            std::fs::copy(sleep, &fake).unwrap();
++            let child = spawn_retrying(|| {
++                if under_watchdog {
++                    let script = dir.path().join(STOCK_UI_WATCHDOG);
++                    std::fs::write(&script, format!("\"{}\" 600 &\nwait\n", fake.display()))
++                        .unwrap();
++                    std::process::Command::new("/bin/sh").arg(script).spawn()
++                } else {
++                    std::process::Command::new(&fake).arg("600").spawn()
++                }
++            });
++            // The program itself: the child, or the child's own child under the script.
++            let deadline = Instant::now() + Duration::from_secs(5);
++            let pid = loop {
++                let candidate = if under_watchdog {
++                    std::fs::read_dir("/proc").unwrap().flatten().find_map(|e| {
++                        let pid: i32 = e.file_name().to_str()?.parse().ok()?;
++                        let stat = std::fs::read_to_string(e.path().join("stat")).ok()?;
++                        (is_stock_ui(pid) && parse_ppid(&stat) == Some(child.id() as i32))
++                            .then_some(pid)
++                    })
++                } else {
++                    let pid = child.id() as i32;
++                    is_stock_ui(pid).then_some(pid)
++                };
++                if let Some(pid) = candidate {
++                    break pid;
++                }
++                assert!(Instant::now() < deadline, "fake stock UI did not start");
++                std::thread::sleep(Duration::from_millis(20));
++            };
++            Self {
++                child,
++                pid,
++                start_time: process_start_time(pid).unwrap(),
++                _dir: dir,
++            }
++        }
++
++        /// A takeover of this process, paused since `paused_since`, with nothing grabbed.
++        fn takeover(&self, paused_since: Instant) -> Takeover {
++            Takeover {
++                pid: self.pid,
++                start_time: process_start_time(self.pid).unwrap(),
++                grabs: Vec::new(),
++                menu_device: None,
++                abandoned: false,
++                paused_since: Some(paused_since),
++                next_alive_check: paused_since + ALIVE_CHECK,
++                policy: Policy::new(paused_since),
++            }
++        }
++
++        fn alive(&self) -> bool {
++            is_stock_ui(self.pid)
++        }
++
++        fn state(&self) -> Option<char> {
++            std::fs::read_to_string(format!("/proc/{}/stat", self.pid))
++                .ok()
++                .as_deref()
++                .and_then(parse_state)
++        }
++
++        /// SIGSTOP the program, as a real takeover does, and wait until it is stopped.
++        fn stop(&self) {
++            // SAFETY: kill(2) on the test's own child.
++            unsafe { libc::kill(self.pid, libc::SIGSTOP) };
++            let deadline = Instant::now() + Duration::from_secs(5);
++            while self.state() != Some('T') {
++                assert!(Instant::now() < deadline, "the fixture did not stop");
++                std::thread::sleep(Duration::from_millis(10));
++            }
++        }
++
++        /// Wait until the program runs again (a hand-back resumed it).
++        fn wait_resumed(&self) {
++            let deadline = Instant::now() + Duration::from_secs(5);
++            while self.state() == Some('T') {
++                assert!(Instant::now() < deadline, "the program was not resumed");
++                std::thread::sleep(Duration::from_millis(10));
++            }
++        }
++    }
++
++    impl Drop for FakeStockUi {
++        fn drop(&mut self) {
++            // SAFETY: kill(2) on test processes this fixture started; no memory shared.
++            // The program only while it is still the one started here, never a PID
++            // recycled after a test killed it; the direct child is not reaped until the
++            // wait below, so its PID cannot be recycled.
++            unsafe {
++                if is_live_stock_ui(self.pid, self.start_time) {
++                    libc::kill(self.pid, libc::SIGKILL);
++                }
++                libc::kill(self.child.id() as i32, libc::SIGKILL);
++            }
++            let _ = self.child.wait();
++        }
++    }
++
++    #[test]
++    fn a_paused_program_that_is_gone_is_released_at_the_next_check() {
++        let fake = FakeStockUi::spawn(false);
++        let t0 = Instant::now();
++        let mut t = fake.takeover(t0);
++        t.tick(t0 + Duration::from_secs(1), false, None, None, None);
++        assert!(!t.abandoned(), "still the same process");
++        // SAFETY: kill(2) on the test's own child.
++        unsafe { libc::kill(fake.pid, libc::SIGKILL) };
++        let deadline = Instant::now() + Duration::from_secs(5);
++        // Not reaped: the process stays a zombie with the same PID, name and start time,
++        // which the check must still count as gone.
++        while is_live_stock_ui(fake.pid, t.start_time) {
++            assert!(Instant::now() < deadline);
++            std::thread::sleep(Duration::from_millis(20));
++        }
++        t.tick(t0 + Duration::from_secs(2), false, None, None, None);
++        assert!(!t.abandoned(), "checked only every ALIVE_CHECK");
++        t.tick(t0 + ALIVE_CHECK, false, None, None, None);
++        assert!(t.abandoned(), "a gone program releases the takeover");
++    }
++
++    #[test]
++    fn a_hand_back_to_a_program_that_died_since_the_last_check_ends_the_takeover() {
++        let fake = FakeStockUi::spawn(false);
++        let t0 = Instant::now();
++        let mut t = fake.takeover(t0);
++        // SAFETY: kill(2) on the test's own child.
++        unsafe { libc::kill(fake.pid, libc::SIGKILL) };
++        let deadline = Instant::now() + Duration::from_secs(5);
++        while is_live_stock_ui(fake.pid, t.start_time) {
++            assert!(Instant::now() < deadline);
++            std::thread::sleep(Duration::from_millis(20));
++        }
++        // A zombie, before the next alive check: the Menu hand-back must not "resume" it.
++        t.next_alive_check = t0 + Duration::from_secs(3600);
++        t.tick(t0 + Duration::from_secs(1), true, None, None, None);
++        assert!(
++            t.abandoned(),
++            "a gone program ends the takeover at the hand-back"
++        );
++    }
++
++    #[test]
++    fn a_long_pause_without_the_watchdog_resumes_and_never_kills() {
++        let fake = FakeStockUi::spawn(false);
++        fake.stop();
++        // Times move forward from t0 (an Instant minus 6 h panics on a host up for less).
++        let t0 = Instant::now();
++        let mut t = fake.takeover(t0);
++        let later = t0 + LONG_PAUSE + Duration::from_secs(1);
++        t.next_alive_check = later + ALIVE_CHECK;
++        t.tick(later, true, None, None, None);
++        assert!(!t.abandoned(), "resumed, takeover kept");
++        assert!(
++            fake.alive(),
++            "nothing would restart it, so it is never killed"
++        );
++        fake.wait_resumed();
++        assert!(!t.policy.paused);
++    }
++
++    #[test]
++    fn a_long_pause_under_the_watchdog_restarts_the_program() {
++        let fake = FakeStockUi::spawn(true);
++        assert!(has_watchdog_parent(fake.pid));
++        fake.stop();
++        let t0 = Instant::now();
++        let mut t = fake.takeover(t0);
++        let later = t0 + LONG_PAUSE + Duration::from_secs(1);
++        t.next_alive_check = later + ALIVE_CHECK;
++        t.tick(later, true, None, None, None);
++        assert!(t.abandoned(), "restarted, takeover ended");
++        let deadline = Instant::now() + Duration::from_secs(5);
++        while fake.alive() {
++            assert!(
++                Instant::now() < deadline,
++                "the long-paused program was not killed"
++            );
++            std::thread::sleep(Duration::from_millis(20));
++        }
++        // A short pause under the same watchdog resumes instead.
++        let fake = FakeStockUi::spawn(true);
++        fake.stop();
++        let t0 = Instant::now();
++        let mut t = fake.takeover(t0);
++        let later = t0 + Duration::from_secs(60);
++        t.next_alive_check = later + ALIVE_CHECK;
++        t.tick(later, true, None, None, None);
++        assert!(!t.abandoned());
++        assert!(fake.alive());
++        fake.wait_resumed();
++    }
+ }
+-- 
+2.56.1
+

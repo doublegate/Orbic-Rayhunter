@@ -46,9 +46,11 @@ USAGE:
                                          Cells a recording saw that are new (here, with a GPS track)
     orx cells known-import --from <cell_towers.csv> [--mcc <list> | --all-mccs] [--db <dir>]
                                          Load an OpenCelliD/beaconDB CSV export (uncompressed)
+    orx cells recordings [--db <dir>]    Each recording's device facts at pull time (versions, capture, detectors)
     orx cells known-check [--db <dir>]   Observed cells: known, unknown, or far from their position
-    orx gps import --from <gpx|json> [--db <dir>]
-                                         Add a GPX track or Google location history to the track
+    orx gps import (--from <gpx|json> | --dir <pull archive>) [--db <dir>]
+                                         Add a GPX track, Google location history or a pull's
+                                         device GPS files (--dir) to the track
     orx map --out <file.geojson> [--archive <pull dir>] [--db <dir>]
                                          GeoJSON of the track, cells and placed warnings
     orx bundle create --dir <pull archive> --recording <name> --out <dir> [--config <toml>]

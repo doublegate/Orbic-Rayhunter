@@ -52,6 +52,13 @@ commit and fails if the series does not apply.
    upstream merged the equivalent, and note that in `CHANGELOG.md`.
 4. Commit the submodule move and the refreshed patches together as one change.
 
+## Submitting upstream
+
+`[UPSTREAM]` patches carry this project's ticket IDs and review references, which mean nothing to
+EFF. `scripts/upstream-prep.py` stages a cleaned copy of the series (and a branch per heuristic
+group) without touching `patches/`; see [UPSTREAM-SUBMISSION.md](UPSTREAM-SUBMISSION.md). Opening
+the pull requests is the human's step.
+
 ## Dependency forks
 
 A fix that belongs in one of Rayhunter's dependencies (not in Rayhunter) goes to a fork of that
