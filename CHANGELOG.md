@@ -29,8 +29,8 @@ a third), decoded with our parser and SCAT 2.1.2, then disabled and the normal U
   1 s so curl sees the status code (decided by the request head alone, whatever TCP does with a
   body), never blocks the capture loop, and disconnects its clients if the daemon's DIAG reader
   stops. It forwards only the log codes the active `capture_profile` enables and sends nothing to
-  the modem. See [docs/DIAG-TAP.md](docs/DIAG-TAP.md). Daemon change: the device test, including the
-  USB-mode switch, is pending.
+  the modem. See [docs/DIAG-TAP.md](docs/DIAG-TAP.md). Daemon change, device-tested on 2026-12-16,
+  including the USB-mode switch (see the overview above).
 
 ### Changed
 
@@ -78,15 +78,15 @@ a third), decoded with our parser and SCAT 2.1.2, then disabled and the normal U
   identical broadcasts can look different. It fires once per cell, so a false alert also hides a
   later real change on that cell in the same recording. Treat this alert as unreliable until
   T-OR-224 is fixed.
-- **`POST /api/config` resets every API-writable setting it is not sent to its default** (inherited
+- **`POST /api/config` resets every omitted API-writable setting to its default** (inherited
   behaviour; the file-only `[api_auth]` and `[diag_tap]` are kept): a body with one key turns off
   the detectors that default to off and removes the storage caps it does not mention.
   Send the complete config, as the web UI and `orx alert set` do (T-OR-222).
 - **`stock_ui_takeover` makes the stock menu button unresponsive** on the test unit (it acts only at
-  the full-screen `ui_level` values, 2 and above; the template's `ui_level = 1` is unaffected). To get the
-  stock menu back, set it to `false` and then power the unit off and on (a `reboot` from the `:24` shell does
-  the same): turning it off through a config
-  restart alone left the buttons dead (T-OR-223).
+  the full-screen `ui_level` values, 2 and above; the template's `ui_level = 1` is unaffected). To
+  get the stock menu back, set it to `false` and reboot the unit with `reboot` in the `:24` shell,
+  since the buttons may not respond: turning it off through a config restart alone left them dead
+  (T-OR-223).
 
 ## [2.4.0] - 2026-12-13
 
