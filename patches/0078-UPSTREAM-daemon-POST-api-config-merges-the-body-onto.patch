@@ -1,4 +1,4 @@
-From 19043432177b3084484ef7e0d2711fb1582571ef Mon Sep 17 00:00:00 2001
+From bfcb35e6e07cadc7fff618973064c02ad2970735 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Wed, 16 Dec 2026 22:53:08 -0500
 Subject: [UPSTREAM] daemon: POST /api/config merges the body onto the running
@@ -41,11 +41,11 @@ write nothing and trigger no restart; {}, unknown keys and
 config-file-only sections change nothing; a second write while
 restarting gets 503.
 ---
- daemon/src/server.rs | 356 +++++++++++++++++++++++++++++++++++++++++--
- 1 file changed, 347 insertions(+), 9 deletions(-)
+ daemon/src/server.rs | 378 +++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 369 insertions(+), 9 deletions(-)
 
 diff --git a/daemon/src/server.rs b/daemon/src/server.rs
-index 5ea7d1e..4237692 100644
+index 5ea7d1e..dd7cfeb 100644
 --- a/daemon/src/server.rs
 +++ b/daemon/src/server.rs
 @@ -154,6 +154,9 @@ pub async fn get_config(
@@ -104,8 +104,8 @@ index 5ea7d1e..4237692 100644
 +    // Secrets stay out of the base, so one the body omits reaches the resolvers
 +    // in set_config as None, exactly as before this merge: a URL-bound secret is
 +    // then kept only while its URL is unchanged. Taken from the running config,
-+    // a body that only repoints ntfy_url, gotify_url or webdav.url would carry
-+    // the stored credential to the new, possibly attacker-chosen, endpoint.
++    // a body that only repoints ntfy_url or gotify_url would carry the stored
++    // credential to the new, possibly attacker-chosen, endpoint.
 +    let mut base = running.clone();
 +    base.ntfy_auth = None;
 +    base.gotify_token = None;
@@ -135,7 +135,7 @@ index 5ea7d1e..4237692 100644
      request_body(
          content = Option<[Config]>,
 -        description = "Any or all configuration elements from the valid config schema to be altered may be passed. Invalid keys will be discarded. Invalid values or value types will return an error."
-+        description = "A JSON object with any or all configuration elements from the valid config schema. Settings it omits keep their running values; objects such as `analyzers` merge key by key, and `null` clears an optional setting. The secrets GET redacts (`ntfy_auth`, `gotify_token`, `webhook_url`, `wifi_password`) are the exception: `null` or omitted keeps the stored value, while its URL is unchanged for a URL-bound one, and an empty string clears it. Invalid keys will be discarded. Invalid values or value types, or a body that is not an object, return 422. `api_auth`, `diag_tap` and `webdav` are config-file-only and ignored here. One write at a time; once a write has triggered the restart, further writes get 503 until the daemon is back."
++        description = "A JSON object with any or all configuration elements from the valid config schema. Settings it omits keep their running values; objects such as `analyzers` merge key by key, and `null` clears an optional setting. The secrets GET redacts are the exception: for `ntfy_auth`, `gotify_token` and `webhook_url`, `null` or omitted keeps the stored value (for the first two only while their URL is unchanged) and an empty string clears it; `wifi_password` is never stored here, and a write without one leaves the Wi-Fi client configuration as it was. Invalid keys will be discarded. Invalid values or value types, or a body that is not an object, return 422. `api_auth`, `diag_tap` and `webdav` are config-file-only and ignored here. One write at a time; once a write has triggered the restart, further writes get 503 until the daemon is back."
      ),
      responses(
          (status = StatusCode::ACCEPTED, description = "Success"),
@@ -179,7 +179,7 @@ index 5ea7d1e..4237692 100644
      // config API. This is a security boundary, not a convenience limit -- the
      // config API is unauthenticated when auth is OFF, so letting a request set
      // api_auth would let an unauthenticated LAN client turn auth ON with an
-@@ -948,6 +1033,252 @@ mod tests {
+@@ -948,6 +1033,274 @@ mod tests {
          );
      }
  
@@ -382,7 +382,7 @@ index 5ea7d1e..4237692 100644
 +        for body in [
 +            serde_json::json!({}),
 +            serde_json::json!({"no_such_setting": 1}),
-+            serde_json::json!({"api_auth": 5, "diag_tap": "x"}),
++            serde_json::json!({"api_auth": 5, "diag_tap": "x", "webdav": 5}),
 +        ] {
 +            let (_temp_dir, store_lock) = create_test_qmdl_store().await;
 +            let tmp = tempfile::NamedTempFile::new().unwrap();
@@ -400,6 +400,28 @@ index 5ea7d1e..4237692 100644
 +                "{body}"
 +            );
 +        }
++    }
++
++    #[tokio::test]
++    async fn set_config_null_clears_an_option_and_an_empty_string_clears_a_secret() {
++        let (_temp_dir, store_lock) = create_test_qmdl_store().await;
++        let tmp = tempfile::NamedTempFile::new().unwrap();
++        let config_path = tmp.path().to_string_lossy().into_owned();
++        let state = state_with_config(
++            create_test_server_state(store_lock),
++            config_with_secrets(),
++            config_path.clone(),
++        );
++        // null clears ntfy_url (and with it ntfy_auth, which never outlives its
++        // URL); "" clears webhook_url; the other secrets stay.
++        let body = serde_json::json!({"ntfy_url": null, "webhook_url": ""});
++        set_config(State(state), Json(body)).await.unwrap();
++        let written = written(&config_path);
++        assert!(written["ntfy_url"].is_null());
++        assert!(written["ntfy_auth"].is_null());
++        assert!(written["webhook_url"].is_null());
++        assert_eq!(written["gotify_token"], "stored-gotify");
++        assert_eq!(written["webdav"]["password"], "stored-dav");
 +    }
 +
 +    #[tokio::test]
@@ -432,7 +454,7 @@ index 5ea7d1e..4237692 100644
      #[tokio::test]
      async fn set_config_ignores_api_auth_from_the_request_body() {
          // Security: api_auth is config-file-only. The config API is
-@@ -985,7 +1316,10 @@ mod tests {
+@@ -985,7 +1338,10 @@ mod tests {
              },
              ..Config::default()
          };
@@ -444,7 +466,7 @@ index 5ea7d1e..4237692 100644
          assert_eq!(status, StatusCode::ACCEPTED);
  
          // The persisted config must NOT have auth enabled.
-@@ -1034,9 +1368,12 @@ mod tests {
+@@ -1034,9 +1390,12 @@ mod tests {
          });
  
          // A normal config write that omits api_auth (default-constructed).
@@ -460,7 +482,7 @@ index 5ea7d1e..4237692 100644
          assert_eq!(status, StatusCode::ACCEPTED);
  
          let parsed: Config =
-@@ -1087,7 +1424,8 @@ mod tests {
+@@ -1087,7 +1446,8 @@ mod tests {
                  diag_tap: crate::config::DiagTapConfig { port: requested },
                  ..Config::default()
              };

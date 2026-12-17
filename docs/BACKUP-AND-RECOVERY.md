@@ -316,7 +316,9 @@ firmware boot its default composition.
 
 3. Compare before rebooting, for each of the two files: when the backup holds it, `od -c` on the
    device must match step 1 and `ls -l` must show the backup's permissions (`-rw-r--r--` for
-   `mode.cfg`) and owner `root:root`; when the backup does not hold it, `ls` must report it absent.
+   `mode.cfg`) and owner `root:root`; when the backup does not hold it,
+   `{ [ -e /usrdata/<file> ] || [ -L /usrdata/<file> ]; } && echo PRESENT || echo ABSENT` must print
+   `ABSENT` (the `:24` shell does not reliably show `ls`'s error message).
 4. Reboot, then confirm `lsusb` shows `05c6:f626` and USB networking works.
 
 Raw restores (`ubiupdatevol`, `flash_erase`, `nandwrite`) are not part of any procedure in this

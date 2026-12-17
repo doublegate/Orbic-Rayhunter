@@ -1,4 +1,4 @@
-From d0bf759f5171e1c18851b436d23b0e2ccc7b647b Mon Sep 17 00:00:00 2001
+From bf4467f0e6bc0799b1a23ae46496642520cd4c52 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Wed, 16 Dec 2026 22:44:08 -0500
 Subject: [UPSTREAM] analysis: cell_consistency fingerprints SIB2 by its UPER
@@ -24,13 +24,13 @@ never fire. The test SIB2 is the committed identifier-free vector with
 access-class barring added, for a bit string. All three fail with the
 old fingerprint.
 ---
- lib/src/analysis/cell_consistency.rs | 209 ++++++++++++++++++++++++++-
+ lib/src/analysis/cell_consistency.rs | 223 ++++++++++++++++++++++++++-
  lib/src/analysis/test_util.rs        |   7 +-
  telcom-parser/src/lib.rs             |  13 ++
- 3 files changed, 220 insertions(+), 9 deletions(-)
+ 3 files changed, 234 insertions(+), 9 deletions(-)
 
 diff --git a/lib/src/analysis/cell_consistency.rs b/lib/src/analysis/cell_consistency.rs
-index a732d7e..9de3b01 100644
+index a732d7e..b4490a1 100644
 --- a/lib/src/analysis/cell_consistency.rs
 +++ b/lib/src/analysis/cell_consistency.rs
 @@ -149,13 +149,26 @@ impl Ecgi {
@@ -93,7 +93,7 @@ index a732d7e..9de3b01 100644
  
      #[test]
      fn fold_bits_requires_the_exact_length() {
-@@ -656,6 +679,178 @@ mod tests {
+@@ -656,6 +679,192 @@ mod tests {
          assert!(a.report_new_cell().is_none());
      }
  
@@ -201,6 +201,20 @@ index a732d7e..9de3b01 100644
 +        assert_eq!(fingerprint(&copy), fingerprint(sib2_of(&si)));
 +        copy.time_alignment_timer_common.0 = (copy.time_alignment_timer_common.0 + 1) % 8;
 +        assert_ne!(fingerprint(&copy), fingerprint(sib2_of(&si)));
++        // A single bit inside the 5-bit BIT STRING changes it too.
++        let mut bit: SystemInformationBlockType2 = telcom_parser::decode(&bytes).expect("decodes");
++        let special = &mut bit
++            .ac_barring_info
++            .as_mut()
++            .expect("barring")
++            .ac_barring_for_mo_data
++            .as_mut()
++            .expect("mo data")
++            .ac_barring_for_special_ac
++            .0;
++        let flipped = !special[2];
++        special.set(2, flipped);
++        assert_ne!(fingerprint(&bit), fingerprint(sib2_of(&si)));
 +    }
 +
 +    #[test]

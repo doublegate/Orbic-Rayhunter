@@ -212,10 +212,11 @@ pass it with `--config`; the detectors can also be enabled in the web UI's Confi
   is set, because the API is unauthenticated by default ([SECURITY-MODEL.md](SECURITY-MODEL.md)).
 - `POST /api/config` merges its body onto the running config from v2.4.2: a setting the body leaves
   out keeps its value, objects such as `analyzers` merge key by key, and `null` clears an optional
-  setting. The secrets `GET` redacts (`ntfy_auth`, `gotify_token`, `webhook_url`, `wifi_password`)
-  are the exception: `null` or leaving one out keeps the stored value (for `ntfy_auth` and
-  `gotify_token` only while their URL is unchanged, so repointing the URL never carries the stored
-  credential to it), and an empty string clears it. `[api_auth]`, `[diag_tap]` and `[webdav]` are
+  setting. The secrets `GET` redacts are the exception: for `ntfy_auth`, `gotify_token` and
+  `webhook_url`, `null` or leaving one out keeps the stored value (for the first two only while
+  their URL is unchanged, so repointing the URL never carries the stored credential to it), and an
+  empty string clears it. `wifi_password` is never stored in `config.toml`: a write without one
+  leaves the Wi-Fi client configuration (`wpa_sta.conf`) as it was. `[api_auth]`, `[diag_tap]` and `[webdav]` are
   ignored. A body that is not a JSON object, or a value of the wrong type, gets `422` and nothing is
   written; a write that arrives after another has triggered the restart gets `503`. **Through v2.4.1, send the complete config** (the object `GET /api/config` returns, with
   your changes): a body that leaves settings out resets each API-writable one to its default, so a
