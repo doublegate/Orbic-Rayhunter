@@ -331,7 +331,8 @@ pub fn parse_device_gps(text: &str) -> Result<Vec<Fix>, String> {
         let v = crate::json::parse(line).map_err(|e| format!("line {}: {e}", i + 1))?;
         let num = |k: &str| v.get(k).and_then(crate::json::Json::as_f64);
         match (num("system_time"), num("lat"), num("lon")) {
-            (Some(t), Some(lat), Some(lon)) if t.is_finite() && t.fract() == 0.0 => {
+            // Whole seconds within a sane range (never a saturating cast).
+            (Some(t), Some(lat), Some(lon)) if t.fract() == 0.0 && t.abs() < 1e12 => {
                 out.push(Fix {
                     t: t as i64,
                     lat,
@@ -894,6 +895,8 @@ mod tests {
         );
         assert!(parse_device_gps("{\"system_time\":1.5,\"lat\":10.0,\"lon\":1.0}\n").is_err());
         assert!(parse_device_gps("not json\n").is_err());
+        // A time far outside any real clock is refused, not saturated.
+        assert!(parse_device_gps("{\"system_time\":1e300,\"lat\":10.0,\"lon\":1.0}\n").is_err());
     }
 
     #[test]

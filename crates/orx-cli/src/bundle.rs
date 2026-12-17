@@ -348,7 +348,8 @@ fn labelled_coordinates(text: &str, labels: &[&str]) -> Vec<usize> {
             }
             let whole = j - start;
             let ok = if label.ends_with("e7") {
-                whole >= 5
+                // A position on the equator or the prime meridian is a bare 0.
+                whole >= 5 || (whole == 1 && b[start] == b'0')
             } else {
                 let frac = j + 1;
                 (1..=3).contains(&whole)
@@ -371,9 +372,14 @@ fn has_labelled_coordinates(text: &str) -> bool {
     if lats.is_empty() {
         return false;
     }
-    let lons = labelled_coordinates(text, LON_LABELS);
-    lats.iter()
-        .any(|a| lons.iter().any(|o| a.abs_diff(*o) <= COORD_NEAR))
+    let mut lons = labelled_coordinates(text, LON_LABELS);
+    // Sorted, so each latitude needs one binary search, not a pass over every
+    // longitude (a hostile report could hold many of both).
+    lons.sort_unstable();
+    lats.iter().any(|a| {
+        let from = lons.partition_point(|o| *o + COORD_NEAR < *a);
+        lons.get(from).is_some_and(|o| o.abs_diff(*a) <= COORD_NEAR)
+    })
 }
 
 /// The analyzer report with local paths reduced to file names.
@@ -619,6 +625,14 @@ impl ArrayScan {
                 if b[i..].starts_with(close.as_bytes()) {
                     self.string = None;
                     i += 3;
+                    // Up to two more quotes belong to the string (`"""a""""` ends
+                    // with a quote), not to a new one-line string.
+                    let q = close.as_bytes()[0];
+                    let mut extra = 0;
+                    while extra < 2 && b.get(i) == Some(&q) {
+                        i += 1;
+                        extra += 1;
+                    }
                 } else {
                     i += 1;
                 }
@@ -815,7 +829,17 @@ pub fn verify_dir(
     if present {
         // Checked whether or not signers are given (T-OR-215): the file is
         // exempt from the scan, so it must be an SSH signature and nothing else.
-        let bytes = std::fs::read(&sig).map_err(|e| format!("read MANIFEST.json.sig: {e}"))?;
+        // Read at most one byte past the limit, so an oversized file is refused
+        // without being loaded.
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(
+            &mut std::io::Read::take(
+                std::fs::File::open(&sig).map_err(|e| format!("read MANIFEST.json.sig: {e}"))?,
+                MAX_SIG_BYTES as u64 + 1,
+            ),
+            &mut bytes,
+        )
+        .map_err(|e| format!("read MANIFEST.json.sig: {e}"))?;
         check_signature_armor(&bytes)?;
     }
     let status = match (signers, present) {
@@ -965,10 +989,42 @@ fn check_signature_armor(bytes: &[u8]) -> Result<(), String> {
     }
     let body: String = lines[1..lines.len() - 1].concat();
     let blob = base64_decode(&body).ok_or_else(|| BAD.to_string())?;
-    if !blob.starts_with(b"SSHSIG") {
+    if !is_sshsig(&blob) {
         return Err(BAD.into());
     }
     Ok(())
+}
+
+/// Whether `blob` is an SSHSIG (PROTOCOL.sshsig): the magic, version 1, then
+/// exactly five length-prefixed strings -- public key, namespace (ours),
+/// reserved, hash algorithm, signature -- and nothing after them.
+fn is_sshsig(blob: &[u8]) -> bool {
+    let Some(rest) = blob.strip_prefix(b"SSHSIG") else {
+        return false;
+    };
+    let Some((version, mut rest)) = rest.split_first_chunk::<4>() else {
+        return false;
+    };
+    if u32::from_be_bytes(*version) != 1 {
+        return false;
+    }
+    let mut fields = Vec::new();
+    for _ in 0..5 {
+        let Some((len, tail)) = rest.split_first_chunk::<4>() else {
+            return false;
+        };
+        let len = u32::from_be_bytes(*len) as usize;
+        if len > tail.len() {
+            return false;
+        }
+        let (field, tail) = tail.split_at(len);
+        fields.push(field);
+        rest = tail;
+    }
+    rest.is_empty()
+        && !fields[0].is_empty()
+        && fields[1] == NAMESPACE.as_bytes()
+        && !fields[4].is_empty()
 }
 
 /// Standard base64 with optional `=` padding; `None` on any other byte.
@@ -983,7 +1039,14 @@ fn base64_decode(s: &str) -> Option<Vec<u8>> {
             _ => return None,
         } as u32)
     };
-    let s = s.trim_end_matches('=');
+    // At most two `=`, only at the end, and only to complete a 4-character group;
+    // one leftover character cannot encode a byte.
+    let data = s.trim_end_matches('=');
+    let pad = s.len() - data.len();
+    if pad > 2 || (pad > 0 && !s.len().is_multiple_of(4)) || data.len() % 4 == 1 {
+        return None;
+    }
+    let s = data;
     let mut out = Vec::with_capacity(s.len() * 3 / 4);
     let (mut acc, mut bits) = (0u32, 0);
     for c in s.bytes() {
@@ -1023,9 +1086,13 @@ fn ssh_keygen_check(
     {
         use std::io::Write;
         let mut stdin = child.stdin.take().ok_or("ssh-keygen stdin")?;
-        stdin
-            .write_all(message)
-            .map_err(|e| format!("write to ssh-keygen: {e}"))?;
+        // ssh-keygen may refuse the signature and exit before reading the message:
+        // that is its verdict (on stderr), not an error of ours.
+        if let Err(e) = stdin.write_all(message)
+            && e.kind() != std::io::ErrorKind::BrokenPipe
+        {
+            return Err(format!("write to ssh-keygen: {e}"));
+        }
     }
     let out = child
         .wait_with_output()
@@ -1628,6 +1695,37 @@ mod tests {
     }
 
     #[test]
+    fn e7_coordinates_on_the_equator_or_meridian_are_caught() {
+        assert!(has_labelled_coordinates(
+            r#"{"latitudeE7": 0, "longitudeE7": -300000000}"#
+        ));
+        assert!(has_labelled_coordinates(
+            r#"{"latitudeE7": 101000000, "longitudeE7": 0}"#
+        ));
+        // Not a bare zero: 07 is neither form.
+        assert!(!has_labelled_coordinates(
+            r#"{"latitudeE7": 07, "longitudeE7": 12}"#
+        ));
+    }
+
+    #[test]
+    fn many_far_apart_labels_are_scanned_in_reasonable_time() {
+        let mut text = String::new();
+        for _ in 0..20_000 {
+            text.push_str("\"lat\": 10.1 ");
+        }
+        text.push_str(&" ".repeat(500));
+        for _ in 0..20_000 {
+            text.push_str("\"lon\": -30.2 ");
+        }
+        let started = std::time::Instant::now();
+        assert!(!has_labelled_coordinates(&text), "none within 200 bytes");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        text.push_str("\"lat\": 10.1");
+        assert!(has_labelled_coordinates(&text));
+    }
+
+    #[test]
     fn the_scan_catches_key_value_coordinates() {
         for leak in [
             &br#"{"lat": 10.1234, "lon": -30.5678}"#[..],
@@ -1709,6 +1807,12 @@ mod tests {
             !red.contains("9012") && red.contains("on9 = false"),
             "{red}"
         );
+        // A multiline string closed by four or five quotes: the extra quotes end it,
+        // they do not open a one-line string that swallows the closing `]`.
+        let red = redact_config("arr = [\"\"\"abc\"\"\"\"]\nimsi_requested = true\n");
+        assert!(red.contains("imsi_requested = true"), "{red}");
+        let red = redact_config("arr = ['''abc''''']\nnull_cipher = true\n");
+        assert!(red.contains("null_cipher = true"), "{red}");
     }
 
     #[cfg(unix)]
@@ -1727,6 +1831,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&p);
     }
 
+    /// A structurally valid SSHSIG blob (dummy key and signature bytes).
+    fn sshsig_blob(namespace: &str) -> Vec<u8> {
+        let mut b = b"SSHSIG".to_vec();
+        b.extend_from_slice(&1u32.to_be_bytes());
+        for field in [&b"key"[..], namespace.as_bytes(), b"", b"sha512", b"sig"] {
+            b.extend_from_slice(&(field.len() as u32).to_be_bytes());
+            b.extend_from_slice(field);
+        }
+        b
+    }
+
+    fn armor(blob: &[u8]) -> String {
+        format!(
+            "-----BEGIN SSH SIGNATURE-----\n{}\n-----END SSH SIGNATURE-----\n",
+            crate::pull::base64_encode(blob)
+        )
+    }
+
+    #[test]
+    fn base64_refuses_misplaced_or_excess_padding() {
+        assert_eq!(base64_decode("TWFu").as_deref(), Some(&b"Man"[..]));
+        assert_eq!(base64_decode("TWE=").as_deref(), Some(&b"Ma"[..]));
+        assert_eq!(base64_decode("TQ==").as_deref(), Some(&b"M"[..]));
+        assert!(base64_decode("TQ===").is_none(), "three pads");
+        assert!(base64_decode("TWFuT").is_none(), "one leftover character");
+        assert!(
+            base64_decode("TQ=").is_none(),
+            "padding that does not complete a group"
+        );
+        assert!(base64_decode("T=Q=").is_none(), "padding inside");
+    }
+
     #[test]
     fn a_signature_file_is_checked_without_allowed_signers() {
         let d = tmp("sigjunk");
@@ -1734,9 +1870,19 @@ mod tests {
         assert_eq!(verify_dir(&d, None, None).unwrap().1, Signature::Absent);
         std::fs::write(d.join("MANIFEST.json.sig"), "imsi 001010123456789\n").unwrap();
         assert!(verify_dir(&d, None, None).is_err(), "not an SSH signature");
-        let armored = "-----BEGIN SSH SIGNATURE-----\nU1NIU0lH\n-----END SSH SIGNATURE-----\n";
-        std::fs::write(d.join("MANIFEST.json.sig"), armored).unwrap();
+        let armored = armor(&sshsig_blob(NAMESPACE));
+        std::fs::write(d.join("MANIFEST.json.sig"), &armored).unwrap();
         assert!(check_signature_armor(armored.as_bytes()).is_ok());
+        // The magic alone, another namespace, or trailing bytes are not a signature.
+        assert!(check_signature_armor(armor(b"SSHSIG").as_bytes()).is_err());
+        assert!(check_signature_armor(armor(&sshsig_blob("git")).as_bytes()).is_err());
+        let mut trailing = sshsig_blob(NAMESPACE);
+        trailing.push(0);
+        assert!(check_signature_armor(armor(&trailing).as_bytes()).is_err());
+        // An oversized file is refused without being read whole.
+        std::fs::write(d.join("MANIFEST.json.sig"), vec![b'A'; MAX_SIG_BYTES * 4]).unwrap();
+        assert!(verify_dir(&d, None, None).is_err());
+        std::fs::write(d.join("MANIFEST.json.sig"), &armored).unwrap();
         assert!(
             check_signature_armor(
                 b"-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----\n"

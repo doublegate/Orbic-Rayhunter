@@ -7,11 +7,11 @@ this project's ticket IDs (T-OR-NNN), its PR and review-round references and
 the "Ref: Orbic-Rayhunter ..." trailers are removed from commit messages and
 code comments, which mean nothing upstream. Nothing in patches/ changes.
 
-Then, per heuristic group in GROUPS, it tries a standalone branch: the shared
-analyzer harness plus that group's patches, cherry-picked onto the pinned tag,
-and records whether it applies and `cargo check`s on its own. The result is a
-branch per group (or the stacked series branch for a group that needs more of
-the series) and a report on stdout for docs/UPSTREAM-SUBMISSION.md.
+`git am` drops the `[UPSTREAM]` subject tag. The cleaned series must build
+(`cargo check`, unless --no-check) or the script exits 1. The series is a stack
+(the shared analyzer harness builds on the first detectors), so each heuristic
+group in GROUPS gets a branch at the series commit of its last patch, for
+stacked PRs in series order; docs/UPSTREAM-SUBMISSION.md summarizes them.
 
 Opening the PRs is the human's step (EFF AI policy); this only prepares.
 
@@ -51,8 +51,11 @@ REF = re.compile(
 TICKET = r"T-OR-\d+(?:\.\.\d+)?"
 # A parenthetical holding only local references: "(T-OR-1)", "(T-OR-1, T-OR-2)",
 # "(T-OR-171, v2.2.0)", "(Codex/agy, PR #89)", "(PR #83)".
+# Removed only when it names a ticket or PR: "(review)" or "(v1.2.3)" alone stay.
 LOCAL_PAREN = re.compile(
-    r"\s*\((?:\s*(?:"
+    r"\s*\((?=[^()]*(?:"
+    + TICKET
+    + r"|PR #\d+))(?:\s*(?:"
     + TICKET
     + r"|PR #\d+(?:/#\d+)*|v\d+\.\d+\.\d+|Codex|agy|CodeRabbit|review|from|and"
     r"|[/,;]))+\s*\)"
@@ -218,6 +221,7 @@ def selftest() -> None:
             "+    // --- T-OR-224: the SIB2 fingerprint ---": "+    // --- the SIB2 fingerprint ---",
             "be sent (found in a device test; T-OR-222).": "be sent (found in a device test).",
             "(I/O safety, tokio PR #8587)": "(I/O safety, tokio PR #8587)",
+            "kept as is (review) and (v1.2.3), here": "kept as is (review) and (v1.2.3), here",
         }
     )
     for given, want in cases.items():
@@ -282,7 +286,7 @@ def main(argv) -> int:
             with open(path, "w", encoding="utf-8") as f:
                 f.write(cleaned)
             r = run(
-                ["git", "am", "-q", "-k", "--committer-date-is-author-date", path],
+                ["git", "am", "-q", "--committer-date-is-author-date", path],
                 out,
                 check=False,
             )
@@ -336,7 +340,11 @@ def main(argv) -> int:
         shutil.rmtree(web, ignore_errors=True)
         return "builds" if r.returncode == 0 else "does not build"
 
-    print(f"series branch: upstream-ready/series ({cargo_check(out)})")
+    built = cargo_check(out)
+    print(f"series branch: upstream-ready/series ({built})")
+    if built == "does not build":
+        print("error: the cleaned series does not build", file=sys.stderr)
+        return 1
     # The series is a stack: the shared harness patches build on the first
     # detectors, so no group stands alone on the tag. Each group gets a branch
     # at the series commit of its last patch, for stacked PRs in series order.

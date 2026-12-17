@@ -36,13 +36,15 @@ def crc16_x25(data: bytes) -> int:
 
 
 def frames(raw: bytes):
-    """Yield each HDLC frame's unescaped body (CRC still attached)."""
+    """Yield (body, damaged) per HDLC frame: the unescaped body (CRC still
+    attached), and whether it ended inside an escape (0x7D right before the
+    flag), which no valid frame does."""
     body = bytearray()
     escape = False
     for b in raw:
         if b == 0x7E:
-            if body:
-                yield bytes(body)
+            if body or escape:
+                yield bytes(body), escape
             body.clear()
             escape = False
         elif escape:
@@ -59,8 +61,8 @@ def convert(raw: bytes):
     """Return (dlf bytes, logs kept, frames skipped)."""
     out = bytearray()
     kept = skipped = 0
-    for frame in frames(raw):
-        if len(frame) < 3:
+    for frame, damaged in frames(raw):
+        if damaged or len(frame) < 3:
             skipped += 1
             continue
         data, crc = frame[:-2], struct.unpack("<H", frame[-2:])[0]
@@ -100,8 +102,12 @@ def selftest() -> None:
     damaged = bytearray(good)
     damaged[6] ^= 0xFF
     cut = good[:-1]
-    dlf, kept, skipped = convert(good + not_a_log + bytes(damaged) + good + cut)
-    assert (kept, skipped) == (2, 2), (kept, skipped)
+    # A valid frame with a dangling escape before its flag is still damaged.
+    dangling = good[:-1] + b"\x7d\x7e"
+    dlf, kept, skipped = convert(
+        good + not_a_log + bytes(damaged) + dangling + good + cut
+    )
+    assert (kept, skipped) == (2, 3), (kept, skipped)
     assert dlf == log + log
     print("selftest: ok")
 
@@ -117,14 +123,23 @@ def main(argv) -> int:
     with open(src, "rb") as f:
         raw = f.read()
     dlf, kept, skipped = convert(raw)
-    # New file only, owner-only: never overwrite an existing path.
+    if not kept:
+        # Nothing to write: no empty output for the caller to remove first.
+        print(f"{src}: no log records ({skipped} frame(s) skipped); nothing written")
+        return 1
+    # New file only, owner-only: never overwrite an existing path. A failed write
+    # (disk full, file-size limit) leaves no partial file behind.
     fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "wb") as f:
-        f.write(dlf)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(dlf)
+    except BaseException:
+        os.unlink(dst)
+        raise
     print(
         f"{src}: {kept} log record(s) written, {skipped} other or damaged frame(s) skipped"
     )
-    return 0 if kept else 1
+    return 0
 
 
 if __name__ == "__main__":

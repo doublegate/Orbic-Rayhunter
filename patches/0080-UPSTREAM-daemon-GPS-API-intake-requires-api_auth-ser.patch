@@ -1,4 +1,4 @@
-From c301ca9a7c51499a30a430cfe481343eaa971b10 Mon Sep 17 00:00:00 2001
+From 5ae7dde5f2b27762a5206a7b1e19e76d44e2bbc6 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Thu, 17 Dec 2026 00:52:23 -0500
 Subject: [UPSTREAM] daemon: GPS API intake requires api_auth; serve a
@@ -10,14 +10,19 @@ Wi-Fi, so anyone there could feed the recordings false positions, and
 the positions a companion phone sends are precise location history.
 Fail closed, like the raw DIAG tap: the intake refuses positions (403)
 unless [api_auth] has a password, which then guards every route; a
-config write cannot select gps_mode API while auth is off (400); and
-startup warns when config.toml selects it without a password (T-OR-215).
+config write cannot switch gps_mode to API while auth is off (400; a
+unit already set that way in config.toml can still take other changes);
+and startup warns when config.toml selects it without a password
+(T-OR-215).
 
 GET /api/gps-records/{name} serves a recording's stored positions as
 NDJSON (system_time in Unix seconds), so a host tool can put them on its
 track: until now they only reached the PCAP export. Every new recording
 has a GPS file from the start (empty without fixes); 404 for a
-recording without one. Behind [api_auth] like every route when set.
+recording without one. The file is streamed, not buffered (the device
+has little free memory), and each fix is flushed when written, so a
+download never misses the last one. Behind [api_auth] like every
+route when set.
 
 Tests: the intake refused without a login (nothing recorded), accepted
 and passed on with one, and the config write refused or accepted
@@ -25,25 +30,40 @@ accordingly; the records route serves an empty file, the written
 records, and 404 without a file or for an unknown recording. The first
 fails without the check.
 ---
- daemon/src/gps.rs    |  81 +++++++++++++++++++++++--
+ daemon/src/diag.rs   |   4 +
+ daemon/src/gps.rs    |  61 ++++++++++++++-
+ daemon/src/lib.rs    |   3 +-
  daemon/src/main.rs   |   9 ++-
- daemon/src/server.rs | 139 +++++++++++++++++++++++++++++++++++++++++++
- 3 files changed, 224 insertions(+), 5 deletions(-)
+ daemon/src/server.rs | 182 +++++++++++++++++++++++++++++++++++++++++++
+ 5 files changed, 254 insertions(+), 5 deletions(-)
 
+diff --git a/daemon/src/diag.rs b/daemon/src/diag.rs
+index b238f53..943ee9a 100644
+--- a/daemon/src/diag.rs
++++ b/daemon/src/diag.rs
+@@ -387,6 +387,10 @@ impl DiagTask {
+         json.push(b'\n');
+         if let Err(e) = file.write_all(&json).await {
+             error!("failed to write GPS record to storage: {e}");
++        // Flushed before the handler returns, so a download of the GPS records never
++        // misses the last fix still queued in the file.
++        } else if let Err(e) = file.flush().await {
++            error!("failed to flush GPS record to storage: {e}");
+         }
+     }
+ 
 diff --git a/daemon/src/gps.rs b/daemon/src/gps.rs
-index 146919b..bba347a 100644
+index 146919b..f5c9b96 100644
 --- a/daemon/src/gps.rs
 +++ b/daemon/src/gps.rs
-@@ -1,13 +1,14 @@
+@@ -1,5 +1,5 @@
  use axum::Json;
 -use axum::extract::State;
 +use axum::extract::{Path, State};
  use axum::http::StatusCode;
  use log::{error, warn};
  use serde::{Deserialize, Deserializer, Serialize};
- use std::sync::Arc;
--use tokio::io::{AsyncBufReadExt, BufReader};
-+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+@@ -8,6 +8,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
  
  use crate::config::GpsMode;
  use crate::diag::DiagDeviceCtrlMessage;
@@ -81,14 +101,10 @@ index 146919b..bba347a 100644
  
      // Update in-memory state for GET /api/gps
      let mut gps = state.gps_state.write().await;
-@@ -149,3 +159,66 @@ pub async fn get_gps(State(state): State<Arc<ServerState>>) -> Result<Json<GpsDa
+@@ -149,3 +159,48 @@ pub async fn get_gps(State(state): State<Arc<ServerState>>) -> Result<Json<GpsDa
          None => Err(StatusCode::NOT_FOUND),
      }
  }
-+
-+/// A recording's GPS file is refused past this size (it is read into memory; a day of fixes
-+/// every few seconds is well under it).
-+const MAX_GPS_RECORDS_BYTES: u64 = 16 * 1024 * 1024;
 +
 +/// Download a recording's GPS records
 +#[cfg_attr(feature = "apidocs", utoipa::path(
@@ -106,8 +122,8 @@ index 146919b..bba347a 100644
 +pub async fn get_gps_records(
 +    State(state): State<Arc<ServerState>>,
 +    Path(name): Path<String>,
-+) -> Result<([(axum::http::header::HeaderName, &'static str); 1], Vec<u8>), (StatusCode, String)> {
-+    let name = name.trim_end_matches(".ndjson");
++) -> Result<axum::response::Response, (StatusCode, String)> {
++    let name = name.strip_suffix(".ndjson").unwrap_or(&name);
 +    let qmdl_store = state.qmdl_store_lock.read().await;
 +    let (entry_index, _) = qmdl_store.entry_for_name(name).ok_or((
 +        StatusCode::NOT_FOUND,
@@ -127,27 +143,27 @@ index 146919b..bba347a 100644
 +            "the recording has no GPS records".to_string(),
 +        ))?;
 +    drop(qmdl_store);
-+    let mut bytes = Vec::new();
-+    file.take(MAX_GPS_RECORDS_BYTES + 1)
-+        .read_to_end(&mut bytes)
-+        .await
-+        .map_err(|err| {
-+            (
-+                StatusCode::INTERNAL_SERVER_ERROR,
-+                format!("error reading the GPS records: {err}"),
-+            )
-+        })?;
-+    if bytes.len() as u64 > MAX_GPS_RECORDS_BYTES {
-+        return Err((
-+            StatusCode::INTERNAL_SERVER_ERROR,
-+            "the GPS records are too large to serve".to_string(),
-+        ));
-+    }
-+    Ok((
++    // Streamed in small chunks, as QMDL downloads are: the device has little free memory.
++    let body = axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(file));
++    Ok(axum::response::IntoResponse::into_response((
 +        [(axum::http::header::CONTENT_TYPE, "application/x-ndjson")],
-+        bytes,
-+    ))
++        body,
++    )))
 +}
+diff --git a/daemon/src/lib.rs b/daemon/src/lib.rs
+index 24d6997..a497408 100644
+--- a/daemon/src/lib.rs
++++ b/daemon/src/lib.rs
+@@ -56,7 +56,8 @@ use utoipa::OpenApi;
+         server::set_time_offset,
+         server::debug_set_display_state,
+         gps::post_gps,
+-        gps::get_gps
++        gps::get_gps,
++        gps::get_gps_records
+     ),
+     servers(
+         (
 diff --git a/daemon/src/main.rs b/daemon/src/main.rs
 index 1976cc9..6ac6bbf 100644
 --- a/daemon/src/main.rs
@@ -183,16 +199,20 @@ index 1976cc9..6ac6bbf 100644
          .layer(axum::middleware::from_fn_with_state(
              state.clone(),
 diff --git a/daemon/src/server.rs b/daemon/src/server.rs
-index dd7cfeb..1a63869 100644
+index dd7cfeb..2cc6585 100644
 --- a/daemon/src/server.rs
 +++ b/daemon/src/server.rs
-@@ -419,6 +419,14 @@ pub async fn set_config(
+@@ -419,6 +419,18 @@ pub async fn set_config(
      // authenticated or not, can open, move or close a stream of unredacted
      // identifiers.
      config.diag_tap = state.config.diag_tap.clone();
 +    // The GPS API intake works only behind [api_auth] (see post_gps), so a write cannot
-+    // select it while auth is off: that would advertise an intake that refuses every fix.
-+    if config.gps_mode == GpsMode::Api && !config.api_auth.is_enabled() {
++    // switch it on while auth is off: that would advertise an intake that refuses every
++    // fix. A unit already set that way in config.toml can still take other changes.
++    if config.gps_mode == GpsMode::Api
++        && state.config.gps_mode != GpsMode::Api
++        && !config.api_auth.is_enabled()
++    {
 +        return Err((
 +            StatusCode::BAD_REQUEST,
 +            "gps_mode API needs an [api_auth] password in config.toml first".to_string(),
@@ -201,7 +221,7 @@ index dd7cfeb..1a63869 100644
      // Nor can it move the web UI onto the tap's port: the tap never shares the
      // web port, so that would close the tap at the next restart.
      if config.diag_tap.port == Some(config.port) {
-@@ -1274,6 +1282,137 @@ mod tests {
+@@ -1274,6 +1286,176 @@ mod tests {
          assert_eq!(written["webdav"]["password"], "stored-dav");
      }
  
@@ -296,6 +316,24 @@ index dd7cfeb..1a63869 100644
 +        let (status, _) = set_config(State(state), Json(body)).await.unwrap();
 +        assert_eq!(status, StatusCode::ACCEPTED);
 +        assert_eq!(written(&config_path)["gps_mode"], 2);
++
++        // A unit already set to gps_mode API without a login (config.toml) can still take
++        // an unrelated change: only switching the intake on is refused.
++        let (_temp_dir, store_lock) = create_test_qmdl_store().await;
++        let already = Config {
++            gps_mode: GpsMode::Api,
++            ..Config::default()
++        };
++        let state = state_with_config(
++            create_test_server_state(store_lock),
++            already,
++            config_path.clone(),
++        );
++        let (status, _) = set_config(State(state), Json(serde_json::json!({"ui_level": 3})))
++            .await
++            .unwrap();
++        assert_eq!(status, StatusCode::ACCEPTED);
++        assert_eq!(written(&config_path)["ui_level"], 3);
 +    }
 +
 +    #[tokio::test]
@@ -311,11 +349,18 @@ index dd7cfeb..1a63869 100644
 +                entry.get_filepath(FileKind::Gps, &store.path),
 +            )
 +        };
++        async fn body_of(resp: axum::response::Response) -> Vec<u8> {
++            axum::body::to_bytes(resp.into_body(), usize::MAX)
++                .await
++                .unwrap()
++                .to_vec()
++        }
 +        // Every new recording starts with an empty GPS file: 200, empty.
-+        let (_, body) = crate::gps::get_gps_records(State(state.clone()), Path(name.clone()))
++        let resp = crate::gps::get_gps_records(State(state.clone()), Path(name.clone()))
 +            .await
 +            .unwrap();
-+        assert!(body.is_empty());
++        assert_eq!(resp.status(), StatusCode::OK);
++        assert!(body_of(resp).await.is_empty());
 +        // One without a GPS file (recorded before the file existed): 404, and an unknown
 +        // recording: 404.
 +        std::fs::remove_file(&path).unwrap();
@@ -327,13 +372,27 @@ index dd7cfeb..1a63869 100644
 +            .await
 +            .expect_err("unknown");
 +        assert_eq!(err.0, StatusCode::NOT_FOUND);
-+        let line =
-+            r#"{"latest_packet_timestamp":null,"system_time":1797000000,"lat":10.0,"lon":-30.0}"#;
++        // Written as the daemon writes a fix (GpsRecord), so the fields a host tool reads
++        // (system_time, lat, lon) are pinned to the real serialization.
++        let record = crate::gps::GpsRecord {
++            latest_packet_timestamp: None,
++            system_time: 1797000000,
++            lat: 10.0,
++            lon: -30.0,
++        };
++        let line = serde_json::to_string(&record).unwrap();
++        assert_eq!(
++            line,
++            r#"{"latest_packet_timestamp":null,"system_time":1797000000,"lat":10.0,"lon":-30.0}"#
++        );
 +        std::fs::write(&path, format!("{line}\n")).unwrap();
-+        let (_, body) = crate::gps::get_gps_records(State(state), Path(format!("{name}.ndjson")))
++        let resp = crate::gps::get_gps_records(State(state), Path(format!("{name}.ndjson")))
 +            .await
 +            .unwrap();
-+        assert_eq!(String::from_utf8(body).unwrap(), format!("{line}\n"));
++        assert_eq!(
++            String::from_utf8(body_of(resp).await).unwrap(),
++            format!("{line}\n")
++        );
 +    }
 +
      #[tokio::test]

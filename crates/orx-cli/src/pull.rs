@@ -224,7 +224,7 @@ fn body_framing(head_str: &str) -> Result<(bool, Option<u64>), String> {
 
 /// Minimal standard-alphabet (RFC 4648) base64 encoder with padding. Encoding
 /// only -- it never parses untrusted input -- so orx-cli stays dependency-free.
-fn base64_encode(input: &[u8]) -> String {
+pub(crate) fn base64_encode(input: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
@@ -919,6 +919,14 @@ fn pull_metadata(stats: &str, config: &str, pulled_at: i64) -> Result<crate::jso
 
 fn write_pull_metadata(addr: SocketAddr, dir: &Path, timeout: Duration) {
     const MAX: usize = 256 * 1024;
+    // A failed snapshot must not leave an earlier pull's facts to describe this
+    // pull's recordings: drop the old file first.
+    let path = dir.join("pull-metadata.json");
+    match std::fs::remove_file(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => eprintln!("warning: could not remove the old {}: {e}", path.display()),
+    }
     let result = (|| -> Result<(), String> {
         let stats = http_get_string(addr, "/api/system-stats", MAX, timeout)
             .map_err(|e| format!("fetch system stats: {e}"))?;
@@ -928,7 +936,7 @@ fn write_pull_metadata(addr: SocketAddr, dir: &Path, timeout: Duration) {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
         let meta = pull_metadata(&stats, &config, now)?;
-        write_atomic(&dir.join("pull-metadata.json"), meta.to_json().as_bytes())
+        write_atomic(&path, meta.to_json().as_bytes())
     })();
     if let Err(e) = result {
         eprintln!("warning: pull metadata not recorded: {e}");
@@ -2209,6 +2217,26 @@ mod tests {
         assert_eq!(mode, 0o600, "GPS records are location history");
         let manifest = std::fs::read_to_string(dir.join("PULL-MANIFEST.txt")).unwrap();
         assert!(manifest.contains("  1795-gps.ndjson"), "{manifest}");
+    }
+
+    #[test]
+    fn a_failed_metadata_snapshot_removes_the_previous_one() {
+        let dir = tmp();
+        std::fs::write(
+            dir.join("pull-metadata.json"),
+            r#"{"release_version":"old"}"#,
+        )
+        .unwrap();
+        // Nothing listens on the address: both requests fail.
+        let addr = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        write_pull_metadata(addr, &dir, Duration::from_millis(300));
+        assert!(
+            !dir.join("pull-metadata.json").exists(),
+            "an earlier pull's facts must not describe this pull"
+        );
     }
 
     #[test]

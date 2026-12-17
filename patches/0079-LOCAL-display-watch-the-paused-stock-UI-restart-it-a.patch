@@ -1,4 +1,4 @@
-From f14eabd1be15c1eb61169b34c65da29043157af6 Mon Sep 17 00:00:00 2001
+From e9a91ccc40b12eb8d1e874c1b530efc9ff15cc13 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Thu, 17 Dec 2026 00:50:20 -0500
 Subject: [LOCAL] display: watch the paused stock UI, restart it after a long
@@ -30,11 +30,11 @@ script named like the watchdog, a long pause restarts and a short one
 resumes; parsing of stat fields and the watchdog command line. The
 first two fail with the check or the watchdog condition removed.
 ---
- daemon/src/display/stock_ui.rs | 372 ++++++++++++++++++++++++++++++++-
- 1 file changed, 367 insertions(+), 5 deletions(-)
+ daemon/src/display/stock_ui.rs | 423 ++++++++++++++++++++++++++++++++-
+ 1 file changed, 417 insertions(+), 6 deletions(-)
 
 diff --git a/daemon/src/display/stock_ui.rs b/daemon/src/display/stock_ui.rs
-index 10d4891..8541383 100644
+index 10d4891..1ce5dc3 100644
 --- a/daemon/src/display/stock_ui.rs
 +++ b/daemon/src/display/stock_ui.rs
 @@ -32,6 +32,20 @@ pub const STOCK_UI_COMM: &str = "qt_daemon";
@@ -58,7 +58,7 @@ index 10d4891..8541383 100644
  /// `EVIOCGRAB`: `_IOW('E', 0x90, int)`.
  const EVIOCGRAB: u32 = 0x4004_4590;
  
-@@ -72,6 +86,66 @@ fn parse_start_time(stat: &str) -> Option<u64> {
+@@ -72,6 +86,69 @@ fn parse_start_time(stat: &str) -> Option<u64> {
      rest.split_whitespace().nth(19)?.parse().ok()
  }
  
@@ -90,9 +90,12 @@ index 10d4891..8541383 100644
 +/// True for the command line (NUL-separated, as in `/proc/<pid>/cmdline`) of the vendor
 +/// watchdog that respawns the stock UI.
 +fn is_watchdog_cmdline(cmdline: &[u8]) -> bool {
-+    cmdline
-+        .split(|b| *b == 0)
-+        .any(|arg| arg.ends_with(STOCK_UI_WATCHDOG.as_bytes()))
++    cmdline.split(|b| *b == 0).any(|arg| {
++        // The script itself, by name or by a path ending in `/start_qt_daemon`; never
++        // just a suffix (`not_start_qt_daemon`).
++        let name = arg.rsplit(|b| *b == b'/').next().unwrap_or(arg);
++        name == STOCK_UI_WATCHDOG.as_bytes()
++    })
 +}
 +
 +/// True if `pid`'s parent is the vendor watchdog, which starts a fresh stock UI when this
@@ -125,7 +128,7 @@ index 10d4891..8541383 100644
  /// True if `pid` is still the very stock-UI process that started at `start_time`.
  fn is_same_stock_ui(pid: i32, start_time: u64) -> bool {
      pid > 0 && is_stock_ui(pid) && process_start_time(pid) == Some(start_time)
-@@ -243,6 +317,10 @@ pub struct Takeover {
+@@ -243,6 +320,10 @@ pub struct Takeover {
      /// Set once the takeover had to be abandoned (a grab failed, or the program restarted):
      /// the device's own UI keeps the screen from then on.
      abandoned: bool,
@@ -136,7 +139,7 @@ index 10d4891..8541383 100644
      pub policy: Policy,
  }
  
-@@ -289,6 +367,8 @@ impl Takeover {
+@@ -289,6 +370,8 @@ impl Takeover {
              grabs,
              menu_device,
              abandoned: false,
@@ -145,7 +148,7 @@ index 10d4891..8541383 100644
              policy: Policy::new(now),
          };
          // A failed grab_all has already released every grab, and the program was never
-@@ -302,6 +382,7 @@ impl Takeover {
+@@ -302,6 +385,7 @@ impl Takeover {
          if !takeover.signal(libc::SIGSTOP) {
              return None;
          }
@@ -153,7 +156,7 @@ index 10d4891..8541383 100644
          if !takeover.inputs_still_grabbed() {
              takeover.abandon();
              return None;
-@@ -337,10 +418,31 @@ impl Takeover {
+@@ -337,10 +421,31 @@ impl Takeover {
          if self.abandoned {
              return false;
          }
@@ -185,7 +188,7 @@ index 10d4891..8541383 100644
                  self.set_grab(false);
                  if !self.signal(libc::SIGCONT) {
                      return false;
-@@ -349,7 +451,10 @@ impl Takeover {
+@@ -349,7 +454,10 @@ impl Takeover {
                  if let Some(code) = menu_code {
                      injected = self.inject_menu_press(code);
                  }
@@ -197,7 +200,7 @@ index 10d4891..8541383 100644
              }
              Action::Pause => {
                  if !self.grab_all() {
-@@ -364,6 +469,8 @@ impl Takeover {
+@@ -364,6 +472,8 @@ impl Takeover {
                      self.abandon();
                      return false;
                  }
@@ -206,7 +209,7 @@ index 10d4891..8541383 100644
                  set_backlight(true);
                  info!("menu closed: took the screen back from {STOCK_UI_COMM}");
              }
-@@ -474,13 +581,65 @@ impl Takeover {
+@@ -474,13 +584,73 @@ impl Takeover {
          }
      }
  
@@ -223,11 +226,11 @@ index 10d4891..8541383 100644
 +    /// way the restart happens (the new instance runs unpaused, with its buttons), until
 +    /// the daemon next starts.
 +    fn restart_stock_ui(&mut self, paused_for: Duration) -> bool {
-+        if !is_same_stock_ui(self.pid, self.start_time) || !has_watchdog_parent(self.pid) {
++        if !is_live_stock_ui(self.pid, self.start_time) || !has_watchdog_parent(self.pid) {
 +            return false;
 +        }
 +        self.set_grab(false);
-+        // SAFETY: kill(2) with a PID (checked > 0 by is_same_stock_ui) and a signal
++        // SAFETY: kill(2) with a PID (checked > 0 by is_live_stock_ui) and a signal
 +        // number; no memory is shared.
 +        if unsafe { libc::kill(self.pid, libc::SIGKILL) } != 0 {
 +            warn!(
@@ -250,19 +253,28 @@ index 10d4891..8541383 100644
 +    /// watchdog present, restarted): never the other way round.
      fn release(&self) {
          self.set_grab(false);
-         if is_same_stock_ui(self.pid, self.start_time) {
+-        if is_same_stock_ui(self.pid, self.start_time) {
 -            // SAFETY: kill(2) with a PID (checked > 0 by is_same_stock_ui) and a signal
 -            // number; no memory is shared.
 -            unsafe { libc::kill(self.pid, libc::SIGCONT) };
++        // Only a live program: a zombie (exited, not yet reaped) is neither resumed nor
++        // killed, and is not logged as either.
++        if is_live_stock_ui(self.pid, self.start_time) {
 +            let paused_for = self.paused_for(Instant::now());
 +            if should_restart(paused_for) && has_watchdog_parent(self.pid) {
-+                // SAFETY: kill(2) with a PID (checked > 0 by is_same_stock_ui) and a
++                // SAFETY: kill(2) with a PID (checked > 0 by is_live_stock_ui) and a
 +                // signal number; no memory is shared.
-+                unsafe { libc::kill(self.pid, libc::SIGKILL) };
-+                info!(
-+                    "stock_ui_takeover: restarted {STOCK_UI_COMM} after {} paused instead of resuming it",
-+                    paused_text(paused_for)
-+                );
++                if unsafe { libc::kill(self.pid, libc::SIGKILL) } == 0 {
++                    info!(
++                        "stock_ui_takeover: restarted {STOCK_UI_COMM} after {} paused instead of resuming it",
++                        paused_text(paused_for)
++                    );
++                } else {
++                    warn!(
++                        "stock_ui_takeover: could not restart {STOCK_UI_COMM}: {}",
++                        std::io::Error::last_os_error()
++                    );
++                }
 +            } else {
 +                // SAFETY: as above.
 +                unsafe { libc::kill(self.pid, libc::SIGCONT) };
@@ -276,7 +288,7 @@ index 10d4891..8541383 100644
          }
          set_backlight(true);
      }
-@@ -659,6 +818,8 @@ mod tests {
+@@ -659,6 +829,8 @@ mod tests {
              grabs: Vec::new(),
              menu_device: None,
              abandoned: true, // Drop releases nothing
@@ -285,7 +297,7 @@ index 10d4891..8541383 100644
              policy: Policy::new(Instant::now()),
          };
          assert!(!t.inputs_still_grabbed());
-@@ -674,6 +835,8 @@ mod tests {
+@@ -674,6 +846,8 @@ mod tests {
              grabs: Vec::new(),
              menu_device: None,
              abandoned: true,
@@ -294,7 +306,7 @@ index 10d4891..8541383 100644
              policy: Policy::new(Instant::now()),
          };
          assert!(!t.can_inject_menu());
-@@ -685,6 +848,8 @@ mod tests {
+@@ -685,6 +859,8 @@ mod tests {
              grabs: Vec::new(),
              menu_device: Some(PathBuf::from("/nonexistent/event9")),
              abandoned: true,
@@ -303,7 +315,7 @@ index 10d4891..8541383 100644
              policy: Policy::new(Instant::now()),
          };
          assert!(t.can_inject_menu());
-@@ -769,4 +934,201 @@ mod tests {
+@@ -769,4 +945,239 @@ mod tests {
              Action::None
          );
      }
@@ -327,6 +339,8 @@ index 10d4891..8541383 100644
 +        assert!(!is_watchdog_cmdline(
 +            b"/bin/sh\0/etc/init.d/start_qt_daemon.bak\0"
 +        ));
++        assert!(!is_watchdog_cmdline(b"/bin/sh\0/tmp/not_start_qt_daemon\0"));
++        assert!(is_watchdog_cmdline(b"start_qt_daemon\0start\0"));
 +    }
 +
 +    #[test]
@@ -429,6 +443,33 @@ index 10d4891..8541383 100644
 +        fn alive(&self) -> bool {
 +            is_stock_ui(self.pid)
 +        }
++
++        fn state(&self) -> Option<char> {
++            std::fs::read_to_string(format!("/proc/{}/stat", self.pid))
++                .ok()
++                .as_deref()
++                .and_then(parse_state)
++        }
++
++        /// SIGSTOP the program, as a real takeover does, and wait until it is stopped.
++        fn stop(&self) {
++            // SAFETY: kill(2) on the test's own child.
++            unsafe { libc::kill(self.pid, libc::SIGSTOP) };
++            let deadline = Instant::now() + Duration::from_secs(5);
++            while self.state() != Some('T') {
++                assert!(Instant::now() < deadline, "the fixture did not stop");
++                std::thread::sleep(Duration::from_millis(10));
++            }
++        }
++
++        /// Wait until the program runs again (a hand-back resumed it).
++        fn wait_resumed(&self) {
++            let deadline = Instant::now() + Duration::from_secs(5);
++            while self.state() == Some('T') {
++                assert!(Instant::now() < deadline, "the program was not resumed");
++                std::thread::sleep(Duration::from_millis(10));
++            }
++        }
 +    }
 +
 +    impl Drop for FakeStockUi {
@@ -467,15 +508,19 @@ index 10d4891..8541383 100644
 +    #[test]
 +    fn a_long_pause_without_the_watchdog_resumes_and_never_kills() {
 +        let fake = FakeStockUi::spawn(false);
-+        let now = Instant::now();
-+        let mut t = fake.takeover(now - LONG_PAUSE - Duration::from_secs(1));
-+        t.next_alive_check = now + ALIVE_CHECK;
-+        t.tick(now, true, None, None, None);
++        fake.stop();
++        // Times move forward from t0 (an Instant minus 6 h panics on a host up for less).
++        let t0 = Instant::now();
++        let mut t = fake.takeover(t0);
++        let later = t0 + LONG_PAUSE + Duration::from_secs(1);
++        t.next_alive_check = later + ALIVE_CHECK;
++        t.tick(later, true, None, None, None);
 +        assert!(!t.abandoned(), "resumed, takeover kept");
 +        assert!(
 +            fake.alive(),
 +            "nothing would restart it, so it is never killed"
 +        );
++        fake.wait_resumed();
 +        assert!(!t.policy.paused);
 +    }
 +
@@ -483,10 +528,11 @@ index 10d4891..8541383 100644
 +    fn a_long_pause_under_the_watchdog_restarts_the_program() {
 +        let fake = FakeStockUi::spawn(true);
 +        assert!(has_watchdog_parent(fake.pid));
-+        let now = Instant::now();
-+        let mut t = fake.takeover(now - LONG_PAUSE - Duration::from_secs(1));
-+        t.next_alive_check = now + ALIVE_CHECK;
-+        t.tick(now, true, None, None, None);
++        let t0 = Instant::now();
++        let mut t = fake.takeover(t0);
++        let later = t0 + LONG_PAUSE + Duration::from_secs(1);
++        t.next_alive_check = later + ALIVE_CHECK;
++        t.tick(later, true, None, None, None);
 +        assert!(t.abandoned(), "restarted, takeover ended");
 +        let deadline = Instant::now() + Duration::from_secs(5);
 +        while fake.alive() {
@@ -498,11 +544,15 @@ index 10d4891..8541383 100644
 +        }
 +        // A short pause under the same watchdog resumes instead.
 +        let fake = FakeStockUi::spawn(true);
-+        let now = Instant::now();
-+        let mut t = fake.takeover(now - Duration::from_secs(60));
-+        t.tick(now, true, None, None, None);
++        fake.stop();
++        let t0 = Instant::now();
++        let mut t = fake.takeover(t0);
++        let later = t0 + Duration::from_secs(60);
++        t.next_alive_check = later + ALIVE_CHECK;
++        t.tick(later, true, None, None, None);
 +        assert!(!t.abandoned());
 +        assert!(fake.alive());
++        fake.wait_resumed();
 +    }
  }
 -- 

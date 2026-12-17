@@ -97,8 +97,12 @@ impl Observation {
             rsrp_dbm: v.get("rsrp_dbm").and_then(Json::as_f64),
             rsrq_db: v.get("rsrq_db").and_then(Json::as_f64),
             band: n("band"),
-            sib2_fp: s("sib2_fp")
-                .filter(|f| f.len() == 16 && f.bytes().all(|b| b.is_ascii_hexdigit())),
+            // Lowercase only, as rayhunter-check writes it: one fingerprint, one spelling.
+            sib2_fp: s("sib2_fp").filter(|f| {
+                f.len() == 16
+                    && f.bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            }),
             line: line.trim().to_string(),
         };
         // A PLMN is `MCC-MNC`: 3 digits, then 2 or 3. Anything else would be
@@ -110,7 +114,7 @@ impl Observation {
         }
         let complete = match o.kind.as_str() {
             "sib1" => o.plmn.is_some() && o.tac.is_some() && o.eci.is_some(),
-            "sib2" => o.plmn.is_some() && o.eci.is_some() && o.sib2_fp.is_some(),
+            "sib2" => o.plmn.is_some() && o.tac.is_some() && o.eci.is_some() && o.sib2_fp.is_some(),
             _ => o.pci.is_some() && o.earfcn.is_some(),
         };
         complete
@@ -309,10 +313,19 @@ pub fn merge(db: &Path, new_text: &str) -> Result<(usize, usize), String> {
 /// Per cell (`sib1:` key): the band it last broadcast, and how many distinct SIB2
 /// fingerprints it has sent (more than one means its radio parameters changed).
 pub fn cell_extras(obs: &[Observation]) -> BTreeMap<String, (Option<u64>, usize)> {
-    let mut out: BTreeMap<String, (Option<u64>, BTreeSet<&str>)> = BTreeMap::new();
+    // The band of the latest SIB1 by time (obs need not be in time order).
+    type Extras<'a> = (Option<(i64, u64)>, BTreeSet<&'a str>);
+    let mut out: BTreeMap<String, Extras> = BTreeMap::new();
     for o in obs {
         match o.kind.as_str() {
-            "sib1" if o.band.is_some() => out.entry(o.key()).or_default().0 = o.band,
+            "sib1" => {
+                if let Some(band) = o.band {
+                    let e = &mut out.entry(o.key()).or_default().0;
+                    if e.is_none_or(|(t, _)| o.t >= t) {
+                        *e = Some((o.t, band));
+                    }
+                }
+            }
             "sib2" => {
                 if let Some(fp) = &o.sib2_fp {
                     out.entry(o.key()).or_default().1.insert(fp);
@@ -322,7 +335,7 @@ pub fn cell_extras(obs: &[Observation]) -> BTreeMap<String, (Option<u64>, usize)
         }
     }
     out.into_iter()
-        .map(|(k, (b, fps))| (k, (b, fps.len())))
+        .map(|(k, (b, fps))| (k, (b.map(|(_, band)| band), fps.len())))
         .collect()
 }
 
@@ -771,7 +784,12 @@ fn cells_list(rest: &[String]) -> Result<(), CmdError> {
     let obs = load_observations(&db_of(&f))?;
     let rows = summarize(&obs);
     let extras = cell_extras(&obs);
-    println!("{} cell(s) from {} observation(s)", rows.len(), obs.len());
+    let sightings = obs.iter().filter(|o| o.is_sighting()).count();
+    println!(
+        "{} cell(s) from {sightings} sighting(s) ({} SIB2 fingerprint row(s) besides)",
+        rows.len(),
+        obs.len() - sightings
+    );
     for (key, first, last, n, recs) in rows {
         let mut line = format!(
             "{key}\tfirst {}\tlast {}\t{n} observation(s)\t{recs} recording(s)",
@@ -856,6 +874,18 @@ fn cells_known_import(rest: &[String]) -> Result<(), CmdError> {
             "decompress the export first (gzip -dk <file>)".into(),
         ));
     }
+    // Parse the (possibly multi-GB) export first, without the database lock, so a
+    // concurrent import is not kept waiting for the whole read.
+    let file = std::fs::File::open(from).map_err(|e| format!("read {from}: {e}"))?;
+    let mut new = KnownIndex::new();
+    let (_, matched, bad) = parse_known_reader(std::io::BufReader::new(file), &mccs, &mut new)?;
+    // Fail on a file with no usable row even when known.tsv already holds
+    // cells from an earlier import (T-OR-215).
+    if matched == 0 {
+        return Err(CmdError::Fail(format!(
+            "{from}: no LTE rows for the selected networks ({bad} malformed); wrong file or --mcc?"
+        )));
+    }
     // Merge into what earlier imports stored (OpenCelliD, then beaconDB, or
     // one country file after another); a cell seen again takes the new row.
     // The database lock is held from this read to the write (T-OR-215).
@@ -865,16 +895,8 @@ fn cells_known_import(rest: &[String]) -> Result<(), CmdError> {
     } else {
         KnownIndex::new()
     };
-    let file = std::fs::File::open(from).map_err(|e| format!("read {from}: {e}"))?;
-    let (added, matched, bad) =
-        parse_known_reader(std::io::BufReader::new(file), &mccs, &mut index)?;
-    // Fail on a file with no usable row even when known.tsv already holds
-    // cells from an earlier import (T-OR-215).
-    if matched == 0 {
-        return Err(CmdError::Fail(format!(
-            "{from}: no LTE rows for the selected networks ({bad} malformed); wrong file or --mcc?"
-        )));
-    }
+    let added = new.keys().filter(|k| !index.contains_key(*k)).count();
+    index.extend(new);
     save_known(&db, &index)?;
     println!(
         "cells known-import: {matched} LTE row(s) matched, {added} new cell(s), {} stored, for MCC {} ({bad} malformed row(s) skipped) -> {}",
@@ -1285,6 +1307,22 @@ LTE,1,1,x,5,0,-30.0,10.0,1000,1,1,0,0,0";
             .is_err()
         );
         assert!(Observation::parse(&obs_line(r#""kind":"neighbor","pci":7"#, t)).is_err());
+        // A SIB2 row needs its TAC (it is keyed by its SIB1 cell), and a fingerprint is
+        // lowercase hex, as rayhunter-check writes it.
+        assert!(
+            Observation::parse(&obs_line(
+                r#""kind":"sib2","plmn":"001-01","eci":4097,"sib2_fp":"0123456789abcdef""#,
+                t
+            ))
+            .is_err()
+        );
+        assert!(
+            Observation::parse(&obs_line(
+                r#""kind":"sib2","plmn":"001-01","tac":7,"eci":4097,"sib2_fp":"0123456789ABCDEF""#,
+                t
+            ))
+            .is_err()
+        );
     }
 
     #[test]
@@ -1313,6 +1351,15 @@ LTE,1,1,x,5,0,-30.0,10.0,1000,1,1,0,0,0";
         .collect();
         let extras = cell_extras(&obs);
         assert_eq!(extras.get("sib1:001-01:7:4097"), Some(&(Some(4), 2)));
+        // The band of the latest SIB1, whatever the order the rows come in.
+        let later = Observation::parse(&obs_line(
+            r#""kind":"sib1","plmn":"001-01","tac":7,"eci":4097,"band":66"#,
+            &t(9),
+        ))
+        .unwrap();
+        let mut reordered = vec![later];
+        reordered.extend(obs.iter().cloned());
+        assert_eq!(cell_extras(&reordered)["sib1:001-01:7:4097"].0, Some(66));
         let rows = summarize(&obs);
         assert_eq!(rows.len(), 1, "SIB2 fingerprints are not cells");
         assert_eq!(rows[0].3, 1, "one sighting (the SIB1)");

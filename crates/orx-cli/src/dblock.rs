@@ -79,6 +79,23 @@ pub fn lock_with(db: &Path, wait: Duration) -> Result<DbLock, String> {
     let file = opts
         .open(&p)
         .map_err(|e| format!("open {}: {e}", p.display()))?;
+    // What was opened must be the regular file now at that path: a symlink or FIFO
+    // swapped in between the check above and the open is refused.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let opened = file
+            .metadata()
+            .map_err(|e| format!("stat {}: {e}", p.display()))?;
+        let at_path =
+            std::fs::symlink_metadata(&p).map_err(|e| format!("stat {}: {e}", p.display()))?;
+        if !opened.file_type().is_file()
+            || !at_path.file_type().is_file()
+            || (opened.dev(), opened.ino()) != (at_path.dev(), at_path.ino())
+        {
+            return Err(format!("{} is not a regular file", p.display()));
+        }
+    }
     let start = Instant::now();
     loop {
         match file.try_lock() {

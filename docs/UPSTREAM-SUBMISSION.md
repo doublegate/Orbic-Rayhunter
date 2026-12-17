@@ -14,7 +14,8 @@ python3 -I scripts/upstream-prep.py --selftest # the cleaning rules
 The script clones the pinned upstream (`upstream/`, v0.13.0) and applies a cleaned copy of every
 `[UPSTREAM]` patch in `patches/series` on the branch `upstream-ready/series`. Cleaning removes what
 means nothing upstream: this project's ticket IDs, its PR and review-round references, the
-`Ref: Orbic-Rayhunter ...` trailers and its patch numbers. Sentences that pointed at a ticket are
+`Ref: Orbic-Rayhunter ...` trailers and its patch numbers, and `git am` drops the `[UPSTREAM]`
+subject tag. Sentences that pointed at a ticket are
 reworded by a fixed table in the script (for example "tracked as T-OR-115" becomes "left for
 follow-up"). The same rules run on every diff line, so text one patch adds and a later patch quotes
 changes identically and the series still applies. `patches/` itself is never changed.
@@ -25,8 +26,8 @@ Checks, as run for v2.4.3:
   lists any it cannot reword, for a hand edit);
 - the cleaned tree differs from the plain `PATCH_SET=upstream` tree in comment lines only (0 code
   lines);
-- the cleaned tree builds (`cargo check --all-targets`) and its `rayhunter` and `rayhunter-check`
-  tests pass (298).
+- the cleaned tree builds (`cargo check --all-targets`; the script exits 1 if not) and its
+  `rayhunter` and `rayhunter-check` tests pass (298).
 
 ## The series is a stack
 
@@ -40,8 +41,9 @@ Before any submission:
 
 1. **Rebase** the series onto upstream's current `main` (T-OR-165); the branches are on v0.13.0.
 2. **Evidence:** each heuristic goes upstream only after its live-carrier false-positive baseline
-   (T-OR-167) and, where a lab exists, its true-positive rate (T-OR-157) are recorded (ROADMAP,
-   T-OR-166). Today every detector below has a false-positive spot check on this unit's recordings
+   (T-OR-167) and its lab true-positive rate (T-OR-157) are recorded (ROADMAP, T-OR-166). The lack
+   of a lab does not waive the second; only a corroborator a lab cannot exercise (for example the
+   Informational measurement records) may go without it, and the PR must say so. Today every detector below has a false-positive spot check on this unit's recordings
    and synthetic or real-capture test vectors; **none has a measured true-positive rate**.
 3. **Upstream issues:** cite the upstream issue each one answers (#756, #1013, #1129, #1139 and
    #1185 appear in the messages).

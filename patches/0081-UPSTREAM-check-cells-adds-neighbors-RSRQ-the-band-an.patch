@@ -1,4 +1,4 @@
-From a06016c69671931cc2c43e980bed31f98e692499 Mon Sep 17 00:00:00 2001
+From c7634efed8aded0bf98a8281ee59b89c8c5b75e6 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Thu, 17 Dec 2026 01:00:29 -0500
 Subject: [UPSTREAM] check: --cells adds neighbors, RSRQ, the band and a SIB2
@@ -27,12 +27,12 @@ fingerprint is equal across decodes and pinned; SIB2 pairing within
 2 s and once per SIB1; the neighbor repeat window. On a real recording:
 all four kinds appear, including band 66 from the v9e0 extension.
 ---
- check/src/cells.rs | 342 +++++++++++++++++++++++++++++++++++++++++----
+ check/src/cells.rs | 368 +++++++++++++++++++++++++++++++++++++++++----
  check/src/main.rs  |   2 +-
- 2 files changed, 313 insertions(+), 31 deletions(-)
+ 2 files changed, 339 insertions(+), 31 deletions(-)
 
 diff --git a/check/src/cells.rs b/check/src/cells.rs
-index c718686..63d9ad4 100644
+index c718686..5838ebe 100644
 --- a/check/src/cells.rs
 +++ b/check/src/cells.rs
 @@ -1,14 +1,22 @@
@@ -161,14 +161,14 @@ index c718686..63d9ad4 100644
  }
  
  /// Fold a big-endian bit string of exactly `len` bits (at most 32).
-@@ -68,7 +147,22 @@ impl CellExtractor {
+@@ -68,9 +147,24 @@ impl CellExtractor {
              recording: recording.to_string(),
              last: HashMap::new(),
              current: HashMap::new(),
 +            last_sib1: None,
-+        }
-+    }
-+
+         }
+     }
+ 
 +    /// Whether an observation of `key` at `time` is due, by key alone (no "current
 +    /// cell of this kind"): for neighbor and SIB2 observations, several of which
 +    /// are current at once.
@@ -179,12 +179,14 @@ index c718686..63d9ad4 100644
 +            .is_none_or(|prev| time < *prev || (time - *prev).num_seconds() >= REPEAT_SECONDS);
 +        if stale {
 +            self.last.insert(key, time);
-         }
++        }
 +        stale
-     }
- 
++    }
++
      /// Whether an observation of `key` at `time` is due.
-@@ -98,45 +192,86 @@ impl CellExtractor {
+     fn due(&mut self, kind: &'static str, key: String, time: DateTime<FixedOffset>) -> bool {
+         let changed = self.current.get(kind) != Some(&key);
+@@ -98,45 +192,89 @@ impl CellExtractor {
              pci: None,
              earfcn: None,
              rsrp_dbm: None,
@@ -205,6 +207,10 @@ index c718686..63d9ad4 100644
          {
              let time = timestamp.to_datetime();
 -            if !rayhunter::analysis::measurement::rsrp_in_range(c.rsrp_dbm) {
+-                return None;
+-            }
+-            let key = format!("serving:{}:{}", c.earfcn, c.pci);
+-            if !self.due("serving", key, time) {
 -                return None;
 +            match Ml1Measurement::from_log_body(body) {
 +                Some(Ml1Measurement::ServingCell(c)) => {
@@ -243,10 +249,6 @@ index c718686..63d9ad4 100644
 +                }
 +                _ => {}
              }
--            let key = format!("serving:{}:{}", c.earfcn, c.pci);
--            if !self.due("serving", key, time) {
--                return None;
--            }
 -            let mut o = self.observation(time, "serving");
 -            o.pci = Some(c.pci);
 -            o.earfcn = Some(c.earfcn);
@@ -292,10 +294,13 @@ index c718686..63d9ad4 100644
 +        time: DateTime<FixedOffset>,
 +        sib1: &SystemInformationBlockType1,
 +    ) -> Option<CellObservation> {
++        // Any SIB1 replaces the pending one, even one that is not stored below: a SIB2
++        // pairs only with the SIB1 just before it, never an earlier cell's.
++        self.last_sib1 = None;
          let cari = &sib1.cell_access_related_info;
          let eci = fold_bits(cari.cell_identity.0.iter().map(|b| *b), 28)?;
          let tac = fold_bits(cari.tracking_area_code.0.iter().map(|b| *b), 16)?;
-@@ -154,7 +289,9 @@ impl CellExtractor {
+@@ -154,7 +292,9 @@ impl CellExtractor {
          let mcc: String = mcc_digits.iter().map(|d| d.0.to_string()).collect();
          let mnc: String = mnc_digits.iter().map(|d| d.0.to_string()).collect();
          let plmn = format!("{mcc}-{mnc}");
@@ -306,7 +311,7 @@ index c718686..63d9ad4 100644
          if !self.due("sib1", key, time) {
              return None;
          }
-@@ -162,6 +299,32 @@ impl CellExtractor {
+@@ -162,6 +302,32 @@ impl CellExtractor {
          o.plmn = Some(plmn);
          o.tac = Some(tac);
          o.eci = Some(eci);
@@ -328,7 +333,7 @@ index c718686..63d9ad4 100644
 +            return None;
 +        }
 +        let fp = sib2_fingerprint(sib2)?;
-+        if !self.due_each(format!("sib2:{plmn}:{eci}:{fp}"), time) {
++        if !self.due_each(format!("sib2:{plmn}:{tac}:{eci}:{fp}"), time) {
 +            return None;
 +        }
 +        let mut o = self.observation(time, "sib2");
@@ -339,7 +344,7 @@ index c718686..63d9ad4 100644
          Some(o)
      }
  }
-@@ -212,4 +375,123 @@ mod tests {
+@@ -212,4 +378,146 @@ mod tests {
              r#"{"recording":"1797000000","time":"2025-01-01T00:00:00+00:00","kind":"serving","pci":101,"earfcn":1001,"rsrp_dbm":-90.5}"#
          );
      }
@@ -449,6 +454,29 @@ index c718686..63d9ad4 100644
 +        // A SIB2 more than 2 s after the SIB1 is not attributed to it.
 +        x.sib1(t(100), &s1);
 +        assert!(x.sib2(t(103), &si).is_none());
++    }
++
++    #[test]
++    fn a_sib1_that_is_not_stored_still_ends_the_pairing() {
++        let mut x = CellExtractor::new("1797000000");
++        let (s1, si) = (sib1(), system_information());
++        assert!(x.sib1(t(0), &s1).is_some());
++        // A SIB1 that yields nothing (here, one with no PLMN) still replaces the pending
++        // one, so the SIB2 after it is not stored under the first cell.
++        let mut unreadable = sib1();
++        unreadable
++            .cell_access_related_info
++            .plmn_identity_list
++            .0
++            .clear();
++        assert!(
++            x.sib1(t(0) + chrono::Duration::milliseconds(50), &unreadable)
++                .is_none()
++        );
++        assert!(
++            x.sib2(t(0) + chrono::Duration::milliseconds(100), &si)
++                .is_none()
++        );
 +    }
 +
 +    #[test]

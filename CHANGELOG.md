@@ -39,9 +39,24 @@
   daemon checks every 5 s that it is the same live process and releases the buttons if it is gone;
   after a pause of 6 h or more a hand-back restarts it under its vendor watchdog instead of resuming
   it; hand-backs and releases log how long it was paused. The Orbic template keeps the takeover off
-  until a multi-day run confirms the cause.
+  until a multi-day run confirms the cause. Only a live program is signalled (a zombie is neither
+  resumed nor killed), and its watchdog is recognized by exact name. After a restart the Menu press
+  is not replayed yet, so the stock menu opens on a second press (T-OR-226).
 
 ### Fixed
+
+- **PR #97 review** (T-OR-215): a recording's GPS records are streamed rather than read into
+  memory, and each fix is flushed when written; a unit already set to `gps_mode = 2` without a login
+  can still take unrelated config changes; a SIB2 pairs only with the SIB1 just before it, even when
+  that SIB1 was not stored, and its repeat key includes the TAC; `orx` requires a TAC and lowercase
+  fingerprint on SIB2 rows, reports each cell's band from its latest SIB1, and drops a previous
+  `pull-metadata.json` when a new snapshot fails; `cells known-import` parses the export before
+  taking the database lock; the lock file is re-checked after opening; bundle verification reads at
+  most 16 KiB of `MANIFEST.json.sig`, checks the SSHSIG structure and namespace, decodes base64
+  strictly, finds E7 coordinates at 0, matches coordinates in linear time and handles a TOML string
+  closed by four or five quotes; `qmdl-to-dlf.py` skips a frame cut off inside an escape and leaves
+  no output file on failure; `upstream-prep.py` drops the `[UPSTREAM]` tag, fails when the cleaned
+  series does not build, and keeps parentheticals that name no ticket.
 
 - **Concurrent database imports could lose additions** (T-OR-215): `orx cells import`,
   `orx cells known-import` and `orx gps import` now hold an exclusive advisory lock on `<db>/.lock`

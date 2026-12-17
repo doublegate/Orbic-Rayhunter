@@ -130,6 +130,8 @@ The release ships the tested v2.3.0 daemon unchanged. Current state lives in
 - [x] T-OR-224 (daemon, patch 0077, v2.4.2): `cell_consistency` SIB2 fingerprint must not include memory addresses.
 - [x] T-OR-225 (daemon, patch 0078, v2.4.2): `[webdav]` is config-file-only on the API too, and
       `GET /api/config` no longer returns its password.
+- [ ] T-OR-226 (daemon, LOCAL): replay the Menu press to the fresh `qt_daemon` after a long-pause
+      restart (T-OR-223), so one press opens the stock menu (PR #97 review; see ROADMAP).
 
 ## Verification
 
