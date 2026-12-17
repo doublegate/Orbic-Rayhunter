@@ -164,7 +164,20 @@ def clean_patch(text: str) -> str:
     for line in head.split("\n"):
         if re.match(r"^\s*Ref: Orbic-Rayhunter", line):
             continue  # the trailer line goes entirely
-        out.append(clean_text(line) if REF.search(line) else line)
+        # Every message line: a REWRITES entry may be a continuation line that
+        # carries no reference itself.
+        cleaned = clean_text(line)
+        # A reference alone on a wrapped line leaves its period behind: put the
+        # period back on the sentence it ends.
+        if (
+            cleaned.strip() in (".", ",")
+            and line.strip() != cleaned.strip()
+            and out
+            and out[-1]
+        ):
+            out[-1] = out[-1].rstrip() + cleaned.strip()
+            continue
+        out.append(cleaned)
     head = "\n".join(out)
     if not sep:
         return head
@@ -174,7 +187,9 @@ def clean_patch(text: str) -> str:
         # Diff body lines only (context, removed, added), and only comments: the
         # same text must change identically wherever a later patch quotes it.
         if prefix in (" ", "-", "+") and not line.startswith(("---", "+++")):
-            if REF.search(body) and COMMENT.match(body):
+            # Every comment line, for the same reason (identically in context,
+            # removed and added lines, so later patches still apply).
+            if COMMENT.match(body):
                 body = clean_text(body)
             lines.append(prefix + body)
         else:
@@ -235,6 +250,17 @@ def selftest() -> None:
         '+let s = "T-OR-3";\n'
     )
     got = clean_patch(patch)
+    # A REWRITES continuation line carries no reference of its own and is still
+    # rewritten, so the sentence it ends stays whole.
+    cont = clean_patch(
+        "Subject: x\n\nT-OR-197 companion, pulled forward from the v2.2.0 measurement work\n"
+        "into v1.10.0. deku reserves\n---\n"
+    )
+    assert "into v1.10.0" not in cont and "measurement work. deku" in cont, cont
+    lone = clean_patch(
+        "Subject: x\n\nblocks the identity-disclosure detector\n(T-OR-054).\n---\n"
+    )
+    assert "detector.\n" in lone and "\n.\n" not in lone, lone
     assert "Ref: Orbic" not in got and "(T-OR-1)" not in got, got
     assert "+// Why" in got and "-// gone\n" in got, got
     assert '+let s = "T-OR-3";' in got, "code is never rewritten"
@@ -260,7 +286,7 @@ def main(argv) -> int:
                 file=sys.stderr,
             )
             return 2
-    if os.path.exists(out):
+    if os.path.lexists(out):
         print(f"error: {out} exists; remove it first", file=sys.stderr)
         return 2
     upstream = os.path.join(ROOT, "upstream")
@@ -313,7 +339,8 @@ def main(argv) -> int:
         for n in ("rayhunter_orca_only.png", "rayhunter_text.png", "favicon.png"):
             open(os.path.join(web, n), "ab").close()
         with open(os.path.join(web, "index.html.gz"), "wb") as f:
-            f.write(bytes.fromhex("1f8b0800000000000003030000000000000000"))
+            # An empty gzip stream (20 bytes).
+            f.write(bytes.fromhex("1f8b080000000000000303000000000000000000"))
         env = dict(
             os.environ,
             CARGO_TARGET_DIR=os.path.join(ROOT, "build", "upstream-prep-target"),
@@ -327,6 +354,8 @@ def main(argv) -> int:
                 "-p",
                 "rayhunter",
                 "-p",
+                "rayhunter-daemon",
+                "-p",
                 "rayhunter-check",
                 "--all-targets",
             ],
@@ -338,7 +367,11 @@ def main(argv) -> int:
         )
         # The placeholder web files are not part of any branch.
         shutil.rmtree(web, ignore_errors=True)
-        return "builds" if r.returncode == 0 else "does not build"
+        if r.returncode != 0:
+            # Why it failed, not just that it did.
+            print((r.stdout + r.stderr)[-4000:], file=sys.stderr)
+            return "does not build"
+        return "builds"
 
     built = cargo_check(out)
     print(f"series branch: upstream-ready/series ({built})")
@@ -352,8 +385,11 @@ def main(argv) -> int:
     for group, numbers in GROUPS.items():
         missing = [n for n in HARNESS + numbers if n not in number_to_commit]
         if missing:
-            print(f"group {group}: patch(es) {', '.join(missing)} not [UPSTREAM]")
-            continue
+            print(
+                f"error: group {group}: patch(es) {', '.join(missing)} not [UPSTREAM]",
+                file=sys.stderr,
+            )
+            return 1
         last = max(numbers, key=order.index)
         run(
             ["git", "branch", "-q", f"upstream-ready/{group}", number_to_commit[last]],

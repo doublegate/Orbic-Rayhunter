@@ -1,4 +1,4 @@
-From e9a91ccc40b12eb8d1e874c1b530efc9ff15cc13 Mon Sep 17 00:00:00 2001
+From be2699a48e06ef3f003f1c8fde09ef660d8de03e Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Thu, 17 Dec 2026 00:50:20 -0500
 Subject: [LOCAL] display: watch the paused stock UI, restart it after a long
@@ -30,11 +30,11 @@ script named like the watchdog, a long pause restarts and a short one
 resumes; parsing of stat fields and the watchdog command line. The
 first two fail with the check or the watchdog condition removed.
 ---
- daemon/src/display/stock_ui.rs | 423 ++++++++++++++++++++++++++++++++-
- 1 file changed, 417 insertions(+), 6 deletions(-)
+ daemon/src/display/stock_ui.rs | 462 ++++++++++++++++++++++++++++++++-
+ 1 file changed, 453 insertions(+), 9 deletions(-)
 
 diff --git a/daemon/src/display/stock_ui.rs b/daemon/src/display/stock_ui.rs
-index 10d4891..1ce5dc3 100644
+index 10d4891..89517e0 100644
 --- a/daemon/src/display/stock_ui.rs
 +++ b/daemon/src/display/stock_ui.rs
 @@ -32,6 +32,20 @@ pub const STOCK_UI_COMM: &str = "qt_daemon";
@@ -209,7 +209,28 @@ index 10d4891..1ce5dc3 100644
                  set_backlight(true);
                  info!("menu closed: took the screen back from {STOCK_UI_COMM}");
              }
-@@ -474,13 +584,73 @@ impl Takeover {
+@@ -444,15 +554,17 @@ impl Takeover {
+     /// Signal the stock program; false (and the takeover abandoned, grab released) if it is
+     /// no longer the same process or the signal failed.
+     fn signal(&mut self, signal: i32) -> bool {
+-        if !is_same_stock_ui(self.pid, self.start_time) {
++        // Live, not only the same process: a zombie between two alive checks is gone,
++        // so a hand-back to it ends the takeover rather than "resuming" it.
++        if !is_live_stock_ui(self.pid, self.start_time) {
+             warn!(
+-                "{STOCK_UI_COMM} is no longer pid {}; leaving the screen to it",
++                "{STOCK_UI_COMM} is no longer running as pid {}; leaving the screen to it",
+                 self.pid
+             );
+             self.abandon();
+             return false;
+         }
+-        // SAFETY: kill(2) with a PID (checked > 0 by is_same_stock_ui, so never a process
++        // SAFETY: kill(2) with a PID (checked > 0 by is_live_stock_ui, so never a process
+         // group) and a signal number; no memory is shared.
+         if unsafe { libc::kill(self.pid, signal) } != 0 {
+             warn!(
+@@ -474,13 +586,75 @@ impl Takeover {
          }
      }
  
@@ -271,9 +292,11 @@ index 10d4891..1ce5dc3 100644
 +                    );
 +                } else {
 +                    warn!(
-+                        "stock_ui_takeover: could not restart {STOCK_UI_COMM}: {}",
++                        "stock_ui_takeover: could not restart {STOCK_UI_COMM}: {}; resuming it instead",
 +                        std::io::Error::last_os_error()
 +                    );
++                    // SAFETY: as above.
++                    unsafe { libc::kill(self.pid, libc::SIGCONT) };
 +                }
 +            } else {
 +                // SAFETY: as above.
@@ -288,7 +311,7 @@ index 10d4891..1ce5dc3 100644
          }
          set_backlight(true);
      }
-@@ -659,6 +829,8 @@ mod tests {
+@@ -659,6 +833,8 @@ mod tests {
              grabs: Vec::new(),
              menu_device: None,
              abandoned: true, // Drop releases nothing
@@ -297,7 +320,7 @@ index 10d4891..1ce5dc3 100644
              policy: Policy::new(Instant::now()),
          };
          assert!(!t.inputs_still_grabbed());
-@@ -674,6 +846,8 @@ mod tests {
+@@ -674,6 +850,8 @@ mod tests {
              grabs: Vec::new(),
              menu_device: None,
              abandoned: true,
@@ -306,7 +329,7 @@ index 10d4891..1ce5dc3 100644
              policy: Policy::new(Instant::now()),
          };
          assert!(!t.can_inject_menu());
-@@ -685,6 +859,8 @@ mod tests {
+@@ -685,6 +863,8 @@ mod tests {
              grabs: Vec::new(),
              menu_device: Some(PathBuf::from("/nonexistent/event9")),
              abandoned: true,
@@ -315,7 +338,7 @@ index 10d4891..1ce5dc3 100644
              policy: Policy::new(Instant::now()),
          };
          assert!(t.can_inject_menu());
-@@ -769,4 +945,239 @@ mod tests {
+@@ -769,4 +949,268 @@ mod tests {
              Action::None
          );
      }
@@ -377,6 +400,7 @@ index 10d4891..1ce5dc3 100644
 +    struct FakeStockUi {
 +        child: std::process::Child,
 +        pid: i32,
++        start_time: u64,
 +        _dir: tempfile::TempDir,
 +    }
 +
@@ -422,6 +446,7 @@ index 10d4891..1ce5dc3 100644
 +            Self {
 +                child,
 +                pid,
++                start_time: process_start_time(pid).unwrap(),
 +                _dir: dir,
 +            }
 +        }
@@ -475,8 +500,13 @@ index 10d4891..1ce5dc3 100644
 +    impl Drop for FakeStockUi {
 +        fn drop(&mut self) {
 +            // SAFETY: kill(2) on test processes this fixture started; no memory shared.
++            // The program only while it is still the one started here, never a PID
++            // recycled after a test killed it; the direct child is not reaped until the
++            // wait below, so its PID cannot be recycled.
 +            unsafe {
-+                libc::kill(self.pid, libc::SIGKILL);
++                if is_live_stock_ui(self.pid, self.start_time) {
++                    libc::kill(self.pid, libc::SIGKILL);
++                }
 +                libc::kill(self.child.id() as i32, libc::SIGKILL);
 +            }
 +            let _ = self.child.wait();
@@ -506,6 +536,27 @@ index 10d4891..1ce5dc3 100644
 +    }
 +
 +    #[test]
++    fn a_hand_back_to_a_program_that_died_since_the_last_check_ends_the_takeover() {
++        let fake = FakeStockUi::spawn(false);
++        let t0 = Instant::now();
++        let mut t = fake.takeover(t0);
++        // SAFETY: kill(2) on the test's own child.
++        unsafe { libc::kill(fake.pid, libc::SIGKILL) };
++        let deadline = Instant::now() + Duration::from_secs(5);
++        while is_live_stock_ui(fake.pid, t.start_time) {
++            assert!(Instant::now() < deadline);
++            std::thread::sleep(Duration::from_millis(20));
++        }
++        // A zombie, before the next alive check: the Menu hand-back must not "resume" it.
++        t.next_alive_check = t0 + Duration::from_secs(3600);
++        t.tick(t0 + Duration::from_secs(1), true, None, None, None);
++        assert!(
++            t.abandoned(),
++            "a gone program ends the takeover at the hand-back"
++        );
++    }
++
++    #[test]
 +    fn a_long_pause_without_the_watchdog_resumes_and_never_kills() {
 +        let fake = FakeStockUi::spawn(false);
 +        fake.stop();
@@ -528,6 +579,7 @@ index 10d4891..1ce5dc3 100644
 +    fn a_long_pause_under_the_watchdog_restarts_the_program() {
 +        let fake = FakeStockUi::spawn(true);
 +        assert!(has_watchdog_parent(fake.pid));
++        fake.stop();
 +        let t0 = Instant::now();
 +        let mut t = fake.takeover(t0);
 +        let later = t0 + LONG_PAUSE + Duration::from_secs(1);

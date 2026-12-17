@@ -1,4 +1,4 @@
-From 5ae7dde5f2b27762a5206a7b1e19e76d44e2bbc6 Mon Sep 17 00:00:00 2001
+From 38c99b704d9266d91b4e698a978d8622b4a752a5 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Thu, 17 Dec 2026 00:52:23 -0500
 Subject: [UPSTREAM] daemon: GPS API intake requires api_auth; serve a
@@ -8,12 +8,11 @@ POST /api/gps (gps_mode = API) accepted positions from any client that
 could reach the web server, including every device on the hotspot's
 Wi-Fi, so anyone there could feed the recordings false positions, and
 the positions a companion phone sends are precise location history.
-Fail closed, like the raw DIAG tap: the intake refuses positions (403)
+Fail closed (T-OR-215), like the raw DIAG tap: the intake refuses positions (403)
 unless [api_auth] has a password, which then guards every route; a
 config write cannot switch gps_mode to API while auth is off (400; a
 unit already set that way in config.toml can still take other changes);
-and startup warns when config.toml selects it without a password
-(T-OR-215).
+and startup warns when config.toml selects it without a password.
 
 GET /api/gps-records/{name} serves a recording's stored positions as
 NDJSON (system_time in Unix seconds), so a host tool can put them on its

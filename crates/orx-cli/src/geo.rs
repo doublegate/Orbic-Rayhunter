@@ -535,9 +535,14 @@ pub fn build_map(
         f.insert("properties".into(), Json::Obj(p));
         features.push(Json::Obj(f));
     }
-    // Cells: mean of geotagged observations per cell key.
+    // Cells: mean of geotagged observations per cell key. SIB1 identities and
+    // serving cells only: a SIB2 fingerprint is not a sighting (it would weigh its
+    // cell twice), and neighbour PCIs, reused across a network, would flood the map.
     let mut sums: BTreeMap<String, (f64, f64, usize, &crate::cells::Observation)> = BTreeMap::new();
-    for o in cells {
+    for o in cells
+        .iter()
+        .filter(|o| o.kind == "sib1" || o.kind == "serving")
+    {
         if let Some((lat, lon)) = track.at(o.t) {
             let e = sums.entry(o.key()).or_insert((0.0, 0.0, 0, o));
             e.0 += lat;

@@ -26,7 +26,8 @@ Checks, as run for v2.4.3:
   lists any it cannot reword, for a hand edit);
 - the cleaned tree differs from the plain `PATCH_SET=upstream` tree in comment lines only (0 code
   lines);
-- the cleaned tree builds (`cargo check --all-targets`; the script exits 1 if not) and its
+- the cleaned tree builds (`cargo check --all-targets` of `rayhunter`, `rayhunter-daemon` and
+  `rayhunter-check`; the script exits 1 and prints cargo's output if not) and its
   `rayhunter` and `rayhunter-check` tests pass (298).
 
 ## The series is a stack

@@ -846,8 +846,9 @@ pub fn pull_logs(ip: &str, dir: &Path, timeout: Duration) -> Result<PullOutcome,
 /// server on an arbitrary port).
 /// Fetch a recording's GPS records (`GET /api/gps-records/{name}`, v2.4.3) into
 /// `<name>-gps.ndjson`. A 404 is not an error: an older daemon has no such route,
-/// and a recording made before the file existed has none. An empty file is kept
-/// (the recording had GPS on, with no fixes).
+/// and a recording made before the file existed has none. An empty file is kept:
+/// the daemon creates one for every recording, so empty means no fixes (whether or
+/// not GPS was on), never that GPS was enabled.
 #[allow(clippy::too_many_arguments)]
 fn fetch_gps(
     addr: SocketAddr,
@@ -917,16 +918,21 @@ fn pull_metadata(stats: &str, config: &str, pulled_at: i64) -> Result<crate::jso
     Ok(out)
 }
 
-fn write_pull_metadata(addr: SocketAddr, dir: &Path, timeout: Duration) {
-    const MAX: usize = 256 * 1024;
-    // A failed snapshot must not leave an earlier pull's facts to describe this
-    // pull's recordings: drop the old file first.
+/// Remove a previous pull's `pull-metadata.json` before this pull writes anything,
+/// so no new recording can sit beside an earlier pull's facts, even if the pull
+/// fails part-way or the new snapshot cannot be taken.
+fn drop_pull_metadata(dir: &Path) -> Result<(), String> {
     let path = dir.join("pull-metadata.json");
     match std::fs::remove_file(&path) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => eprintln!("warning: could not remove the old {}: {e}", path.display()),
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("remove the old {}: {e}", path.display())),
     }
+}
+
+fn write_pull_metadata(addr: SocketAddr, dir: &Path, timeout: Duration) {
+    const MAX: usize = 256 * 1024;
+    let path = dir.join("pull-metadata.json");
     let result = (|| -> Result<(), String> {
         let stats = http_get_string(addr, "/api/system-stats", MAX, timeout)
             .map_err(|e| format!("fetch system stats: {e}"))?;
@@ -985,6 +991,7 @@ pub fn pull_logs_at(
     let mut fresh: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let manifest_path = dir.join("PULL-MANIFEST.txt");
     let prior_manifest = read_pull_manifest(&manifest_path)?;
+    drop_pull_metadata(dir)?;
     for r in &recordings {
         let qmdl = dir.join(format!("{}.qmdl", r.name));
         let nd = dir.join(format!("{}.ndjson", r.name));
@@ -2220,19 +2227,45 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_metadata_snapshot_removes_the_previous_one() {
+    fn a_failed_pull_leaves_no_earlier_metadata_beside_its_recordings() {
         let dir = tmp();
         std::fs::write(
             dir.join("pull-metadata.json"),
             r#"{"release_version":"old"}"#,
         )
         .unwrap();
-        // Nothing listens on the address: both requests fail.
-        let addr = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
-        write_pull_metadata(addr, &dir, Duration::from_millis(300));
+        // The new recording's report download fails (500) after its QMDL is written:
+        // the pull fails, and the old snapshot must already be gone.
+        let manifest =
+            r#"{"entries":[{"name":"1795","qmdl_size_bytes":5,"stop_reason":"UserRequested"}]}"#;
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for _ in 0..3 {
+                let Ok((mut s, _)) = l.accept() else { break };
+                let mut req = [0u8; 2048];
+                let n = s.read(&mut req).unwrap_or(0);
+                let line = String::from_utf8_lossy(&req[..n]).to_string();
+                let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
+                let resp = match path.as_str() {
+                    "/api/qmdl-manifest" => format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{manifest}",
+                        manifest.len()
+                    ),
+                    "/api/qmdl/1795" => {
+                        "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nAAAAA".to_string()
+                    }
+                    _ => "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n"
+                        .to_string(),
+                };
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+        assert!(pull_logs_at(addr, &dir, Duration::from_secs(3)).is_err());
+        assert!(
+            dir.join("1795.qmdl").is_file(),
+            "the new recording was written"
+        );
         assert!(
             !dir.join("pull-metadata.json").exists(),
             "an earlier pull's facts must not describe this pull"

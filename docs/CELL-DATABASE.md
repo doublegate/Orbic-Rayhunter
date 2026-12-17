@@ -180,9 +180,10 @@ base64 of an `SSHSIG` blob in which every byte has a fixed meaning: version 1, o
 empty reserved field, `sha256` or `sha512`, and a key and signature of a known algorithm that match
 each other, with nothing after them) and, when `ssh-keygen` is installed, a valid signature of this
 manifest by the key it carries (`ssh-keygen -Y check-novalidate`); verify then reports "signature
-valid for its own key (signer not checked)". Only an Ed25519 signature (a 32-byte key, a 64-byte
-signature) is fully checked by that structure; an RSA, ECDSA or security-key signature carries bytes
-only `ssh-keygen` can vouch for, so without it verification fails rather than passing it unchecked. Only `--allowed-signers` and `--identity` establish who signed. Tested
+valid for its own key (signer not checked)". The structure bounds the file to a key and a
+signature, but even an Ed25519 pair is 96 bytes that only a cryptographic check binds to the
+manifest, so without `ssh-keygen` a bundle with a signature fails verification instead of passing
+unchecked. Only `--allowed-signers` and `--identity` establish who signed. Tested
 on all 7 recordings of a real pull.
 
 ## Cross-decode interop (T-OR-146)

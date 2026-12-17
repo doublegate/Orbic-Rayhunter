@@ -335,7 +335,7 @@ fn labelled_coordinates(text: &str, labels: &[&str]) -> Vec<usize> {
                 continue; // "latency", "flat", "long", "lat2"
             }
             let mut skipped = 0;
-            while skipped < 6 && b.get(j).is_some_and(|c| b":\"'= \\".contains(c)) {
+            while skipped < 6 && b.get(j).is_some_and(|c| b":\"'= \\\t\r\n".contains(c)) {
                 j += 1;
                 skipped += 1;
             }
@@ -348,8 +348,9 @@ fn labelled_coordinates(text: &str, labels: &[&str]) -> Vec<usize> {
             }
             let whole = j - start;
             let ok = if label.ends_with("e7") {
-                // A position on the equator or the prime meridian is a bare 0.
-                whole >= 5 || (whole == 1 && b[start] == b'0')
+                // An E7 label names a coordinate whatever its digit count: near the
+                // equator or the prime meridian it is short (or a bare 0).
+                whole >= 1
             } else {
                 let frac = j + 1;
                 (1..=3).contains(&whole)
@@ -826,7 +827,6 @@ pub fn verify_dir(
     // file, which could have been swapped in the meantime.
     let sig = dir.join("MANIFEST.json.sig");
     let present = sig.is_file();
-    let mut sig_key = None;
     if present {
         // Checked whether or not signers are given (T-OR-215): the file is
         // exempt from the scan, so it must be an SSH signature and nothing else.
@@ -841,7 +841,7 @@ pub fn verify_dir(
             &mut bytes,
         )
         .map_err(|e| format!("read MANIFEST.json.sig: {e}"))?;
-        sig_key = Some(check_signature_armor(&bytes)?);
+        check_signature_armor(&bytes)?;
     }
     let status = match (signers, present) {
         (Some(_), false) => return Err("no MANIFEST.json.sig to verify".into()),
@@ -872,13 +872,13 @@ pub fn verify_dir(
                 NAMESPACE.as_ref(),
             ];
             match ssh_keygen_check(&args, &sig, mtext.as_bytes())? {
-                // Only an Ed25519 signature is fully checked by its structure; any
-                // other key type carries bytes only ssh-keygen can vouch for.
-                None if sig_key == Some(SigKey::Ed25519) => Signature::PresentUnchecked,
+                // Structure alone cannot vouch for a key and signature: even an
+                // Ed25519 pair is 96 bytes that only a cryptographic check binds to
+                // this manifest. A signature that cannot be checked is refused.
                 None => {
                     return Err(
-                        "MANIFEST.json.sig uses a non-Ed25519 key, which needs ssh-keygen to \
-                         verify; install OpenSSH or re-sign with an Ed25519 key"
+                        "MANIFEST.json.sig cannot be checked without ssh-keygen; install \
+                         OpenSSH to verify this bundle"
                             .into(),
                     );
                 }
@@ -970,8 +970,6 @@ pub enum Signature {
     /// A valid signature of this manifest by the key embedded in it
     /// (`ssh-keygen -Y check-novalidate`); who holds that key was not checked.
     ValidSignerUnchecked,
-    /// A well-formed SSH signature that could not be checked (no ssh-keygen).
-    PresentUnchecked,
 }
 
 /// The largest `MANIFEST.json.sig` accepted (an Ed25519 or RSA-4096 SSHSIG is
@@ -981,7 +979,7 @@ const MAX_SIG_BYTES: usize = 16 * 1024;
 /// Check that `bytes` is an armored OpenSSH signature: bounded, ASCII, the
 /// `BEGIN/END SSH SIGNATURE` lines around base64 that decodes to an `SSHSIG`
 /// blob. Nothing else (identifiers, a capture) can ride along in the file.
-fn check_signature_armor(bytes: &[u8]) -> Result<SigKey, String> {
+fn check_signature_armor(bytes: &[u8]) -> Result<(), String> {
     const BAD: &str = "MANIFEST.json.sig is not an OpenSSH signature";
     if bytes.len() > MAX_SIG_BYTES || !bytes.is_ascii() {
         return Err(BAD.into());
@@ -999,7 +997,7 @@ fn check_signature_armor(bytes: &[u8]) -> Result<SigKey, String> {
     }
     let body: String = lines[1..lines.len() - 1].concat();
     let blob = base64_decode(&body).ok_or_else(|| BAD.to_string())?;
-    sshsig_key(&blob).ok_or_else(|| BAD.to_string())
+    check_sshsig(&blob).ok_or_else(|| BAD.to_string())
 }
 
 /// Split `n` SSH wire strings (u32 length, then bytes) off `b`; `None` if any
@@ -1017,18 +1015,6 @@ fn ssh_strings(mut b: &[u8], n: usize) -> Option<(Vec<&[u8]>, &[u8])> {
         b = tail;
     }
     Some((out, b))
-}
-
-/// The key type of a structurally checked `MANIFEST.json.sig`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SigKey {
-    /// Fully checked by structure alone: a 32-byte key and a 64-byte signature,
-    /// so no byte of the file is free to carry anything else.
-    Ed25519,
-    /// RSA, ECDSA or a security key: the modulus, point or application string is
-    /// opaque without cryptographic verification, so only `ssh-keygen` can vouch
-    /// for it (fail closed without it).
-    NeedsKeygen,
 }
 
 /// An SSH public key blob of a known algorithm, exactly (no trailing bytes):
@@ -1086,9 +1072,10 @@ fn is_ssh_signature(b: &[u8], key_alg: &[u8]) -> bool {
 /// exactly five length-prefixed strings -- public key, namespace (ours),
 /// reserved (empty), hash algorithm (sha256 or sha512), signature -- and
 /// nothing after them, with the key and signature well-formed for a known
-/// algorithm. Every byte then has a fixed meaning, so the file cannot carry
-/// anything else past the scan even where ssh-keygen is not installed.
-fn sshsig_key(blob: &[u8]) -> Option<SigKey> {
+/// algorithm and matching each other. That bounds what the file can hold to a
+/// key and a signature; only ssh-keygen binds those to the manifest, so a
+/// signature it cannot check is refused (see verify_dir).
+fn check_sshsig(blob: &[u8]) -> Option<()> {
     let rest = blob.strip_prefix(b"SSHSIG")?;
     let (version, rest) = rest.split_first_chunk::<4>()?;
     if u32::from_be_bytes(*version) != 1 {
@@ -1101,11 +1088,7 @@ fn sshsig_key(blob: &[u8]) -> Option<SigKey> {
         && fields[2].is_empty()
         && (fields[3] == b"sha256" || fields[3] == b"sha512")
         && is_ssh_signature(fields[4], key_alg);
-    ok.then_some(if key_alg == b"ssh-ed25519" {
-        SigKey::Ed25519
-    } else {
-        SigKey::NeedsKeygen
-    })
+    ok.then_some(())
 }
 
 /// Standard base64 with optional `=` padding; `None` on any other byte.
@@ -1139,7 +1122,8 @@ fn base64_decode(s: &str) -> Option<Vec<u8>> {
             acc &= (1 << bits) - 1;
         }
     }
-    Some(out)
+    // Canonical only: the bits left over after the last byte must be zero.
+    (acc == 0).then_some(out)
 }
 
 /// Run `ssh-keygen -Y <args...> -s <sig>` with `message` on stdin. `Ok(None)`
@@ -1268,7 +1252,10 @@ fn create(rest: &[String]) -> Result<(), Err2> {
     }
     // lstat, not exists(): a dangling symlink at --out must fail here, before
     // the analysis runs, not at the final mkdir (T-OR-215).
-    if std::fs::symlink_metadata(&out).is_ok() {
+    // Also without a trailing slash: lstat of `link/` follows the link and so
+    // misses a dangling one.
+    let out_bare = PathBuf::from(out.to_string_lossy().trim_end_matches('/'));
+    if std::fs::symlink_metadata(&out_bare).is_ok() || std::fs::symlink_metadata(&out).is_ok() {
         return Err(Err2::Usage(format!("{} already exists", out.display())));
     }
     // Uncompressed recordings only (what pull-logs writes); rayhunter-check's
@@ -1444,8 +1431,6 @@ fn verify(rest: &[String]) -> Result<(), Err2> {
             Signature::Verified => ", signature verified",
             Signature::ValidSignerUnchecked =>
                 ", signature valid for its own key (signer not checked: give --allowed-signers and --identity)",
-            Signature::PresentUnchecked =>
-                ", signature well-formed but not checked (ssh-keygen not found)",
             Signature::Absent => " (unsigned)",
         },
         if f.value("--prev").is_some() {
@@ -1783,9 +1768,13 @@ mod tests {
         assert!(has_labelled_coordinates(
             r#"{"latitudeE7": 101000000, "longitudeE7": 0}"#
         ));
-        // Not a bare zero: 07 is neither form.
-        assert!(!has_labelled_coordinates(
-            r#"{"latitudeE7": 07, "longitudeE7": 12}"#
+        // Short E7 values (near the equator or meridian), and separators across
+        // lines or tabs.
+        assert!(has_labelled_coordinates(
+            r#"{"latitudeE7": 1234, "longitudeE7": -30}"#
+        ));
+        assert!(has_labelled_coordinates(
+            "\"lat\":\n  10.1234,\n\"lon\":\t-30.5678"
         ));
     }
 
@@ -1939,15 +1928,15 @@ mod tests {
 
     #[test]
     fn every_byte_of_an_sshsig_has_a_fixed_meaning() {
-        assert_eq!(sshsig_key(&sshsig_blob(NAMESPACE)), Some(SigKey::Ed25519));
+        assert_eq!(check_sshsig(&sshsig_blob(NAMESPACE)), Some(()));
         assert_eq!(
-            sshsig_key(&sshsig_with(NAMESPACE, b"", b"sha256")),
-            Some(SigKey::Ed25519)
+            check_sshsig(&sshsig_with(NAMESPACE, b"", b"sha256")),
+            Some(())
         );
         // Data in the reserved field, an unknown hash, or a key or signature that
         // is not an exact Ed25519 blob could carry anything past the scan.
-        assert!(sshsig_key(&sshsig_with(NAMESPACE, b"001010123456789", b"sha512")).is_none());
-        assert!(sshsig_key(&sshsig_with(NAMESPACE, b"", b"md5")).is_none());
+        assert!(check_sshsig(&sshsig_with(NAMESPACE, b"001010123456789", b"sha512")).is_none());
+        assert!(check_sshsig(&sshsig_with(NAMESPACE, b"", b"md5")).is_none());
         let mut key = Vec::new();
         ssh_string(&mut key, b"ssh-ed25519");
         ssh_string(&mut key, &[7; 32]);
@@ -1973,8 +1962,8 @@ mod tests {
         ssh_string(&mut rsa_sig, &[1; 256]);
         assert!(!is_ssh_signature(&rsa_sig, b"ssh-ed25519"));
         assert!(is_ssh_signature(&rsa_sig, b"ssh-rsa"));
-        // A well-formed RSA SSHSIG is accepted only as NeedsKeygen: its modulus and
-        // signature are opaque without ssh-keygen.
+        // A well-formed RSA SSHSIG passes the structure check; like any signature it
+        // is accepted only once ssh-keygen has checked it (verify_dir).
         let (mut k, mut b) = (Vec::new(), b"SSHSIG".to_vec());
         ssh_string(&mut k, b"ssh-rsa");
         ssh_string(&mut k, &[1, 0, 1]);
@@ -1983,7 +1972,7 @@ mod tests {
         for f in [&k[..], NAMESPACE.as_bytes(), b"", b"sha512", &rsa_sig[..]] {
             ssh_string(&mut b, f);
         }
-        assert_eq!(sshsig_key(&b), Some(SigKey::NeedsKeygen));
+        assert_eq!(check_sshsig(&b), Some(()));
     }
 
     fn armor(blob: &[u8]) -> String {
@@ -2005,6 +1994,7 @@ mod tests {
             "padding that does not complete a group"
         );
         assert!(base64_decode("T=Q=").is_none(), "padding inside");
+        assert!(base64_decode("TR==").is_none(), "non-zero leftover bits");
     }
 
     #[test]
@@ -2101,10 +2091,18 @@ mod tests {
         .iter()
         .map(|s| s.to_string())
         .collect();
-        match create(&args) {
-            Err(Err2::Usage(e)) => assert!(e.contains("already exists"), "{e}"),
-            Err(Err2::Fail(e)) => panic!("ran on past the --out check: {e}"),
-            Ok(()) => panic!("created"),
+        // Also when --out is given with a trailing slash.
+        for o in [
+            out.to_str().unwrap().to_string(),
+            format!("{}/", out.display()),
+        ] {
+            let mut args = args.clone();
+            *args.last_mut().unwrap() = o;
+            match create(&args) {
+                Err(Err2::Usage(e)) => assert!(e.contains("already exists"), "{e}"),
+                Err(Err2::Fail(e)) => panic!("ran on past the --out check: {e}"),
+                Ok(()) => panic!("created"),
+            }
         }
         let _ = std::fs::remove_dir_all(&d);
     }

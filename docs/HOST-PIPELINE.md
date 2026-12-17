@@ -27,7 +27,7 @@ survives even after the recording is purged off the device).
 
 From v2.4.3 (T-OR-215) it also fetches each recording's GPS records into `<name>-gps.ndjson`
 (`GET /api/gps-records/{name}`, owner-only, listed in `PULL-MANIFEST.txt`; a `404` from an older
-daemon or a recording without GPS is not an error, an empty file means GPS was on with no fixes) and
+daemon or a recording without GPS is not an error, an empty file means the recording has no fixes: the daemon creates one for every recording, so it does not show that GPS was on) and
 writes **`pull-metadata.json`** (device versions, capture profile, detectors on; see
 [CELL-DATABASE.md](CELL-DATABASE.md)). `orx purge --pulled` then requires a listed GPS file to match
 its hash, as it does the analysis report. An archive pulled before v2.4.3 has no GPS files: run

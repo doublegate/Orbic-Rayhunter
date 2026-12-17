@@ -1,4 +1,4 @@
-From c7634efed8aded0bf98a8281ee59b89c8c5b75e6 Mon Sep 17 00:00:00 2001
+From 98d05f15095d879354b3ca038d386ea6cc1cb3dc Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Thu, 17 Dec 2026 01:00:29 -0500
 Subject: [UPSTREAM] check: --cells adds neighbors, RSRQ, the band and a SIB2

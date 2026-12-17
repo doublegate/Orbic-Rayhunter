@@ -54,7 +54,10 @@ def frames(raw: bytes):
             escape = True
         else:
             body.append(b)
-    # A trailing frame without its 0x7E terminator was cut off: dropped.
+    # A trailing frame without its 0x7E terminator was cut off: reported as
+    # damaged, so it is counted as skipped.
+    if body or escape:
+        yield bytes(body), True
 
 
 def convert(raw: bytes):
@@ -107,7 +110,7 @@ def selftest() -> None:
     dlf, kept, skipped = convert(
         good + not_a_log + bytes(damaged) + dangling + good + cut
     )
-    assert (kept, skipped) == (2, 3), (kept, skipped)
+    assert (kept, skipped) == (2, 4), (kept, skipped)
     assert dlf == log + log
     print("selftest: ok")
 
@@ -125,7 +128,10 @@ def main(argv) -> int:
     dlf, kept, skipped = convert(raw)
     if not kept:
         # Nothing to write: no empty output for the caller to remove first.
-        print(f"{src}: no log records ({skipped} frame(s) skipped); nothing written")
+        print(
+            f"{src}: no log records ({skipped} frame(s) skipped); nothing written",
+            file=sys.stderr,
+        )
         return 1
     # New file only, owner-only: never overwrite an existing path. A failed write
     # (disk full, file-size limit) leaves no partial file behind.
