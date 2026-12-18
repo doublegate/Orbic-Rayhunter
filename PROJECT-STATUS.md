@@ -3,9 +3,25 @@
 Single source of truth for the current state of Orbic-Rayhunter. Other files point here instead
 of restating status. Updated at every sprint and phase boundary.
 
-- Last updated: 2026-12-18 (**v2.4.5 released and installed**; tag v2.4.5 on 33af936, PR #101; the
-  device runs the tested v2.4.5 daemon `4016f913...` with `stock_ui_takeover` on again for the
-  multi-day run).
+- Last updated: 2026-12-18 (**v2.4.6 released and installed**; tag v2.4.6 on fa78530, PR #103; the
+  device runs the tested v2.4.6 daemon `6b7aa16b...` with 15 detectors, `identity_disclosure` now
+  among them, and `stock_ui_takeover` on for the multi-day run).
+  - **Release:** <https://github.com/doublegate/Orbic-Rayhunter/releases/tag/v2.4.6>. Assets: orx,
+    the RC3 daemon (sha256
+    `6b7aa16b91afb62bd829e1ab46c9cd74a2028025dc0209922502ad1296f6574e`, built from 45acfc6, whose
+    patches, version and device files match the tag; it replaced the workflow's build) and
+    `rootshell` (byte-identical). Review: agy (one blocking finding, fixed; then two rounds with
+    none) and Codex (the same finding); the rest is ticketed (T-OR-233).
+  - **v2.4.6** (patch 0085): an IMEI disclosure is rated by how it was sent (T-OR-232). On the
+    recordings with an active SIM all 119 former High alerts become Informational and the 65 Low and
+    9 Medium IMSI alerts are unchanged. On the unit, over the verified backup
+    `2026-12-18-pre-v2.4.6-install`, a live IMEI check
+    after the reboot raised no IMEI alert (the Medium below is another detector's). The High and
+    Medium ratings are tested with synthetic messages only.
+  - **T-OR-223:** one Menu press opened the stock menu over a real Medium warning on 2026-12-18, seen
+    in the framebuffer. What is left for the run to confirm is a real pause of 6 h or more.
+- 2026-12-18 (**v2.4.5 released and installed**; tag v2.4.5 on 33af936, PR #101; the device ran the
+  tested v2.4.5 daemon `4016f913...` until v2.4.6).
   - **Release:** <https://github.com/doublegate/Orbic-Rayhunter/releases/tag/v2.4.5>. Assets: orx,
     the RC4 daemon (sha256
     `4016f913b2ca33b9b4c69c9b63cfc8aae36dfecc149e615ca142f97c68c97fb4`, built from 6eb24cc, whose
