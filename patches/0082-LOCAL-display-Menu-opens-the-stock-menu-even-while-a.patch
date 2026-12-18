@@ -1,4 +1,4 @@
-From aed3a06b72fc35014fbf21b4cefb798867c69a63 Mon Sep 17 00:00:00 2001
+From ff668c02c3fcd5597413f0ca9e3f614e98630cd1 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Fri, 18 Dec 2026 00:35:33 -0500
 Subject: [LOCAL] display: Menu opens the stock menu even while a warning shows
@@ -19,21 +19,30 @@ warning (tracked by sequence number) still ends a menu handover at
 once, so a fresh alert is never left behind the menu; the long-hold
 handover keeps surviving warnings, so power-off stays reachable.
 
+The same rule holds under the ordinary button handling, which applies
+when there is no takeover, including after a long-pause restart ends
+one: a Menu press steps aside even over a warning (the device's UI gets
+the press itself and opens its menu), OK presses during that window
+keep it open, a new warning ends it, and OK alone over a warning still
+never hides it.
+
 Also (T-OR-227): the test fixture stops its child if it fails to start,
 instead of leaving it behind.
 
 Tests: Menu over a warning opens the handover; the same warning keeps
-it, a new one ends it. Both halves fail when reverted.
+it, a new one ends it; the hold handover survives a new warning; the
+ordinary rules step aside for Menu over a warning until a new one.
+Each fails when its rule is reverted.
 ---
- daemon/src/display/generic_framebuffer.rs | 105 ++++++++++++----------
- daemon/src/display/stock_ui.rs            |  33 +++++--
- 2 files changed, 85 insertions(+), 53 deletions(-)
+ daemon/src/display/generic_framebuffer.rs | 259 ++++++++++++++++------
+ daemon/src/display/stock_ui.rs            |  37 +++-
+ 2 files changed, 221 insertions(+), 75 deletions(-)
 
 diff --git a/daemon/src/display/generic_framebuffer.rs b/daemon/src/display/generic_framebuffer.rs
-index b00897c..6a8559c 100644
+index b00897c..1a67a48 100644
 --- a/daemon/src/display/generic_framebuffer.rs
 +++ b/daemon/src/display/generic_framebuffer.rs
-@@ -143,9 +143,11 @@ struct Buttons {
+@@ -143,9 +143,16 @@ struct Buttons {
      /// `Takeover::start` succeeds, cleared if it fails or is abandoned): selects the
      /// takeover rules for each press, so a failed takeover falls back to the ordinary ones.
      takeover: bool,
@@ -45,10 +54,15 @@ index b00897c..6a8559c 100644
 +    /// when the screen comes back, T-OR-223); a NEW warning ends a menu handover at once,
 +    /// so a fresh alert is never left behind the device's own menu.
 +    warning_seen: Option<u64>,
++    /// Ordinary rules (no takeover, for example after a long-pause restart ended it): the
++    /// current yield window was opened by a Menu press, so it yields even over a warning
++    /// already showing, as a menu handover does under the takeover. OK presses during it
++    /// keep it open (they navigate the menu); a NEW warning ends it.
++    menu_yield: bool,
      /// Takeover: the current handover was opened by a long hold of the main button. That
      /// is the one handover a warning does not cancel, so power-off stays reachable. Cleared
      /// by the display loop once the handover window ends.
-@@ -233,11 +235,10 @@ impl Buttons {
+@@ -233,11 +240,10 @@ impl Buttons {
              return false;
          }
          self.last_key = Some(now);
@@ -63,7 +77,7 @@ index b00897c..6a8559c 100644
              // as it ends any handover the long hold did not open.
              if is_menu {
                  self.hold_handover = false;
-@@ -245,13 +246,11 @@ impl Buttons {
+@@ -245,13 +251,11 @@ impl Buttons {
              return true;
          }
          if is_menu {
@@ -82,7 +96,7 @@ index b00897c..6a8559c 100644
              return true;
          }
          self.main_down = Some(now);
-@@ -282,18 +281,24 @@ impl Buttons {
+@@ -282,18 +286,30 @@ impl Buttons {
          true
      }
  
@@ -104,16 +118,22 @@ index b00897c..6a8559c 100644
 +        }
          if !yielding_to_device_ui(self.last_event, now) {
              // The handover is over: nothing of it may carry into the next one.
++            self.menu_yield = false;
              self.hold_handover = false;
              self.menu_code = None;
              self.injected_menu = None;
          }
 -        if self.takeover && warning_active && !self.hold_handover {
++        if !self.takeover && warning_rose && self.menu_yield {
++            // Ordinary rules: a new warning ends a Menu-opened yield, so it is seen at once.
++            self.last_event = None;
++            self.menu_yield = false;
++        }
 +        if self.takeover && warning_rose && !self.hold_handover {
              self.last_event = None;
              self.menu_code = None;
              // The cancelled handover re-sends nothing, so nothing will consume the mark.
-@@ -315,9 +320,9 @@ impl Buttons {
+@@ -315,18 +331,31 @@ impl Buttons {
      }
  
      /// Whether the device's own UI should have the screen at `now` under the takeover: a
@@ -125,7 +145,67 @@ index b00897c..6a8559c 100644
      }
  
      /// Classify one key-down: debounce first, then (only for a new press) read whether the
-@@ -988,7 +993,7 @@ pub fn update_ui(
+     /// screen was dark. Runs under the `Buttons` lock, so the two input devices that report
+     /// one physical press are judged in order. Returns true if the press was accepted.
+-    fn key_down(&mut self, now: Instant, screen_dark: impl FnOnce() -> bool) -> bool {
++    fn key_down(
++        &mut self,
++        now: Instant,
++        is_menu: bool,
++        screen_dark: impl FnOnce() -> bool,
++    ) -> bool {
+         if self.is_repeat(now) {
+             return false;
+         }
++        if is_menu {
++            // The device's own UI receives this press itself (nothing is grabbed) and opens
++            // its menu, dark screen or not: step aside for it, even over a warning (T-OR-223).
++            self.last_key = Some(now);
++            self.last_event = Some(now);
++            self.menu_yield = true;
++            return true;
++        }
+         if screen_dark() {
+             self.wake(now)
+         } else {
+@@ -384,15 +413,19 @@ fn yielding_to_device_ui(last_key: Option<Instant>, now: Instant) -> bool {
+     last_key.is_some_and(|t| now.saturating_duration_since(t) < INPUT_YIELD)
+ }
+ 
+-/// Whether to skip this repaint. A detected warning is never hidden: it keeps being drawn
+-/// even while the device's menu is in use.
++/// Whether to skip this repaint. A warning is not hidden by an ordinary press: it keeps
++/// being drawn unless the yield window was opened by a Menu press (`menu_yield`), which
++/// steps aside so the device's menu stays usable; the warning returns when the window ends.
+ fn should_yield(
+     level: UiLevel,
+     warning_active: bool,
+     last_key: Option<Instant>,
++    menu_yield: bool,
+     now: Instant,
+ ) -> bool {
+-    yields_on_buttons(level) && !warning_active && yielding_to_device_ui(last_key, now)
++    yields_on_buttons(level)
++        && (!warning_active || menu_yield)
++        && yielding_to_device_ui(last_key, now)
+ }
+ 
+ /// Record key activity on each `/dev/input/event*` device that can report keys: the time of
+@@ -551,7 +584,7 @@ fn spawn_input_watchers(
+                         accepted |= match (value, takeover) {
+                             // A press while the screen is dark only wakes it: show our
+                             // screen at once instead of yielding or turning a page.
+-                            (1, false) => state.key_down(now, dark),
++                            (1, false) => state.key_down(now, is_menu, dark),
+                             (1, true) => state.takeover_key(now, is_menu, code, dark),
+                             (0, true) if !is_menu => state.main_key_up(now),
+                             _ => false,
+@@ -984,25 +1017,32 @@ pub fn update_ui(
+             let paused = takeover
+                 .as_ref()
+                 .is_some_and(|t| t.policy.paused && !t.abandoned() && t.can_inject_menu());
+-            let (last, presses, last_key, menu_code, handover) = buttons
++            let (last, presses, last_key, menu_code, handover, menu_yield) = buttons
                  .lock()
                  .map(|mut b| {
                      b.takeover = takeover.is_some();
@@ -134,7 +214,20 @@ index b00897c..6a8559c 100644
                      let handover = b.takeover_handover(now);
                      if paused && handover && b.menu_code.is_some() {
                          b.injected_menu = b.menu_code.map(|code| (code, now));
-@@ -1000,9 +1005,9 @@ pub fn update_ui(
+                     }
+-                    (b.last_event, b.presses, b.last_key, b.menu_code, handover)
++                    (
++                        b.last_event,
++                        b.presses,
++                        b.last_key,
++                        b.menu_code,
++                        handover,
++                        b.menu_yield,
++                    )
+                 })
+-                .unwrap_or((None, 0, None, None, false));
++                .unwrap_or((None, 0, None, None, false, false));
+             let yielding = match takeover.as_mut() {
                  // Taken over: we yield only during the menu handover, and own the backlight
                  // the rest of the time; a dark screen needs no drawing.
                  Some(t) => {
@@ -147,12 +240,55 @@ index b00897c..6a8559c 100644
                      let injected = t.tick(
                          now,
                          handover,
-@@ -1367,19 +1372,24 @@ mod tests {
+@@ -1056,7 +1096,7 @@ pub fn update_ui(
+                     // Ours (or a warning is showing): draw.
+                     false
+                 }
+-                None => should_yield(display_level, warning_active, last, now),
++                None => should_yield(display_level, warning_active, last, menu_yield, now),
+             };
+             if !yielding && is_live_screen(display_level) {
+                 let now = Instant::now();
+@@ -1070,14 +1110,27 @@ pub fn update_ui(
+                 // A press that arrived during the poll hands the screen over before we draw,
+                 // or turns the technical screen's page in THIS redraw: the press count is
+                 // re-read in the same lock as the last event, so the two never disagree.
+-                let (last, presses, handover) = buttons
++                let (last, presses, handover, menu_yield) = buttons
+                     .lock()
+-                    .map(|b| (b.last_event, b.presses, b.takeover_handover(Instant::now())))
+-                    .unwrap_or((None, presses, false));
++                    .map(|b| {
++                        (
++                            b.last_event,
++                            b.presses,
++                            b.takeover_handover(Instant::now()),
++                            b.menu_yield,
++                        )
++                    })
++                    .unwrap_or((None, presses, false, false));
+                 let yield_now = if takeover.is_some() {
+                     handover
+                 } else {
+-                    should_yield(display_level, warning_active, last, Instant::now())
++                    should_yield(
++                        display_level,
++                        warning_active,
++                        last,
++                        menu_yield,
++                        Instant::now(),
++                    )
+                 };
+                 if yield_now {
+                     continue;
+@@ -1367,19 +1420,74 @@ mod tests {
      }
  
      #[test]
 -    fn takeover_menu_over_a_warning_only_wakes() {
-+    fn takeover_menu_over_a_warning_opens_the_menu() {
++    fn ordinary_menu_over_a_warning_steps_aside_until_a_new_warning() {
++        // After a long-pause restart ends the takeover, the ordinary rules apply: Menu must
++        // still reach the device's menu over a warning (T-OR-223).
          let t0 = Instant::now();
 -        let mut b = Buttons {
 -            warning: true,
@@ -162,13 +298,61 @@ index b00897c..6a8559c 100644
 -        // still turns a page instead of keeping a handover open.
 -        assert!(b.takeover_key(t0, true, 0x99, || false));
 -        assert_eq!((b.last_event, b.menu_code), (None, None));
++        let mut b = Buttons::default();
++        b.sync_warning(Some(1), t0);
+         let t1 = t0 + Duration::from_secs(1);
+-        assert!(b.takeover_key(t1, false, 116, || false));
+-        assert_eq!((b.last_event, b.presses), (None, 1));
++        // OK alone over a warning does not step aside...
++        assert!(b.key_down(t1, false, || false));
++        assert!(!should_yield(
++            UiLevel::EffLogo,
++            true,
++            b.last_event,
++            b.menu_yield,
++            t1
++        ));
++        // ...Menu does, dark screen or not.
++        let t2 = t1 + Duration::from_secs(1);
++        assert!(b.key_down(t2, true, || true));
++        assert!(should_yield(
++            UiLevel::EffLogo,
++            true,
++            b.last_event,
++            b.menu_yield,
++            t2
++        ));
++        // OK during the window keeps it open (it navigates the menu).
++        let t3 = t2 + Duration::from_secs(2);
++        b.sync_warning(Some(1), t3);
++        assert!(b.key_down(t3, false, || false));
++        assert!(should_yield(
++            UiLevel::EffLogo,
++            true,
++            b.last_event,
++            b.menu_yield,
++            t3
++        ));
++        // A new warning ends it at once.
++        let t4 = t3 + Duration::from_secs(1);
++        b.sync_warning(Some(2), t4);
++        assert!(!should_yield(
++            UiLevel::EffLogo,
++            true,
++            b.last_event,
++            b.menu_yield,
++            t4
++        ));
++    }
++
++    #[test]
++    fn takeover_menu_over_a_warning_opens_the_menu() {
++        let t0 = Instant::now();
 +        let mut b = taken_over();
 +        b.sync_warning(Some(1), t0);
 +        // A deliberate Menu press opens the device's menu even over a warning (T-OR-223):
 +        // the warning only locked it out, for as long as the recording kept it.
-         let t1 = t0 + Duration::from_secs(1);
--        assert!(b.takeover_key(t1, false, 116, || false));
--        assert_eq!((b.last_event, b.presses), (None, 1));
++        let t1 = t0 + Duration::from_secs(1);
 +        assert!(b.takeover_key(t1, true, 0x99, || false));
 +        assert_eq!((b.last_event, b.menu_code), (Some(t1), Some(0x99)));
 +        assert!(b.takeover_handover(t1));
@@ -183,7 +367,7 @@ index b00897c..6a8559c 100644
      }
  
      fn taken_over() -> Buttons {
-@@ -1393,7 +1403,7 @@ mod tests {
+@@ -1393,7 +1501,7 @@ mod tests {
      fn takeover_ok_press_over_a_warning_pages() {
          let t0 = Instant::now();
          let mut b = taken_over();
@@ -192,7 +376,7 @@ index b00897c..6a8559c 100644
          for i in 0..3u64 {
              let t = t0 + Duration::from_secs(i + 1);
              assert!(b.takeover_key(t, false, 116, || false));
-@@ -1415,7 +1425,7 @@ mod tests {
+@@ -1415,7 +1523,7 @@ mod tests {
          assert!(b.takeover_handover(t0));
          // A warning arrives mid-handover: the handover ends at once...
          let t1 = t0 + Duration::from_secs(1);
@@ -201,7 +385,7 @@ index b00897c..6a8559c 100644
          assert!(!b.takeover_handover(t1));
          assert_eq!((b.last_event, b.menu_code), (None, None));
          // ...and the next OK press turns a page instead of extending a handover.
-@@ -1429,22 +1439,25 @@ mod tests {
+@@ -1429,22 +1537,25 @@ mod tests {
      fn takeover_long_hold_over_a_warning_still_hands_over() {
          let t0 = Instant::now();
          let mut b = taken_over();
@@ -226,11 +410,11 @@ index b00897c..6a8559c 100644
          // Once the window ends the hold flag clears and the warning owns the screen.
          let end = t2 + INPUT_YIELD;
 -        b.sync_warning(true, end);
-+        b.sync_warning(Some(1), end);
++        b.sync_warning(Some(2), end);
          assert!(!b.hold_handover);
          assert!(!b.takeover_handover(end));
      }
-@@ -1488,7 +1501,7 @@ mod tests {
+@@ -1488,7 +1599,7 @@ mod tests {
              "a Menu press ends the hold's warning exemption"
          );
          // A warning now ends the handover like any menu handover.
@@ -239,7 +423,7 @@ index b00897c..6a8559c 100644
          assert!(!b.takeover_handover(t1 + Duration::from_millis(10)));
      }
  
-@@ -1497,9 +1510,9 @@ mod tests {
+@@ -1497,9 +1608,9 @@ mod tests {
          let t0 = Instant::now();
          let mut b = taken_over();
          assert!(b.takeover_key(t0, true, 0x99, || false));
@@ -251,7 +435,7 @@ index b00897c..6a8559c 100644
          assert_eq!(b.menu_code, None);
      }
  
-@@ -1558,7 +1571,7 @@ mod tests {
+@@ -1558,7 +1669,7 @@ mod tests {
          let mut b = taken_over();
          assert!(b.takeover_key(t0, true, 0x99, || false));
          b.injected_menu = b.menu_code.map(|code| (code, t0));
@@ -260,11 +444,57 @@ index b00897c..6a8559c 100644
          assert_eq!(b.injected_menu, None);
          assert_eq!((b.last_event, b.menu_code), (None, None));
      }
+@@ -1641,7 +1752,13 @@ mod tests {
+         assert!(yields_on_buttons(UiLevel::Status) && watches_buttons(UiLevel::Status));
+         assert!(!watches_buttons(UiLevel::Subtle));
+         let t0 = Instant::now();
+-        assert!(!should_yield(UiLevel::TechStatus, false, Some(t0), t0));
++        assert!(!should_yield(
++            UiLevel::TechStatus,
++            false,
++            Some(t0),
++            false,
++            t0
++        ));
+     }
+ 
+     #[test]
+@@ -1671,16 +1788,22 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn only_full_screen_levels_yield_and_warnings_are_never_hidden() {
++    fn only_full_screen_levels_yield_and_an_ordinary_press_never_hides_a_warning() {
+         let t0 = Instant::now();
+         let pressed = Some(t0);
+-        assert!(should_yield(UiLevel::EffLogo, false, pressed, t0));
+-        assert!(should_yield(UiLevel::Demo, false, pressed, t0));
+-        assert!(should_yield(UiLevel::HighVisibility, false, pressed, t0));
+-        assert!(should_yield(UiLevel::TransFlag, false, pressed, t0));
+-        assert!(!should_yield(UiLevel::Subtle, false, pressed, t0));
+-        assert!(!should_yield(UiLevel::EffLogo, true, pressed, t0));
+-        assert!(!should_yield(UiLevel::EffLogo, false, None, t0));
++        assert!(should_yield(UiLevel::EffLogo, false, pressed, false, t0));
++        assert!(should_yield(UiLevel::Demo, false, pressed, false, t0));
++        assert!(should_yield(
++            UiLevel::HighVisibility,
++            false,
++            pressed,
++            false,
++            t0
++        ));
++        assert!(should_yield(UiLevel::TransFlag, false, pressed, false, t0));
++        assert!(!should_yield(UiLevel::Subtle, false, pressed, false, t0));
++        assert!(!should_yield(UiLevel::EffLogo, true, pressed, false, t0));
++        assert!(!should_yield(UiLevel::EffLogo, false, None, false, t0));
+     }
+ 
+     #[test]
 diff --git a/daemon/src/display/stock_ui.rs b/daemon/src/display/stock_ui.rs
-index 89517e0..33d5375 100644
+index 89517e0..0bcdbf7 100644
 --- a/daemon/src/display/stock_ui.rs
 +++ b/daemon/src/display/stock_ui.rs
-@@ -403,10 +403,10 @@ impl Takeover {
+@@ -403,10 +403,9 @@ impl Takeover {
          Some(takeover)
      }
  
@@ -274,12 +504,11 @@ index 89517e0..33d5375 100644
 -    /// ordinary press. `menu_code` is the key code
 +    /// Run one policy step and apply it. `handover` is decided by the button rules: a Menu
 +    /// press or a long hold of the main button opens it even over a warning, and a new
-+    /// warning ends a menu handover, so the device's UI is never resumed over a fresh alert
-+    /// by an ordinary press. `menu_code` is the key code
++    /// warning ends a menu handover. `menu_code` is the key code
      /// to re-send on a handover, so the device's menu opens.
      pub fn tick(
          &mut self,
-@@ -1020,12 +1020,19 @@ mod tests {
+@@ -1020,12 +1019,19 @@ mod tests {
                  .expect("sleep");
              let fake = dir.path().join(STOCK_UI_COMM);
              std::fs::copy(sleep, &fake).unwrap();
@@ -301,7 +530,7 @@ index 89517e0..33d5375 100644
                  } else {
                      std::process::Command::new(&fake).arg("600").spawn()
                  }
-@@ -1047,7 +1054,19 @@ mod tests {
+@@ -1047,7 +1053,24 @@ mod tests {
                  if let Some(pid) = candidate {
                      break pid;
                  }
@@ -310,10 +539,15 @@ index 89517e0..33d5375 100644
 +                    // The fixture never existed, so its Drop will not run: stop the child
 +                    // here rather than leave it behind (T-OR-227), and under the watchdog
 +                    // script its whole process group, which holds the backgrounded copy.
-+                    if under_watchdog {
++                    // Only a real group id: 0 or 1 negated would signal our own group or
++                    // every process we may signal.
++                    if let Ok(pgid) = libc::pid_t::try_from(child.id())
++                        && under_watchdog
++                        && pgid > 1
++                    {
 +                        // SAFETY: kill(2) on the process group this fixture created for the
-+                        // child; no memory is shared.
-+                        unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
++                        // child (checked > 1 above); no memory is shared.
++                        unsafe { libc::kill(-pgid, libc::SIGKILL) };
 +                    }
 +                    let _ = child.kill();
 +                    let _ = child.wait();
