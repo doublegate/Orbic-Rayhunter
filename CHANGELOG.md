@@ -7,8 +7,9 @@
   warning stays until the next recording starts, so after any warning the stock menu (and its
   admin-password screen) was unreachable for the rest of the recording: days on the December trip,
   and again on 2026-12-18 after a Medium IMSI-paging warning. Menu now opens the stock menu over a
-  warning too, under the takeover and under the ordinary button handling (which applies after a
-  long-pause restart ends the takeover); the warning is drawn again when the screen comes back, and
+  warning too, under the takeover and under the ordinary button handling (which applies with the
+  takeover off or after a long-pause restart ends it), on every level that watches the buttons,
+  the technical screen included; the warning is drawn again when the screen comes back, and
   a new warning ends the menu window at once. After a pause of 6 h or more the first press still
   restarts the stock program, so the menu then opens on a second press (T-OR-226). OK still only
   turns pages over a warning, and the 2 s OK hold still reaches power-off. The Orbic template keeps
