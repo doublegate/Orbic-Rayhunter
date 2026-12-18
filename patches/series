@@ -82,3 +82,5 @@
 0079-LOCAL-display-watch-the-paused-stock-UI-restart-it-a.patch
 0080-UPSTREAM-daemon-GPS-API-intake-requires-api_auth-ser.patch
 0081-UPSTREAM-check-cells-adds-neighbors-RSRQ-the-band-an.patch
+0082-LOCAL-display-Menu-opens-the-stock-menu-even-while-a.patch
+0083-UPSTREAM-daemon-correct-the-GPS-record-flush-comment.patch
