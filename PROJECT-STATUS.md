@@ -3,8 +3,32 @@
 Single source of truth for the current state of Orbic-Rayhunter. Other files point here instead
 of restating status. Updated at every sprint and phase boundary.
 
-- Last updated: 2026-12-17 (**v2.4.2 released and installed**; tag v2.4.2 on c143d68, PR #96; the
-  device runs the tested v2.4.2 daemon `a84b797d...`).
+- Last updated: 2026-12-18 (**v2.4.3 released and installed**; tag v2.4.3 on 3f9c55f, PR #97; the
+  device runs the tested v2.4.3 daemon `b18e5e7b...`; the multi-day `stock_ui_takeover` run began
+  2026-12-18 02:42 UTC).
+  - **Release:** <https://github.com/doublegate/Orbic-Rayhunter/releases/tag/v2.4.3>. Assets: orx,
+    the tested daemon (RC3, `b18e5e7b...`, built from 78c56eb, whose patches, version and device
+    files match the tag; it replaced the workflow's build) and `rootshell` (byte-identical). Review: agy (four rounds of findings, one
+    blocking, then none), Codex, CodeRabbit and the commit security review, which across seven
+    passes tightened the evidence-bundle checks (signature structure, fail-closed without
+    `ssh-keygen`, separator and coordinate-span scanning). Every finding fixed or ticketed
+    (T-OR-226, T-OR-227, T-OR-228).
+  - **v2.4.3** (patches 0079-0081): T-OR-215 host follow-ups (cell-database neighbours, RSRQ,
+    broadcast band, SIB2 fingerprint and per-recording metadata; live phone GPS over the hotspot
+    behind a required `[api_auth]` login, an owner-approved exception to the TLS rule; per-recording
+    GPS pulled and imported; QCSuper interop, every LTE RRC and NAS kind exact on 8 recordings;
+    database lock; bundle hardening). T-OR-223 hardening (liveness watch on the paused stock UI,
+    restart after 6 h paused, pause lengths logged). T-OR-166 preparation (`scripts/upstream-prep.py`,
+    docs/UPSTREAM-SUBMISSION.md; submission stays the owner's step). Device test on 2026-12-17 over
+    the verified backup `2026-12-17-pre-v2.4.3-install` (also copied, with every earlier backup, to
+    the NAS share, hash-verified): the installed daemon's hash matched, version and recording
+    checked, a `gps_mode = 2` write without a login refused (`400`), GPS records streamed, a full
+    pull with GPS files and metadata, `:24` closed.
+  - **T-OR-223 long run:** `stock_ui_takeover` was turned on 2026-12-18 02:42 UTC (full-config
+    POST; 14 detectors and the storage cap kept). The owner checks the Menu button over several
+    days; the daemon log records each hand-back and release with its pause length.
+- 2026-12-17 (**v2.4.2 released and installed**; tag v2.4.2 on c143d68, PR #96; the device ran the
+  tested v2.4.2 daemon `a84b797d...` until v2.4.3).
   - **Release:** <https://github.com/doublegate/Orbic-Rayhunter/releases/tag/v2.4.2>. Assets: orx,
     the tested daemon (`a84b797d...`, built from a93454f, whose patches, version and device files
     match the tag; the workflow's rebuild differed and was replaced) and `rootshell`

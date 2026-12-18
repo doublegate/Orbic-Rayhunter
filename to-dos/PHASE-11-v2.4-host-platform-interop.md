@@ -126,7 +126,7 @@ The release ships the tested v2.3.0 daemon unchanged. Current state lives in
 - [ ] T-OR-223 (daemon, LOCAL): `stock_ui_takeover` menu hand-back and teardown release of the buttons. Mitigated in v2.4.2 (the Orbic
       template defaults to `false`); hardened in v2.4.3 (patch 0079: a liveness watch on the paused
       stock program, a restart instead of a resume after 6 h paused, pause lengths logged). Open
-      until a multi-day run with the takeover on confirms the cause.
+      until the multi-day run with the takeover on (in progress; see PROJECT-STATUS) confirms the cause.
 - [x] T-OR-224 (daemon, patch 0077, v2.4.2): `cell_consistency` SIB2 fingerprint must not include memory addresses.
 - [x] T-OR-225 (daemon, patch 0078, v2.4.2): `[webdav]` is config-file-only on the API too, and
       `GET /api/config` no longer returns its password.
@@ -134,6 +134,10 @@ The release ships the tested v2.3.0 daemon unchanged. Current state lives in
       restart (T-OR-223), so one press opens the stock menu (PR #97 review; see ROADMAP).
 - [ ] T-OR-227 (daemon, patches 0079/0080): PR #97 review leftovers: the GPS flush comment and a
       test fixture that can orphan its child on a start-up panic (see ROADMAP).
+- [ ] T-OR-228 (host, orx and scripts): PR #97 final-round hardening: coordinate nearness from the
+      end of the fraction, checked signature bytes passed to `ssh-keygen`, `EINTR` retry, clearer
+      size errors, strict `recordings.ndjson`, non-UTF-8 paths, and the `upstream-prep.py` comment
+      pattern (see ROADMAP).
 
 ## Verification
 
