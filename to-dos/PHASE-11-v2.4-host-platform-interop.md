@@ -143,6 +143,7 @@ The release ships the tested v2.3.0 daemon unchanged. Current state lives in
       a warning arriving during a system poll, and a test-fixture drop guard (see ROADMAP).
 - [x] T-OR-230 (daemon, LOCAL, patch 0084, v2.4.5): keep the stock UI's message pipe from filling
       while it is paused, and empty it before a restart, so the screen no longer freezes.
+- [ ] T-OR-231 (daemon, LOCAL): PR #101 leftovers in the display patch (see ROADMAP).
 
 ## Verification
 
