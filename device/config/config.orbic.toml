@@ -36,7 +36,8 @@ key_input_mode = 1
 # the takeover on, the Menu button no longer opened the stock menu (which holds
 # the admin-password screen), and the buttons stayed dead until a reboot. Set it
 # to true to opt in; keep a way to reboot the unit without its buttons (the :24
-# shell) if you do.
+# shell) if you do. Use v2.4.5 or later: before it, the stock screen could freeze
+# after a long takeover (T-OR-230).
 stock_ui_takeover = false
 
 # Notifications (upstream supports ntfy). Set a private, unguessable topic.

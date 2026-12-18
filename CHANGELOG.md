@@ -1,5 +1,27 @@
 ## [Unreleased]
 
+## [2.4.5] - 2026-12-18
+
+### Fixed
+
+- **Frozen screen and dead buttons after a long stock-UI takeover** (T-OR-230, patch 0084,
+  `[LOCAL]`; the freeze affects v2.4.3 and v2.4.4 with
+  `stock_ui_takeover = true`, the hung stock programs every version since v1.10.0): the other stock programs
+  send the stock screen program its updates through a pipe (`/tmp/.qt_pipe`) that only it reads.
+  While the takeover kept it paused, the 64 KiB pipe filled in about 40 minutes and
+  `notifymgr` hung; after a pause of 6 h or more, Menu restarted the stock program, which then hung
+  on the same full pipe before it had opened its buttons. The daemon now empties the pipe before it
+  fills, and again before any restart. If messages were dropped, the stock program is restarted
+  rather than resumed, so it does not show stale information. Until you update, set
+  `stock_ui_takeover = false`; a frozen unit recovers with a power cycle.
+- **One Menu press opens the stock menu** (T-OR-226, patch 0084). On the test unit the first press
+  after any pause showed only the stock status bar: the resumed stock program put its screen to
+  sleep at once, and the re-sent press merely woke it. The daemon now lets it settle and, if it has
+  gone to sleep, wakes it before sending the Menu press. After a restart it waits for the program's
+  buttons and splash screen first (the menu opens after about 7 s) and keeps the takeover running;
+  before, the takeover ended there. If the program does not come up within 30 s, the screen is left
+  to it.
+
 ## [2.4.4] - 2026-12-18
 
 ### Fixed

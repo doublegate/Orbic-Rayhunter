@@ -1,0 +1,1034 @@
+From 9af8f14ad87b7db7a38a1695b2b6094df72ceb88 Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Fri, 18 Dec 2026 13:12:14 -0500
+Subject: [LOCAL] display: keep the stock UI's message pipe from filling while
+ it is paused
+
+The other stock programs send qt_daemon its updates through a FIFO,
+/tmp/.qt_pipe, that only qt_daemon reads. While stock_ui_takeover keeps
+qt_daemon paused nothing reads it: its 64 KiB fill in about 40 minutes, and
+notifymgr and others then hang in write(). After a 6 h pause a Menu press
+restarted qt_daemon, and the new instance hung as well, writing its own first
+message to the full FIFO before it had opened its buttons: the screen froze
+and neither button worked (T-OR-230, observed on the test unit).
+
+- While paused, empty the FIFO once it is half full (its writers can
+  already be waiting at little more than that, with part-used pages).
+- When messages were dropped, or the pause was long, restart qt_daemon rather
+  than resume it (some updates are sent only once), emptying the FIFO between
+  the kill and the watchdog's fresh start; do the same when the takeover ends.
+- Wait for the new instance to open its buttons and for its splash screen,
+  which ignores keys, to pass, then re-send the Menu press and carry on
+  with the takeover (T-OR-226). If it does not come up, empty the FIFO once
+  more, and give the device back after 30 s.
+- Re-send the Menu press only once qt_daemon can act on it. Resumed, it at once
+  put its screen to sleep (its idle timer had run out) and the press sent in
+  the same instant only woke it, so the menu needed a second press after every
+  pause. Light the panel before resuming, let it settle for 300 ms, and if the
+  panel has gone dark send a press to wake it before the one for the menu.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ daemon/src/display/generic_framebuffer.rs |  50 +-
+ daemon/src/display/stock_ui.rs            | 690 ++++++++++++++++++++--
+ 2 files changed, 684 insertions(+), 56 deletions(-)
+
+diff --git a/daemon/src/display/generic_framebuffer.rs b/daemon/src/display/generic_framebuffer.rs
+index 1ba0ad8..7dc6363 100644
+--- a/daemon/src/display/generic_framebuffer.rs
++++ b/daemon/src/display/generic_framebuffer.rs
+@@ -37,6 +37,10 @@ const INPUT_YIELD: Duration = Duration::from_secs(8);
+ const LIVE_REDRAW: Duration = Duration::from_secs(1);
+ const SYS_POLL: Duration = Duration::from_secs(2);
+ 
++/// How often to look at the takeover while it hands the screen back (see
++/// `Takeover::handing_back`).
++const HAND_BACK_POLL: Duration = Duration::from_millis(100);
++
+ /// Stock-UI takeover: how long to keep looking for the device's screen program after the
+ /// display starts (it may not be up yet at a cold boot), and how often to look.
+ const STOCK_UI_WAIT: Duration = Duration::from_secs(20);
+@@ -339,6 +343,15 @@ impl Buttons {
+         yielding_to_device_ui(self.last_event, now)
+     }
+ 
++    /// While the device's own UI is still starting, the handover it was restarted for does
++    /// not run out: its window counts from when the UI is up. One that has ended (a new
++    /// warning cancelled it) stays ended.
++    fn hold_window_open(&mut self, now: Instant) {
++        if yielding_to_device_ui(self.last_event, now) {
++            self.last_event = Some(now);
++        }
++    }
++
+     /// Classify one key-down: debounce first, then (only for a new press) read whether the
+     /// screen was dark. Runs under the `Buttons` lock, so the two input devices that report
+     /// one physical press are judged in order. Returns true if the press was accepted.
+@@ -1031,14 +1044,20 @@ pub fn update_ui(
+             // press: mark that press as ours BEFORE it is sent (see `injected_menu`).
+             // Only when a press can actually be re-sent (a menu device is known): an armed
+             // mark with nothing injected would swallow the user's next real Menu press.
+-            let paused = takeover
+-                .as_ref()
+-                .is_some_and(|t| t.policy.paused && !t.abandoned() && t.can_inject_menu());
++            // The press is sent once the program is ready for it, so the mark is armed (and,
++            // below, cleared again) on every pass until then.
++            let paused = takeover.as_ref().is_some_and(|t| {
++                (t.policy.paused || t.handing_back()) && !t.abandoned() && t.can_inject_menu()
++            });
++            let handing_back = takeover.as_ref().is_some_and(|t| t.handing_back());
+             let (last, presses, last_key, menu_code, handover, menu_yield) = buttons
+                 .lock()
+                 .map(|mut b| {
+                     b.takeover = takeover.is_some();
+                     b.sync_warning(warning_active.then_some(warning_seq), now);
++                    if handing_back {
++                        b.hold_window_open(now);
++                    }
+                     let handover = b.takeover_handover(now);
+                     if paused && handover && b.menu_code.is_some() {
+                         b.injected_menu = b.menu_code.map(|code| (code, now));
+@@ -1093,11 +1112,16 @@ pub fn update_ui(
+                     }
+                     if t.stock_ui_active() && (!warning_active || handover) {
+                         // Handover (or takeover abandoned): leave the screen alone.
++                        let pause = if t.handing_back() {
++                            HAND_BACK_POLL
++                        } else {
++                            LIVE_REDRAW
++                        };
+                         tokio::select! {
+                             biased;
+                             _ = shutdown_token.cancelled() => {}
+                             _ = wake.notified() => {}
+-                            _ = tokio::time::sleep(LIVE_REDRAW) => {}
++                            _ = tokio::time::sleep(pause) => {}
+                         }
+                         continue;
+                     }
+@@ -1781,6 +1805,24 @@ mod tests {
+         assert_eq!((b.last_event, b.menu_code), (None, None));
+     }
+ 
++    #[test]
++    fn a_handover_waits_for_a_restarting_ui_unless_a_new_warning_ends_it() {
++        let t0 = Instant::now();
++        let mut b = taken_over();
++        assert!(b.takeover_key(t0, true, 0x8b, || false));
++        let mut now = t0;
++        for _ in 0..10 {
++            now += Duration::from_secs(3);
++            b.sync_warning(None, now);
++            b.hold_window_open(now);
++            assert!(b.takeover_handover(now));
++            assert_eq!(b.menu_code, Some(0x8b));
++        }
++        b.sync_warning(Some(1), now);
++        b.hold_window_open(now);
++        assert!(!b.takeover_handover(now), "the new warning ended it");
++    }
++
+     #[test]
+     fn decodes_key_events() {
+         let event = |kind: u16, code: u16, value: i32| {
+diff --git a/daemon/src/display/stock_ui.rs b/daemon/src/display/stock_ui.rs
+index 0bcdbf7..f6154d3 100644
+--- a/daemon/src/display/stock_ui.rs
++++ b/daemon/src/display/stock_ui.rs
+@@ -20,7 +20,9 @@
+ //! receiving events acts on all of them at once when resumed (observed: a resumed `qt_daemon`
+ //! powered the unit off).
+ 
++use std::io::Read;
+ use std::os::fd::{AsRawFd, OwnedFd};
++use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+ use std::path::{Path, PathBuf};
+ use std::time::{Duration, Instant};
+ 
+@@ -35,11 +37,46 @@ pub const SCREEN_TIMEOUT: Duration = Duration::from_secs(30);
+ /// How often the takeover checks that the program it paused is still that process.
+ const ALIVE_CHECK: Duration = Duration::from_secs(5);
+ 
++/// The FIFO through which the other stock programs (`notifymgr`, `cpe_route`, `wland` and
++/// more) send `qt_daemon` its updates, and which only `qt_daemon` reads. They keep it open
++/// for writing with blocking writes, so it keeps its contents across a restart of
++/// `qt_daemon`, and once it is full every one of them hangs on its next message.
++///
++/// T-OR-230, observed on the test unit: with `qt_daemon` paused, its 64 KiB filled in about
++/// 40 minutes and `notifymgr` hung; a restarted `qt_daemon` then hung too, writing its own
++/// first message before it had opened its buttons, and the screen stayed frozen.
++const STOCK_UI_PIPE: &str = "/tmp/.qt_pipe";
++
++/// Most that [`discard_pipe`] reads in one go: several full pipes, so writers that were
++/// waiting are let through too, but never an endless read against a fast one.
++const DISCARD_LIMIT: usize = 1024 * 1024;
++
++/// A restarted stock UI that has not opened its buttons after this long gets its pipe
++/// emptied once more (it may be stuck on it) ...
++const RESTART_UNSTICK: Duration = Duration::from_secs(10);
++/// ... and after this long the takeover ends and leaves the device to it.
++const RESTART_GIVE_UP: Duration = Duration::from_secs(30);
++/// Time between two looks at what a restarting stock UI has open.
++const RESTART_POLL: Duration = Duration::from_millis(500);
++
++/// How long the resumed stock UI gets to act on its own idle timer, which ran out during
++/// the pause, before the menu press is re-sent: within milliseconds of resuming it puts
++/// its screen to sleep, and a press then only wakes it (it ignores keys while its
++/// backlight is off), so the menu did not open (T-OR-230, kernel log of the test unit).
++const MENU_SETTLE: Duration = Duration::from_millis(300);
++/// The same for a restarted stock UI, from when its buttons are open: it shows a splash
++/// screen first, which ignores keys (gone 2.3 to 3.6 s after the program started, on the
++/// test unit).
++const MENU_SETTLE_RESTARTED: Duration = Duration::from_secs(5);
++/// Time between the press that wakes it and the one that opens its menu.
++const MENU_AFTER_WAKE: Duration = Duration::from_millis(500);
++
+ /// A pause at least this long ends in a restart of the stock UI rather than a resume
+ /// (T-OR-223): on the test unit, after days paused, the resumed program no longer answered
+ /// its buttons until the unit restarted, while a 44-minute pause resumed fine. A restart is
+ /// what the vendor watchdog does after a crash, so it is only used when that watchdog is
+ /// the program's parent.
++/// Messages dropped from its pipe (see [`STOCK_UI_PIPE`]) end a shorter pause the same way.
+ pub const LONG_PAUSE: Duration = Duration::from_secs(6 * 3600);
+ 
+ /// The vendor script whose loop restarts `qt_daemon` a second after it exits
+@@ -122,16 +159,88 @@ fn is_watchdog_cmdline(cmdline: &[u8]) -> bool {
+     })
+ }
+ 
+-/// True if `pid`'s parent is the vendor watchdog, which starts a fresh stock UI when this
+-/// one exits; without it, killing the program would leave the device with no UI.
+-fn has_watchdog_parent(pid: i32) -> bool {
+-    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+-        .ok()
+-        .as_deref()
+-        .and_then(parse_ppid)
+-        .filter(|ppid| *ppid > 1)
+-        .and_then(|ppid| std::fs::read(format!("/proc/{ppid}/cmdline")).ok())
+-        .is_some_and(|cmdline| is_watchdog_cmdline(&cmdline))
++/// The PID of `pid`'s parent if that is the vendor watchdog, which starts a fresh stock UI
++/// when this one exits; without it, killing the program would leave the device with no UI.
++fn watchdog_parent(pid: i32) -> Option<i32> {
++    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
++    let ppid = parse_ppid(&stat).filter(|ppid| *ppid > 1)?;
++    let cmdline = std::fs::read(format!("/proc/{ppid}/cmdline")).ok()?;
++    is_watchdog_cmdline(&cmdline).then_some(ppid)
++}
++
++/// The live stock UI (PID and start time) that `watchdog` started, other than the process
++/// `old` it replaces.
++fn respawned_stock_ui(watchdog: i32, old: (i32, u64)) -> Option<(i32, u64)> {
++    std::fs::read_dir("/proc")
++        .ok()?
++        .flatten()
++        .find_map(|entry| {
++            let pid: i32 = entry.file_name().to_str()?.parse().ok()?;
++            let start_time = process_start_time(pid)?;
++            let stat = std::fs::read_to_string(entry.path().join("stat")).ok()?;
++            ((pid, start_time) != old
++                && parse_ppid(&stat) == Some(watchdog)
++                && is_live_stock_ui(pid, start_time))
++            .then_some((pid, start_time))
++        })
++}
++
++/// Open the FIFO at `path` for reading, without ever blocking; `None` if it is missing or
++/// is not a FIFO.
++fn open_pipe(path: &Path) -> Option<std::fs::File> {
++    let pipe = std::fs::OpenOptions::new()
++        .read(true)
++        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
++        .open(path)
++        .ok()?;
++    pipe.metadata().ok()?.file_type().is_fifo().then_some(pipe)
++}
++
++/// The bytes queued in `pipe` and how many it can hold.
++fn pipe_fill(pipe: &std::fs::File) -> Option<(usize, usize)> {
++    let mut queued: libc::c_int = 0;
++    // SAFETY: `pipe` is an open descriptor for both calls; FIONREAD writes one int to
++    // `queued`, which outlives the call, and F_GETPIPE_SZ takes no argument.
++    let (rc, capacity) = unsafe {
++        (
++            libc::ioctl(pipe.as_raw_fd(), libc::FIONREAD as _, &mut queued),
++            libc::fcntl(pipe.as_raw_fd(), libc::F_GETPIPE_SZ),
++        )
++    };
++    if rc != 0 {
++        return None;
++    }
++    let capacity = usize::try_from(capacity).ok().filter(|c| *c > 0)?;
++    Some((usize::try_from(queued).ok()?, capacity))
++}
++
++/// True once the pipe is at least half full. A pipe can be full, its writers waiting, with
++/// little more than that queued: a write that does not fit in what is left of the last page
++/// starts a new one, so only two neighbouring pages together are sure to hold a page's worth.
++fn pipe_filling(path: &Path) -> bool {
++    open_pipe(path)
++        .as_ref()
++        .and_then(pipe_fill)
++        .is_some_and(|(queued, capacity)| queued >= capacity / 2)
++}
++
++/// Read and drop everything queued in the FIFO at `path`; returns how many bytes.
++fn discard_pipe(path: &Path) -> usize {
++    let Some(mut pipe) = open_pipe(path) else {
++        return 0;
++    };
++    let mut buffer = [0_u8; 4096];
++    let mut total = 0;
++    while total < DISCARD_LIMIT {
++        match pipe.read(&mut buffer) {
++            Ok(0) => break,
++            Ok(n) => total += n,
++            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
++            // WouldBlock: empty.
++            Err(_) => break,
++        }
++    }
++    total
+ }
+ 
+ /// Whether a pause of `paused_for` ends in a restart of the stock UI (see [`LONG_PAUSE`]).
+@@ -307,6 +416,27 @@ impl Policy {
+     }
+ }
+ 
++/// A restart of the stock UI in progress: the old instance has been killed, and the new one
++/// has not opened its buttons yet.
++struct Restart {
++    since: Instant,
++    next_poll: Instant,
++    /// The vendor watchdog that starts the new instance.
++    watchdog: i32,
++    /// The new instance and its open inputs at the previous check: it opens them one at a
++    /// time, so it counts as up only once they have stayed the same.
++    seen: Option<((i32, u64), Vec<PathBuf>)>,
++    /// Its pipe has been emptied once more (see [`RESTART_UNSTICK`]).
++    unstuck: bool,
++}
++
++/// A menu press still to be re-sent to the stock UI.
++struct MenuPress {
++    at: Instant,
++    /// The stock UI was asleep and has been sent a press to wake it.
++    woken: bool,
++}
++
+ /// The live takeover: the grabbed devices, the paused program, the backlight.
+ pub struct Takeover {
+     pid: i32,
+@@ -324,6 +454,19 @@ pub struct Takeover {
+     paused_since: Option<Instant>,
+     /// When to next check that the paused program is still the same process.
+     next_alive_check: Instant,
++    /// The stock UI's message FIFO ([`STOCK_UI_PIPE`]).
++    pipe: PathBuf,
++    /// Messages were dropped from it during this pause, so the program has missed updates
++    /// (some are sent only once) and is restarted rather than resumed.
++    dropped: bool,
++    /// Set while a restarted program is coming up.
++    restart: Option<Restart>,
++    /// The menu press to re-send once the stock UI is ready for it.
++    menu_press: Option<MenuPress>,
++    /// Whether the panel is lit (replaced in tests).
++    panel_lit: fn() -> bool,
++    /// Lists a process's open input devices (replaced in tests).
++    inputs_of: fn(i32) -> Option<Vec<PathBuf>>,
+     pub policy: Policy,
+ }
+ 
+@@ -372,6 +515,12 @@ impl Takeover {
+             abandoned: false,
+             paused_since: None,
+             next_alive_check: now + ALIVE_CHECK,
++            pipe: PathBuf::from(STOCK_UI_PIPE),
++            dropped: false,
++            restart: None,
++            menu_press: None,
++            panel_lit,
++            inputs_of: read_input_devices,
+             policy: Policy::new(now),
+         };
+         // A failed grab_all has already released every grab, and the program was never
+@@ -420,6 +569,19 @@ impl Takeover {
+         if self.abandoned {
+             return false;
+         }
++        if self.restart.is_some() {
++            self.tick_restart(now, handover, menu_code);
++            if self.abandoned || self.restart.is_some() || handover {
++                return false;
++            }
++            // Up, but a new warning has ended the handover: pause it again right away.
++        }
++        if self.menu_press.is_some() {
++            if handover {
++                return self.tick_menu_press(now, menu_code);
++            }
++            self.menu_press = None; // a new warning ended the handover
++        }
+         // While paused, check every ALIVE_CHECK that the program is still the one we
+         // paused. If its watchdog restarted it (it was killed, say by the OOM killer), the
+         // new instance would otherwise sit under our grab with dead buttons until the next
+@@ -435,24 +597,46 @@ impl Takeover {
+                 self.abandon();
+                 return false;
+             }
++            // Never let the pipe fill up: the programs writing to it would hang.
++            if pipe_filling(&self.pipe) {
++                let bytes = discard_pipe(&self.pipe);
++                if !self.dropped {
++                    info!(
++                        "stock_ui_takeover: {STOCK_UI_COMM}'s message pipe was filling up after {} paused; dropped {bytes} bytes, so it will be restarted when it gets the screen back",
++                        paused_text(self.paused_for(now))
++                    );
++                }
++                self.dropped = true;
++            }
+         }
+-        let mut injected = false;
+         match self.policy.next(now, handover, activity, warning) {
+             Action::None => {}
+             Action::Resume => {
+                 let paused_for = self.paused_for(now);
+                 self.paused_since = None;
+-                if should_restart(paused_for) && self.restart_stock_ui(paused_for) {
++                // A pipe already full at this very moment counts as dropped messages too.
++                let missed = std::mem::take(&mut self.dropped) || pipe_filling(&self.pipe);
++                if (missed || should_restart(paused_for))
++                    && let Some(watchdog) = self.restart_stock_ui(paused_for)
++                {
++                    // The buttons stay grabbed until the new instance is up.
++                    set_backlight(true);
++                    self.restart = Some(Restart {
++                        since: now,
++                        next_poll: now,
++                        watchdog,
++                        seen: None,
++                        unstuck: false,
++                    });
+                     return false;
+                 }
+                 self.set_grab(false);
++                // Lit before it runs, so a dark panel afterwards is the program's own doing.
++                set_backlight(true);
+                 if !self.signal(libc::SIGCONT) {
+                     return false;
+                 }
+-                set_backlight(true);
+-                if let Some(code) = menu_code {
+-                    injected = self.inject_menu_press(code);
+-                }
++                self.queue_menu_press(now + MENU_SETTLE, menu_code);
+                 info!(
+                     "menu: handed the screen to {STOCK_UI_COMM} after {} paused",
+                     paused_text(paused_for)
+@@ -479,7 +663,91 @@ impl Takeover {
+             Action::LightOn => set_backlight(true),
+             Action::LightOff => set_backlight(false),
+         }
+-        injected
++        false
++    }
++
++    fn queue_menu_press(&mut self, at: Instant, menu_code: Option<u16>) {
++        self.menu_press = menu_code
++            .filter(|_| self.can_inject_menu())
++            .map(|_| MenuPress { at, woken: false });
++    }
++
++    /// Re-send the menu press when it is due; a stock UI that has gone to sleep is woken by
++    /// a press of its own first. Returns whether a press was sent.
++    fn tick_menu_press(&mut self, now: Instant, menu_code: Option<u16>) -> bool {
++        let (Some(press), Some(code)) = (self.menu_press.as_mut(), menu_code) else {
++            self.menu_press = None;
++            return false;
++        };
++        if now < press.at {
++            return false;
++        }
++        if !press.woken && !(self.panel_lit)() {
++            press.woken = true;
++            press.at = now + MENU_AFTER_WAKE;
++        } else {
++            info!(
++                "menu: sent the menu press to {STOCK_UI_COMM}{}",
++                if press.woken { " after waking it" } else { "" }
++            );
++            self.menu_press = None;
++        }
++        self.inject_menu_press(code)
++    }
++
++    /// One step of a restart in progress. Once the new instance has its inputs open, the
++    /// takeover carries on with it: the buttons are released and, if the handover is still
++    /// wanted (a new warning cancels it), the menu press is queued.
++    fn tick_restart(&mut self, now: Instant, handover: bool, menu_code: Option<u16>) {
++        let Some(restart) = self.restart.as_mut().filter(|r| now >= r.next_poll) else {
++            return;
++        };
++        restart.next_poll = now + RESTART_POLL;
++        let waited = now.saturating_duration_since(restart.since);
++        let seen = respawned_stock_ui(restart.watchdog, (self.pid, self.start_time))
++            .and_then(|id| Some((id, (self.inputs_of)(id.0)?)))
++            // Every button its predecessor had open, or a press could be sent too early.
++            .filter(|(_, devices)| {
++                !devices.is_empty() && self.grabs.iter().all(|(path, _)| devices.contains(path))
++            });
++        let up = seen.is_some() && seen == restart.seen;
++        restart.seen = seen;
++        if up && let Some(((pid, start_time), _)) = restart.seen {
++            self.pid = pid;
++            self.start_time = start_time;
++            self.restart = None;
++            self.set_grab(false);
++            info!(
++                "stock_ui_takeover: {STOCK_UI_COMM} is back (pid {}) after {} s",
++                self.pid,
++                waited.as_secs()
++            );
++            if handover {
++                self.queue_menu_press(now + MENU_SETTLE_RESTARTED, menu_code);
++            }
++            return;
++        }
++        if waited >= RESTART_GIVE_UP {
++            warn!(
++                "stock_ui_takeover: the restarted {STOCK_UI_COMM} did not open its buttons within {} s; leaving the screen to it",
++                RESTART_GIVE_UP.as_secs()
++            );
++            self.restart = None;
++            self.abandon();
++        } else if waited >= RESTART_UNSTICK && !restart.unstuck {
++            restart.unstuck = true;
++            let bytes = discard_pipe(&self.pipe);
++            warn!(
++                "stock_ui_takeover: the restarted {STOCK_UI_COMM} has not opened its buttons after {} s; dropped {bytes} bytes from its message pipe",
++                waited.as_secs()
++            );
++        }
++    }
++
++    /// True while a hand-back is under way (a restart, or a menu press still to be sent),
++    /// so the handover must be kept open and `tick` run more often than the display redraws.
++    pub fn handing_back(&self) -> bool {
++        self.restart.is_some() || self.menu_press.is_some()
+     }
+ 
+     /// True while the daemon owns a dark screen: nothing needs drawing.
+@@ -591,16 +859,15 @@ impl Takeover {
+             .map_or(Duration::ZERO, |since| now.saturating_duration_since(since))
+     }
+ 
+-    /// After a long pause, restart the stock UI instead of resuming it: release the grabs,
+-    /// then SIGKILL it so its vendor watchdog starts a fresh instance. Only when that
+-    /// watchdog is its parent; returns whether it restarted it. The takeover ends either
+-    /// way the restart happens (the new instance runs unpaused, with its buttons), until
+-    /// the daemon next starts.
+-    fn restart_stock_ui(&mut self, paused_for: Duration) -> bool {
+-        if !is_live_stock_ui(self.pid, self.start_time) || !has_watchdog_parent(self.pid) {
+-            return false;
++    /// Restart the stock UI instead of resuming it: SIGKILL it, so its vendor watchdog
++    /// starts a fresh instance a second later, and empty its message pipe before that, or
++    /// the new instance would read (or hang on) what the old one left. Only when that
++    /// watchdog is its parent; returns the watchdog's PID if it was killed.
++    fn restart_stock_ui(&self, paused_for: Duration) -> Option<i32> {
++        if !is_live_stock_ui(self.pid, self.start_time) {
++            return None;
+         }
+-        self.set_grab(false);
++        let watchdog = watchdog_parent(self.pid)?;
+         // SAFETY: kill(2) with a PID (checked > 0 by is_live_stock_ui) and a signal
+         // number; no memory is shared.
+         if unsafe { libc::kill(self.pid, libc::SIGKILL) } != 0 {
+@@ -608,44 +875,31 @@ impl Takeover {
+                 "stock_ui_takeover: could not restart {STOCK_UI_COMM}: {}; resuming it instead",
+                 std::io::Error::last_os_error()
+             );
+-            return false;
++            return None;
+         }
+-        self.abandoned = true;
+-        set_backlight(true);
++        let bytes = discard_pipe(&self.pipe);
+         info!(
+-            "stock_ui_takeover: restarted {STOCK_UI_COMM} (pid {}) after {} paused instead of resuming it; its watchdog starts a fresh one, and the takeover ends until the daemon restarts",
++            "stock_ui_takeover: restarted {STOCK_UI_COMM} (pid {}) after {} paused instead of resuming it; dropped {bytes} bytes from its message pipe",
+             self.pid,
+             paused_text(paused_for)
+         );
+-        true
++        Some(watchdog)
+     }
+ 
+-    /// Grab first released, then the program resumed (or, after a long pause and with its
+-    /// watchdog present, restarted): never the other way round.
++    /// Grab first released, then the program resumed (or, when it missed messages or was
++    /// paused for long, and with its watchdog present, restarted): never the other way round.
+     fn release(&self) {
+         self.set_grab(false);
+         // Only a live program: a zombie (exited, not yet reaped) is neither resumed nor
+         // killed, and is not logged as either.
+         if is_live_stock_ui(self.pid, self.start_time) {
+             let paused_for = self.paused_for(Instant::now());
+-            if should_restart(paused_for) && has_watchdog_parent(self.pid) {
++            let missed = self.paused_since.is_some() && (self.dropped || pipe_filling(&self.pipe));
++            if !((missed || should_restart(paused_for))
++                && self.restart_stock_ui(paused_for).is_some())
++            {
+                 // SAFETY: kill(2) with a PID (checked > 0 by is_live_stock_ui) and a
+                 // signal number; no memory is shared.
+-                if unsafe { libc::kill(self.pid, libc::SIGKILL) } == 0 {
+-                    info!(
+-                        "stock_ui_takeover: restarted {STOCK_UI_COMM} after {} paused instead of resuming it",
+-                        paused_text(paused_for)
+-                    );
+-                } else {
+-                    warn!(
+-                        "stock_ui_takeover: could not restart {STOCK_UI_COMM}: {}; resuming it instead",
+-                        std::io::Error::last_os_error()
+-                    );
+-                    // SAFETY: as above.
+-                    unsafe { libc::kill(self.pid, libc::SIGCONT) };
+-                }
+-            } else {
+-                // SAFETY: as above.
+                 unsafe { libc::kill(self.pid, libc::SIGCONT) };
+                 if self.paused_since.is_some() {
+                     info!(
+@@ -701,6 +955,11 @@ const EV_SYN: u16 = 0x00;
+ const EV_KEY: u16 = 0x01;
+ const SYN_REPORT: u16 = 0;
+ 
++/// Whether the panel's backlight is on; taken as on if that cannot be read.
++fn panel_lit() -> bool {
++    std::fs::read_to_string(Path::new(PANEL).join("bl_gpio")).map_or(true, |v| v.trim() != "0")
++}
++
+ /// Switch the panel as the stock UI does: lit is `sleep_mode=1, bl_gpio=1`, dark is
+ /// `bl_gpio=0, sleep_mode=0` (values measured on the RC400L's ST7735S driver).
+ fn set_backlight(on: bool) {
+@@ -720,6 +979,7 @@ fn set_backlight(on: bool) {
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++    use std::io::Write;
+ 
+     #[test]
+     fn recognises_devices() {
+@@ -834,6 +1094,12 @@ mod tests {
+             abandoned: true, // Drop releases nothing
+             paused_since: None,
+             next_alive_check: Instant::now(),
++            pipe: PathBuf::from("/nonexistent/pipe"),
++            dropped: false,
++            restart: None,
++            menu_press: None,
++            panel_lit,
++            inputs_of: read_input_devices,
+             policy: Policy::new(Instant::now()),
+         };
+         assert!(!t.inputs_still_grabbed());
+@@ -851,6 +1117,12 @@ mod tests {
+             abandoned: true,
+             paused_since: None,
+             next_alive_check: Instant::now(),
++            pipe: PathBuf::from("/nonexistent/pipe"),
++            dropped: false,
++            restart: None,
++            menu_press: None,
++            panel_lit,
++            inputs_of: read_input_devices,
+             policy: Policy::new(Instant::now()),
+         };
+         assert!(!t.can_inject_menu());
+@@ -864,6 +1136,12 @@ mod tests {
+             abandoned: true,
+             paused_since: None,
+             next_alive_check: Instant::now(),
++            pipe: PathBuf::from("/nonexistent/pipe"),
++            dropped: false,
++            restart: None,
++            menu_press: None,
++            panel_lit,
++            inputs_of: read_input_devices,
+             policy: Policy::new(Instant::now()),
+         };
+         assert!(t.can_inject_menu());
+@@ -1007,11 +1285,25 @@ mod tests {
+         child: std::process::Child,
+         pid: i32,
+         start_time: u64,
++        /// The child leads its own process group (the watchdog script and its copies).
++        group: bool,
+         _dir: tempfile::TempDir,
+     }
+ 
+     impl FakeStockUi {
+         fn spawn(under_watchdog: bool) -> Self {
++            Self::spawn_with(under_watchdog, "wait\n")
++        }
++
++        /// Under a watchdog that, like the vendor's, starts a fresh copy each time.
++        fn spawn_respawning() -> Self {
++            Self::spawn_with(
++                true,
++                "wait\nwhile :; do \"${0%/*}/qt_daemon\" 600 & wait; done\n",
++            )
++        }
++
++        fn spawn_with(under_watchdog: bool, then: &str) -> Self {
+             let dir = tempfile::tempdir().unwrap();
+             let sleep = ["/bin/sleep", "/usr/bin/sleep"]
+                 .into_iter()
+@@ -1022,7 +1314,7 @@ mod tests {
+             let mut child = spawn_retrying(|| {
+                 if under_watchdog {
+                     let script = dir.path().join(STOCK_UI_WATCHDOG);
+-                    std::fs::write(&script, format!("\"{}\" 600 &\nwait\n", fake.display()))
++                    std::fs::write(&script, format!("\"{}\" 600 &\n{then}", fake.display()))
+                         .unwrap();
+                     // Its own process group, so a failed start can stop the script's
+                     // backgrounded child too.
+@@ -1077,6 +1369,7 @@ mod tests {
+                 child,
+                 pid,
+                 start_time: process_start_time(pid).unwrap(),
++                group: under_watchdog,
+                 _dir: dir,
+             }
+         }
+@@ -1091,6 +1384,12 @@ mod tests {
+                 abandoned: false,
+                 paused_since: Some(paused_since),
+                 next_alive_check: paused_since + ALIVE_CHECK,
++                pipe: self._dir.path().join("no-pipe"),
++                dropped: false,
++                restart: None,
++                menu_press: None,
++                panel_lit: || true,
++                inputs_of: |_| Some(vec![PathBuf::from("/dev/input/event1")]),
+                 policy: Policy::new(paused_since),
+             }
+         }
+@@ -1134,6 +1433,11 @@ mod tests {
+             // recycled after a test killed it; the direct child is not reaped until the
+             // wait below, so its PID cannot be recycled.
+             unsafe {
++                if self.group && self.child.id() > 1 {
++                    // Not reaped yet, so the group id is still ours: the script and
++                    // every copy it started.
++                    libc::kill(-(self.child.id() as i32), libc::SIGKILL);
++                }
+                 if is_live_stock_ui(self.pid, self.start_time) {
+                     libc::kill(self.pid, libc::SIGKILL);
+                 }
+@@ -1208,14 +1512,14 @@ mod tests {
+     #[test]
+     fn a_long_pause_under_the_watchdog_restarts_the_program() {
+         let fake = FakeStockUi::spawn(true);
+-        assert!(has_watchdog_parent(fake.pid));
++        assert!(watchdog_parent(fake.pid).is_some());
+         fake.stop();
+         let t0 = Instant::now();
+         let mut t = fake.takeover(t0);
+         let later = t0 + LONG_PAUSE + Duration::from_secs(1);
+         t.next_alive_check = later + ALIVE_CHECK;
+         t.tick(later, true, None, None, None);
+-        assert!(t.abandoned(), "restarted, takeover ended");
++        assert!(t.restart.is_some(), "restarted, waiting for the new copy");
+         let deadline = Instant::now() + Duration::from_secs(5);
+         while fake.alive() {
+             assert!(
+@@ -1236,4 +1540,286 @@ mod tests {
+         assert!(fake.alive());
+         fake.wait_resumed();
+     }
++
++    // --- T-OR-230: the stock programs' message pipe while its only reader is paused ---
++
++    /// A FIFO holding `fill` bytes (`None`: as many as it takes), with the writer's end
++    /// kept open, as the stock programs keep theirs.
++    fn pipe_with(dir: &Path, fill: Option<usize>) -> (PathBuf, std::fs::File) {
++        let path = dir.join("pipe");
++        let c = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
++        // SAFETY: `c` is a valid NUL-terminated path that outlives the call.
++        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
++        let mut writer = std::fs::OpenOptions::new()
++            .read(true)
++            .write(true)
++            .custom_flags(libc::O_NONBLOCK)
++            .open(&path)
++            .unwrap();
++        let mut left = fill.unwrap_or(usize::MAX);
++        while left > 0 {
++            let chunk = [0x5a_u8; 64];
++            match writer.write(&chunk[..left.min(64)]) {
++                Ok(n) => left -= n,
++                Err(e) => {
++                    assert_eq!(e.kind(), std::io::ErrorKind::WouldBlock);
++                    break;
++                }
++            }
++        }
++        (path, writer)
++    }
++
++    fn queued(pipe: &Path) -> usize {
++        pipe_fill(&open_pipe(pipe).unwrap()).unwrap().0
++    }
++
++    #[test]
++    fn a_filling_pipe_is_emptied_while_paused_so_its_writers_never_block() {
++        let fake = FakeStockUi::spawn(false);
++        let t0 = Instant::now();
++        let mut t = fake.takeover(t0);
++        let (pipe, mut writer) = pipe_with(fake._dir.path(), None);
++        t.pipe = pipe.clone();
++        assert!(
++            writer.write(&[0; 64]).is_err(),
++            "full: a writer would block"
++        );
++        t.tick(t0 + ALIVE_CHECK, false, None, None, None);
++        assert_eq!(queued(&pipe), 0);
++        assert!(t.dropped, "the program missed messages");
++        assert!(writer.write(&[0; 64]).is_ok());
++    }
++
++    #[test]
++    fn a_pipe_full_of_part_used_pages_counts_as_filling() {
++        // 2100-byte writes: one to a page, so it is full at barely half its bytes.
++        let dir = tempfile::tempdir().unwrap();
++        let (pipe, mut writer) = pipe_with(dir.path(), Some(0));
++        while writer.write(&[0; 2100]).is_ok() {}
++        let (queued, capacity) = pipe_fill(&open_pipe(&pipe).unwrap()).unwrap();
++        assert!(queued < capacity / 4 * 3, "{queued} of {capacity}");
++        assert!(pipe_filling(&pipe));
++    }
++
++    #[test]
++    fn a_restarted_program_is_up_only_with_every_button_open() {
++        let fake = FakeStockUi::spawn_respawning();
++        fake.stop();
++        let t0 = Instant::now();
++        let mut t = fake.takeover(t0);
++        t.dropped = true;
++        // Not an input device: the grab on it fails harmlessly.
++        t.grabs = vec![(
++            PathBuf::from("/dev/input/event2"),
++            OwnedFd::from(std::fs::File::open("/dev/null").unwrap()),
++        )];
++        t.tick(t0, true, None, None, None); // its inputs_of reports event1 only
++        for step in 1..6 {
++            std::thread::sleep(Duration::from_millis(60));
++            t.tick(t0 + RESTART_POLL * step, true, None, None, None);
++        }
++        assert!(t.restart.is_some(), "event2 is not open yet");
++        t.inputs_of = |_| {
++            Some(vec![
++                PathBuf::from("/dev/input/event1"),
++                PathBuf::from("/dev/input/event2"),
++            ])
++        };
++        t.tick(t0 + RESTART_POLL * 6, true, None, None, None);
++        assert!(t.restart.is_some(), "seen once is not settled");
++        t.tick(
++            t0 + RESTART_POLL * 6 + RESTART_POLL / 2,
++            true,
++            None,
++            None,
++            None,
++        );
++        assert!(t.restart.is_some(), "nor is a second look too soon");
++        t.tick(t0 + RESTART_POLL * 7, true, None, None, None);
++        assert!(t.restart.is_none() && !t.abandoned());
++    }
++
++    #[test]
++    fn a_short_backlog_is_left_for_the_resumed_program() {
++        let fake = FakeStockUi::spawn(false);
++        fake.stop();
++        let t0 = Instant::now();
++        let mut t = fake.takeover(t0);
++        let (pipe, _writer) = pipe_with(fake._dir.path(), Some(4096));
++        t.pipe = pipe.clone();
++        t.tick(t0 + ALIVE_CHECK, false, None, None, None);
++        t.tick(t0 + ALIVE_CHECK, true, None, None, None);
++        assert!(!t.dropped && t.restart.is_none());
++        assert_eq!(queued(&pipe), 4096);
++        fake.wait_resumed();
++    }
++
++    #[test]
++    fn only_a_fifo_is_ever_read() {
++        let dir = tempfile::tempdir().unwrap();
++        let file = dir.path().join("plain");
++        std::fs::write(&file, b"x").unwrap();
++        assert!(open_pipe(&file).is_none());
++        assert!(open_pipe(&dir.path().join("missing")).is_none());
++        assert_eq!(discard_pipe(&file), 0);
++    }
++
++    /// Tick, half a second at a time, until the hand-back is complete; returns how many
++    /// presses were sent.
++    fn finish_hand_back(t: &mut Takeover, start: Instant, handover: bool) -> usize {
++        let deadline = Instant::now() + Duration::from_secs(10);
++        let (mut now, mut sent) = (start, 0);
++        while t.handing_back() {
++            assert!(Instant::now() < deadline, "the hand-back never finished");
++            std::thread::sleep(Duration::from_millis(20));
++            // Short of RESTART_UNSTICK: the fake comes up in real time, not in this one.
++            now = (now + RESTART_POLL).min(start + RESTART_UNSTICK / 2);
++            if t.restart.as_ref().is_some_and(|r| now < r.next_poll) {
++                t.restart.as_mut().unwrap().next_poll = now;
++            }
++            let restarting = t.restart.is_some();
++            if let Some(press) = t.menu_press.as_mut() {
++                press.at = press.at.min(now);
++            }
++            sent += usize::from(t.tick(now, handover, None, None, Some(0x8b)));
++            if let Some(press) = t.menu_press.as_ref().filter(|_| restarting) {
++                assert_eq!(press.at, now + MENU_SETTLE_RESTARTED, "after the splash");
++            }
++        }
++        sent
++    }
++
++    #[test]
++    fn a_resumed_program_that_went_to_sleep_is_woken_before_its_menu_press() {
++        for (lit, presses) in [(true, 1), (false, 2)] {
++            let fake = FakeStockUi::spawn(false);
++            fake.stop();
++            let t0 = Instant::now();
++            let mut t = fake.takeover(t0);
++            t.panel_lit = if lit { || true } else { || false };
++            let menu = fake._dir.path().join("menu");
++            std::fs::write(&menu, b"").unwrap();
++            t.menu_device = Some(menu);
++            assert!(!t.tick(t0, true, None, None, Some(0x8b)), "not yet");
++            assert!(!t.tick(t0 + MENU_SETTLE / 2, true, None, None, Some(0x8b)));
++            let due = t0 + MENU_SETTLE;
++            assert!(t.tick(due, true, None, None, Some(0x8b)));
++            assert_eq!(t.handing_back(), presses == 2);
++            assert!(!t.tick(due + MENU_AFTER_WAKE / 2, true, None, None, Some(0x8b)));
++            assert_eq!(
++                t.tick(due + MENU_AFTER_WAKE, true, None, None, Some(0x8b)),
++                presses == 2
++            );
++            assert!(!t.handing_back());
++        }
++    }
++
++    #[test]
++    fn a_warning_before_the_menu_press_is_sent_cancels_it() {
++        let fake = FakeStockUi::spawn(false);
++        fake.stop();
++        let t0 = Instant::now();
++        let mut t = fake.takeover(t0);
++        let menu = fake._dir.path().join("menu");
++        std::fs::write(&menu, b"").unwrap();
++        t.menu_device = Some(menu);
++        t.tick(t0, true, None, None, Some(0x8b));
++        assert!(t.handing_back());
++        assert!(!t.tick(t0 + MENU_SETTLE, false, None, None, None));
++        assert!(!t.handing_back() && t.policy.paused, "taken back at once");
++    }
++
++    #[test]
++    fn menu_after_dropped_messages_restarts_the_program_on_an_empty_pipe_and_opens_its_menu() {
++        let fake = FakeStockUi::spawn_respawning();
++        fake.stop();
++        let t0 = Instant::now();
++        let mut t = fake.takeover(t0);
++        let (pipe, _writer) = pipe_with(fake._dir.path(), None);
++        t.pipe = pipe.clone();
++        let menu = fake._dir.path().join("menu");
++        std::fs::write(&menu, b"").unwrap();
++        t.menu_device = Some(menu.clone());
++        // The Menu press itself finds the pipe full: even without an earlier check, the
++        // program must not be handed (or restarted onto) a full pipe.
++        t.next_alive_check = t0 + Duration::from_secs(3600);
++        assert!(!t.tick(t0, true, None, None, Some(0x8b)));
++        assert!(t.restart.is_some() && !t.abandoned());
++        assert_eq!(
++            queued(&pipe),
++            0,
++            "the new copy writes to it while it starts"
++        );
++        assert!(std::fs::read(&menu).unwrap().is_empty(), "not up yet");
++        assert_eq!(finish_hand_back(&mut t, t0, true), 1, "one press is enough");
++        assert_eq!(std::fs::read(&menu).unwrap(), menu_press_bytes(0x8b));
++        assert!(!t.abandoned(), "the takeover goes on");
++        assert_ne!(t.pid, fake.pid);
++        // The window over, the NEW program is the one paused.
++        t.tick(t0, false, None, None, None);
++        let paused = || {
++            let stat = std::fs::read_to_string(format!("/proc/{}/stat", t.pid)).unwrap();
++            parse_state(&stat) == Some('T')
++        };
++        let deadline = Instant::now() + Duration::from_secs(5);
++        while !paused() {
++            assert!(Instant::now() < deadline);
++            std::thread::sleep(Duration::from_millis(10));
++        }
++    }
++
++    #[test]
++    fn a_warning_during_the_restart_sends_no_menu_press() {
++        let fake = FakeStockUi::spawn_respawning();
++        fake.stop();
++        let t0 = Instant::now();
++        let mut t = fake.takeover(t0);
++        t.dropped = true;
++        let menu = fake._dir.path().join("menu");
++        std::fs::write(&menu, b"").unwrap();
++        t.menu_device = Some(menu.clone());
++        t.tick(t0, true, None, None, Some(0x8b));
++        assert_eq!(finish_hand_back(&mut t, t0, false), 0);
++        assert!(t.policy.paused, "paused in the same pass, not shown first");
++        assert!(std::fs::read(&menu).unwrap().is_empty());
++    }
++
++    #[test]
++    fn a_restart_stuck_on_a_full_pipe_is_freed_once_and_given_up_on_in_the_end() {
++        let fake = FakeStockUi::spawn_respawning();
++        fake.stop();
++        let t0 = Instant::now();
++        let mut t = fake.takeover(t0);
++        t.dropped = true;
++        // The new copy never opens an input, as when it is stuck in its own startup.
++        t.inputs_of = |_| Some(Vec::new());
++        t.tick(t0, true, None, None, None);
++        let (pipe, _writer) = pipe_with(fake._dir.path(), None);
++        t.pipe = pipe.clone();
++        t.tick(t0 + Duration::from_secs(1), true, None, None, None);
++        assert!(queued(&pipe) > 0, "the new copy is given time first");
++        t.tick(t0 + RESTART_UNSTICK, true, None, None, None);
++        assert_eq!(queued(&pipe), 0);
++        assert!(t.restart.is_some());
++        t.tick(t0 + RESTART_GIVE_UP, true, None, None, None);
++        assert!(t.abandoned() && t.restart.is_none());
++    }
++
++    #[test]
++    fn ending_the_takeover_after_dropped_messages_restarts_on_an_empty_pipe() {
++        let fake = FakeStockUi::spawn(true);
++        fake.stop();
++        let mut t = fake.takeover(Instant::now());
++        t.dropped = true;
++        let (pipe, _writer) = pipe_with(fake._dir.path(), None);
++        t.pipe = pipe.clone();
++        drop(t);
++        assert_eq!(queued(&pipe), 0);
++        let deadline = Instant::now() + Duration::from_secs(5);
++        while fake.alive() {
++            assert!(Instant::now() < deadline);
++            std::thread::sleep(Duration::from_millis(20));
++        }
++    }
+ }
+-- 
+2.56.1
+
