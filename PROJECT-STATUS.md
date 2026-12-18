@@ -7,8 +7,8 @@ of restating status. Updated at every sprint and phase boundary.
   device runs the tested v2.4.3 daemon `b18e5e7b...`; the multi-day `stock_ui_takeover` run began
   2026-12-18 02:42 UTC).
   - **Release:** <https://github.com/doublegate/Orbic-Rayhunter/releases/tag/v2.4.3>. Assets: orx,
-    the tested daemon (RC3, `b18e5e7b...`, built from the reviewed patch series; it replaced the
-    workflow's build) and `rootshell` (byte-identical). Review: agy (four rounds of findings, one
+    the tested daemon (RC3, `b18e5e7b...`, built from 78c56eb, whose patches, version and device
+    files match the tag; it replaced the workflow's build) and `rootshell` (byte-identical). Review: agy (four rounds of findings, one
     blocking, then none), Codex, CodeRabbit and the commit security review, which across seven
     passes tightened the evidence-bundle checks (signature structure, fail-closed without
     `ssh-keygen`, separator and coordinate-span scanning). Every finding fixed or ticketed
