@@ -14,10 +14,13 @@
   fills, and again before any restart. If messages were dropped, the stock program is restarted
   rather than resumed, so it does not show stale information. Until you update, set
   `stock_ui_takeover = false`; a frozen unit recovers with a power cycle.
-- **One Menu press is enough after a long pause** (T-OR-226, patch 0084): the daemon waits for the
-  restarted stock program to open its buttons, re-sends the Menu press and keeps the takeover
-  running; before, the takeover ended there. If the program does not come up within 30 s, the
-  screen is left to it.
+- **One Menu press opens the stock menu** (T-OR-226, patch 0084). On the test unit the first press
+  after any pause showed only the stock status bar: the resumed stock program put its screen to
+  sleep at once, and the re-sent press merely woke it. The daemon now lets it settle and, if it has
+  gone to sleep, wakes it before sending the Menu press. After a restart it waits for the program's
+  buttons and splash screen first (the menu opens after about 7 s) and keeps the takeover running;
+  before, the takeover ended there. If the program does not come up within 30 s, the screen is left
+  to it.
 
 ## [2.4.4] - 2026-12-18
 
