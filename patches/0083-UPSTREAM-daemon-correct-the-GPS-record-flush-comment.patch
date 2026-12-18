@@ -1,4 +1,4 @@
-From 70e16400c2464a26ecc1d9d7d16d8a6f8c4da341 Mon Sep 17 00:00:00 2001
+From a504dc525b52fbe2ffc58e8120d98f538c9693b9 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Fri, 18 Dec 2026 00:35:34 -0500
 Subject: [UPSTREAM] daemon: correct the GPS record flush comment
@@ -6,22 +6,21 @@ Subject: [UPSTREAM] daemon: correct the GPS record flush comment
 The flush runs in the diag task after the API has answered, not before
 the handler returns (T-OR-227). Comment only.
 ---
- daemon/src/diag.rs | 5 +++--
- 1 file changed, 3 insertions(+), 2 deletions(-)
+ daemon/src/diag.rs | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
 
 diff --git a/daemon/src/diag.rs b/daemon/src/diag.rs
-index 943ee9a..1dcc9f6 100644
+index 943ee9a..785d204 100644
 --- a/daemon/src/diag.rs
 +++ b/daemon/src/diag.rs
-@@ -387,8 +387,9 @@ impl DiagTask {
+@@ -387,8 +387,8 @@ impl DiagTask {
          json.push(b'\n');
          if let Err(e) = file.write_all(&json).await {
              error!("failed to write GPS record to storage: {e}");
 -        // Flushed before the handler returns, so a download of the GPS records never
 -        // misses the last fix still queued in the file.
-+        // Flushed as soon as the fix is written (the API has already answered; this runs
-+        // in the diag task), so a later download of the GPS records never misses the last
-+        // fix still queued in the file (T-OR-227).
++        // Flushed right after the diag task writes the fix (the API has already answered
++        // by then), so a download that starts after this point includes it.
          } else if let Err(e) = file.flush().await {
              error!("failed to flush GPS record to storage: {e}");
          }

@@ -123,7 +123,7 @@ The release ships the tested v2.3.0 daemon unchanged. Current state lives in
       `mode_tmp.cfg` without a final newline or with control bytes (see ROADMAP).
 - [x] T-OR-221 (docs, v2.4.2): PR #93 review leftovers for the BACKUP step 2 `mode_tmp.cfg` format-string form.
 - [x] T-OR-222 (daemon, patch 0078, v2.4.2): `POST /api/config` must not reset omitted fields to their defaults.
-- [ ] T-OR-223 (daemon, LOCAL; root cause found 2026-12-18 and fixed in v2.4.4, patch 0082: a warning locked Menu out for the rest of the recording; closes when the long run confirms it): `stock_ui_takeover` menu hand-back and teardown release of the buttons. Mitigated in v2.4.2 (the Orbic
+- [ ] T-OR-223 (daemon, LOCAL; root cause found 2026-12-18 and fixed in v2.4.4, patch 0082: a warning locked Menu out for the rest of the recording; closes when the long run with v2.4.4 confirms it; verification pending): `stock_ui_takeover` menu hand-back and teardown release of the buttons. Mitigated in v2.4.2 (the Orbic
       template defaults to `false`); hardened in v2.4.3 (patch 0079: a liveness watch on the paused
       stock program, a restart instead of a resume after 6 h paused, pause lengths logged). Open
       until the multi-day run with the takeover on (in progress; see PROJECT-STATUS) confirms the cause.

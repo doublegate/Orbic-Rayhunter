@@ -1,4 +1,4 @@
-From e82002ffadef18341492f1d535b3f09d32695dc2 Mon Sep 17 00:00:00 2001
+From aed3a06b72fc35014fbf21b4cefb798867c69a63 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Fri, 18 Dec 2026 00:35:33 -0500
 Subject: [LOCAL] display: Menu opens the stock menu even while a warning shows
@@ -25,12 +25,12 @@ instead of leaving it behind.
 Tests: Menu over a warning opens the handover; the same warning keeps
 it, a new one ends it. Both halves fail when reverted.
 ---
- daemon/src/display/generic_framebuffer.rs | 98 ++++++++++++-----------
- daemon/src/display/stock_ui.rs            | 18 +++--
- 2 files changed, 65 insertions(+), 51 deletions(-)
+ daemon/src/display/generic_framebuffer.rs | 105 ++++++++++++----------
+ daemon/src/display/stock_ui.rs            |  33 +++++--
+ 2 files changed, 85 insertions(+), 53 deletions(-)
 
 diff --git a/daemon/src/display/generic_framebuffer.rs b/daemon/src/display/generic_framebuffer.rs
-index b00897c..7620654 100644
+index b00897c..6a8559c 100644
 --- a/daemon/src/display/generic_framebuffer.rs
 +++ b/daemon/src/display/generic_framebuffer.rs
 @@ -143,9 +143,11 @@ struct Buttons {
@@ -48,7 +48,7 @@ index b00897c..7620654 100644
      /// Takeover: the current handover was opened by a long hold of the main button. That
      /// is the one handover a warning does not cancel, so power-off stays reachable. Cleared
      /// by the display loop once the handover window ends.
-@@ -233,9 +235,8 @@ impl Buttons {
+@@ -233,11 +235,10 @@ impl Buttons {
              return false;
          }
          self.last_key = Some(now);
@@ -58,8 +58,11 @@ index b00897c..7620654 100644
 +        // A press during the handover keeps it open; otherwise it falls through and pages.
 +        if yielding_to_device_ui(self.last_event, now) {
              self.last_event = Some(now);
-             // A Menu press makes it an ordinary menu handover: a warning then ends it,
+-            // A Menu press makes it an ordinary menu handover: a warning then ends it,
++            // A Menu press makes it an ordinary menu handover: a NEW warning then ends it,
              // as it ends any handover the long hold did not open.
+             if is_menu {
+                 self.hold_handover = false;
 @@ -245,13 +246,11 @@ impl Buttons {
              return true;
          }
@@ -79,7 +82,7 @@ index b00897c..7620654 100644
              return true;
          }
          self.main_down = Some(now);
-@@ -282,18 +281,22 @@ impl Buttons {
+@@ -282,18 +281,24 @@ impl Buttons {
          true
      }
  
@@ -93,6 +96,8 @@ index b00897c..7620654 100644
 +    /// warning arrives, so the alert is seen at once. A hold-opened handover survives it,
 +    /// so power-off stays reachable.
 +    fn sync_warning(&mut self, warning: Option<u64>, now: Instant) {
++        // The display loop's sequence number only ever increases (it is never reset, not
++        // even for a new recording), so a remembered number cannot mask a later warning.
 +        let warning_rose = warning.is_some() && warning != self.warning_seen;
 +        if warning.is_some() {
 +            self.warning_seen = warning;
@@ -108,7 +113,7 @@ index b00897c..7620654 100644
              self.last_event = None;
              self.menu_code = None;
              // The cancelled handover re-sends nothing, so nothing will consume the mark.
-@@ -315,9 +318,9 @@ impl Buttons {
+@@ -315,9 +320,9 @@ impl Buttons {
      }
  
      /// Whether the device's own UI should have the screen at `now` under the takeover: a
@@ -120,7 +125,7 @@ index b00897c..7620654 100644
      }
  
      /// Classify one key-down: debounce first, then (only for a new press) read whether the
-@@ -988,7 +991,7 @@ pub fn update_ui(
+@@ -988,7 +993,7 @@ pub fn update_ui(
                  .lock()
                  .map(|mut b| {
                      b.takeover = takeover.is_some();
@@ -129,7 +134,7 @@ index b00897c..7620654 100644
                      let handover = b.takeover_handover(now);
                      if paused && handover && b.menu_code.is_some() {
                          b.injected_menu = b.menu_code.map(|code| (code, now));
-@@ -1000,9 +1003,9 @@ pub fn update_ui(
+@@ -1000,9 +1005,9 @@ pub fn update_ui(
                  // Taken over: we yield only during the menu handover, and own the backlight
                  // the rest of the time; a dark screen needs no drawing.
                  Some(t) => {
@@ -142,7 +147,7 @@ index b00897c..7620654 100644
                      let injected = t.tick(
                          now,
                          handover,
-@@ -1367,19 +1370,24 @@ mod tests {
+@@ -1367,19 +1372,24 @@ mod tests {
      }
  
      #[test]
@@ -178,7 +183,7 @@ index b00897c..7620654 100644
      }
  
      fn taken_over() -> Buttons {
-@@ -1393,7 +1401,7 @@ mod tests {
+@@ -1393,7 +1403,7 @@ mod tests {
      fn takeover_ok_press_over_a_warning_pages() {
          let t0 = Instant::now();
          let mut b = taken_over();
@@ -187,7 +192,7 @@ index b00897c..7620654 100644
          for i in 0..3u64 {
              let t = t0 + Duration::from_secs(i + 1);
              assert!(b.takeover_key(t, false, 116, || false));
-@@ -1415,7 +1423,7 @@ mod tests {
+@@ -1415,7 +1425,7 @@ mod tests {
          assert!(b.takeover_handover(t0));
          // A warning arrives mid-handover: the handover ends at once...
          let t1 = t0 + Duration::from_secs(1);
@@ -196,7 +201,7 @@ index b00897c..7620654 100644
          assert!(!b.takeover_handover(t1));
          assert_eq!((b.last_event, b.menu_code), (None, None));
          // ...and the next OK press turns a page instead of extending a handover.
-@@ -1429,14 +1437,14 @@ mod tests {
+@@ -1429,22 +1439,25 @@ mod tests {
      fn takeover_long_hold_over_a_warning_still_hands_over() {
          let t0 = Instant::now();
          let mut b = taken_over();
@@ -211,9 +216,12 @@ index b00897c..7620654 100644
 -        b.sync_warning(true, up + Duration::from_millis(500));
 +        b.sync_warning(Some(1), up + Duration::from_millis(500));
          assert!(b.takeover_handover(up + Duration::from_millis(500)));
++        // Even a NEW warning does not end a hold handover (power-off stays reachable).
++        b.sync_warning(Some(2), up + Duration::from_millis(700));
++        assert!(b.takeover_handover(up + Duration::from_millis(700)));
          // A press during it keeps it open (the follow-up power-off hold).
          let t2 = up + Duration::from_secs(1);
-@@ -1444,7 +1452,7 @@ mod tests {
+         assert!(b.takeover_key(t2, false, 116, || false));
          assert_eq!(b.last_event, Some(t2));
          // Once the window ends the hold flag clears and the warning owns the screen.
          let end = t2 + INPUT_YIELD;
@@ -222,7 +230,7 @@ index b00897c..7620654 100644
          assert!(!b.hold_handover);
          assert!(!b.takeover_handover(end));
      }
-@@ -1488,7 +1496,7 @@ mod tests {
+@@ -1488,7 +1501,7 @@ mod tests {
              "a Menu press ends the hold's warning exemption"
          );
          // A warning now ends the handover like any menu handover.
@@ -231,7 +239,7 @@ index b00897c..7620654 100644
          assert!(!b.takeover_handover(t1 + Duration::from_millis(10)));
      }
  
-@@ -1497,9 +1505,9 @@ mod tests {
+@@ -1497,9 +1510,9 @@ mod tests {
          let t0 = Instant::now();
          let mut b = taken_over();
          assert!(b.takeover_key(t0, true, 0x99, || false));
@@ -243,7 +251,7 @@ index b00897c..7620654 100644
          assert_eq!(b.menu_code, None);
      }
  
-@@ -1558,7 +1566,7 @@ mod tests {
+@@ -1558,7 +1571,7 @@ mod tests {
          let mut b = taken_over();
          assert!(b.takeover_key(t0, true, 0x99, || false));
          b.injected_menu = b.menu_code.map(|code| (code, t0));
@@ -253,7 +261,7 @@ index b00897c..7620654 100644
          assert_eq!((b.last_event, b.menu_code), (None, None));
      }
 diff --git a/daemon/src/display/stock_ui.rs b/daemon/src/display/stock_ui.rs
-index 89517e0..c1650e2 100644
+index 89517e0..33d5375 100644
 --- a/daemon/src/display/stock_ui.rs
 +++ b/daemon/src/display/stock_ui.rs
 @@ -403,10 +403,10 @@ impl Takeover {
@@ -271,7 +279,7 @@ index 89517e0..c1650e2 100644
      /// to re-send on a handover, so the device's menu opens.
      pub fn tick(
          &mut self,
-@@ -1020,7 +1020,7 @@ mod tests {
+@@ -1020,12 +1020,19 @@ mod tests {
                  .expect("sleep");
              let fake = dir.path().join(STOCK_UI_COMM);
              std::fs::copy(sleep, &fake).unwrap();
@@ -280,14 +288,33 @@ index 89517e0..c1650e2 100644
                  if under_watchdog {
                      let script = dir.path().join(STOCK_UI_WATCHDOG);
                      std::fs::write(&script, format!("\"{}\" 600 &\nwait\n", fake.display()))
-@@ -1047,7 +1047,13 @@ mod tests {
+                         .unwrap();
+-                    std::process::Command::new("/bin/sh").arg(script).spawn()
++                    // Its own process group, so a failed start can stop the script's
++                    // backgrounded child too.
++                    std::os::unix::process::CommandExt::process_group(
++                        &mut std::process::Command::new("/bin/sh"),
++                        0,
++                    )
++                    .arg(script)
++                    .spawn()
+                 } else {
+                     std::process::Command::new(&fake).arg("600").spawn()
+                 }
+@@ -1047,7 +1054,19 @@ mod tests {
                  if let Some(pid) = candidate {
                      break pid;
                  }
 -                assert!(Instant::now() < deadline, "fake stock UI did not start");
 +                if Instant::now() >= deadline {
 +                    // The fixture never existed, so its Drop will not run: stop the child
-+                    // here rather than leave it behind (T-OR-227).
++                    // here rather than leave it behind (T-OR-227), and under the watchdog
++                    // script its whole process group, which holds the backgrounded copy.
++                    if under_watchdog {
++                        // SAFETY: kill(2) on the process group this fixture created for the
++                        // child; no memory is shared.
++                        unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
++                    }
 +                    let _ = child.kill();
 +                    let _ = child.wait();
 +                    panic!("fake stock UI did not start");
