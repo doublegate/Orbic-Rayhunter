@@ -3,9 +3,30 @@
 Single source of truth for the current state of Orbic-Rayhunter. Other files point here instead
 of restating status. Updated at every sprint and phase boundary.
 
-- Last updated: 2026-12-18 (**v2.4.3 released and installed**; tag v2.4.3 on 3f9c55f, PR #97; the
-  device runs the tested v2.4.3 daemon `b18e5e7b...`; the multi-day `stock_ui_takeover` run began
-  2026-12-18 02:42 UTC).
+- Last updated: 2026-12-18 (**v2.4.4 released and installed**; tag v2.4.4 on dfca130, PR #99; the
+  device runs the tested v2.4.4 daemon `195f6007...`; the multi-day `stock_ui_takeover` run
+  continues with the fix since 2026-12-18 06:27 UTC).
+  - **Release:** <https://github.com/doublegate/Orbic-Rayhunter/releases/tag/v2.4.4>. Assets: orx,
+    the RC4 daemon (sha256
+    `195f6007da51f1e8d4ef48b0fbfd8dd86600334e63ef0a5e88223fb48f6ed950`, built from 7666b2e, whose
+    patches, version and device files match the tag; it replaced the workflow's build) and `rootshell` (byte-identical).
+    Review: agy (three blocking findings over two rounds, all in the new Menu rule and fixed
+    before release; the last rounds had none), Codex and CodeRabbit; the rest is ticketed
+    (T-OR-229).
+  - **v2.4.4** (patches 0082-0083): the root cause of T-OR-223. While a detection warning showed,
+    Menu only woke the screen, and a warning stays until the next recording starts, so any warning
+    made the stock menu unreachable for the rest of the recording. Found on 2026-12-18 when a Medium
+    IMSI-paging warning (04:11 UTC) locked the menu during the v2.4.3 run. Menu now opens the stock
+    menu over a warning, under the takeover and the ordinary button handling. Installed over the
+    verified backup `2026-12-18-pre-v2.4.4-install`; on the unit, RC4 was checked for its
+    hash, start-up, takeover start and health; Menu presses were checked only on the first release
+    candidate, with no warning showing. Menu over a warning is unit-tested only until a real
+    detection occurs in the run. T-OR-223 closes when the run confirms it.
+  - **Recordings pulled 2026-12-18**, then purged from the unit: 62 alerts on re-analysis, none
+    High. Most are tracking-area rejects and identity requests from other carriers' cells, the SIM's
+    known roaming pattern; three are IMSI-paging alerts on a long-seen serving cell.
+- 2026-12-18 (**v2.4.3 released and installed**; tag v2.4.3 on 3f9c55f, PR #97; the device ran the
+  tested v2.4.3 daemon `b18e5e7b...` until v2.4.4).
   - **Release:** <https://github.com/doublegate/Orbic-Rayhunter/releases/tag/v2.4.3>. Assets: orx,
     the tested daemon (RC3, `b18e5e7b...`, built from 78c56eb, whose patches, version and device
     files match the tag; it replaced the workflow's build) and `rootshell` (byte-identical). Review: agy (four rounds of findings, one
