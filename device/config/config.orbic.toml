@@ -143,7 +143,9 @@ rat_downgrade = true
 # tracking area codes in a recording; fires once per cell.
 cell_consistency = true
 # T-OR-054 (patch 0013). Identity disclosure: IdentityResponse with IMSI/IMEI, or
-# an Attach Request using the IMSI. OFF: on an unactivated SIM every attach is
-# rejected, so the network never issues a GUTI and every retry uses the IMSI
-# (24 Low hits in the 25 recordings above). Revisit with an active SIM (T-OR-061).
-identity_disclosure = false
+# an Attach Request using the IMSI. ON since v2.4.6 (T-OR-232, patch 0085): an
+# IMEI answer is now rated by how it was sent, so a network's routine encrypted
+# equipment check is Informational and only an unprotected one is High. The IMSI
+# rules (Low and Medium) do fire when roaming. Set it to false with an
+# unactivated SIM: every attach is rejected, so every retry uses the IMSI.
+identity_disclosure = true
