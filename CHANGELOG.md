@@ -1,5 +1,18 @@
 ## [Unreleased]
 
+### Fixed
+
+- **Dead menu button under the stock-UI takeover: root cause found and fixed** (T-OR-223, patch
+  0082, `[LOCAL]`): a Menu press only woke the screen while a detection warning was showing, and
+  a warning stays until the next recording starts, so after any warning the stock menu (and its
+  admin-password screen) was unreachable for the rest of the recording: days on the December trip,
+  and again on 2026-12-18 after a Medium IMSI-paging warning. Menu now always opens the stock menu;
+  the warning is drawn again when the screen comes back, and a new warning ends a menu handover at
+  once. OK still only turns pages over a warning, and the 2 s OK hold still reaches power-off. The
+  Orbic template keeps `stock_ui_takeover` off until the multi-day run confirms the fix.
+- T-OR-227: the takeover test fixture no longer leaves a child process behind when it fails to
+  start, and the GPS record flush comment says when the flush runs (patches 0082/0083).
+
 ## [2.4.3] - 2026-12-17
 
 ### Added
