@@ -3,9 +3,26 @@
 Single source of truth for the current state of Orbic-Rayhunter. Other files point here instead
 of restating status. Updated at every sprint and phase boundary.
 
-- Last updated: 2026-12-18 (**v2.4.4 released and installed**; tag v2.4.4 on dfca130, PR #99; the
-  device runs the tested v2.4.4 daemon `195f6007...`; the multi-day `stock_ui_takeover` run
-  continues with the fix since 2026-12-18 06:27 UTC).
+- Last updated: 2026-12-18 (**v2.4.5 released and installed**; tag v2.4.5 on 33af936, PR #101; the
+  device runs the tested v2.4.5 daemon `4016f913...` with `stock_ui_takeover` on again for the
+  multi-day run).
+  - **Release:** <https://github.com/doublegate/Orbic-Rayhunter/releases/tag/v2.4.5>. Assets: orx,
+    the RC4 daemon (sha256
+    `4016f913b2ca33b9b4c69c9b63cfc8aae36dfecc149e615ca142f97c68c97fb4`, built from 6eb24cc, whose
+    patches, version and device files match the tag; it replaced the workflow's build) and
+    `rootshell` (byte-identical). Review: agy (two blocking findings, fixed; then two rounds with
+    none), Codex and CodeRabbit; the rest is ticketed (T-OR-231).
+  - **v2.4.5** (patch 0084): the v2.4.4 run ended with a frozen screen and dead buttons (T-OR-230).
+    The stock message pipe, read only by the paused stock program, had filled and hung its writers;
+    after more than 6 h paused, Menu restarted the stock program, which hung on the same pipe. The
+    daemon now keeps the pipe from filling, empties it before a restart, and makes one Menu press
+    open the stock menu (T-OR-226). Tested on the unit over the verified backup
+    `2026-12-18-pre-v2.4.5-install`, with real button events and framebuffer captures: an ordinary
+    pause, the pipe completely full with a blocked writer, a pipe emptied by the daemon, and a config
+    restart with the pipe full. Not yet seen: a real pause of 6 h or more, and Menu over a real
+    warning. T-OR-223 closes when the run confirms both.
+- 2026-12-18 (**v2.4.4 released and installed**; tag v2.4.4 on dfca130, PR #99; the device ran the
+  tested v2.4.4 daemon `195f6007...` until v2.4.5).
   - **Release:** <https://github.com/doublegate/Orbic-Rayhunter/releases/tag/v2.4.4>. Assets: orx,
     the RC4 daemon (sha256
     `195f6007da51f1e8d4ef48b0fbfd8dd86600334e63ef0a5e88223fb48f6ed950`, built from 7666b2e, whose
