@@ -1,5 +1,21 @@
 ## [Unreleased]
 
+## [2.4.6] - 2026-12-18
+
+### Changed
+
+- **The IMEI detector no longer cries wolf** (T-OR-232, patch 0085, `[UPSTREAM]`):
+  `identity_disclosure` rated every time the modem gave the network its hardware ID (IMEI) High.
+  Many networks ask for it after each sign-on, over the encrypted connection, as a routine check. It
+  now goes by how the answer was actually sent: High in the clear or if that is unknown, Medium if
+  signed but readable (or with the null cipher), Informational, so no alert, if encrypted. On this
+  project's recordings with an active SIM, all 119 former High alerts become Informational. The
+  rules for the SIM's permanent ID (IMSI) are unchanged.
+- **`identity_disclosure` is on in the Orbic template** (owner decision, T-OR-232). Expect Low and
+  Medium alerts when the SIM's permanent ID is sent, which happens mostly while roaming or after a
+  network has rejected the SIM, and on every sign-on attempt with an unactivated SIM; set it to
+  `false` there. An existing configuration kept with `orx install --config` is not changed.
+
 ## [2.4.5] - 2026-12-18
 
 ### Fixed

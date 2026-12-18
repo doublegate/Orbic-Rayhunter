@@ -1,0 +1,766 @@
+From 2a01f342495c63faa2cf51a2bce75450b4fde731 Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Fri, 18 Dec 2026 16:13:13 -0500
+Subject: [UPSTREAM] lib: rate an IMEI disclosure by how it was sent over the
+ air
+
+identity_disclosure rated every Identity Response carrying an IMEI or IMEISV
+High. Many networks ask for it right after each attach, over the secured
+connection, as an equipment check: in recordings made with an active SIM all
+119 such responses were encrypted, and each raised a High warning.
+
+The NAS log holds the response decrypted. The uplink RRC message logged right
+after it carries the octets as sent, so wait for that copy and go by its NAS
+security header: High in the clear, Medium if only integrity-protected or if
+it was sent with the null cipher, Informational if encrypted.
+The request's header is not used, since a false base station can write what it
+likes there, but cannot make the UE encrypt without a shared key.
+
+The copy must be the response itself, by its exact length and, where it can be
+read, its message and identity type (never a digit). If none is seen within a
+second or 50 packets, the response is reported High as before; a message that
+comes later does not clear it.
+
+The IMSI rules are unchanged.
+---
+ lib/src/analysis/analyzer.rs            |   4 +-
+ lib/src/analysis/identity_disclosure.rs | 607 +++++++++++++++++++++---
+ 2 files changed, 544 insertions(+), 67 deletions(-)
+
+diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
+index 85dd209..6c02c0b 100644
+--- a/lib/src/analysis/analyzer.rs
++++ b/lib/src/analysis/analyzer.rs
+@@ -758,7 +758,7 @@ impl Harness {
+         }
+ 
+         if analyzer_config.identity_disclosure {
+-            harness.add_analyzer(Box::new(IdentityDisclosureAnalyzer))
++            harness.add_analyzer(Box::new(IdentityDisclosureAnalyzer::new()))
+         }
+ 
+         if analyzer_config.rat_downgrade {
+@@ -1199,7 +1199,7 @@ mod tests {
+     #[test]
+     fn new_with_config_wires_identity_disclosure_only_when_enabled() {
+         let metadata = DeviceMetadata::default();
+-        let expected = IdentityDisclosureAnalyzer.get_name().into_owned();
++        let expected = IdentityDisclosureAnalyzer::new().get_name().into_owned();
+         let has = |config: &AnalyzerConfig| {
+             Harness::new_with_config(config, &metadata)
+                 .get_metadata()
+diff --git a/lib/src/analysis/identity_disclosure.rs b/lib/src/analysis/identity_disclosure.rs
+index 62956d2..8ccb6c1 100644
+--- a/lib/src/analysis/identity_disclosure.rs
++++ b/lib/src/analysis/identity_disclosure.rs
+@@ -15,18 +15,34 @@
+ //!   `imsi_requested` analyzer judges the home-network/no-authentication
+ //!   context that raises it to an attack signal.
+ //! - `Identity Response` carrying an **IMEI/IMEISV**: the permanent *device*
+-//!   identity. A network normally obtains the IMEISV in the Security Mode
+-//!   procedure instead, so pulling it through the NAS identity procedure is a
+-//!   stronger signal (High) -- but some networks do request it there for an
+-//!   equipment-identity (EIR) check, which is a High false positive.
++//!   identity. Many networks ask for it right after a phone attaches, over the
++//!   secured connection, for an equipment-identity (EIR) check; that is routine,
++//!   and nobody without the key can read the answer. An IMSI-catcher cannot
++//!   secure the connection, so the severity follows how the response was SENT
++//!   (below): High in the clear, Medium readable but integrity-protected,
++//!   Informational encrypted.
+ //! - `Attach Request` whose EPS mobile identity is an **IMSI** rather than a
+ //!   GUTI: the UE attached with its permanent identity. This is what a CSS
+ //!   forces by rejecting an attach with an identity-wiping cause (see
+ //!   `nas_reject`), but it is also how a UE with no valid GUTI attaches
+ //!   legitimately, so it is Low on its own.
+ //!
+-//! Stateless: keys on the message and the identity *type* only. It never reads
+-//! the identity digits -- the decoded IMSI/IMEI value must never reach an
++//! How it was sent: the NAS log holds the response decrypted. The uplink RRC
++//! message that carries it, logged right after it, holds the octets that went
++//! over the air, starting with the NAS security header type (TS 24.301 9.3.1).
++//! That uplink copy is the evidence used, not the request: a false base station
++//! can put any header on its request, but only a UE that shares a key with the
++//! network encrypts its answer. The copy must also be that response, by its
++//! length and, where it can be read, its type. An encrypted one can only be told by
++//! its length, so if the real copy is missing from the log, another encrypted
++//! message of that very length within the short wait would be taken for it. When none is seen within
++//! `MAX_WAIT` or `MAX_WAIT_PACKETS` the response is reported High: not knowing
++//! is not "protected". A header can say "ciphered" with the null cipher EEA0; the
++//! copy can then be read after all, and is also not trusted when the recording
++//! holds the Security Mode Command that chose that cipher.
++//!
++//! It keys on the message, the identity *type* and that header only. It never
++//! reads the identity digits -- the decoded IMSI/IMEI value must never reach an
+ //! `Event`, so the messages name the identity type alone.
+ //! Off by default pending per-network calibration: a UE with no stored GUTI
+ //! discloses its IMSI on a genuine first attach, and an inactive/unprovisioned
+@@ -35,84 +51,312 @@
+ //! Scope: operates on the plain/decrypted NAS the Rayhunter DIAG pipeline
+ //! delivers, matching `NASMessage::EMMMessage` directly, like the other NAS
+ //! analyzers here. That log also carries messages sent after the Security Mode
+-//! procedure, so a flagged disclosure was not necessarily sent in the clear
+-//! over the air. A Detach Request carrying the IMSI is not covered.
++//! procedure, so a flagged IMSI disclosure was not necessarily sent in the clear
++//! over the air. A Detach Request carrying the IMSI is not covered. A response
++//! at the very end of a recording, before its uplink copy, is not reported.
+ 
+ use std::borrow::Cow;
+ 
+-use chrono::{DateTime, FixedOffset};
++use chrono::{DateTime, FixedOffset, TimeDelta};
+ use pycrate_rs::nas::NASMessage;
+ use pycrate_rs::nas::emm::EMMMessage;
++use pycrate_rs::nas::generated::emm::emm_security_mode_command::NASSecAlgoCiphAlgo::EPSEncryptionAlgorithmEEA0Null;
+ use pycrate_rs::nas::mobile_identity::IdentityType;
++use telcom_parser::lte_rrc;
+ 
+-use super::analyzer::{Analyzer, Event, EventType};
++use super::analyzer::{Analyzer, Event, EventType, HeuristicInput};
+ use super::information_element::{InformationElement, LteInformationElement};
+ 
+-pub struct IdentityDisclosureAnalyzer;
++/// How long to wait for the uplink RRC copy of an Identity Response. On the
++/// recordings checked it was the very next message, within milliseconds. Kept
++/// short: an encrypted copy is recognised by its length alone, so a longer wait
++/// gives another message of that length more chance to be taken for a lost copy.
++const MAX_WAIT: TimeDelta = TimeDelta::seconds(1);
++/// The same in packets, in case the clock is stepped meanwhile.
++const MAX_WAIT_PACKETS: u32 = 50;
+ 
+-impl Analyzer for IdentityDisclosureAnalyzer {
+-    fn get_name(&self) -> Cow<'_, str> {
+-        Cow::from("Permanent identity disclosure")
++/// EMM protocol discriminator and the Identity Response message type.
++const PD_EMM: u8 = 0x07;
++const IDENTITY_RESPONSE: u8 = 0x56;
++/// A protected message adds a security header, a MAC and a sequence number.
++const PROTECTION_LEN: usize = 6;
++
++/// The device identity a response carried. The discriminants are its type of
++/// identity (TS 24.008 10.5.1.4).
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++enum DeviceIdentity {
++    Imei = 2,
++    Imeisv = 3,
++}
++
++impl DeviceIdentity {
++    /// Octets of the identity: the type shares its first with one digit.
++    fn len(self) -> usize {
++        match self {
++            Self::Imei => 8,   // 15 digits
++            Self::Imeisv => 9, // 16 digits
++        }
+     }
+ 
+-    fn get_description(&self) -> Cow<'_, str> {
+-        Cow::from(
+-            "Flags the UE disclosing a permanent identity over NAS: an Identity Response carrying \
+-             the IMSI (Medium) or the IMEI/IMEISV device identity (High), or an Attach Request that \
+-             uses the IMSI as its EPS mobile identity instead of a GUTI (Low). An IMSI-catcher \
+-             requests the permanent identity to identify the subscriber; this analyzer confirms the \
+-             UE surrendered it. It complements the request-side imsi_requested analyzer and keys on \
+-             the message and identity type alone -- never the identity digits. A UE with no stored \
+-             GUTI discloses its IMSI on a genuine first attach, so this is off by default pending \
+-             per-network calibration.",
+-        )
++    /// Whether `nas` is the unencrypted Identity Response that carries this
++    /// identity. Reads the type, never a digit.
++    fn is_response(self, nas: &[u8]) -> bool {
++        matches!(nas, [PD_EMM, IDENTITY_RESPONSE, len, identity @ ..]
++            if usize::from(*len) == self.len()
++                && identity.len() == self.len()
++                && identity[0] & 0x07 == self as u8)
+     }
++}
+ 
+-    fn get_version(&self) -> u32 {
+-        0
++/// How an Identity Response went over the air.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++enum SentAs {
++    Plain,
++    IntegrityOnly,
++    /// The header says ciphered, but the message can be read: the null cipher.
++    NullCiphered,
++    Ciphered,
++}
++
++/// How `nas`, the octets of an uplink NAS message as sent, protects the Identity
++/// Response that carried `identity`; `None` if it is not that response. Security
++/// header types 3 and 4 belong to the Security Mode procedure only.
++fn sent_as(nas: &[u8], identity: DeviceIdentity) -> Option<SentAs> {
++    if identity.is_response(nas) {
++        return Some(SentAs::Plain);
++    }
++    let (&first, inner) = (nas.first()?, nas.get(PROTECTION_LEN..)?);
++    if first & 0x0f != PD_EMM {
++        return None;
+     }
++    match first >> 4 {
++        1 if identity.is_response(inner) => Some(SentAs::IntegrityOnly),
++        2 if identity.is_response(inner) => Some(SentAs::NullCiphered),
++        // Unreadable, so only its length can tell: header, type, length, identity.
++        2 if inner.len() == 3 + identity.len() => Some(SentAs::Ciphered),
++        _ => None,
++    }
++}
+ 
+-    fn analyze_information_element(
++/// The NAS octets an uplink DCCH message transfers, if it is a
++/// ULInformationTransfer carrying NAS.
++fn uplink_nas(msg: &lte_rrc::UL_DCCH_Message) -> Option<&[u8]> {
++    use lte_rrc::{
++        UL_DCCH_MessageType as M, UL_DCCH_MessageType_c1 as C1,
++        ULInformationTransfer_r8_IEsDedicatedInfoType as Info,
++        ULInformationTransferCriticalExtensions as Ext,
++        ULInformationTransferCriticalExtensions_c1 as ExtC1,
++    };
++    let M::C1(C1::UlInformationTransfer(transfer)) = &msg.message else {
++        return None;
++    };
++    let Ext::C1(ExtC1::UlInformationTransfer_r8(ies)) = &transfer.critical_extensions else {
++        return None;
++    };
++    match &ies.dedicated_info_type {
++        Info::DedicatedInfoNAS(nas) => Some(&nas.0),
++        _ => None,
++    }
++}
++
++/// An IMEI/IMEISV Identity Response whose uplink copy has not been seen yet.
++struct Pending {
++    identity: DeviceIdentity,
++    since: DateTime<FixedOffset>,
++    packets: u32,
++}
++
++#[derive(Default)]
++pub struct IdentityDisclosureAnalyzer {
++    pending: Option<Pending>,
++    /// The security context in use has the null cipher, as far as the recording tells.
++    null_cipher: bool,
++    /// Whether the last Security Mode Command, not answered yet, chose the null cipher.
++    proposed_null_cipher: Option<bool>,
++}
++
++/// The event for an IMEI/IMEISV response sent as `sent` (`None`: not seen).
++fn device_identity_event(sent: Option<SentAs>, null_cipher: bool) -> Event {
++    let (event_type, how) = match sent {
++        Some(SentAs::Ciphered) if !null_cipher => (
++            EventType::Informational,
++            "encrypted, over a secured connection: usually a routine equipment check",
++        ),
++        Some(SentAs::Ciphered | SentAs::NullCiphered) => (
++            EventType::Medium,
++            "over a secured connection that uses the null cipher, so readable by anyone",
++        ),
++        Some(SentAs::IntegrityOnly) => (
++            EventType::Medium,
++            "integrity-protected but not encrypted, so readable by anyone",
++        ),
++        Some(SentAs::Plain) => (
++            EventType::High,
++            "in the clear, with no security -- a network rarely needs this",
++        ),
++        None => (
++            EventType::High,
++            "a moment ago, and how it was sent was not recorded, so it may have been in the clear",
++        ),
++    };
++    Event {
++        event_type,
++        message: format!(
++            "Identity Response disclosed the IMEI/IMEISV (permanent device identity), {how}"
++        ),
++    }
++}
++
++impl IdentityDisclosureAnalyzer {
++    pub fn new() -> Self {
++        Self::default()
++    }
++
++    /// Whether "ciphered" may mean the null cipher. A command that chose it counts from
++    /// the start, not only once the UE has accepted it.
++    fn may_be_null_cipher(&self) -> bool {
++        self.null_cipher || self.proposed_null_cipher == Some(true)
++    }
++
++    /// Count one more packet since a pending response; its event once it has
++    /// waited too long.
++    fn expire(&mut self, timestamp: DateTime<FixedOffset>) -> Option<Event> {
++        let pending = self.pending.as_mut()?;
++        pending.packets += 1;
++        if pending.packets <= MAX_WAIT_PACKETS && (timestamp - pending.since).abs() <= MAX_WAIT {
++            return None;
++        }
++        self.pending = None;
++        Some(device_identity_event(None, self.may_be_null_cipher()))
++    }
++
++    /// Every event one message raises, in order.
++    fn message_events(
+         &mut self,
+         ie: &InformationElement,
+-        _packet_num: usize,
+-        _timestamp: DateTime<FixedOffset>,
+-    ) -> Option<Event> {
++        timestamp: DateTime<FixedOffset>,
++    ) -> Vec<Event> {
++        // First, so a message that comes too late is not taken for the copy.
++        let mut events: Vec<Event> = self.expire(timestamp).into_iter().collect();
+         let InformationElement::LTE(lte) = ie else {
+-            return None;
++            return events;
+         };
+-        let LteInformationElement::NAS(NASMessage::EMMMessage(emm)) = lte.as_ref() else {
+-            return None;
++        let emm = match lte.as_ref() {
++            LteInformationElement::NAS(NASMessage::EMMMessage(emm)) => emm,
++            LteInformationElement::UlDcch(msg) => {
++                if let Some(pending) = &self.pending
++                    && let Some(sent) =
++                        uplink_nas(msg).and_then(|nas| sent_as(nas, pending.identity))
++                {
++                    self.pending = None;
++                    events.push(device_identity_event(Some(sent), self.may_be_null_cipher()));
++                }
++                return events;
++            }
++            _ => return events,
+         };
+         match emm {
++            EMMMessage::EMMSecurityModeCommand(command) => {
++                self.proposed_null_cipher =
++                    Some(command.nas_sec_algo.inner.ciph_algo == EPSEncryptionAlgorithmEEA0Null);
++            }
++            EMMMessage::EMMSecurityModeComplete(_) => {
++                if let Some(null) = self.proposed_null_cipher.take() {
++                    self.null_cipher = null;
++                }
++            }
++            // The UE keeps the context it had (TS 24.301 5.4.3.5).
++            EMMMessage::EMMSecurityModeReject(_) => self.proposed_null_cipher = None,
+             EMMMessage::EMMIdentityResponse(resp) => match resp.id.inner.identity_type() {
+-                IdentityType::Imsi => Some(Event {
++                IdentityType::Imsi => events.push(Event {
+                     event_type: EventType::Medium,
+                     message: "Identity Response disclosed the IMSI (permanent subscriber identity)"
+                         .to_string(),
+                 }),
+-                IdentityType::Imei | IdentityType::Imeisv => Some(Event {
+-                    event_type: EventType::High,
+-                    message: "Identity Response disclosed the IMEI/IMEISV (permanent device \
+-                              identity) -- a network rarely needs this via the NAS identity \
+-                              procedure"
+-                        .to_string(),
+-                }),
+-                _ => None,
++                id @ (IdentityType::Imei | IdentityType::Imeisv) => {
++                    let next = Pending {
++                        identity: if id == IdentityType::Imei {
++                            DeviceIdentity::Imei
++                        } else {
++                            DeviceIdentity::Imeisv
++                        },
++                        since: timestamp,
++                        packets: 0,
++                    };
++                    // One still waiting will not be matched any more.
++                    if self.pending.replace(next).is_some() {
++                        events.push(device_identity_event(None, self.may_be_null_cipher()));
++                    }
++                }
++                _ => {}
+             },
+             EMMMessage::EMMAttachRequest(req) => {
++                // A new attempt: a command left unanswered before it is void.
++                self.proposed_null_cipher = None;
+                 if req.epsid.inner.identity_type() == IdentityType::Imsi {
+-                    Some(Event {
++                    events.push(Event {
+                         event_type: EventType::Low,
+-                        message: "Attach Request used the IMSI as its EPS mobile identity instead \
+-                                  of a GUTI"
++                        message: "Attach Request used the IMSI as its EPS mobile identity \
++                                  instead of a GUTI"
+                             .to_string(),
+-                    })
+-                } else {
+-                    None
++                    });
+                 }
+             }
+-            _ => None,
++            _ => {}
++        }
++        events
++    }
++}
++
++impl Analyzer for IdentityDisclosureAnalyzer {
++    fn get_name(&self) -> Cow<'_, str> {
++        Cow::from("Permanent identity disclosure")
++    }
++
++    fn get_description(&self) -> Cow<'_, str> {
++        Cow::from(
++            "Flags the UE disclosing a permanent identity over NAS: an Identity Response carrying \
++             the IMSI (Medium) or the IMEI/IMEISV device identity (High if sent in the clear or if \
++             how it was sent is unknown, Medium if readable but integrity-protected or with the \
++             null cipher, Informational if encrypted), or an Attach Request that uses the IMSI as its EPS mobile identity \
++             instead of a GUTI (Low). An IMSI-catcher requests the permanent identity to identify \
++             the subscriber; this analyzer confirms the UE surrendered it. It complements the \
++             request-side imsi_requested analyzer and keys on the message, the identity type and \
++             its protection -- never the identity digits. A UE with no stored GUTI discloses its \
++             IMSI on a genuine first attach, so this is off by default pending per-network \
++             calibration.",
++        )
++    }
++
++    fn get_version(&self) -> u32 {
++        // 1: the severity of an IMEI/IMEISV response follows how it was sent.
++        1
++    }
++
++    /// One response waiting for its uplink copy can expire on a message that raises
++    /// an event of its own, so the events come from [`Self::analyze_events`]; this
++    /// returns the first only.
++    fn analyze_information_element(
++        &mut self,
++        ie: &InformationElement,
++        _packet_num: usize,
++        timestamp: DateTime<FixedOffset>,
++    ) -> Option<Event> {
++        self.message_events(ie, timestamp).into_iter().next()
++    }
++
++    fn analyze_events(
++        &mut self,
++        input: &HeuristicInput,
++        _packet_num: usize,
++        timestamp: DateTime<FixedOffset>,
++    ) -> Vec<Event> {
++        match input {
++            HeuristicInput::InformationElement(ie) => self.message_events(ie, timestamp),
++            HeuristicInput::Measurement(_) | HeuristicInput::SkippedPacket => {
++                self.expire(timestamp).into_iter().collect()
++            }
++            HeuristicInput::External(_) => Vec::new(),
+         }
+     }
+ }
+@@ -120,7 +364,10 @@ impl Analyzer for IdentityDisclosureAnalyzer {
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+-    use crate::analysis::test_util::{collect_events, emm_message, hex, packet_time};
++    use crate::analysis::test_util::{
++        collect_events, emm_message, hex, lte_rrc as rrc, packet_time, packet_time_ms,
++    };
++    use crate::gsmtap::LteRrcSubtype;
+ 
+     // EMM message type identifiers (TS 24.301 table 9.8.1).
+     const ATTACH_REQUEST: u8 = 65;
+@@ -147,7 +394,7 @@ mod tests {
+         let v = hex(value_hex);
+         let mut body = vec![u8::try_from(v.len()).expect("LV value fits one length octet")];
+         body.extend_from_slice(&v);
+-        let mut analyzer = IdentityDisclosureAnalyzer;
++        let mut analyzer = IdentityDisclosureAnalyzer::new();
+         collect_events(
+             &mut analyzer,
+             &[(emm_message(IDENTITY_RESPONSE, &body), packet_time(0))],
+@@ -155,7 +402,7 @@ mod tests {
+     }
+ 
+     fn attach_request(body_hex: &str) -> Vec<(usize, Event)> {
+-        let mut analyzer = IdentityDisclosureAnalyzer;
++        let mut analyzer = IdentityDisclosureAnalyzer::new();
+         collect_events(
+             &mut analyzer,
+             &[(emm_message(ATTACH_REQUEST, &hex(body_hex)), packet_time(0))],
+@@ -172,21 +419,251 @@ mod tests {
+         assert!(!events[0].1.message.contains("001010123456789"));
+     }
+ 
++    fn response(value_hex: &str) -> InformationElement {
++        let v = hex(value_hex);
++        let mut body = vec![u8::try_from(v.len()).unwrap()];
++        body.extend_from_slice(&v);
++        emm_message(IDENTITY_RESPONSE, &body)
++    }
++
++    /// A UL-DCCH ULInformationTransfer carrying `nas`, in UPER: 11 bits of choices
++    /// (message c1, ulInformationTransfer, c1, r8, no extension, NAS), an 8-bit
++    /// length, the octets.
++    fn uplink(nas: &[u8]) -> InformationElement {
++        let mut bits: Vec<bool> = "01001000000".chars().map(|c| c == '1').collect();
++        let mut octets = vec![u8::try_from(nas.len()).unwrap()];
++        octets.extend_from_slice(nas);
++        for octet in octets {
++            bits.extend((0..8).rev().map(|i| octet >> i & 1 == 1));
++        }
++        let payload: Vec<u8> = bits
++            .chunks(8)
++            .map(|c| (0..8).fold(0, |b, i| b << 1 | u8::from(*c.get(i).unwrap_or(&false))))
++            .collect();
++        let ie = rrc(LteRrcSubtype::UlDcch, &payload);
++        // The vector is only as good as its encoding: it must decode back to `nas`.
++        let InformationElement::LTE(lte) = &ie else {
++            panic!("not LTE");
++        };
++        let LteInformationElement::UlDcch(msg) = lte.as_ref() else {
++            panic!("not UL-DCCH");
++        };
++        assert_eq!(uplink_nas(msg), Some(nas));
++        ie
++    }
++
++    /// The plain response with the LV identity `value`, under security header type
++    /// `header` (0: as it is). The MAC, sequence number and "ciphertext" are made up.
++    fn as_sent(value_hex: &str, header: u8) -> Vec<u8> {
++        let v = hex(value_hex);
++        let mut plain = vec![0x07, 0x56, u8::try_from(v.len()).unwrap()];
++        plain.extend_from_slice(&v);
++        if header == 0 {
++            return plain;
++        }
++        if header == 2 {
++            plain.iter_mut().for_each(|b| *b ^= 0xa5);
++        }
++        let mut nas = vec![header << 4 | 0x07, 1, 2, 3, 4, 5];
++        nas.extend(plain);
++        nas
++    }
++
++    fn security_mode_command(algorithms: u8) -> InformationElement {
++        // Selected algorithms, KSI, replayed UE capability (E0 E0).
++        emm_message(93, &[algorithms, 0x00, 0x02, 0xe0, 0xe0])
++    }
++
++    /// Run through the method the harness calls, 10 ms a packet.
++    fn run(
++        analyzer: &mut IdentityDisclosureAnalyzer,
++        elements: Vec<InformationElement>,
++    ) -> Vec<(usize, EventType)> {
++        let mut seen = Vec::new();
++        for (n, ie) in elements.iter().enumerate() {
++            let at = packet_time_ms(10 * n as i64);
++            for event in analyzer.analyze_events(&HeuristicInput::InformationElement(ie), n, at) {
++                assert!(!event.message.contains("49015420323751"), "digits leaked");
++                seen.push((n, event.event_type));
++            }
++        }
++        seen
++    }
++
+     #[test]
+-    fn identity_response_imeisv_is_high() {
+-        let events = id_response(IMEISV);
+-        assert_eq!(events.len(), 1);
+-        assert_eq!(events[0].1.event_type, EventType::High);
+-        assert!(events[0].1.message.contains("IMEI"));
++    fn device_identity_severity_follows_how_it_was_sent() {
++        for value in [IMEI, IMEISV] {
++            for (header, expected) in [
++                (0, EventType::High),
++                (1, EventType::Medium),
++                (2, EventType::Informational),
++            ] {
++                let seen = run(
++                    &mut IdentityDisclosureAnalyzer::new(),
++                    vec![response(value), uplink(&as_sent(value, header))],
++                );
++                assert_eq!(seen, [(1, expected)], "{value} header {header}");
++            }
++        }
+     }
+ 
+     #[test]
+-    fn identity_response_imei_is_high() {
+-        let events = id_response(IMEI);
++    fn encryption_with_the_null_cipher_does_not_count() {
++        let (null, strong) = (0x02, 0x22); // EEA0/EIA2, EEA2/EIA2
++        let (complete, reject) = (|| emm_message(94, &[]), || emm_message(95, &[0x17]));
++        let mut analyzer = IdentityDisclosureAnalyzer::new();
++        let mut rated = |before: Vec<InformationElement>| {
++            run(&mut analyzer, before);
++            let sent = vec![response(IMEISV), uplink(&as_sent(IMEISV, 2))];
++            run(&mut analyzer, sent)[0].1
++        };
++        assert_eq!(rated(vec![]), EventType::Informational);
++        // Chosen but not accepted yet: assume the worst.
++        assert_eq!(rated(vec![security_mode_command(null)]), EventType::Medium);
++        // Rejected: the context before it stays.
++        assert_eq!(rated(vec![reject()]), EventType::Informational);
++        assert_eq!(
++            rated(vec![security_mode_command(null), complete()]),
++            EventType::Medium
++        );
++        // A rejected or unanswered stronger choice does not end the null cipher.
++        assert_eq!(
++            rated(vec![security_mode_command(strong), reject()]),
++            EventType::Medium
++        );
++        assert_eq!(
++            rated(vec![security_mode_command(strong)]),
++            EventType::Medium
++        );
++        assert_eq!(rated(vec![complete()]), EventType::Informational);
++        // Never answered: void once the UE starts over.
++        let attach = emm_message(ATTACH_REQUEST, &hex(GUTI_ATTACH));
++        assert_eq!(
++            rated(vec![security_mode_command(null), attach]),
++            EventType::Informational
++        );
++    }
++
++    #[test]
++    fn a_ciphered_header_over_a_readable_response_is_the_null_cipher() {
++        // No Security Mode Command in the recording: the UE resumed its context.
++        let mut sent = as_sent(IMEISV, 1);
++        sent[0] = 0x27;
++        let seen = run(
++            &mut IdentityDisclosureAnalyzer::new(),
++            vec![response(IMEISV), uplink(&sent)],
++        );
++        assert_eq!(seen, [(1, EventType::Medium)]);
++    }
++
++    #[test]
++    fn other_uplink_messages_are_not_taken_for_the_response() {
++        let mut wrong_header = as_sent(IMEI, 1);
++        wrong_header[6] = 0x02; // the inner message is not EMM
++        let other = [
++            vec![0x27; 40],                            // ciphered, another length
++            as_sent(IMEISV, 2),                        // ciphered, one octet longer
++            hex("07430003010203040506aa"),             // plain, not an Identity Response
++            hex("1701020304050743000301020304050607"), // protected, the same
++            as_sent(IMSI, 0),                          // an IMSI response is just as long
++            as_sent(IMSI, 1),
++            wrong_header,
++            [&[0x47, 1, 2, 3, 4, 5][..], &[0; 11]].concat(), // Security Mode Complete
++            [&[0x22, 1, 2, 3, 4, 5][..], &[0; 11]].concat(), // not EMM
++            vec![],
++        ];
++        let mut elements = vec![response(IMEI)];
++        elements.extend(other.iter().map(|nas| uplink(nas)));
++        elements.push(uplink(&as_sent(IMEI, 2)));
++        let last = elements.len() - 1;
++        assert_eq!(
++            run(&mut IdentityDisclosureAnalyzer::new(), elements),
++            [(last, EventType::Informational)]
++        );
++    }
++
++    #[test]
++    fn a_matching_message_that_comes_too_late_does_not_clear_the_response() {
++        let (first, late) = (response(IMEISV), uplink(&as_sent(IMEISV, 2)));
++        // Too late by time, then by packets.
++        for (ms, packets) in [(1_001, 0), (0, MAX_WAIT_PACKETS)] {
++            let mut analyzer = IdentityDisclosureAnalyzer::new();
++            let mut feed =
++                |input: HeuristicInput, ms| analyzer.analyze_events(&input, 0, packet_time_ms(ms));
++            assert!(feed(HeuristicInput::InformationElement(&first), 0).is_empty());
++            for _ in 0..packets {
++                assert!(feed(HeuristicInput::SkippedPacket, 0).is_empty());
++            }
++            let events = feed(HeuristicInput::InformationElement(&late), ms);
++            assert_eq!(events.len(), 1);
++            assert_eq!(events[0].event_type, EventType::High);
++        }
++    }
++
++    #[test]
++    fn an_uplink_message_alone_says_nothing() {
++        let seen = run(
++            &mut IdentityDisclosureAnalyzer::new(),
++            vec![uplink(&as_sent(IMEI, 0)), uplink(&as_sent(IMEI, 2))],
++        );
++        assert!(seen.is_empty());
++    }
++
++    #[test]
++    fn a_response_whose_uplink_copy_is_never_seen_is_high() {
++        let ie = response(IMEISV);
++        let skipped = |a: &mut IdentityDisclosureAnalyzer, ms| {
++            a.analyze_events(&HeuristicInput::SkippedPacket, 1, packet_time_ms(ms))
++        };
++        let start = |a: &mut IdentityDisclosureAnalyzer| {
++            let input = HeuristicInput::InformationElement(&ie);
++            assert!(a.analyze_events(&input, 0, packet_time(0)).is_empty());
++        };
++        // By time, once.
++        let mut analyzer = IdentityDisclosureAnalyzer::new();
++        start(&mut analyzer);
++        assert!(skipped(&mut analyzer, 1_000).is_empty());
++        let events = skipped(&mut analyzer, 1_001);
+         assert_eq!(events.len(), 1);
+-        assert_eq!(events[0].1.event_type, EventType::High);
+-        assert!(events[0].1.message.contains("IMEI"));
+-        assert!(!events[0].1.message.contains("490154203237518"));
++        assert_eq!(events[0].event_type, EventType::High);
++        assert!(events[0].message.contains("not recorded"));
++        assert!(skipped(&mut analyzer, 9_000).is_empty());
++        // By packets, with a clock that stands still.
++        let mut analyzer = IdentityDisclosureAnalyzer::new();
++        start(&mut analyzer);
++        for _ in 0..MAX_WAIT_PACKETS {
++            assert!(skipped(&mut analyzer, 0).is_empty());
++        }
++        assert_eq!(skipped(&mut analyzer, 0).len(), 1);
++    }
++
++    #[test]
++    fn a_second_response_reports_the_first_and_both_events_of_one_packet_are_kept() {
++        let seen = run(
++            &mut IdentityDisclosureAnalyzer::new(),
++            vec![
++                response(IMEI),
++                response(IMEISV),
++                uplink(&as_sent(IMEISV, 2)),
++            ],
++        );
++        assert_eq!(seen, [(1, EventType::High), (2, EventType::Informational)]);
++        // A response that expires on a packet with an event of its own: both.
++        let mut analyzer = IdentityDisclosureAnalyzer::new();
++        let first = response(IMEI);
++        analyzer.analyze_events(
++            &HeuristicInput::InformationElement(&first),
++            0,
++            packet_time(0),
++        );
++        let attach = emm_message(ATTACH_REQUEST, &hex(IMSI_ATTACH));
++        let events = analyzer.analyze_events(
++            &HeuristicInput::InformationElement(&attach),
++            1,
++            packet_time(60),
++        );
++        let types: Vec<_> = events.iter().map(|e| e.event_type).collect();
++        assert_eq!(types, [EventType::High, EventType::Low]);
+     }
+ 
+     #[test]
+@@ -214,7 +691,7 @@ mod tests {
+     #[test]
+     fn unrelated_emm_message_is_ignored() {
+         // An Authentication Reject (type 84) is EMM but not an identity message.
+-        let mut analyzer = IdentityDisclosureAnalyzer;
++        let mut analyzer = IdentityDisclosureAnalyzer::new();
+         assert!(
+             collect_events(&mut analyzer, &[(emm_message(84, &[]), packet_time(0))]).is_empty()
+         );
+@@ -222,7 +699,7 @@ mod tests {
+ 
+     #[test]
+     fn non_lte_information_element_is_ignored() {
+-        let mut analyzer = IdentityDisclosureAnalyzer;
++        let mut analyzer = IdentityDisclosureAnalyzer::new();
+         assert!(
+             collect_events(&mut analyzer, &[(InformationElement::GSM, packet_time(0))]).is_empty()
+         );
+-- 
+2.56.1
+
