@@ -1,5 +1,7 @@
 ## [Unreleased]
 
+## [2.4.4] - 2026-12-18
+
 ### Fixed
 
 - **Dead menu button under the stock-UI takeover: root cause found and fixed** (T-OR-223, patch

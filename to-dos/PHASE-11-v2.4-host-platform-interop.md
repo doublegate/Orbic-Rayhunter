@@ -138,6 +138,9 @@ The release ships the tested v2.3.0 daemon unchanged. Current state lives in
       end of the fraction, checked signature bytes passed to `ssh-keygen`, `EINTR` retry, clearer
       size errors, strict `recordings.ndjson`, non-UTF-8 paths, and the `upstream-prep.py` comment
       pattern (see ROADMAP).
+- [ ] T-OR-229 (daemon, LOCAL): PR #99 leftovers in the display patch: clear the Menu-window flag
+      with every cancelled handover, warning tracking that does not rely on a never-reset number,
+      a warning arriving during a system poll, and a test-fixture drop guard (see ROADMAP).
 
 ## Verification
 
