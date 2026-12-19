@@ -6,8 +6,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use orx_cli::{
-    alert, archive, backup, check, harden, install, probe, pull, purge, reanalyze, rescue, status,
-    transport, usb, verify,
+    alert, archive, backup, check, harden, install, probe, pull, purge, reanalyze, rescue,
+    services, status, transport, usb, verify,
 };
 use transport::Shell;
 
@@ -34,6 +34,7 @@ USAGE:
     orx purge [--apply (--pulled <dir> | --force)] [--ip <addr>]
                                          Delete completed recordings (dry-run unless --apply; keeps active)
     orx rescue [--ip <addr>]             Read-only diagnostic over :24 when :8080 is down (df + recordings)
+    orx services [--ip <addr>]           Read-only process-footprint + /etc/init.d inventory over :24 (T-OR-151)
     orx harden [--ip <addr>] [--apply --backup-dir <dir>]   Assess (and --apply clears setuid rootshell; snapshots undo) stock-firmware exposure over :24
     orx alert status|test [--ip <addr>]  Show the daemon's ntfy alerting config / send a test notification
     orx alert set --ntfy-url <url>|--clear [--apply] [--backup-dir <dir>] [--ip <addr>]
@@ -462,6 +463,37 @@ fn cmd_alert_set(
         }
         Err(e) => {
             eprintln!("error: {e}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+/// `orx services` (T-OR-151): read-only process-footprint and `/etc/init.d`
+/// inventory over the `:24` root shell. It changes nothing on the device -- it
+/// is the "before" picture for the manual disable/measure/revert procedure in
+/// docs/STOCK-HARDENING.md.
+fn cmd_services(ip: &str) -> ExitCode {
+    let addr = match probe::socket(ip, 24) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let mut shell = transport::TcpShell::new(addr, Duration::from_secs(30));
+    match services::inventory(&mut shell) {
+        Ok(report) => {
+            print!("{}", services::render(&report));
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            if orx_cli::transport::is_connect_error(&e) {
+                eprintln!(
+                    "error: {e}\n(the :24 root shell must be open; see docs/INSTALL.md section 5)"
+                );
+            } else {
+                eprintln!("error: {e}");
+            }
             ExitCode::from(1)
         }
     }
@@ -1410,6 +1442,7 @@ const COMMANDS: &[&str] = &[
     "verify",
     "alert",
     "rescue",
+    "services",
     "purge",
     "check",
     "harden",
@@ -1463,7 +1496,7 @@ fn value_flags(cmd: &str) -> &'static [&'static str] {
         "install" => &["--ip", "--dir", "--dist", "--daemon", "--config"],
         "uninstall" => &["--ip", "--dir"],
         "check" => &["--ip", "--sums"],
-        "doctor" | "rescue" | "status" => &["--ip"],
+        "doctor" | "rescue" | "services" | "status" => &["--ip"],
         "bundle" => orx_cli::bundle::VALUE_FLAGS,
         "cells" => orx_cli::cells::VALUE_FLAGS,
         "interop" => orx_cli::interop::VALUE_FLAGS,
@@ -1622,6 +1655,19 @@ fn main() -> ExitCode {
                 }
             }
             cmd_rescue(ip.as_deref().unwrap_or(probe::DEFAULT_DEVICE_IP))
+        }
+        Some("services") => {
+            let mut ip: Option<String> = None;
+            let mut rest = args[1..].iter();
+            while let Some(arg) = rest.next() {
+                match arg.as_str() {
+                    "--ip" => value!(rest, "--ip", ip),
+                    other => {
+                        return usage_err(&format!("unexpected argument {}", redact_arg(other)));
+                    }
+                }
+            }
+            cmd_services(ip.as_deref().unwrap_or(probe::DEFAULT_DEVICE_IP))
         }
         Some("purge") => {
             let mut ip: Option<String> = None;

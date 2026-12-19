@@ -193,3 +193,25 @@ on both sides. Key-file hashes alone are not enough: a missing file or a wrong i
 boot and record. **Effect on the primary gate:** a T-OR-194 pass is what clears the primary for
 novel boot-affecting rootfs/init writes (T-OR-170 closed negative, so it can no longer do so); until
 then those writes stay spare-only and the fallback is not relied on as a recovery route.
+
+## NV/EFS2 read surface (T-OR-154, read-only)
+
+T-OR-154 is a **read-only** enumeration for capture-fidelity context. No NV/EFS2 **value** is read
+or logged, and **no NV/EFS2 write is in scope** regardless of the EDL cluster -- boot/raw recovery
+(T-OR-147) is a different mechanism from NV/EFS2 restore (log-structured, wear-levelled, holding RF
+calibration), so it must be proven separately before any NV write could even be considered.
+
+- **Where it lives.** The modem-side NAND partitions hold EFS2, the NV store and the RF-calibration
+  data; the authoritative 17-partition map is in
+  [../ref-docs/orbic-nand-image-re-2026-11-28.md](../ref-docs/orbic-nand-image-re-2026-11-28.md)
+  (T-OR-098). The read-only EDL dump already captured these partitions; this release does not read
+  or publish any of their contents as values (and the project never commits NV/EFS2/RF-cal bytes).
+- **Capture fidelity is controlled at runtime, not via NV.** What the daemon captures is set by the
+  DIAG log-code subscription (`capture_profile`, applied as a runtime log mask at daemon start), not
+  by any NV item. The daemon never changes an NV item to widen capture, so there is no NV state to
+  restore and no NV value the tool depends on. This is the honest bound on "capture-fidelity
+  context": the lever is the runtime mask, and NV is observed context only.
+- **Live per-item enumeration is deferred.** A read-only EFS2 directory listing (names/metadata, no
+  values) over DIAG via SCAT/QCSuper is technically possible, but it contends with the recording
+  daemon's single DIAG logging mode (T-OR-099), so it is not run against a live, recording primary;
+  it is a future offline-or-paused-capture exercise, not a v2.5.0 deliverable.

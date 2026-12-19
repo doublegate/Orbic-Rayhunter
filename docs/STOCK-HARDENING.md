@@ -113,6 +113,13 @@ The block is a rename on the root filesystem (`ubi0:rootfs`), so it is **permane
 reboots**; verified on hardware 2026-12-06, when the block was still in place after a reboot. A
 factory reset does not undo it either: that wipes `usrdata`, not the root filesystem.
 
+**T-OR-150 (v2.5.0), active-SIM persistence re-confirmed.** On 2026-12-19, with the active SIM in
+place, `orx harden` reported `carrier OTA updater blocked (binaries renamed .orx-disabled)` before
+and again after the v2.5.0 install reboot, so the block survives a reboot under an active SIM as
+expected (it is a rootfs rename, independent of SIM state). The active-SIM part T-OR-096 could not
+exercise -- an OTA actually being offered and refused -- still needs a carrier-pushed OMA-DM session
+to observe directly; this confirms the *persistence* of the suppression, not a declined push.
+
 **What the block does not cover: local firmware upload.** Stock recovery installs whatever
 carrier-signed package is at `/cache/update.zip`, then reboots (see
 `ref-docs/orbic-t-or-170-recovery-drill-assessment-2026-12-06.md`). The block stops the carrier
@@ -155,5 +162,49 @@ root filesystem, so if `grep ' / ' /proc/mounts` shows it `ro`, first
 `mount -o remount,ro /dev/ubi0_0 /` (or reboot). Never move a name that reads
 `active`: that would overwrite the live binary. Then re-run the status, and close `:24`.
 
-**Not yet verified:** behaviour under an active SIM, where the carrier can push an OMA-DM session.
-The built-in SIM is inactive, so that check is deferred to T-OR-150 (v2.5.0).
+**Active-SIM status (T-OR-150, v2.5.0):** the suppression's **persistence** across a reboot with the
+active SIM is confirmed (see "OTA block: persistence and reversal" above). Observing an actual
+carrier OMA-DM push being refused still needs a carrier-initiated session and remains open.
+
+## Measuring and disabling stock services (T-OR-151, v2.5.0)
+
+The "before" picture is read-only: `orx services` lists every process with its RSS and the
+`/etc/init.d` scripts over an already-open `:24` shell (it opens/closes nothing). Use it to pick a
+candidate and record its footprint. The measured baseline (2026-12-19) is in
+[PERFORMANCE.md](PERFORMANCE.md).
+
+```sh
+scripts/orbic-open-shell.py     # :24 is not reboot-persistent
+orx services                    # process footprint + /etc/init.d inventory (read-only)
+```
+
+**Never stop these.** `misc-daemon` is the project's device-safety floor (it is also what the boot
+hook rides on) -- do not stop or disable it. Do not stop the Wi-Fi/network/data stack either --
+`hostapd`, `QCMAP_ConnectionManager`, `netmgrd`, `dnsmasq`, the `dialup`/`wland` family -- or you lose
+the hotspot, the LAN and with it **both `:8080` and the `:24` shell**, with no way back until a
+**hardware power-cycle**. The daemon-under-test and that network stack are the things you must keep up.
+
+**What is in scope on the primary this release: a reversible, runtime-only measurement.** A *runtime*
+stop/start does not change what runs at boot, so it reverts on reboot and is not a boot-affecting
+change. One service at a time, keeping the hotspot, modem and Rayhunter up:
+
+1. `orx services`: record the candidate's PID, name and RSS (and `/proc/loadavg`).
+2. **Before killing, re-verify the PID still names that service** (`cat /proc/<pid>/cmdline` or
+   re-run `orx services`): a PID from an earlier snapshot can have been reused by an unrelated
+   process. Then stop it at runtime only (its init script's `stop`, or a single `kill <pid>` of a
+   clearly non-essential daemon that is **not** in the never-stop list above). Do **not** rename or
+   edit anything under `/etc/init.d` (that is the deferred persistent disable).
+3. Re-measure with `orx services` (RSS freed, load).
+4. Revert: start it again, or simply reboot (a runtime stop does not persist). Confirm `:8080`,
+   the hotspot and the modem are back.
+5. **Close the `:24` root shell** (see [INSTALL.md](INSTALL.md) section 9) and verify it with
+   `orx check` (`root shell port 24 closed`), so the session does not leave the hardened posture
+   open. Note that opening `:24` persistently flips the stock `telnetd` remote-access setting
+   (documented under "OTA block" above / BACKUP-AND-RECOVERY.md); that is the one lasting side effect
+   of the shell opener.
+
+**Out of scope this release: a persistent disable.** Renaming or editing an `/etc/init.d` script so a
+service stays off across boots is a boot-affecting Medium-tier change. With no proven offline
+recovery path (the EDL cluster T-OR-147/T-OR-194 is deferred), a persistent disable that could break
+boot stays off the primary -- it is spare-only work for a future release. See
+[FIRMWARE-MODIFICATION.md](FIRMWARE-MODIFICATION.md).
