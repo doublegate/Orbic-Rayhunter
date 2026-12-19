@@ -86,3 +86,6 @@
 0083-UPSTREAM-daemon-correct-the-GPS-record-flush-comment.patch
 0084-LOCAL-display-keep-the-stock-UI-s-message-pipe-from-.patch
 0085-UPSTREAM-lib-rate-an-IMEI-disclosure-by-how-it-was-s.patch
+0086-UPSTREAM-lib-an-end-of-recording-analyzer-hook-used-.patch
+0087-UPSTREAM-daemon-write-the-final-QMDL-size-before-clo.patch
+0088-LOCAL-display-takeover-review-follow-ups-and-a-keep-.patch

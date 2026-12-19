@@ -133,19 +133,22 @@ The release ships the tested v2.3.0 daemon unchanged. Current state lives in
       restart (T-OR-223), so one press opens the stock menu (PR #97 review; see ROADMAP).
 - [x] T-OR-227 (daemon, patches 0079/0080; done in v2.4.4, patches 0082/0083): PR #97 review leftovers: the GPS flush comment and a
       test fixture that can orphan its child on a start-up panic (see ROADMAP).
-- [ ] T-OR-228 (host, orx and scripts): PR #97 final-round hardening: coordinate nearness from the
+- [x] T-OR-228 (host, orx and scripts): PR #97 final-round hardening: coordinate nearness from the
       end of the fraction, checked signature bytes passed to `ssh-keygen`, `EINTR` retry, clearer
       size errors, strict `recordings.ndjson`, non-UTF-8 paths, and the `upstream-prep.py` comment
       pattern (see ROADMAP).
-- [ ] T-OR-229 (daemon, LOCAL): PR #99 leftovers in the display patch: clear the Menu-window flag
+- [x] T-OR-229 (daemon, LOCAL): PR #99 leftovers in the display patch: clear the Menu-window flag
       with every cancelled handover, warning tracking that does not rely on a never-reset number,
       a warning arriving during a system poll, and a test-fixture drop guard (see ROADMAP).
 - [x] T-OR-230 (daemon, LOCAL, patch 0084, v2.4.5): keep the stock UI's message pipe from filling
       while it is paused, and empty it before a restart, so the screen no longer freezes.
-- [ ] T-OR-231 (daemon, LOCAL): PR #101 leftovers in the display patch (see ROADMAP).
+- [x] T-OR-231 (daemon, LOCAL): PR #101 leftovers in the display patch (see ROADMAP).
 - [x] T-OR-232 (daemon, patch 0085, v2.4.6): rate an IMEI disclosure by how it was sent, and turn
       `identity_disclosure` on in the Orbic template.
-- [ ] T-OR-233 (daemon, UPSTREAM): PR #103 leftovers in `identity_disclosure` (see ROADMAP).
+- [x] T-OR-233 (daemon, UPSTREAM, patch 0086, v2.4.7): PR #103 leftovers in `identity_disclosure` (see ROADMAP).
+- [x] v2.4.7 polish release: T-OR-075 (keep-screen-on, patch 0088), T-OR-173/174/190/192 (orx install
+      keeps config / uninstall by name / check --shell / pull-logs collects the daemon log),
+      T-OR-183 (patch 0087, final QMDL size before close), T-OR-228 (host hardening). See ROADMAP.
 
 ## Verification
 

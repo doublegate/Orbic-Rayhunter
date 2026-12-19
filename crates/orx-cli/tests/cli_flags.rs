@@ -200,3 +200,37 @@ fn usage_lists_allow_unverified_hook() {
     );
     assert!(text.contains("--allow-unverified-hook"), "{text}");
 }
+
+#[test]
+fn install_config_and_reset_config_are_exclusive_and_reset_reaches_the_gate() {
+    let dir = missing_backup_dir();
+    let out = orx(&[
+        "install",
+        "--dir",
+        &dir,
+        "--config",
+        "x.toml",
+        "--reset-config",
+    ]);
+    assert_eq!(out.status.code(), Some(2), "stderr: {}", stderr(&out));
+    assert!(stderr(&out).contains("not both"), "{}", stderr(&out));
+    let out = orx(&["install", "--dir", &dir, "--reset-config"]);
+    assert_eq!(out.status.code(), Some(1), "stderr: {}", stderr(&out));
+    assert!(stderr(&out).contains("backup gate"));
+    // An install-only flag is not an uninstall flag.
+    let out = orx(&["uninstall", "--dir", &dir, "--reset-config"]);
+    assert_eq!(out.status.code(), Some(2), "stderr: {}", stderr(&out));
+}
+
+#[test]
+fn check_sums_needs_shell() {
+    // Refused at argument parsing: the unroutable TEST-NET address is never probed.
+    let out = orx(&["check", "--sums", "x", "--ip", "192.0.2.1"]);
+    assert_eq!(out.status.code(), Some(2), "stderr: {}", stderr(&out));
+    assert!(stderr(&out).contains("--shell"), "{}", stderr(&out));
+    let text = String::from_utf8_lossy(&orx(&["--help"]).stdout).into_owned();
+    assert!(
+        text.contains("--reset-config") && text.contains("--shell"),
+        "{text}"
+    );
+}

@@ -238,7 +238,7 @@ Rayhunter's own `auto_check_updates` only queries GitHub releases and is unrelat
 
 | Failure | Recoverable? | Path |
 |---|---|---|
-| Rayhunter files in `/data/rayhunter*`, `/etc/init.d/rayhunter_daemon` | yes | `orx uninstall --dir <backup> --apply` (v0.8.0), or network shell + `rm` + reboot ([INSTALL.md](INSTALL.md) uninstall) |
+| Rayhunter files in `/data/rayhunter*`, `/etc/init.d/rayhunter_daemon` | yes | `orx uninstall --dir <backup> --apply` (v0.8.0; since v2.4.7 it removes only the files install deploys and `rmdir`s its directories, so upstream's Wi-Fi helpers in `/data/rayhunter/bin` stay, T-OR-174), or network shell + `rm` + reboot ([INSTALL.md](INSTALL.md) uninstall) |
 | Replaced `/etc/init.d/misc-daemon` | yes, while a shell works | `orx uninstall` restores the TRUE stock file from this backup's `root.tar` (piped to `tar -xO -f - -- ./etc/init.d/misc-daemon`), atomically; a backup taken after an install is reduced to stock by removing exactly the canonical hook (T-OR-095). By hand, only from a backup taken before any install (a later one holds the hooked script): push its file, confirm the stock SHA-256 and no `rayhunter_daemon` reference, reboot ([INSTALL.md](INSTALL.md) manual uninstall) |
 | `/data` full, daemon and AP down (#1192) | yes if any shell is reachable; the reported recovery used `/bin/rootshell` over ADB | `orx rescue` (T-OR-041); prevent with free-space thresholds and retention ([CONFIGURATION.md](CONFIGURATION.md)) |
 | USB composition changed (`mode.cfg`, `mode_tmp.cfg`) | yes, while a shell works | [Restore the USB mode files](#restore-the-usb-mode-files), reboot |

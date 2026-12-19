@@ -33,6 +33,24 @@ writes **`pull-metadata.json`** (device versions, capture profile, detectors on;
 its hash, as it does the analysis report. An archive pulled before v2.4.3 has no GPS files: run
 `pull-logs` again before purging, which fetches the missing ones.
 
+From v2.4.7 (T-OR-192) each pull also saves the **daemon's own log**: `GET /api/log` serves the
+current `/data/rayhunter/rayhunter.log`, stored as `rayhunter-log-<UTC YYYYMMDDTHHMMSSZ>.log`
+(the host's clock at pull time). The file is created exclusively (owner-only, 0600), so a later
+pull never overwrites an earlier log: two pulls in the same second add a `-<pid>-<n>` suffix. It
+is listed in `PULL-MANIFEST.txt` like the captures, so a log changed after it was pulled fails the
+next pull as a changed capture does. The fetch is best effort, like `pull-metadata.json`: a `404`
+(a daemon without the route) is noted, any other failure is a warning, and the recordings already
+pulled are kept. Limits:
+
+- **`rayhunter.log.1` is not collected.** The log of the previous daemon run (rotated at start,
+  patch 0026) has no API route and is reachable only over the `:24` shell, which pull-logs never
+  opens. Read it there (`cat /data/rayhunter/rayhunter.log.1`) when you need it.
+- **The log carries identifiers** such as the home PLMN and cell details, so treat it as the
+  captures are treated. No other command reads it: the archive index, `orx reanalyze`,
+  `orx cells import` and `orx purge --pulled` look only at `<name>.qmdl` and its `<name>.ndjson` /
+  `<name>-gps.ndjson`, and **`orx bundle create` never includes it** (a bundle holds only the
+  regenerated report, the redacted config, the capture hash and versions).
+
 ## `orx reanalyze --dir <archive> [--check-bin <path>] [--config <toml>]` (T-OR-090)
 
 Re-scores the archive with **our patched `rayhunter-check`** (the newer/extra detectors), rather than

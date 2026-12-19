@@ -80,6 +80,7 @@ impl MarkerSplitter {
         Ok(())
     }
 
+    #[cfg(test)]
     fn found(&self) -> bool {
         self.found
     }
@@ -91,9 +92,8 @@ impl MarkerSplitter {
         }
         String::from_utf8_lossy(&self.tail)
             .trim_start()
-            .split('.')
-            .next()
-            .and_then(|d| d.trim().parse::<i32>().ok())
+            .split_once('.')
+            .and_then(|(d, _)| d.trim().parse::<i32>().ok())
     }
 }
 
@@ -213,8 +213,13 @@ impl TcpShell {
                 Ok(0) => return Ok(raw),
                 Ok(n) => {
                     raw.extend_from_slice(&buf[..n]);
-                    if find_sub(&raw, marker.as_bytes()).is_some() {
-                        return Ok(raw);
+                    if let Some(i) = find_sub(&raw, marker.as_bytes()) {
+                        // Wait for the terminating '.' of the " <status>." frame after the
+                        // marker, not just the marker: a read boundary can split them, and
+                        // returning early would leave the status unparseable.
+                        if raw[i + marker.len()..].contains(&b'.') {
+                            return Ok(raw);
+                        }
                     }
                     if raw.len() > MAX {
                         return Err("read: output exceeded 64 MiB cap before marker".to_string());
@@ -320,9 +325,8 @@ impl Shell for TcpShell {
         let tail = &text[at + marker.len()..];
         let status = tail
             .trim_start()
-            .split('.')
-            .next()
-            .and_then(|d| d.trim().parse::<i32>().ok())
+            .split_once('.')
+            .and_then(|(d, _)| d.trim().parse::<i32>().ok())
             .ok_or_else(|| "could not parse device exit status".to_string())?;
         Ok(CmdResult { output, status })
     }
@@ -349,7 +353,9 @@ impl Shell for TcpShell {
                 Ok(0) => break,
                 Ok(n) => {
                     splitter.push(&buf[..n], sink)?;
-                    if splitter.found() {
+                    // Wait for the full " <status>." frame, not just the marker: a read
+                    // boundary can split the status off, and breaking early loses it.
+                    if splitter.status().is_some() {
                         break;
                     }
                 }
@@ -642,6 +648,32 @@ mod tests {
         server.join().unwrap();
         assert!(is_dropped_link(&e), "{e}");
         assert!(!is_connect_error(&e), "{e}");
+    }
+
+    /// A read boundary that lands right after the marker, splitting off the
+    /// `" <status>."` frame, must not make `run` return an unparseable status:
+    /// it waits for the terminating period. (CodeRabbit PR #105.)
+    #[test]
+    fn run_waits_for_the_status_frame_split_after_the_marker() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            let mut buf = [0u8; 512];
+            let n = std::io::Read::read(&mut s, &mut buf).unwrap();
+            let cmd = String::from_utf8_lossy(&buf[..n]);
+            // The command is `{ true ; } 2>&1; printf '<marker> %s.' "$?"`.
+            let marker = cmd.split('\'').nth(1).unwrap().split(' ').next().unwrap();
+            // Output and the marker in one write, then the status in a later write.
+            std::io::Write::write_all(&mut s, format!("hello\n{marker}").as_bytes()).unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            std::io::Write::write_all(&mut s, b" 0.").unwrap();
+        });
+        let mut sh = TcpShell::new(addr, Duration::from_secs(2));
+        let r = sh.run("true").unwrap();
+        server.join().unwrap();
+        assert_eq!(r.output, "hello");
+        assert_eq!(r.status, 0);
     }
 
     #[test]

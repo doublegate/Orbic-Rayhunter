@@ -176,26 +176,41 @@ If this path was used, the uninstall in step 6 must also remove `/bin/rootshell`
 orx install --dir <backup-dir>           # T-OR-036 (v0.8.0): DRY RUN -- prints the plan
 orx install --dir <backup-dir> --apply   # execute: writes to the device and reboots
 # --dist defaults to build/rayhunter/dist; --daemon to dist/rayhunter-daemon
+# --config <toml> writes that file as the device config; --reset-config writes the template
 ```
 
 `orx install` is **dry-run by default** (it prints the exact step plan and changes nothing) and
 **refuses unless `verify::gate()` passes** for `--dir` (a verified rootfs backup -- the rollback).
+
+**The device config is kept (T-OR-173, v2.4.7).** Unless `--config` or `--reset-config` decides
+it, install asks the device over the `:24` shell whether `/data/rayhunter/config.toml` exists --
+in a dry run too, so even a dry run needs the shell open -- and says what it will do:
+
+| Device / flags | Config step |
+|---|---|
+| has `config.toml`, no flag | **kept untouched** (`config: keeping the device's existing config.toml`) |
+| no `config.toml`, no flag | the template `device/config/config.orbic.toml` is written |
+| `--config <toml>` | that file is written (no probe) |
+| `--reset-config` | the template is written over any existing config (no probe) |
+
+`--config` and `--reset-config` together are a usage error. If the probe cannot tell (the shell is
+closed, the probe output is not recognised, or the path is a symlink or not a regular file), install
+**refuses** rather than guess. A kept config is re-checked as the first step of `--apply`: if it has
+gone or been replaced by a symlink since the probe, the apply stops before writing anything.
+Whatever file is written has `device = "orbic"` set in its root table.
+
 With `--apply` it, in order:
 
-1. `mkdir -p /data/rayhunter/scripts /data/rayhunter/bin`.
+1. Re-checks a kept config (as above), then `mkdir -p /data/rayhunter/scripts /data/rayhunter/bin`.
 2. Deploys, each **atomically** (send to `<path>.orx-new`, which the device re-hashes to confirm
    the transfer, then `chmod` and `mv` into place -- so a dropped connection never leaves a
    half-written or non-executable file, and `mv`-over-a-running-binary avoids `ETXTBSY`):
    - `dist/rayhunter-daemon` -> `/data/rayhunter/rayhunter-daemon` (0755);
-   - our hardened `config.toml` (from `device/config/config.orbic.toml` by default, **relative to the
-     current directory**; override with `--config <path>`; `device = "orbic"` is enforced; it
-     replaces the device's `config.toml`, so carry device-side settings such as `ntfy_url` into it
-     first) -> `/data/rayhunter/config.toml` (**0600**,
-     owner-only, since it holds secrets -- T-OR-087; the daemon also re-tightens it to 0600 on load).
-     Values and reasons: [CONFIGURATION.md](CONFIGURATION.md). **This overwrites the device's
-     existing `config.toml`** (unlike upstream's installer, which writes it only if absent), so
-     settings changed in the web UI and a hand-added `[api_auth]` are lost; re-apply them after the
-     install until T-OR-173 preserves the existing config;
+   - only when a config is written (see the table above): our hardened `config.toml` (from
+     `device/config/config.orbic.toml`, **relative to the current directory**, or the `--config`
+     file; `device = "orbic"` is enforced) -> `/data/rayhunter/config.toml` (**0600**, owner-only,
+     since it holds secrets -- T-OR-087; the daemon also re-tightens it to 0600 on load). Values and
+     reasons: [CONFIGURATION.md](CONFIGURATION.md);
    - `rayhunter_daemon` -> `/etc/init.d/rayhunter_daemon` (0755);
    - the stock `misc-daemon` from the verified backup with the boot hook inserted (T-OR-095) ->
      `/etc/init.d/misc-daemon` (0755), last before reboot. The hook is two self-guarding blocks
@@ -225,10 +240,11 @@ unless `--allow-unverified-hook` is passed, which is for rehearsal on a spare un
 `--allow-unstripped` -- so a stale ~16 MB debug build cannot be pushed where the ~6 MB firmware
 release was meant. These checks run on the exact bytes that will be pushed. The backup -- not a
 `.prev` copy -- is the rollback; `orx uninstall` (section 6)
-uses it. **Install overwrites the device's `config.toml`** with the repo template (or the file given
-to `--config`), including on a re-install, so a hand-made device change such as `[api_auth]` is lost
-unless you pass your edited file (T-OR-173; see [CONFIGURATION.md](CONFIGURATION.md)). On a stock unit, run upstream's `installer orbic` (step 3) first if you prefer, then
-`orx install --apply` to replace its build with ours.
+uses it. A re-install keeps the device's `config.toml` (settings changed in the web UI and a
+hand-added `[api_auth]` survive); pass `--reset-config` to start again from the template (see
+[CONFIGURATION.md](CONFIGURATION.md)). On a stock unit, run upstream's `installer orbic` (step 3)
+first if you prefer, then `orx install --apply` to replace its build with ours; the config that
+upstream's installer wrote is then kept, so use `--reset-config` (or `--config`) to install ours.
 
 ## 5. Post-install health check
 
@@ -243,6 +259,24 @@ orx check [--ip <addr>]   # T-OR-037 (v1.0.4)
 disk/memory/battery and recording status, and probes ports: the daemon port (`:8080`) should be
 open, while the root shell (`:24`) and installer transfer port (`:8081`) should be closed on a
 settled device. It prints an `[ok]/[warn]/[fail]` line per item and exits non-zero on any failure.
+
+With `--shell` (T-OR-190, v2.4.7), `orx check` also runs two checks that need the `:24` root shell:
+
+```sh
+orx check --shell [--sums <path>]   # --sums defaults to dist/SHA256SUMS
+```
+
+- **Installed daemon hash:** the device's `sha256sum /data/rayhunter/rayhunter-daemon` against the
+  `rayhunter-daemon` entry of `SHA256SUMS` (a different build installed is a failure).
+- **Boot hook:** the exact bytes of `/etc/init.d/misc-daemon`. `[ok]` only for the boot-verified
+  hooked script; `[warn]` for our exact hook on a stock script that was never booted with it
+  (`--allow-unverified-hook`); `[fail]` when the hook is missing (the daemon would not start at
+  boot) or is not exactly ours.
+
+`orx check` never opens or closes the shell. If `:24` is closed, both checks are reported as
+`[fail] ... skipped` and the exit is non-zero, because they were asked for. With `--shell` an open
+`:24` is a `[warn]` (close it when done) instead of a `[fail]`. Unreadable output from either
+command fails closed. `--sums` without `--shell` is a usage error.
 
 For the shell-side security posture (setuid `/bin/rootshell`, a stale `:8081` installer listener,
 and the carrier OTA block state), use `orx harden` over the `:24` root shell (T-OR-083, T-OR-086).
@@ -265,8 +299,7 @@ is unreachable, returns an error, or answers with something it cannot parse), `0
 Checks it does NOT cover yet (manual equivalents in parentheses) -- these need the `:24` root shell,
 which is not reboot-persistent:
 
-- [ ] Daemon hash equals `dist/SHA256SUMS` (`sha256sum /data/rayhunter/rayhunter-daemon` in the
-      shell).
+- [x] Daemon hash equals `dist/SHA256SUMS`: `orx check --shell` (T-OR-190), with the shell open.
 - [ ] The build identifier from T-OR-028 is reported.
 - [ ] After a reboot the daemon starts without intervention and a new recording appears.
 - [ ] The stock hotspot still works: a client joins the AP and `http://192.168.1.1/` loads.
@@ -286,15 +319,16 @@ it is absent after an install reboot -- re-establish it first (the Phase 1 metho
 is **dry-run by default** and **backup-gated** like install. With `--apply` it
 restores the **true stock** `/etc/init.d/misc-daemon` -- extracted from the verified backup's
 `root.tar` (piped to `tar -xO -f -`), NOT copied from the device, because the device may already carry the
-hooked script -- atomically (`<path>.orx-new` -> `chmod 755` -> `mv`), then removes
-`/etc/init.d/rayhunter_daemon`, `/data/rayhunter/{rayhunter-daemon,config.toml}` and the
-`/data/rayhunter/{scripts,bin}` directories, leaving the recordings, and reboots. A backup taken
+hooked script -- atomically (`<path>.orx-new` -> `chmod 755` -> `mv`), then removes, by name, the
+files install deploys -- `/etc/init.d/rayhunter_daemon` and
+`/data/rayhunter/{rayhunter-daemon,config.toml}` -- and `rmdir`s the `/data/rayhunter/{scripts,bin}`
+directories it creates, leaving the recordings, and reboots. A directory that is not empty stays
+(T-OR-174, v2.4.7): upstream's installer keeps its Wi-Fi client helpers (`wpa_supplicant`,
+`wpa_cli`, `iw`) in `bin/`, and install never deploys anything there, so uninstall never removes a
+directory recursively. The device's `config.toml` is removed even when install kept it (it holds
+the daemon's secrets); keep your own copy if you will reinstall. A backup taken
 *after* an install works too (T-OR-095): its hooked `misc-daemon` is reduced to stock by removing
 exactly our two hook blocks, and a hook that is not exactly ours is refused.
-
-**Known issue (T-OR-174):** removing `/data/rayhunter/bin` also deletes the Wi-Fi client helpers
-(`wpa_supplicant`, `wpa_cli`, `iw`) that upstream's installer placed there, and `orx install` does
-not put them back. They are unused while `wifi_enabled = false`.
 
 Upstream has no automated uninstaller, and its manual routine leaves the real data directory and
 the overwritten `misc-daemon` behind
@@ -353,6 +387,11 @@ from `stop_reason` -- the v0.13.0 daemon leaves `stop_reason` null on finished e
 reported `qmdl_size_bytes` is the on-device compressed size and differs from the decompressed bytes
 downloaded, which is why the skip check compares the manifest size across runs rather than file
 lengths.
+
+It also saves the daemon's current log (`GET /api/log`, which serves
+`/data/rayhunter/rayhunter.log`) as `rayhunter-log-<UTC YYYYMMDDTHHMMSSZ>.log` (T-OR-192, v2.4.7;
+see [HOST-PIPELINE.md](HOST-PIPELINE.md)); the previous run's `rayhunter.log.1` is only reachable
+over the `:24` shell, which pull-logs never opens.
 
 Device captures contain real identifiers; treat a pull directory as sensitive and keep it off the
 repo (see [SECURITY-MODEL.md](SECURITY-MODEL.md)).

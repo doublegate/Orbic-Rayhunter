@@ -1,5 +1,50 @@
 ## [Unreleased]
 
+## [2.4.7] - 2026-12-18
+
+### Added
+
+- **Keep-screen-on option** (T-OR-075, patch 0088, `[LOCAL]`): `keep_screen_on` (off by default)
+  keeps the panel lit instead of sleeping it after the idle timeout, while `stock_ui_takeover` is
+  on. No effect without the takeover, where the device's own UI owns the backlight.
+- **`orx check --shell`** (T-OR-190): over an already-open `:24` shell, compare the installed
+  daemon's SHA-256 against `dist/SHA256SUMS` (override with `--sums`) and verify the `misc-daemon`
+  boot hook is present and intact. Skipped (and non-zero exit) if `:24` is closed; `orx check` never
+  opens or closes the shell.
+- **`orx pull-logs` collects the daemon log** (T-OR-192): `GET /api/log` is saved under a dated,
+  owner-only name and listed in the pull manifest. `rayhunter.log.1` is only reachable over `:24`,
+  which pull-logs does not open; it is never put in an evidence bundle.
+
+### Changed
+
+- **`orx install` keeps a device's existing `config.toml`** (T-OR-173): without `--config` it probes
+  `/data/rayhunter/config.toml` over `:24` and leaves it in place if present (fail-closed on any
+  doubt); `--reset-config` forces the template. A config written by upstream's installer is kept too.
+  The dry run now needs `:24` open unless `--config`/`--reset-config` is given, because it probes.
+- **End-of-recording analyzer reporting** (T-OR-233, patch 0086, `[UPSTREAM]`): a disclosure whose
+  follow-up never arrives before a recording ends is now reported at the end rather than lost.
+  `identity_disclosure` also reads the null cipher straight from the copy instead of tracking NAS
+  security state, which removes several sticky-state false-severity cases.
+
+### Fixed
+
+- **`orx uninstall` removes only what it deployed** (T-OR-174): it no longer `rm -rf`s
+  `/data/rayhunter/bin`, so upstream's Wi-Fi client helpers survive; it removes its files by name and
+  `rmdir`s only empty install directories.
+- **Stock-UI takeover review follow-ups** (T-OR-229, T-OR-231, patch 0088, `[LOCAL]`): a cancelled
+  handover no longer leaves a stale menu yield; the queued Menu press carries its own key code; the
+  injected-press mark is armed only on the pass that sends it; the grabs are kept when a warning
+  cancels a handover mid-restart; a restarted stock UI that opens an ungrabbed device fails closed;
+  a re-sent press is logged only after it is written; a filling message pipe is drained when the
+  paused program is found dead; and the pipe is opened once per drain.
+- **Final QMDL size no longer lost on shutdown** (T-OR-183, patch 0087, `[UPSTREAM]`): the size is
+  written before the entry is closed, not after, so the shutdown `NoCurrentEntry` error is gone.
+- **Host hardening** (T-OR-228): evidence-bundle coordinate spans cover the whole value; `ssh-keygen`
+  reads a private copy of the exact signature bytes already checked (no swap between the structure
+  and cryptographic checks); interrupted reads are retried; oversize `pull-metadata.json` and
+  malformed `recordings.ndjson` are reported instead of mis-handled; non-UTF-8 paths keep their exact
+  bytes when a trailing slash is trimmed.
+
 ## [2.4.6] - 2026-12-18
 
 ### Changed

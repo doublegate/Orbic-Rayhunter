@@ -18,6 +18,8 @@
 *.dlf
 # orx pull-logs device snapshot (versions, capture profile, detectors).
 pull-metadata.json
+# orx pull-logs copy of the daemon's log (home PLMN, cell details).
+rayhunter-log-*.log
 # orx bundle create stages the raw capture and config beside --out; an
 # interrupted run can leave it behind.
 .orx-bundle-staging-*/

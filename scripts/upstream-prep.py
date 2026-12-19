@@ -132,8 +132,10 @@ REWRITES = [
     ("(calibration is T-OR-157)", "(calibration needs live-network data)"),
 ]
 # A comment line: `//`, `///`, `//!`, a `#` comment (not a Rust attribute
-# `#[...]` / `#![...]`), or a `*` / `/*` block line.
-COMMENT = re.compile(r"^(\s*(?://[/!]?|#(?![!\[])|\*|/\*)\s?)")
+# `#[...]` / `#![...]`), or a `*` / `/*` block line. A block line's `*` is
+# followed by whitespace, `/` or the end of the line, so a Rust dereference
+# (`*x = ...`) is code, not a comment.
+COMMENT = re.compile(r"^(\s*(?://[/!]?|#(?![!\[])|\*(?=\s|/|$)|/\*)\s?)")
 
 
 def clean_text(line: str) -> str:
@@ -266,6 +268,15 @@ def selftest() -> None:
     assert "Ref: Orbic" not in got and "(T-OR-1)" not in got, got
     assert "+// Why" in got and "-// gone\n" in got, got
     assert '+let s = "T-OR-3";' in got, "code is never rewritten"
+    # A dereference is code, not a block-comment line; a real block line is.
+    deref = clean_patch(
+        "Subject: x\n\nBody.\n---\n"
+        '+    *s = "done (T-OR-4)";\n'
+        "+ * block comment (T-OR-5)\n"
+        "+ *\n"
+    )
+    assert '+    *s = "done (T-OR-4)";' in deref, deref
+    assert "+ * block comment\n" in deref, deref
     print("selftest: ok")
 
 

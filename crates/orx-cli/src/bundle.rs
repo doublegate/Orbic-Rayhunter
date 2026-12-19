@@ -371,7 +371,15 @@ fn labelled_coordinates(text: &str, labels: &[&str]) -> Vec<(usize, usize)> {
                     && b.get(frac).is_some_and(u8::is_ascii_digit)
             };
             if ok {
-                // The span from the label to the end of its value's whole part.
+                // The span from the label to the end of its value: past the
+                // fractional digits too, so a long fraction cannot push the other
+                // coordinate out of COORD_NEAR (T-OR-228).
+                if b.get(j) == Some(&b'.') {
+                    j += 1;
+                    while b.get(j).is_some_and(u8::is_ascii_digit) {
+                        j += 1;
+                    }
+                }
                 out.push((i, j));
             }
         }
@@ -850,6 +858,10 @@ pub fn verify_dir(
     // file, which could have been swapped in the meantime.
     let sig = dir.join("MANIFEST.json.sig");
     let present = sig.is_file();
+    // The exact bytes checked below are the ones ssh-keygen verifies: it reads
+    // them from a private copy, not from `sig`, which could be swapped between
+    // the structure check and the cryptographic one (T-OR-228).
+    let mut checked: Vec<u8> = Vec::new();
     if present {
         // Checked whether or not signers are given (T-OR-215): the file is
         // exempt from the scan, so it must be an SSH signature and nothing else.
@@ -865,6 +877,7 @@ pub fn verify_dir(
         )
         .map_err(|e| format!("read MANIFEST.json.sig: {e}"))?;
         check_signature_armor(&bytes)?;
+        checked = bytes;
     }
     let status = match (signers, present) {
         (Some(_), false) => return Err("no MANIFEST.json.sig to verify".into()),
@@ -879,7 +892,8 @@ pub fn verify_dir(
                 "-f".as_ref(),
                 allowed.as_os_str(),
             ];
-            match ssh_keygen_check(&args, &sig, mtext.as_bytes())? {
+            let copy = SigCopy::new(&checked)?;
+            match ssh_keygen_check(&args, &copy.path, mtext.as_bytes())? {
                 None => return Err("run ssh-keygen: not found".into()),
                 Some((false, err)) => return Err(format!("signature does not verify: {err}")),
                 Some((true, _)) => Signature::Verified,
@@ -894,7 +908,8 @@ pub fn verify_dir(
                 "-n".as_ref(),
                 NAMESPACE.as_ref(),
             ];
-            match ssh_keygen_check(&args, &sig, mtext.as_bytes())? {
+            let copy = SigCopy::new(&checked)?;
+            match ssh_keygen_check(&args, &copy.path, mtext.as_bytes())? {
                 // Structure alone cannot vouch for a key and signature: even an
                 // Ed25519 pair is 96 bytes that only a cryptographic check binds to
                 // this manifest. A signature that cannot be checked is refused.
@@ -937,9 +952,12 @@ fn snapshot_hashed(mut src: impl std::io::Read, dst: &Path) -> Result<(String, u
     let mut buf = vec![0u8; 64 * 1024];
     let mut len = 0u64;
     loop {
-        let n = src
-            .read(&mut buf)
-            .map_err(|e| format!("read the capture: {e}"))?;
+        let n = match src.read(&mut buf) {
+            Ok(n) => n,
+            // An interrupted read is retried, not a failed snapshot (T-OR-228).
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(format!("read the capture: {e}")),
+        };
         if n == 0 {
             break;
         }
@@ -1149,6 +1167,38 @@ fn base64_decode(s: &str) -> Option<Vec<u8>> {
     (acc == 0).then_some(out)
 }
 
+/// A private copy of signature bytes already checked, for `ssh-keygen -s`, which
+/// needs a file path: an owner-only file in a new owner-only directory, removed
+/// on drop (T-OR-228).
+struct SigCopy {
+    dir: PathBuf,
+    path: PathBuf,
+}
+
+impl SigCopy {
+    fn new(bytes: &[u8]) -> Result<Self, String> {
+        let dir = subcmd::private_temp_dir("bundle-sig")?;
+        let path = dir.join("MANIFEST.json.sig");
+        if let Err(e) = subcmd::write_private(&path, bytes) {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(e);
+        }
+        #[cfg(test)]
+        tests::AFTER_SIG_CHECK.with(|h| {
+            if let Some(f) = h.borrow().as_ref() {
+                f();
+            }
+        });
+        Ok(SigCopy { dir, path })
+    }
+}
+
+impl Drop for SigCopy {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
 /// Run `ssh-keygen -Y <args...> -s <sig>` with `message` on stdin. `Ok(None)`
 /// when ssh-keygen is not installed; otherwise whether it succeeded, and its
 /// standard error.
@@ -1277,7 +1327,7 @@ fn create(rest: &[String]) -> Result<(), Err2> {
     // the analysis runs, not at the final mkdir (T-OR-215).
     // Also without a trailing slash: lstat of `link/` follows the link and so
     // misses a dangling one.
-    let out_bare = PathBuf::from(out.to_string_lossy().trim_end_matches('/'));
+    let out_bare = subcmd::without_trailing_slashes(&out);
     if std::fs::symlink_metadata(&out_bare).is_ok() || std::fs::symlink_metadata(&out).is_ok() {
         return Err(Err2::Usage(format!("{} already exists", out.display())));
     }
@@ -1468,6 +1518,14 @@ fn verify(rest: &[String]) -> Result<(), Err2> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        /// Run by `SigCopy::new` once the checked signature bytes are copied: a
+        /// test swaps the signature file here, between the structure check and
+        /// ssh-keygen (T-OR-228).
+        pub(super) static AFTER_SIG_CHECK: std::cell::RefCell<Option<Box<dyn Fn()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
 
     fn files(report: &str) -> BTreeMap<String, Vec<u8>> {
         let mut f = BTreeMap::new();
@@ -2188,5 +2246,112 @@ mod tests {
             assert_eq!(mode & 0o777, 0o700);
         }
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    // --- T-OR-228 ---
+
+    #[test]
+    fn coordinate_nearness_is_measured_from_the_end_of_the_fraction() {
+        // A long fraction must not push the other coordinate out of reach.
+        let frac = "1".repeat(250);
+        assert!(has_labelled_coordinates(&format!(
+            "\"lat\": 10.{frac}, \"lon\": -30.5"
+        )));
+        assert!(has_labelled_coordinates(&format!(
+            "\"lon\": -30.{frac}, \"lat\": 10.5"
+        )));
+        // Still far apart when the gap after the fraction is large.
+        let gap = " ".repeat(300);
+        assert!(!has_labelled_coordinates(&format!(
+            "\"lat\": 10.{frac},{gap}\"x\": 1,{gap}\"lon\": -30.5"
+        )));
+    }
+
+    #[test]
+    fn an_interrupted_read_is_retried_while_snapshotting() {
+        struct Flaky {
+            interrupted: bool,
+            data: &'static [u8],
+        }
+        impl std::io::Read for Flaky {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if !self.interrupted {
+                    self.interrupted = true;
+                    return Err(std::io::ErrorKind::Interrupted.into());
+                }
+                let n = self.data.len().min(buf.len());
+                buf[..n].copy_from_slice(&self.data[..n]);
+                self.data = &self.data[n..];
+                Ok(n)
+            }
+        }
+        let d = tmp("eintr");
+        std::fs::create_dir_all(&d).unwrap();
+        let dst = d.join("snap.qmdl");
+        let src = Flaky {
+            interrupted: false,
+            data: b"capture bytes",
+        };
+        let (hash, len) = snapshot_hashed(src, &dst).unwrap();
+        assert_eq!((hash, len), (sha256_hex(b"capture bytes"), 13));
+        assert_eq!(std::fs::read(&dst).unwrap(), b"capture bytes");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn ssh_keygen_verifies_the_signature_bytes_that_were_checked() {
+        let have = std::process::Command::new("ssh-keygen")
+            .arg("-?")
+            .output()
+            .is_ok();
+        if !have {
+            return;
+        }
+        let (d, other, keydir) = (tmp("sigswap"), tmp("sigswapo"), tmp("sigswapk"));
+        write_bundle(&d, "{\"x\":1}", None);
+        write_bundle(&other, "{\"x\":2}", None);
+        std::fs::create_dir_all(&keydir).unwrap();
+        let key = keydir.join("k");
+        assert!(
+            std::process::Command::new("ssh-keygen")
+                .args(["-q", "-t", "ed25519", "-N", "", "-C", "test", "-f"])
+                .arg(&key)
+                .status()
+                .unwrap()
+                .success()
+        );
+        for b in [&d, &other] {
+            assert!(
+                std::process::Command::new("ssh-keygen")
+                    .args(["-Y", "sign", "-n", NAMESPACE, "-f"])
+                    .arg(&key)
+                    .arg(b.join("MANIFEST.json"))
+                    .output()
+                    .unwrap()
+                    .status
+                    .success()
+            );
+        }
+        let pubkey = std::fs::read_to_string(keydir.join("k.pub")).unwrap();
+        let allowed = keydir.join("allowed");
+        std::fs::write(&allowed, format!("tester {pubkey}")).unwrap();
+        // After the structure check, the file is swapped for another manifest's
+        // (well-formed) signature: ssh-keygen must still see the checked bytes.
+        let (from, to) = (other.join("MANIFEST.json.sig"), d.join("MANIFEST.json.sig"));
+        let original = std::fs::read(&to).unwrap();
+        AFTER_SIG_CHECK.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move || {
+                std::fs::copy(&from, &to).unwrap();
+            }))
+        });
+        let unchecked = verify_dir(&d, None, None);
+        std::fs::write(d.join("MANIFEST.json.sig"), &original).unwrap();
+        let verified = verify_dir(&d, None, Some((&allowed, "tester")));
+        AFTER_SIG_CHECK.with(|h| *h.borrow_mut() = None);
+        assert_eq!(unchecked.unwrap().1, Signature::ValidSignerUnchecked);
+        assert_eq!(verified.unwrap().1, Signature::Verified);
+        for x in [&d, &other, &keydir] {
+            let _ = std::fs::remove_dir_all(x);
+        }
     }
 }

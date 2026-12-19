@@ -31,6 +31,11 @@ const DAEMON_REMOTE: &str = "/data/rayhunter/rayhunter-daemon";
 const CONFIG_REMOTE: &str = "/data/rayhunter/config.toml";
 const RAYHUNTER_INIT: &str = "/etc/init.d/rayhunter_daemon";
 const MISC_DAEMON: &str = "/etc/init.d/misc-daemon";
+/// The directories install creates. It deploys nothing into them, but upstream's
+/// installer puts its Wi-Fi client helpers in `bin/`, so uninstall removes them
+/// only when empty (T-OR-174).
+const INSTALL_DIRS: [&str; 2] = ["/data/rayhunter/scripts", "/data/rayhunter/bin"];
+const INSTALL_DIRS_CMD: &str = "mkdir -p /data/rayhunter/scripts /data/rayhunter/bin";
 
 /// One ordered step. Payloads are bytes so a step is self-contained.
 pub enum Step {
@@ -278,6 +283,22 @@ pub fn verify_daemon_against_sums(daemon: &Path, daemon_bytes: &[u8]) -> Result<
         .ok_or_else(|| "daemon has no file name".to_string())?;
     let text =
         String::from_utf8(read(&sums)?).map_err(|_| format!("{} is not UTF-8", sums.display()))?;
+    let want = sums_entry(&text, name, &sums.display().to_string())?;
+    let got = crate::sha256::hex(daemon_bytes);
+    // sha256sum manifests may use uppercase hex; compare case-insensitively.
+    if !got.eq_ignore_ascii_case(&want) {
+        return Err(format!(
+            "{} hash {got} does not match SHA256SUMS entry {want} (corrupt or swapped artifact)",
+            daemon.display()
+        ));
+    }
+    Ok(true)
+}
+
+/// The SHA-256 a `SHA256SUMS` text (`where_` names it in errors) lists for the
+/// file `name`. Exactly one entry must match: none, or more than one, is an
+/// error. Shared by `orx install` and `orx check --shell` (T-OR-190).
+pub fn sums_entry(text: &str, name: &str, where_: &str) -> Result<String, String> {
     // `sha256sum` lines are `<64-hex><sep><filename>`, where <sep> is two spaces
     // (text mode, build.sh) or a space + `*` (binary mode). The release workflow
     // runs `sha256sum -- ./*`, so entries carry a leading `./`. Match the daemon's
@@ -308,30 +329,15 @@ pub fn verify_daemon_against_sums(daemon: &Path, daemon_bytes: &[u8]) -> Result<
             (file == name).then_some(hash)
         })
         .collect();
-    let want = match matches.as_slice() {
-        [] => {
-            return Err(format!(
-                "{} does not list {name} (stale or wrong SHA256SUMS?)",
-                sums.display()
-            ));
-        }
-        [one] => *one,
-        _ => {
-            return Err(format!(
-                "{} has multiple entries for {name} (ambiguous); refusing",
-                sums.display()
-            ));
-        }
-    };
-    let got = crate::sha256::hex(daemon_bytes);
-    // sha256sum manifests may use uppercase hex; compare case-insensitively.
-    if !got.eq_ignore_ascii_case(want) {
-        return Err(format!(
-            "{} hash {got} does not match SHA256SUMS entry {want} (corrupt or swapped artifact)",
-            daemon.display()
-        ));
+    match matches.as_slice() {
+        [] => Err(format!(
+            "{where_} does not list {name} (stale or wrong SHA256SUMS?)"
+        )),
+        [one] => Ok(one.to_string()),
+        _ => Err(format!(
+            "{where_} has multiple entries for {name} (ambiguous); refusing"
+        )),
     }
-    Ok(true)
 }
 
 /// Whether `daemon_bytes` is an unstripped build (carries a symbol table): the
@@ -360,15 +366,93 @@ pub fn plan_daemon_bytes(steps: &[Step]) -> Option<&[u8]> {
     })
 }
 
+/// What `orx install` does with the device's `config.toml` (T-OR-173).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigPlan<'a> {
+    /// Write this file (rendered by `render_config`, so `device = "orbic"`).
+    Write(&'a Path),
+    /// Leave the device's existing config untouched. The apply re-checks that it
+    /// is still a regular file before anything is written.
+    Keep,
+}
+
+/// Device probe for an existing `config.toml`. Every outcome is an explicit
+/// positive test and the terminal `else` is `CFG_OTHER`, so a failing `[`
+/// (which `if`/`elif` read as false) is never taken for "absent".
+pub const CONFIG_PROBE: &str = "if [ -L /data/rayhunter/config.toml ]; then echo CFG_LINK; \
+     elif [ -f /data/rayhunter/config.toml ]; then echo CFG_PRESENT; \
+     elif [ ! -e /data/rayhunter/config.toml ]; then echo CFG_ABSENT; \
+     else echo CFG_OTHER; fi";
+
+/// Whether the device already has a `config.toml`, from [`CONFIG_PROBE`] over
+/// the `:24` shell. Fails closed: a shell error, a non-zero exit, a symlink or
+/// non-regular file, or output that is not exactly one known token (a shell
+/// that echoes the command must not satisfy it) is an error, never "absent".
+pub fn device_has_config(shell: &mut dyn Shell) -> Result<bool, String> {
+    let r = shell.run(CONFIG_PROBE)?;
+    if r.status != 0 {
+        return Err(format!(
+            "the probe exited {}: {}",
+            r.status,
+            san_output(&r.output)
+        ));
+    }
+    let lines: Vec<&str> = r
+        .output
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    match lines.as_slice() {
+        ["CFG_PRESENT"] => Ok(true),
+        ["CFG_ABSENT"] => Ok(false),
+        ["CFG_LINK"] => Err(format!("{CONFIG_REMOTE} is a symlink")),
+        ["CFG_OTHER"] => Err(format!("{CONFIG_REMOTE} exists but is not a regular file")),
+        _ => Err(format!(
+            "unrecognised probe output: {}",
+            san_output(&r.output)
+        )),
+    }
+}
+
+/// Decide what install does with the device config (T-OR-173): `--config`
+/// writes that file; `--reset-config` writes the template; otherwise an
+/// existing device config is kept and only a device without one gets the
+/// template. `probe` (the device check) runs only in that last case, and an
+/// error from it refuses the install rather than guess.
+pub fn choose_config<'a>(
+    explicit: Option<&'a Path>,
+    reset: bool,
+    template: &'a Path,
+    probe: impl FnOnce() -> Result<bool, String>,
+) -> Result<ConfigPlan<'a>, String> {
+    if let Some(p) = explicit {
+        return Ok(ConfigPlan::Write(p));
+    }
+    if reset {
+        return Ok(ConfigPlan::Write(template));
+    }
+    match probe() {
+        Ok(true) => Ok(ConfigPlan::Keep),
+        Ok(false) => Ok(ConfigPlan::Write(template)),
+        Err(e) => Err(format!(
+            "cannot tell whether the device already has {CONFIG_REMOTE} ({e}); refusing to \
+             install. Open the :24 shell, or pass --config <file> or --reset-config to write \
+             one deliberately"
+        )),
+    }
+}
+
 /// Build the install step plan. Validates every source (fail before any device
 /// write); remote paths are the fixed constants above. `stock_misc` is the stock
 /// `misc-daemon` (from the verified backup, via `stock_misc_daemon`); the deployed
-/// script is `insert_hook(stock_misc)` (T-OR-095).
+/// script is `insert_hook(stock_misc)` (T-OR-095). `config` says whether the
+/// device config is written or kept (T-OR-173).
 pub fn install_plan(
     daemon: &Path,
     rayhunter_init: &Path,
     stock_misc: &[u8],
-    config_template: &Path,
+    config: ConfigPlan,
     allow_unverified_hook: bool,
 ) -> Result<Vec<Step>, String> {
     let daemon_bytes = read(daemon)?;
@@ -391,30 +475,48 @@ pub fn install_plan(
     // than overwrite it with one built for other firmware.
     let misc_bytes = insert_hook(stock_misc)?;
     check_boot_verified_hook(stock_misc, &misc_bytes, allow_unverified_hook)?;
-    let config_text = String::from_utf8(read(config_template)?)
-        .map_err(|_| "config template is not UTF-8".to_string())?;
-    let config_bytes = render_config(&config_text).into_bytes();
-
-    Ok(vec![
-        Step::Cmd {
-            desc: "create install dirs".into(),
-            command: "mkdir -p /data/rayhunter/scripts /data/rayhunter/bin".into(),
+    let config_step = match config {
+        ConfigPlan::Write(template) => {
+            let config_text = String::from_utf8(read(template)?)
+                .map_err(|_| "config template is not UTF-8".to_string())?;
+            Step::Put {
+                // config.toml holds secrets (ntfy topic/auth, WebDAV password), so
+                // write it owner-only (600) rather than world-readable 644. The
+                // daemon runs as root and reads it fine (T-OR-087). render_config
+                // sets device = "orbic" in whatever file is written.
+                desc: format!("config (from {})", template.display()),
+                remote: CONFIG_REMOTE.into(),
+                bytes: render_config(&config_text).into_bytes(),
+                chmod: "600",
+            }
+        }
+        // First, before any write: if the config is gone or replaced by a link
+        // since the probe, the apply stops here with nothing changed.
+        ConfigPlan::Keep => Step::Cmd {
+            desc: "keep the device's existing config.toml (not overwritten; \
+                   --reset-config replaces it)"
+                .into(),
+            command: format!("[ -f {CONFIG_REMOTE} ] && [ ! -L {CONFIG_REMOTE} ]"),
         },
-        Step::Put {
-            desc: "daemon".into(),
-            remote: DAEMON_REMOTE.into(),
-            bytes: daemon_bytes,
-            chmod: "755",
-        },
-        Step::Put {
-            // config.toml holds secrets (ntfy topic/auth, WebDAV password), so
-            // write it owner-only (600) rather than world-readable 644. The
-            // daemon runs as root and reads it fine (T-OR-087).
-            desc: "config".into(),
-            remote: CONFIG_REMOTE.into(),
-            bytes: config_bytes,
-            chmod: "600",
-        },
+    };
+    // The keep check goes first; a written config goes after the daemon, as before.
+    let (first, after_daemon) = match config {
+        ConfigPlan::Keep => (Some(config_step), None),
+        ConfigPlan::Write(_) => (None, Some(config_step)),
+    };
+    let mut steps: Vec<Step> = first.into_iter().collect();
+    steps.push(Step::Cmd {
+        desc: "create install dirs".into(),
+        command: INSTALL_DIRS_CMD.into(),
+    });
+    steps.push(Step::Put {
+        desc: "daemon".into(),
+        remote: DAEMON_REMOTE.into(),
+        bytes: daemon_bytes,
+        chmod: "755",
+    });
+    steps.extend(after_daemon);
+    steps.extend([
         Step::Put {
             desc: "rayhunter init".into(),
             remote: RAYHUNTER_INIT.into(),
@@ -437,7 +539,8 @@ pub fn install_plan(
             desc: "reboot".into(),
             command: "reboot".into(),
         },
-    ])
+    ]);
+    Ok(steps)
 }
 
 // T-OR-095: the minimal boot hook. Rather than ship a whole hooked `misc-daemon`
@@ -634,6 +737,43 @@ pub fn stock_of(misc: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
+/// What an installed `misc-daemon` says about the boot hook (`orx check --shell`,
+/// T-OR-190): `Ok` only for the boot-verified hooked script; `Warn` for our exact
+/// hook on a stock script that was never booted with it; `Fail` when the hook is
+/// missing (the daemon would not start at boot) or is not exactly ours.
+pub fn hook_state(misc: &[u8]) -> (crate::check::Level, String) {
+    use crate::check::Level;
+    let sha = crate::sha256::hex(misc);
+    if sha == BOOT_VERIFIED_HOOKED_MISC_SHA256 {
+        return (
+            Level::Ok,
+            "boot hook present and intact (the boot-verified misc-daemon)".to_string(),
+        );
+    }
+    if !contains(misc, HOOK_MARKER) {
+        return (
+            Level::Fail,
+            format!(
+                "boot hook missing from {MISC_DAEMON} (sha256 {sha}): the daemon will not \
+                 start at boot"
+            ),
+        );
+    }
+    match remove_hook(misc) {
+        Ok(_) => (
+            Level::Warn,
+            format!(
+                "boot hook present and exactly ours, but {MISC_DAEMON} (sha256 {sha}) is \
+                 not the boot-verified script"
+            ),
+        ),
+        Err(e) => (
+            Level::Fail,
+            format!("boot hook in {MISC_DAEMON} is not intact: {e}"),
+        ),
+    }
+}
+
 /// Extract the stock `./etc/init.d/misc-daemon` from a verified backup's
 /// `root.tar` (host-side `tar`), so uninstall restores the TRUE stock script
 /// regardless of the device's current (possibly hooked) state.
@@ -701,11 +841,21 @@ pub fn uninstall_plan(stock_misc_daemon: Vec<u8>) -> Vec<Step> {
             command: format!("rm -f {RAYHUNTER_INIT}"),
         },
         Step::Cmd {
-            // `&&`, not `;`: with `;` the step's status is only the second rm's,
-            // so a failed first rm would be reported as success.
-            desc: "remove daemon, config, and install dirs".into(),
+            // Only the files install deploys, by name (T-OR-174).
+            desc: "remove daemon and config".into(),
+            command: format!("rm -f {DAEMON_REMOTE} {CONFIG_REMOTE}"),
+        },
+        Step::Cmd {
+            // `rmdir`, never `rm -rf`: install deploys nothing into these, and
+            // upstream's installer keeps its Wi-Fi client helpers (wpa_supplicant,
+            // wpa_cli, iw) in bin/, so a directory that is not empty stays. A
+            // symlink is left alone. The loop's status is 0 either way: a kept
+            // directory is the intended outcome, not a failure.
+            desc: "remove the install dirs if empty".into(),
             command: format!(
-                "rm -f {DAEMON_REMOTE} {CONFIG_REMOTE} && rm -rf /data/rayhunter/scripts /data/rayhunter/bin"
+                "for d in {}; do if [ -d \"$d\" ] && [ ! -L \"$d\" ]; then \
+                 rmdir \"$d\" 2>/dev/null || echo \"kept non-empty $d\"; fi; done",
+                INSTALL_DIRS.join(" ")
             ),
         },
         Step::Cmd {
@@ -950,7 +1100,7 @@ pub fn execute(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::transport::CmdResult;
     use crate::transport::fake::FakeShell;
@@ -1195,7 +1345,7 @@ mod tests {
 
     /// A synthetic stand-in for the RC400L's stock `/etc/init.d/misc-daemon` with
     /// the same structure and exact anchor bytes (the real script is not committed).
-    fn sample_stock() -> Vec<u8> {
+    pub(crate) fn sample_stock() -> Vec<u8> {
         b"#!/bin/sh\n\nset -e\n\ncase \"$1\" in\n  start)\n\
         \x20       if [ -f /etc/init.d/start_atfwd_daemon ]\n        then\n\
         \x20          /etc/init.d/start_atfwd_daemon start\n        fi\n\n\
@@ -1391,7 +1541,7 @@ mod tests {
             &d.join("daemon"),
             &d.join("rayhunter_daemon"),
             b"#!/bin/sh\nnohook\n",
-            &d.join("config.toml.in"),
+            ConfigPlan::Write(&d.join("config.toml.in")),
             true,
         ) {
             Err(e) => assert!(e.contains("anchor")),
@@ -1421,7 +1571,7 @@ mod tests {
             &d.join("daemon"),
             &d.join("rayhunter_daemon"),
             &sample_stock(),
-            &d.join("config.toml.in"),
+            ConfigPlan::Write(&d.join("config.toml.in")),
             true,
         )
     }
@@ -1434,7 +1584,7 @@ mod tests {
             &d.join("daemon"),
             &d.join("rayhunter_daemon"),
             &sample_stock(),
-            &d.join("config.toml.in"),
+            ConfigPlan::Write(&d.join("config.toml.in")),
             false,
         ) {
             Err(e) => assert!(e.contains("boot-verified"), "{e}"),
@@ -1618,10 +1768,9 @@ mod tests {
                 .iter()
                 .any(|c| c.contains("rm -f /etc/init.d/rayhunter_daemon"))
         );
-        // The two removals are chained with &&, so a failed first rm fails the step.
-        assert!(sh.cmds.iter().any(|c| c.contains(
-            "rm -f /data/rayhunter/rayhunter-daemon /data/rayhunter/config.toml && rm -rf /data/rayhunter/scripts"
-        )));
+        assert!(sh.cmds.iter().any(|c| {
+            c.contains("rm -f /data/rayhunter/rayhunter-daemon /data/rayhunter/config.toml")
+        }));
         assert_eq!(sh.cmds.last().unwrap(), "reboot");
     }
 
@@ -1786,5 +1935,233 @@ mod tests {
 
     fn tmp() -> crate::testutil::TestDir {
         crate::testutil::TestDir::new("install")
+    }
+
+    // --- T-OR-173: keep the device config ---
+
+    fn probe_reply(output: &str, status: i32) -> FakeShell {
+        let mut sh = FakeShell::default();
+        sh.responses.insert(
+            CONFIG_PROBE.into(),
+            CmdResult {
+                output: output.into(),
+                status,
+            },
+        );
+        sh
+    }
+
+    #[test]
+    fn the_device_config_probe_fails_closed() {
+        assert_eq!(
+            device_has_config(&mut probe_reply("CFG_PRESENT\n", 0)),
+            Ok(true)
+        );
+        assert_eq!(
+            device_has_config(&mut probe_reply("CFG_ABSENT", 0)),
+            Ok(false)
+        );
+        for (out, status) in [
+            ("CFG_LINK", 0),
+            ("CFG_OTHER", 0),
+            ("CFG_PRESENT", 1),
+            ("", 0),
+            ("sh: [: not found", 0),
+            // A shell that echoes the command (which names every token) is not an
+            // answer.
+            (CONFIG_PROBE, 0),
+            ("CFG_PRESENT\nCFG_ABSENT", 0),
+        ] {
+            assert!(
+                device_has_config(&mut probe_reply(out, status)).is_err(),
+                "{out:?} / {status}"
+            );
+        }
+    }
+
+    #[test]
+    fn install_keeps_an_existing_config_unless_told_otherwise() {
+        let (t, c) = (Path::new("template.toml"), Path::new("mine.toml"));
+        let no_probe = || -> Result<bool, String> { panic!("must not probe the device") };
+        assert_eq!(
+            choose_config(Some(c), false, t, no_probe),
+            Ok(ConfigPlan::Write(c))
+        );
+        assert_eq!(
+            choose_config(None, true, t, no_probe),
+            Ok(ConfigPlan::Write(t))
+        );
+        assert_eq!(
+            choose_config(None, false, t, || Ok(true)),
+            Ok(ConfigPlan::Keep)
+        );
+        assert_eq!(
+            choose_config(None, false, t, || Ok(false)),
+            Ok(ConfigPlan::Write(t))
+        );
+        let e = choose_config(None, false, t, || Err("connect refused".into())).unwrap_err();
+        assert!(
+            e.contains("refusing to install") && e.contains("connect refused"),
+            "{e}"
+        );
+    }
+
+    fn keep_plan(d: &Path) -> Vec<Step> {
+        install_plan(
+            &d.join("daemon"),
+            &d.join("rayhunter_daemon"),
+            &sample_stock(),
+            ConfigPlan::Keep,
+            true,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_kept_config_is_never_written_and_is_rechecked_first() {
+        let d = tmp();
+        write_artifacts(&d);
+        // No template at all: keeping the config never reads one.
+        std::fs::remove_file(d.join("config.toml.in")).unwrap();
+        let steps = keep_plan(&d);
+        assert!(
+            !steps
+                .iter()
+                .any(|s| matches!(s, Step::Put { remote, .. } if remote == CONFIG_REMOTE)),
+            "no config write"
+        );
+        assert!(
+            steps[0]
+                .describe()
+                .contains("keep the device's existing config.toml")
+        );
+        let mut sh = shell_with_space();
+        execute(&mut sh, &steps, || Ok(()), false).unwrap();
+        assert!(
+            sh.cmds.is_empty() && sh.fs.is_empty(),
+            "a dry run sends nothing"
+        );
+        execute(&mut sh, &steps, || Ok(()), true).unwrap();
+        let check = format!("[ -f {CONFIG_REMOTE} ] && [ ! -L {CONFIG_REMOTE} ]");
+        let first = sh.cmds.iter().find(|c| !c.starts_with("df ")).unwrap();
+        assert_eq!(*first, check, "re-checked before anything else");
+        assert!(
+            sh.fs
+                .contains_key("/data/rayhunter/rayhunter-daemon.orx-new")
+        );
+        assert!(!sh.fs.contains_key("/data/rayhunter/config.toml.orx-new"));
+        // Gone since the probe: the apply stops before any write.
+        let mut gone = shell_with_space();
+        gone.responses.insert(
+            check,
+            CmdResult {
+                output: String::new(),
+                status: 1,
+            },
+        );
+        assert!(execute(&mut gone, &steps, || Ok(()), true).is_err());
+        assert!(gone.fs.is_empty(), "nothing written");
+    }
+
+    #[test]
+    fn a_written_config_still_says_device_orbic() {
+        let d = tmp();
+        write_artifacts(&d);
+        std::fs::write(d.join("mine.toml"), "device = \"tplink\"\nport = 8080\n").unwrap();
+        let steps = install_plan(
+            &d.join("daemon"),
+            &d.join("rayhunter_daemon"),
+            &sample_stock(),
+            ConfigPlan::Write(&d.join("mine.toml")),
+            true,
+        )
+        .unwrap();
+        let config = steps
+            .iter()
+            .find_map(|s| match s {
+                Step::Put { remote, bytes, .. } if remote == CONFIG_REMOTE => Some(bytes.clone()),
+                _ => None,
+            })
+            .expect("the config is written");
+        let text = String::from_utf8(config).unwrap();
+        assert!(
+            text.contains("device = \"orbic\"") && !text.contains("tplink"),
+            "{text}"
+        );
+    }
+
+    // --- T-OR-174: uninstall removes only what install deployed ---
+
+    #[test]
+    fn uninstall_never_removes_a_directory_recursively() {
+        let steps = uninstall_plan(b"#!/bin/sh\nstock\n".to_vec());
+        for s in &steps {
+            let d = s.describe();
+            assert!(!d.contains("rm -rf") && !d.contains("rm -r "), "{d}");
+        }
+        // Every file install puts is removed (or restored) by name.
+        let all: String = steps.iter().map(|s| s.describe() + "\n").collect();
+        for f in [DAEMON_REMOTE, CONFIG_REMOTE, RAYHUNTER_INIT, MISC_DAEMON] {
+            assert!(all.contains(f), "{f} not handled:\n{all}");
+        }
+    }
+
+    #[test]
+    fn uninstall_keeps_a_non_empty_install_dir() {
+        // The rmdir step, run by the host /bin/sh against a scratch copy of the
+        // layout: an empty dir goes, bin/ holding upstream's helpers stays, and
+        // the step succeeds either way.
+        let d = tmp();
+        let root = d.join("rayhunter");
+        std::fs::create_dir_all(root.join("scripts")).unwrap();
+        std::fs::create_dir_all(root.join("bin")).unwrap();
+        std::fs::write(root.join("bin/wpa_cli"), b"helper").unwrap();
+        let cmd = uninstall_plan(b"#!/bin/sh\nstock\n".to_vec())
+            .iter()
+            .find_map(|s| match s {
+                Step::Cmd { command, .. } if command.contains("rmdir") => Some(command.clone()),
+                _ => None,
+            })
+            .expect("an rmdir step");
+        let local = cmd.replace("/data/rayhunter", &root.display().to_string());
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&local)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert!(!root.join("scripts").exists(), "the empty dir is removed");
+        assert_eq!(std::fs::read(root.join("bin/wpa_cli")).unwrap(), b"helper");
+        // Run again: nothing left to remove is not an error either.
+        let again = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&local)
+            .status()
+            .unwrap();
+        assert!(again.success());
+    }
+
+    // --- T-OR-190: the installed hook as `orx check --shell` sees it ---
+
+    #[test]
+    fn hook_state_tells_missing_ours_and_foreign_apart() {
+        use crate::check::Level;
+        let stock = sample_stock();
+        let (l, m) = hook_state(&stock);
+        assert_eq!(l, Level::Fail);
+        assert!(m.contains("missing"), "{m}");
+        // Our exact hook on a stock script that is not the boot-verified one.
+        let (l, m) = hook_state(&insert_hook(&stock).unwrap());
+        assert_eq!(l, Level::Warn, "{m}");
+        assert!(m.contains("not the boot-verified"), "{m}");
+        let foreign = String::from_utf8(insert_hook(&stock).unwrap())
+            .unwrap()
+            .replace(
+                "           /etc/init.d/rayhunter_daemon start",
+                "  /etc/init.d/rayhunter_daemon start",
+            );
+        let (l, m) = hook_state(foreign.as_bytes());
+        assert_eq!(l, Level::Fail);
+        assert!(m.contains("not intact"), "{m}");
     }
 }
