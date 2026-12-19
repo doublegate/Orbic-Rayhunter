@@ -1,4 +1,4 @@
-From a77f227ef74cd848bf61ff1cf33f094fe4a18a2a Mon Sep 17 00:00:00 2001
+From 31619691e6c8a79a09707e81df59ce403bd99a66 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Fri, 18 Dec 2026 19:09:48 -0500
 Subject: [UPSTREAM] daemon: write the final QMDL size before closing the entry

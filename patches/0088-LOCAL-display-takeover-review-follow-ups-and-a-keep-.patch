@@ -1,4 +1,4 @@
-From 794941417b0e7886f27e12f66b8a69c677940602 Mon Sep 17 00:00:00 2001
+From f17927341d0a6bb6b25c1efa92d316b7c3427c5e Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Fri, 18 Dec 2026 19:09:48 -0500
 Subject: [LOCAL] display: takeover review follow-ups, and a keep-screen-on
@@ -24,8 +24,8 @@ Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
 ---
  daemon/src/config.rs                      |   7 +
  daemon/src/display/generic_framebuffer.rs | 232 +++++---
- daemon/src/display/stock_ui.rs            | 647 +++++++++++++++++++---
- 3 files changed, 733 insertions(+), 153 deletions(-)
+ daemon/src/display/stock_ui.rs            | 670 +++++++++++++++++++---
+ 3 files changed, 756 insertions(+), 153 deletions(-)
 
 diff --git a/daemon/src/config.rs b/daemon/src/config.rs
 index 6a67467..f1f50d6 100644
@@ -518,7 +518,7 @@ index 7dc6363..5941343 100644
          assert!(!b.takeover_handover(now), "the new warning ended it");
      }
 diff --git a/daemon/src/display/stock_ui.rs b/daemon/src/display/stock_ui.rs
-index f6154d3..9e32e22 100644
+index f6154d3..ff2ca57 100644
 --- a/daemon/src/display/stock_ui.rs
 +++ b/daemon/src/display/stock_ui.rs
 @@ -21,7 +21,7 @@
@@ -784,7 +784,7 @@ index f6154d3..9e32e22 100644
                      });
                      return false;
                  }
-@@ -669,41 +753,74 @@ impl Takeover {
+@@ -669,41 +753,77 @@ impl Takeover {
      fn queue_menu_press(&mut self, at: Instant, menu_code: Option<u16>) {
          self.menu_press = menu_code
              .filter(|_| self.can_inject_menu())
@@ -840,6 +840,9 @@ index f6154d3..9e32e22 100644
 +            if let Some(press) = self.menu_press.as_mut() {
 +                press.woken = true;
 +                press.at = now + MENU_AFTER_WAKE;
++                // Give the post-wake press its own full window, so a wake that landed close
++                // to the old deadline does not drop it unattempted.
++                press.give_up = press.at + MENU_PRESS_GIVE_UP;
 +            }
          } else {
              info!(
@@ -871,7 +874,7 @@ index f6154d3..9e32e22 100644
          let seen = respawned_stock_ui(restart.watchdog, (self.pid, self.start_time))
              .and_then(|id| Some((id, (self.inputs_of)(id.0)?)))
              // Every button its predecessor had open, or a press could be sent too early.
-@@ -712,17 +829,35 @@ impl Takeover {
+@@ -712,17 +832,35 @@ impl Takeover {
              });
          let up = seen.is_some() && seen == restart.seen;
          restart.seen = seen;
@@ -909,7 +912,7 @@ index f6154d3..9e32e22 100644
                  self.queue_menu_press(now + MENU_SETTLE_RESTARTED, menu_code);
              }
              return;
-@@ -734,8 +869,10 @@ impl Takeover {
+@@ -734,8 +872,10 @@ impl Takeover {
              );
              self.restart = None;
              self.abandon();
@@ -922,7 +925,7 @@ index f6154d3..9e32e22 100644
              let bytes = discard_pipe(&self.pipe);
              warn!(
                  "stock_ui_takeover: the restarted {STOCK_UI_COMM} has not opened its buttons after {} s; dropped {bytes} bytes from its message pipe",
-@@ -798,15 +935,16 @@ impl Takeover {
+@@ -798,15 +938,16 @@ impl Takeover {
      }
  
      /// `EVIOCGRAB` each device; true only if every call succeeded.
@@ -946,7 +949,7 @@ index f6154d3..9e32e22 100644
                  all = false;
                  warn!(
                      "EVIOCGRAB({on}) on {}: {}",
-@@ -815,6 +953,7 @@ impl Takeover {
+@@ -815,6 +956,7 @@ impl Takeover {
                  );
              }
          }
@@ -954,7 +957,7 @@ index f6154d3..9e32e22 100644
          all
      }
  
-@@ -888,7 +1027,7 @@ impl Takeover {
+@@ -888,7 +1030,7 @@ impl Takeover {
  
      /// Grab first released, then the program resumed (or, when it missed messages or was
      /// paused for long, and with its watchdog present, restarted): never the other way round.
@@ -963,7 +966,7 @@ index f6154d3..9e32e22 100644
          self.set_grab(false);
          // Only a live program: a zombie (exited, not yet reaped) is neither resumed nor
          // killed, and is not logged as either.
-@@ -908,6 +1047,10 @@ impl Takeover {
+@@ -908,6 +1050,10 @@ impl Takeover {
                      );
                  }
              }
@@ -974,7 +977,7 @@ index f6154d3..9e32e22 100644
          }
          set_backlight(true);
      }
-@@ -960,6 +1103,14 @@ fn panel_lit() -> bool {
+@@ -960,6 +1106,14 @@ fn panel_lit() -> bool {
      std::fs::read_to_string(Path::new(PANEL).join("bl_gpio")).map_or(true, |v| v.trim() != "0")
  }
  
@@ -989,7 +992,7 @@ index f6154d3..9e32e22 100644
  /// Switch the panel as the stock UI does: lit is `sleep_mode=1, bl_gpio=1`, dark is
  /// `bl_gpio=0, sleep_mode=0` (values measured on the RC400L's ST7735S driver).
  fn set_backlight(on: bool) {
-@@ -981,6 +1132,21 @@ mod tests {
+@@ -981,6 +1135,21 @@ mod tests {
      use super::*;
      use std::io::Write;
  
@@ -1011,7 +1014,7 @@ index f6154d3..9e32e22 100644
      #[test]
      fn recognises_devices() {
          assert!(is_event_device_path("/dev/input/event1"));
-@@ -1006,7 +1172,7 @@ mod tests {
+@@ -1006,7 +1175,7 @@ mod tests {
  
      #[test]
      fn start_fails_closed_without_devices() {
@@ -1020,7 +1023,7 @@ index f6154d3..9e32e22 100644
      }
  
      #[test]
-@@ -1019,7 +1185,7 @@ mod tests {
+@@ -1019,7 +1188,7 @@ mod tests {
          ];
          let one = std::fs::File::open("/dev/null").unwrap();
          let grabs = vec![(stock[0].clone(), OwnedFd::from(one))];
@@ -1029,7 +1032,7 @@ index f6154d3..9e32e22 100644
      }
  
      #[test]
-@@ -1045,7 +1211,7 @@ mod tests {
+@@ -1045,7 +1214,7 @@ mod tests {
              let stock = [PathBuf::from("/dev/input/event1")];
              let fd = OwnedFd::from(std::fs::File::open("/dev/null").unwrap());
              let grabs = vec![(stock[0].clone(), fd)];
@@ -1038,7 +1041,7 @@ index f6154d3..9e32e22 100644
              assert!(!is_same_stock_ui(pid, 0));
          }
      }
-@@ -1100,6 +1266,8 @@ mod tests {
+@@ -1100,6 +1269,8 @@ mod tests {
              menu_press: None,
              panel_lit,
              inputs_of: read_input_devices,
@@ -1047,7 +1050,7 @@ index f6154d3..9e32e22 100644
              policy: Policy::new(Instant::now()),
          };
          assert!(!t.inputs_still_grabbed());
-@@ -1123,6 +1291,8 @@ mod tests {
+@@ -1123,6 +1294,8 @@ mod tests {
              menu_press: None,
              panel_lit,
              inputs_of: read_input_devices,
@@ -1056,7 +1059,7 @@ index f6154d3..9e32e22 100644
              policy: Policy::new(Instant::now()),
          };
          assert!(!t.can_inject_menu());
-@@ -1142,6 +1312,8 @@ mod tests {
+@@ -1142,6 +1315,8 @@ mod tests {
              menu_press: None,
              panel_lit,
              inputs_of: read_input_devices,
@@ -1065,7 +1068,7 @@ index f6154d3..9e32e22 100644
              policy: Policy::new(Instant::now()),
          };
          assert!(t.can_inject_menu());
-@@ -1180,6 +1352,26 @@ mod tests {
+@@ -1180,6 +1355,26 @@ mod tests {
          );
      }
  
@@ -1092,7 +1095,7 @@ index f6154d3..9e32e22 100644
      #[test]
      fn a_new_warning_lights_the_screen() {
          let t0 = Instant::now();
-@@ -1267,7 +1459,9 @@ mod tests {
+@@ -1267,7 +1462,9 @@ mod tests {
      fn spawn_retrying(
          mut spawn: impl FnMut() -> std::io::Result<std::process::Child>,
      ) -> std::process::Child {
@@ -1103,7 +1106,7 @@ index f6154d3..9e32e22 100644
              match spawn() {
                  Ok(child) => return child,
                  Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => {
-@@ -1329,7 +1523,8 @@ mod tests {
+@@ -1329,7 +1526,8 @@ mod tests {
                  }
              });
              // The program itself: the child, or the child's own child under the script.
@@ -1113,7 +1116,7 @@ index f6154d3..9e32e22 100644
              let pid = loop {
                  let candidate = if under_watchdog {
                      std::fs::read_dir("/proc").unwrap().flatten().find_map(|e| {
-@@ -1390,6 +1585,8 @@ mod tests {
+@@ -1390,6 +1588,8 @@ mod tests {
                  menu_press: None,
                  panel_lit: || true,
                  inputs_of: |_| Some(vec![PathBuf::from("/dev/input/event1")]),
@@ -1122,7 +1125,7 @@ index f6154d3..9e32e22 100644
                  policy: Policy::new(paused_since),
              }
          }
-@@ -1593,10 +1790,15 @@ mod tests {
+@@ -1593,10 +1793,15 @@ mod tests {
  
      #[test]
      fn a_pipe_full_of_part_used_pages_counts_as_filling() {
@@ -1140,7 +1143,7 @@ index f6154d3..9e32e22 100644
          let (queued, capacity) = pipe_fill(&open_pipe(&pipe).unwrap()).unwrap();
          assert!(queued < capacity / 4 * 3, "{queued} of {capacity}");
          assert!(pipe_filling(&pipe));
-@@ -1609,34 +1811,62 @@ mod tests {
+@@ -1609,34 +1814,62 @@ mod tests {
          let t0 = Instant::now();
          let mut t = fake.takeover(t0);
          t.dropped = true;
@@ -1222,7 +1225,7 @@ index f6154d3..9e32e22 100644
          assert!(t.restart.is_none() && !t.abandoned());
      }
  
-@@ -1646,12 +1876,18 @@ mod tests {
+@@ -1646,12 +1879,18 @@ mod tests {
          fake.stop();
          let t0 = Instant::now();
          let mut t = fake.takeover(t0);
@@ -1243,7 +1246,34 @@ index f6154d3..9e32e22 100644
          fake.wait_resumed();
      }
  
-@@ -1730,12 +1966,34 @@ mod tests {
+@@ -1715,6 +1954,26 @@ mod tests {
+         }
+     }
+ 
++    #[test]
++    fn a_wake_refreshes_the_menu_press_deadline() {
++        let fake = FakeStockUi::spawn(false);
++        fake.stop();
++        let t0 = Instant::now();
++        let mut t = fake.takeover(t0);
++        t.panel_lit = || false; // dark: the first due press only wakes the panel
++        let menu = fake._dir.path().join("menu");
++        std::fs::write(&menu, b"").unwrap();
++        t.menu_device = Some(menu);
++        assert!(!t.tick(t0, true, None, None, Some(0x8b)), "queued");
++        let due = t0 + MENU_SETTLE;
++        assert!(t.tick(due, true, None, None, Some(0x8b)), "woke the panel");
++        let press = t.menu_press.as_ref().expect("a post-wake press is pending");
++        // The deadline was moved to a full window past the new (post-wake) due time, so a
++        // wake that landed near the old deadline cannot drop the real press unattempted.
++        assert_eq!(press.give_up, press.at + MENU_PRESS_GIVE_UP);
++        assert!(press.give_up > due + MENU_PRESS_GIVE_UP);
++    }
++
+     #[test]
+     fn a_warning_before_the_menu_press_is_sent_cancels_it() {
+         let fake = FakeStockUi::spawn(false);
+@@ -1730,12 +1989,34 @@ mod tests {
          assert!(!t.handing_back() && t.policy.paused, "taken back at once");
      }
  
@@ -1278,7 +1308,7 @@ index f6154d3..9e32e22 100644
          let (pipe, _writer) = pipe_with(fake._dir.path(), None);
          t.pipe = pipe.clone();
          let menu = fake._dir.path().join("menu");
-@@ -1776,6 +2034,8 @@ mod tests {
+@@ -1776,6 +2057,8 @@ mod tests {
          let t0 = Instant::now();
          let mut t = fake.takeover(t0);
          t.dropped = true;
@@ -1287,7 +1317,7 @@ index f6154d3..9e32e22 100644
          let menu = fake._dir.path().join("menu");
          std::fs::write(&menu, b"").unwrap();
          t.menu_device = Some(menu.clone());
-@@ -1822,4 +2082,247 @@ mod tests {
+@@ -1822,4 +2105,247 @@ mod tests {
              std::thread::sleep(Duration::from_millis(20));
          }
      }
