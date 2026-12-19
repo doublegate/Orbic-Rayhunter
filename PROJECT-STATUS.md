@@ -3,6 +3,26 @@
 Single source of truth for the current state of Orbic-Rayhunter. Other files point here instead
 of restating status. Updated at every sprint and phase boundary.
 
+- Last updated: 2026-12-18 (**v2.4.7 released and installed**; tag v2.4.7 on 191db9a, PR #105;
+  the device runs the tested v2.4.7 daemon `3d01f0ca...`, 15 detectors, `stock_ui_takeover` on,
+  config kept across the install).
+  - **Release:** <https://github.com/doublegate/Orbic-Rayhunter/releases/tag/v2.4.7>. Assets: orx,
+    the daemon (sha256 `3d01f0ca3e6c5d6a73cb102aa5ce3ff260fab1fe45c46c74a517bed185417f2a`, built
+    from the tag's 88-patch series, installed on the unit) and `rootshell` (byte-identical,
+    `c5eb9fe3...`). Review: agy (two rounds -- the first's four blocking findings, fixed; the
+    second clean), Codex and CodeRabbit; the rest is ticketed (T-OR-234).
+  - **v2.4.7** (patches 0086-0088 + host): a polish release. Host -- `orx install` keeps a device's
+    existing config (T-OR-173, `--reset-config` forces the template), `orx uninstall` removes only
+    what it deployed (T-OR-174), `orx check --shell` compares the daemon hash and boot hook (T-OR-190),
+    `orx pull-logs` collects the daemon log (T-OR-192), bundle hardening (T-OR-228). Daemon/lib --
+    an end-of-recording analyzer hook so `identity_disclosure` reports a disclosure whose copy never
+    arrives and reads the null cipher from the copy (T-OR-233, offline check matches the daemon); the
+    final QMDL size is written before the entry closes on shutdown (T-OR-183); takeover review
+    follow-ups (idempotent grab, bounded menu-press give-up) and a `keep_screen_on` option
+    (T-OR-229/231/075). The firmware tier (v2.5.0) stays reserved for a spare unit.
+  - **On the unit:** installed without `--config` over the verified backup
+    `2026-12-18-pre-v2.4.7-install`; config kept unchanged; on-device daemon hash matches the RC;
+    `orx check --shell` confirmed the daemon hash and boot hook; `:24` closed after.
 - Last updated: 2026-12-18 (**v2.4.6 released and installed**; tag v2.4.6 on fa78530, PR #103; the
   device runs the tested v2.4.6 daemon `6b7aa16b...` with 15 detectors, `identity_disclosure` now
   among them, and `stock_ui_takeover` on for the multi-day run).
