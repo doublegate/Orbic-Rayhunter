@@ -3,14 +3,30 @@
 Single source of truth for the current state of Orbic-Rayhunter. Other files point here instead
 of restating status. Updated at every sprint and phase boundary.
 
-- Last updated: 2026-12-18 (**v2.4.7 released and installed**; tag v2.4.7 on 191db9a, PR #105;
-  the device runs the tested v2.4.7 daemon `3d01f0ca...`, 15 detectors, `stock_ui_takeover` on,
-  config kept across the install).
-  - **Release:** <https://github.com/doublegate/Orbic-Rayhunter/releases/tag/v2.4.7>. Assets: orx,
-    the daemon (sha256 `3d01f0ca3e6c5d6a73cb102aa5ce3ff260fab1fe45c46c74a517bed185417f2a`, built
-    from the tag's 88-patch series, installed on the unit) and `rootshell` (byte-identical,
-    `c5eb9fe3...`). Review: agy (two rounds -- the first's four blocking findings, fixed; the
-    second clean), Codex and CodeRabbit; the rest is ticketed (T-OR-234).
+- Last updated: 2026-12-19 (**v2.5.0 released and installed**; tag v2.5.0 on 418f4df, PR #107;
+  the device runs the tested v2.5.0 daemon `e2b423f9...`, config kept across the install).
+  - **Release:** <https://github.com/doublegate/Orbic-Rayhunter/releases/tag/v2.5.0>. Assets: orx
+    (`e6af4ccf...`), the daemon (sha256 `e2b423f97f8cf4234522d2934a048beb7837570a4478711be2c9caa37be69d4b`,
+    built from the tag's 89-patch series, installed on the unit) and `rootshell` (byte-identical,
+    `c5eb9fe3...`). Review: agy (two rounds -- the first's blocking docs/behaviour contradiction,
+    fixed; the second "none found"), Codex ("no major issues") and CodeRabbit (Low merge risk, all
+    threads resolved).
+  - **v2.5.0** (patch 0089 + host + docs): the **non-destructive subset** of the Phase 12 firmware /
+    low-level tier. **Deferred by decision** (the destructive EDL/boot write-class cluster -- the
+    T-OR-147 drill deliberately induces a non-booting state over an EDL restore verb never run on
+    this hardware, with no proven offline unbrick path): T-OR-147, T-OR-149, T-OR-153, T-OR-194.
+    Shipped: **T-OR-152** opt-in `power_profile` daemon config (patch 0089; default `stock` no-op;
+    `battery` prefers a power-saving CPU governor, else caps the peak frequency on the RC400L
+    `scaling_max_freq` 1.306->0.998 GHz; runtime sysfs only, reverts on reboot); **T-OR-151**
+    `orx services` read-only process-footprint + `/etc/init.d` inventory over `:24` (device strings
+    sanitised); **T-OR-154** read-only NV/EFS2 enumeration documented (never live values); **T-OR-150**
+    OTA-suppression persistence re-confirmed under the active SIM; **T-OR-148** assessed not needed
+    (T-OR-099 contention RE suffices). Follow-ups ticketed (T-OR-235: `PROC_CMD` single-`awk` probe,
+    `/etc/rc*.d` boot-enabled state).
+  - **On the unit (v2.5.0):** installed without `--config` over the verified backup
+    `2026-12-19-pre-v2.5.0-install` (mirrored to the NAS); config kept unchanged; on-device daemon
+    hash matches the RC (`e2b423f9...`); `orx check --shell` confirmed the daemon hash and boot hook;
+    OTA block persists across the reboot; `:24` closed after.
   - **v2.4.7** (patches 0086-0088 + host): a polish release. Host -- `orx install` keeps a device's
     existing config (T-OR-173, `--reset-config` forces the template), `orx uninstall` removes only
     what it deployed (T-OR-174), `orx check --shell` compares the daemon hash and boot hook (T-OR-190),
