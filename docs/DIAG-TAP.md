@@ -41,8 +41,9 @@ password = "<a long random password>"
 port = 43555
 ```
 
-`orx install` replaces `config.toml` unless you pass your edited copy with `--config`. Keep that
-copy, which now holds the password, in an untracked owner-only file (for example under the
+`orx install` keeps the device's `config.toml` (T-OR-173), but `--reset-config` or `--config` replaces
+it, so pass your edited copy with `--config` if you reset. Keep that copy, which now holds the
+password, in an untracked owner-only file (for example under the
 gitignored `data/`, mode `0600`), never in the tracked `device/config/config.orbic.toml`. The port
 must not be the web UI's port; the daemon refuses it.
 

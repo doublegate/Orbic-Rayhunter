@@ -833,6 +833,62 @@ pub struct PullOutcome {
     pub pulled: usize,
     pub skipped: usize,
     pub bytes: u64,
+    /// Where this pull stored the daemon's log (T-OR-192); `None` when the
+    /// daemon has no log route or the fetch failed (a warning says which).
+    pub daemon_log: Option<PathBuf>,
+}
+
+/// The file-name prefix and extension of a daemon log `orx pull-logs` stores:
+/// `rayhunter-log-<UTC YYYYMMDDTHHMMSSZ>.log` (T-OR-192).
+pub const DAEMON_LOG_PREFIX: &str = "rayhunter-log-";
+const DAEMON_LOG_EXT: &str = "log";
+/// The largest daemon log fetched (the device rotates it at 10 MiB).
+const MAX_DAEMON_LOG: u64 = 16 * 1024 * 1024;
+
+/// Whether `name` is a daemon log stored by `orx pull-logs`: the prefix, a
+/// stamp of digits, `T`, `Z` and `-` (a name collision adds `-<pid>-<n>`), and
+/// `.log`. Nothing else in a pull directory has this shape, so no recording
+/// consumer (index, reanalyze, purge, cells, bundle) ever reads one.
+pub fn is_daemon_log_name(name: &str) -> bool {
+    name.strip_prefix(DAEMON_LOG_PREFIX)
+        .and_then(|r| r.strip_suffix(".log"))
+        .is_some_and(|stamp| {
+            stamp.bytes().next().is_some_and(|b| b.is_ascii_digit())
+                && stamp
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || matches!(b, b'T' | b'Z' | b'-'))
+        })
+}
+
+/// Fetch the daemon's current log (`GET /api/log`, which serves
+/// `/data/rayhunter/rayhunter.log`) into a new owner-only file named for the
+/// pull time, so a later pull never overwrites it. `rayhunter.log.1` (the log of
+/// the previous daemon run) has no API route; it is only reachable over the
+/// `:24` shell, which pull-logs never opens. `Ok(None)` on a 404 (a daemon
+/// without the route).
+fn fetch_daemon_log(
+    addr: SocketAddr,
+    dir: &Path,
+    timeout: Duration,
+    now: i64,
+) -> Result<Option<PathBuf>, String> {
+    let mut body = Vec::new();
+    match http_get_to(addr, "/api/log", &mut body, MAX_DAEMON_LOG, timeout) {
+        Ok(_) => {}
+        Err(PullError::NotFound) => return Ok(None),
+        Err(e) => return Err(e.to_string()),
+    }
+    let stamp: String = crate::subcmd::format_time(now)
+        .chars()
+        .filter(|c| !matches!(c, '-' | ':'))
+        .collect();
+    create_exclusive(
+        dir,
+        &format!("{DAEMON_LOG_PREFIX}{stamp}"),
+        DAEMON_LOG_EXT,
+        &body,
+    )
+    .map(Some)
 }
 
 /// Download all recordings to `dir`. `completed` recordings already present with
@@ -983,6 +1039,7 @@ pub fn pull_logs_at(
         pulled: 0,
         skipped: 0,
         bytes: 0,
+        daemon_log: None,
     };
     let mut manifest_lines = Vec::new();
     let mut new_state: Vec<(String, u64)> = Vec::new();
@@ -1077,14 +1134,32 @@ pub fn pull_logs_at(
             new_state.push((r.name.clone(), sz));
         }
     }
+    // The daemon's own log (T-OR-192). Best effort, like the metadata: a failure
+    // is reported and the recordings already pulled are kept.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    match fetch_daemon_log(addr, dir, timeout, now) {
+        Ok(Some(path)) => {
+            if let Some(n) = path.file_name().and_then(|n| n.to_str()) {
+                fresh.insert(n.to_string());
+            }
+            outcome.bytes += std::fs::metadata(&path).map_or(0, |m| m.len());
+            outcome.daemon_log = Some(path);
+        }
+        Ok(None) => eprintln!("note: the daemon has no /api/log route; its log was not pulled"),
+        Err(e) => eprintln!("warning: daemon log not pulled: {e}"),
+    }
     write_pull_metadata(addr, dir, timeout);
-    // Build the manifest from EVERY .qmdl/.ndjson present in `dir`, not only this
-    // run's recordings, so a previously pulled capture that has since been purged
-    // off the device keeps its entry (its file is still here). Written atomically.
+    // Build the manifest from EVERY .qmdl/.ndjson and pulled daemon log present
+    // in `dir`, not only this run's, so a previously pulled capture that has
+    // since been purged off the device keeps its entry (its file is still here).
+    // Written atomically.
     for entry in std::fs::read_dir(dir).map_err(|e| format!("read {}: {e}", dir.display()))? {
         let path = entry.map_err(|e| format!("read dir entry: {e}"))?.path();
         let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        let capture_name = name.ends_with(".qmdl") || name.ends_with(".ndjson");
+        let capture_name =
+            name.ends_with(".qmdl") || name.ends_with(".ndjson") || is_daemon_log_name(name);
         // Never hash THROUGH a symlink into the manifest `purge --pulled`
         // trusts: a capture-named symlink fails closed (as `orx verify` does).
         if capture_name
@@ -1887,10 +1962,11 @@ mod tests {
             ("/api/qmdl/1796", "BBBB"),
             ("/api/analysis-report/1796", "{\"report_version\":2}\n"),
         ];
-        // Run 1: manifest + both recordings' qmdl+ndjson+gps(404) + 2 metadata = 9.
-        // Run 2: manifest + 1795's missing gps(404) + the live 1796's
-        // qmdl+ndjson+gps(404) + 2 metadata = 7 (1795's QMDL is skipped).
-        let addr = serve(16, routes);
+        // Run 1: manifest + both recordings' qmdl+ndjson+gps(404) + log(404) + 2
+        // metadata = 10. Run 2: manifest + 1795's missing gps(404) + the live
+        // 1796's qmdl+ndjson+gps(404) + log(404) + 2 metadata = 8 (1795's QMDL is
+        // skipped).
+        let addr = serve(18, routes);
         let dir = tmp();
 
         let o1 = pull_logs_at(addr, &dir, Duration::from_secs(3)).unwrap();
@@ -1914,10 +1990,10 @@ mod tests {
             ("/api/qmdl-manifest", manifest),
             ("/api/qmdl/1795", "AAAAA"),
         ];
-        // Each run also asks for the GPS file (404) and 2 metadata routes (404).
-        // Run 1: manifest + qmdl + ndjson(404) + 3 = 6. Run 2: manifest +
-        // ndjson(404) + 3 = 5 (the QMDL is NOT re-downloaded). Run 3: 5.
-        let addr = serve(16, routes);
+        // Each run also asks for the GPS file, the log and 2 metadata routes (all
+        // 404). Run 1: manifest + qmdl + ndjson(404) + 4 = 7. Run 2: manifest +
+        // ndjson(404) + 4 = 6 (the QMDL is NOT re-downloaded). Run 3: 6.
+        let addr = serve(19, routes);
         let parent = tmp();
         let dir = parent.join("captures");
 
@@ -2306,5 +2382,113 @@ mod tests {
                 .and_then(crate::json::Json::as_str),
             Some("2.4.3[31m")
         );
+    }
+
+    // --- T-OR-192: the daemon log ---
+
+    fn log_files(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| is_daemon_log_name(n))
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn the_daemon_log_is_kept_per_pull_and_manifested() {
+        use std::os::unix::fs::PermissionsExt;
+        let manifest =
+            r#"{"entries":[{"name":"1795","qmdl_size_bytes":5,"stop_reason":"UserRequested"}]}"#;
+        let routes = vec![
+            ("/api/qmdl-manifest", manifest),
+            ("/api/qmdl/1795", "AAAAA"),
+            ("/api/log", "INFO daemon started, home PLMN 001-01\n"),
+        ];
+        let addr = serve(20, routes);
+        let dir = tmp();
+        let o1 = pull_logs_at(addr, &dir, Duration::from_secs(3)).unwrap();
+        let first = o1.daemon_log.expect("the log was pulled");
+        let o2 = pull_logs_at(addr, &dir, Duration::from_secs(3)).unwrap();
+        let second = o2.daemon_log.expect("the log was pulled again");
+        assert_ne!(
+            first, second,
+            "a later pull never overwrites an earlier log"
+        );
+        let logs = log_files(&dir);
+        assert_eq!(logs.len(), 2, "{logs:?}");
+        for l in &logs {
+            let p = dir.join(l);
+            assert_eq!(
+                std::fs::read_to_string(&p).unwrap(),
+                "INFO daemon started, home PLMN 001-01\n"
+            );
+            let mode = std::fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "the log holds identifiers");
+        }
+        let text = std::fs::read_to_string(dir.join("PULL-MANIFEST.txt")).unwrap();
+        let listed = parse_pull_manifest(&text).unwrap();
+        for l in &logs {
+            assert!(listed.contains_key(l), "{l} not in the manifest: {text}");
+        }
+        // Recording consumers do not take a log for a recording.
+        let index = crate::archive::build_index(&dir).unwrap();
+        assert_eq!(index.len(), 1);
+        // A log changed after it was pulled is caught like a capture.
+        std::fs::write(dir.join(&logs[0]), b"edited").unwrap();
+        let err = pull_logs_at(addr, &dir, Duration::from_secs(3))
+            .err()
+            .expect("a changed log fails the pull");
+        assert!(err.contains("no longer matches"), "{err}");
+    }
+
+    #[test]
+    fn a_failed_log_fetch_does_not_fail_the_pull() {
+        let manifest = r#"{"entries":[],"current_entry":null}"#;
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for _ in 0..4 {
+                let Ok((mut s, _)) = l.accept() else { break };
+                let mut req = [0u8; 2048];
+                let n = s.read(&mut req).unwrap_or(0);
+                let line = String::from_utf8_lossy(&req[..n]).to_string();
+                let resp = if line.starts_with("GET /api/qmdl-manifest ") {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{manifest}",
+                        manifest.len()
+                    )
+                } else {
+                    "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\n\r\n".to_string()
+                };
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+        let dir = tmp();
+        let o = pull_logs_at(addr, &dir, Duration::from_secs(3)).unwrap();
+        assert!(o.daemon_log.is_none());
+        assert!(log_files(&dir).is_empty());
+    }
+
+    #[test]
+    fn daemon_log_names_are_recognised_exactly() {
+        for ok in [
+            "rayhunter-log-20261218T100000Z.log",
+            "rayhunter-log-20261218T100000Z-4242-1.log",
+        ] {
+            assert!(is_daemon_log_name(ok), "{ok}");
+        }
+        for bad in [
+            "rayhunter-log-.log",
+            "rayhunter-log-x.log",
+            "rayhunter.log",
+            "rayhunter-log-20261218T100000Z.log.tmp",
+            "1795.qmdl",
+            "rayhunter-log-20261218T100000Z.qmdl",
+        ] {
+            assert!(!is_daemon_log_name(bad), "{bad}");
+        }
     }
 }

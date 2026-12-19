@@ -37,8 +37,10 @@ settled. The layered mitigations:
   session's log is unbounded until the next restart.
 - **Recovery** when the wedge comes from outside rayhunter: `orx rescue` reads `df` and recordings
   over the root shell when `:8080` is down ([BACKUP-AND-RECOVERY.md](BACKUP-AND-RECOVERY.md)).
-  No `orx` command pulls `rayhunter.log` or `rayhunter.log.1` yet (T-OR-192); read them over the
-  `:24` shell (`/data/rayhunter/rayhunter.log*`) when diagnosing.
+  `orx pull-logs` saves the current `rayhunter.log` (from `GET /api/log`) into each pull as a dated
+  `rayhunter-log-*.log` (T-OR-192, v2.5.0; [HOST-PIPELINE.md](HOST-PIPELINE.md)). `rayhunter.log.1`
+  has no API route: read it over the `:24` shell (`/data/rayhunter/rayhunter.log.1`) when
+  diagnosing.
 
 ## Daemon supervision (T-OR-074, patch 0027)
 

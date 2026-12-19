@@ -298,6 +298,19 @@ pub fn private_temp_dir(tag: &str) -> Result<std::path::PathBuf, String> {
     Err("could not create a private temporary directory".to_string())
 }
 
+/// `p` without its trailing `/`s, compared as bytes so a non-UTF-8 path is kept
+/// intact (a lossy conversion would name a different file). `lstat` of `link/`
+/// follows the link, so callers that must see a symlink itself use this form.
+/// A path of slashes only becomes empty.
+pub fn without_trailing_slashes(p: &Path) -> std::path::PathBuf {
+    use std::os::unix::ffi::OsStrExt;
+    let mut b = p.as_os_str().as_bytes();
+    while let Some(rest) = b.strip_suffix(b"/") {
+        b = rest;
+    }
+    std::path::PathBuf::from(std::ffi::OsStr::from_bytes(b))
+}
+
 /// Great-circle distance in kilometres (haversine).
 pub fn distance_km(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
     let (p1, p2) = (lat1.to_radians(), lat2.to_radians());
@@ -380,6 +393,16 @@ mod tests {
         ] {
             assert_eq!(parse_time(bad), None, "{bad}");
         }
+    }
+
+    #[test]
+    fn trailing_slashes_are_trimmed_bytewise() {
+        use std::os::unix::ffi::OsStrExt;
+        let raw = std::ffi::OsStr::from_bytes(b"/x/caf\xe9//");
+        let bare = without_trailing_slashes(Path::new(raw));
+        assert_eq!(bare.as_os_str().as_bytes(), b"/x/caf\xe9", "non-UTF-8 kept");
+        assert_eq!(without_trailing_slashes(Path::new("a/b")), Path::new("a/b"));
+        assert_eq!(without_trailing_slashes(Path::new("//")), Path::new(""));
     }
 
     #[test]

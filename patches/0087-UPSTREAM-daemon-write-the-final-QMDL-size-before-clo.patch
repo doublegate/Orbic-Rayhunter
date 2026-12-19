@@ -1,0 +1,114 @@
+From 39f8461db2a7bfea380639ca300a401c5483273f Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Fri, 18 Dec 2026 19:09:48 -0500
+Subject: [UPSTREAM] daemon: write the final QMDL size before closing the entry
+ on shutdown
+
+On shutdown the entry was closed before the diag thread wrote its final QMDL
+size, so the size update found no current entry (logged NoCurrentEntry, present
+in upstream v0.13.0) and the final size was lost. Move the close into the diag
+thread's Exit path, after stop_current_recording, so the size is written while
+the entry is still current and only then is the entry closed.
+---
+ daemon/src/diag.rs       | 10 ++++++++++
+ daemon/src/main.rs       | 13 ++++---------
+ daemon/src/qmdl_store.rs | 23 +++++++++++++++++++++++
+ 3 files changed, 37 insertions(+), 9 deletions(-)
+
+diff --git a/daemon/src/diag.rs b/daemon/src/diag.rs
+index 785d204..727db1a 100644
+--- a/daemon/src/diag.rs
++++ b/daemon/src/diag.rs
+@@ -716,7 +716,17 @@ pub fn run_diag_read_thread(
+                         Some(DiagDeviceCtrlMessage::Exit) | None => {
+                             info!("Diag reader thread exiting...");
+                             let mut qmdl_store = qmdl_store_lock.write().await;
++                            // Write the final QMDL size (stop_current_recording) BEFORE
++                            // closing the entry, so the size has a current entry to apply
++                            // to and is not lost -- T-OR-183.
+                             diag_task.stop_current_recording(qmdl_store.deref_mut()).await;
++                            if qmdl_store.current_entry.is_some() {
++                                info!("Closing current QMDL entry...");
++                                if let Err(e) = qmdl_store.close_current_entry().await {
++                                    error!("couldn't close current entry on shutdown: {e}");
++                                }
++                                info!("Done!");
++                            }
+                             return Ok(())
+                         },
+                         Some(DiagDeviceCtrlMessage::DeleteEntry { name, response_tx }) => {
+diff --git a/daemon/src/main.rs b/daemon/src/main.rs
+index 6ac6bbf..0152291 100644
+--- a/daemon/src/main.rs
++++ b/daemon/src/main.rs
+@@ -277,7 +277,6 @@ fn run_shutdown_thread(
+     task_tracker: &TaskTracker,
+     diag_device_sender: Sender<DiagDeviceCtrlMessage>,
+     shutdown_token: CancellationToken,
+-    qmdl_store_lock: Arc<RwLock<RecordingStore>>,
+     analysis_tx: Sender<AnalysisCtrlMessage>,
+ ) -> JoinHandle<Result<(), RayhunterError>> {
+     info!("create shutdown thread");
+@@ -292,13 +291,10 @@ fn run_shutdown_thread(
+             _ = shutdown_token.cancelled() => {}
+         }
+ 
+-        let mut qmdl_store = qmdl_store_lock.write().await;
+-        if qmdl_store.current_entry.is_some() {
+-            info!("Closing current QMDL entry...");
+-            qmdl_store.close_current_entry().await?;
+-            info!("Done!");
+-        }
+-
++        // The diag thread owns the recording: it stops the current entry (writing its
++        // final QMDL size) and then closes it, in that order, on Exit. Closing it here
++        // first would leave that size update with no current entry to apply to (it is
++        // logged as NoCurrentEntry) and drop the final size -- T-OR-183.
+         shutdown_token.cancel();
+         diag_device_sender
+             .send(DiagDeviceCtrlMessage::Exit)
+@@ -436,7 +432,6 @@ async fn run_with_config(
+         &task_tracker,
+         diag_tx.clone(),
+         shutdown_token.clone(),
+-        qmdl_store_lock.clone(),
+         analysis_tx.clone(),
+     );
+ 
+diff --git a/daemon/src/qmdl_store.rs b/daemon/src/qmdl_store.rs
+index 40d0bb3..e5b0f37 100644
+--- a/daemon/src/qmdl_store.rs
++++ b/daemon/src/qmdl_store.rs
+@@ -1569,6 +1569,29 @@ mod tests {
+         assert_eq!(reloaded.manifest.entries[0].upload_time, Some(upload_time));
+     }
+ 
++    #[tokio::test]
++    async fn the_final_qmdl_size_must_be_written_before_the_entry_is_closed() {
++        // T-OR-183: shutdown writes the final QMDL size, then closes the entry, in
++        // that order. This pins the contract the ordering relies on: the size update
++        // needs a current entry, and once the entry is closed the update is refused
++        // (the lost-size / NoCurrentEntry symptom the reorder avoids).
++        let dir = make_temp_dir();
++        let mut store = RecordingStore::create(dir.path()).await.unwrap();
++        let _ = store.new_entry(GpsMode::Disabled).await.unwrap();
++
++        store.update_current_entry_qmdl_size(4096).await.unwrap();
++        assert_eq!(store.manifest.entries[0].qmdl_size_bytes, 4096);
++
++        store.close_current_entry().await.unwrap();
++
++        assert!(matches!(
++            store.update_current_entry_qmdl_size(8192).await,
++            Err(RecordingStoreError::NoCurrentEntry)
++        ));
++        let reloaded = RecordingStore::load(dir.path()).await.unwrap();
++        assert_eq!(reloaded.manifest.entries[0].qmdl_size_bytes, 4096);
++    }
++
+     #[tokio::test]
+     async fn test_mark_entry_as_uploaded_missing_entry() {
+         let dir = make_temp_dir();
+-- 
+2.56.1
+

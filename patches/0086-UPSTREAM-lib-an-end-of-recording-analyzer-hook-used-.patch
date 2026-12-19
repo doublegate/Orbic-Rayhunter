@@ -1,0 +1,466 @@
+From bc970652f2aceaf2593c89b90130c09530d962e8 Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Fri, 18 Dec 2026 19:09:48 -0500
+Subject: [UPSTREAM] lib: an end-of-recording analyzer hook, used by
+ identity_disclosure
+
+Analyzers had no way to emit anything they were still holding when a recording
+ended. Add Analyzer::finish (default none), run by Harness::finish into a final
+row and written by the daemon's AnalysisWriter::close.
+
+identity_disclosure uses it: an IMEI/IMEISV Identity Response whose uplink copy
+never arrives before the recording ends is now reported at the end (High)
+rather than lost. It also no longer tracks NAS security state to recognise the
+null cipher -- a null-ciphered response is readable, so it is read straight from
+the copy -- which removes the sticky-state cases (an unanswered Security Mode
+Command, a context kept across TAU/Service/Detach). Analyzer version -> 2.
+---
+ daemon/src/analysis.rs                  |  11 +-
+ lib/src/analysis/analyzer.rs            |  74 ++++++++-
+ lib/src/analysis/identity_disclosure.rs | 203 +++++++++++++++---------
+ 3 files changed, 205 insertions(+), 83 deletions(-)
+
+diff --git a/daemon/src/analysis.rs b/daemon/src/analysis.rs
+index 08a741b..0c21461 100644
+--- a/daemon/src/analysis.rs
++++ b/daemon/src/analysis.rs
+@@ -113,8 +113,17 @@ impl AnalysisWriter {
+         Ok(())
+     }
+ 
+-    // Flushes any pending I/O to disk before dropping the writer
++    // Writes any end-of-recording events the analyzers held, then flushes to disk.
+     pub async fn close(mut self) -> Result<(), std::io::Error> {
++        let row = self.harness.finish();
++        if !row.is_empty() {
++            if self.report_live {
++                for (index, event) in row.indexed_events() {
++                    crate::live_status::record_event(index, event.event_type, &event.message);
++                }
++            }
++            self.write(&row).await?;
++        }
+         self.writer.flush().await?;
+         Ok(())
+     }
+diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
+index 6c02c0b..00dc2ed 100644
+--- a/lib/src/analysis/analyzer.rs
++++ b/lib/src/analysis/analyzer.rs
+@@ -469,6 +469,13 @@ pub trait Analyzer {
+     /// the Analyzer's heuristic.
+     fn get_version(&self) -> u32;
+ 
++    /// Called once after the last message of a recording. A stateful analyzer
++    /// emits here anything it was still holding (e.g. a disclosure whose expected
++    /// follow-up never arrived before the recording ended). The default is none.
++    fn finish(&mut self) -> Vec<Event> {
++        Vec::new()
++    }
++
+     /// Whether this analyzer also wants the events the OTHER analyzers raised
+     /// for each message (T-OR-139: an analyzer that fuses several detectors).
+     fn observes_events(&self) -> bool {
+@@ -1000,8 +1007,6 @@ impl Harness {
+             _ => self.packet_suffix(),
+         };
+         let packet_num = self.packet_num;
+-        let mut events = Vec::with_capacity(self.analyzers.len());
+-        let mut additional = Vec::new();
+         let mut raised_by: Vec<Vec<Event>> = self
+             .analyzers
+             .iter_mut()
+@@ -1029,9 +1034,18 @@ impl Harness {
+                 }
+             }
+         }
++        self.fill_row(row, raised_by, &packet_str);
++    }
++
++    /// Slot each analyzer's events for `row`: its most severe event in its own
++    /// slot, the rest as `additional_events`, with `suffix` appended to every
++    /// message. Shared by per-message dispatch and end-of-recording `finish`.
++    fn fill_row(&self, row: &mut AnalysisRow, raised_by: Vec<Vec<Event>>, suffix: &str) {
++        let mut events = Vec::with_capacity(self.analyzers.len());
++        let mut additional = Vec::new();
+         for (index, mut raised) in raised_by.into_iter().enumerate() {
+             for event in &mut raised {
+-                event.message.push_str(&packet_str);
++                event.message.push_str(suffix);
+             }
+             // The most severe event takes the analyzer's slot (`max_by_key`
+             // keeps the LAST maximum, so search from the back to keep the first).
+@@ -1059,6 +1073,15 @@ impl Harness {
+         self.assert_events_match_analyzers(&row.events);
+     }
+ 
++    /// Run every analyzer's end-of-recording [`Analyzer::finish`] into one final
++    /// row. No packet is consumed; the row carries no packet timestamp.
++    pub fn finish(&mut self) -> AnalysisRow {
++        let raised_by: Vec<Vec<Event>> = self.analyzers.iter_mut().map(|a| a.finish()).collect();
++        let mut row = AnalysisRow::new();
++        self.fill_row(&mut row, raised_by, " (end of recording)");
++        row
++    }
++
+     fn packet_suffix(&self) -> String {
+         format!(" (packet {})", self.packet_num)
+     }
+@@ -1634,6 +1657,51 @@ mod tests {
+         assert!(row.additional_events[0].event.message.starts_with("second"));
+     }
+ 
++    // A test analyzer that raises nothing per message but one event at `finish`
++    // (T-OR-233: the end-of-recording hook).
++    struct FinishOnly;
++    impl Analyzer for FinishOnly {
++        fn get_name(&self) -> Cow<'_, str> {
++            Cow::from("finish only")
++        }
++        fn get_description(&self) -> Cow<'_, str> {
++            Cow::from("test analyzer that emits one event at end of recording")
++        }
++        fn get_version(&self) -> u32 {
++            0
++        }
++        fn analyze_information_element(
++            &mut self,
++            _ie: &InformationElement,
++            _packet_num: usize,
++            _timestamp: DateTime<FixedOffset>,
++        ) -> Option<Event> {
++            None
++        }
++        fn finish(&mut self) -> Vec<Event> {
++            vec![Event {
++                event_type: EventType::High,
++                message: "held to the end".to_string(),
++            }]
++        }
++    }
++
++    #[test]
++    fn finish_slots_end_of_recording_events_into_a_final_row() {
++        let mut harness = Harness::new();
++        harness.add_analyzer(Box::new(FinishOnly));
++        // Nothing while messages flow.
++        let row =
++            harness.analyze_qmdl_message(Ok(log_message(0, LogBody::IpTraffic { msg: vec![] })));
++        assert!(row.is_empty());
++        // The held event appears in the finish row, in the analyzer's slot, marked.
++        let end = harness.finish();
++        let slot = end.events[0].as_ref().unwrap();
++        assert_eq!(slot.event_type, EventType::High);
++        assert_eq!(slot.message, "held to the end (end of recording)");
++        assert!(end.additional_events.is_empty());
++    }
++
+     // A test analyzer that raises THREE events for every packet (T-OR-126):
+     // Low "a", Medium "b", Low "c".
+     struct ThreeEvents;
+diff --git a/lib/src/analysis/identity_disclosure.rs b/lib/src/analysis/identity_disclosure.rs
+index 8ccb6c1..f6848d8 100644
+--- a/lib/src/analysis/identity_disclosure.rs
++++ b/lib/src/analysis/identity_disclosure.rs
+@@ -52,15 +52,15 @@
+ //! delivers, matching `NASMessage::EMMMessage` directly, like the other NAS
+ //! analyzers here. That log also carries messages sent after the Security Mode
+ //! procedure, so a flagged IMSI disclosure was not necessarily sent in the clear
+-//! over the air. A Detach Request carrying the IMSI is not covered. A response
+-//! at the very end of a recording, before its uplink copy, is not reported.
++//! over the air. A Detach Request carrying the IMSI is not covered. A response still
++//! waiting for its copy when the recording ends is reported at the end (`finish`),
++//! rather than lost. It also reads the uplink RRC copy (`UlDcch`), not only the NAS.
+ 
+ use std::borrow::Cow;
+ 
+ use chrono::{DateTime, FixedOffset, TimeDelta};
+ use pycrate_rs::nas::NASMessage;
+ use pycrate_rs::nas::emm::EMMMessage;
+-use pycrate_rs::nas::generated::emm::emm_security_mode_command::NASSecAlgoCiphAlgo::EPSEncryptionAlgorithmEEA0Null;
+ use pycrate_rs::nas::mobile_identity::IdentityType;
+ use telcom_parser::lte_rrc;
+ 
+@@ -169,22 +169,18 @@ struct Pending {
+ #[derive(Default)]
+ pub struct IdentityDisclosureAnalyzer {
+     pending: Option<Pending>,
+-    /// The security context in use has the null cipher, as far as the recording tells.
+-    null_cipher: bool,
+-    /// Whether the last Security Mode Command, not answered yet, chose the null cipher.
+-    proposed_null_cipher: Option<bool>,
+ }
+ 
+-/// The event for an IMEI/IMEISV response sent as `sent` (`None`: not seen).
+-fn device_identity_event(sent: Option<SentAs>, null_cipher: bool) -> Event {
++/// The event for an IMEI/IMEISV response sent as `sent` (`None`: no copy seen).
++fn device_identity_event(sent: Option<SentAs>) -> Event {
+     let (event_type, how) = match sent {
+-        Some(SentAs::Ciphered) if !null_cipher => (
++        Some(SentAs::Ciphered) => (
+             EventType::Informational,
+             "encrypted, over a secured connection: usually a routine equipment check",
+         ),
+-        Some(SentAs::Ciphered | SentAs::NullCiphered) => (
++        Some(SentAs::NullCiphered) => (
+             EventType::Medium,
+-            "over a secured connection that uses the null cipher, so readable by anyone",
++            "with the null cipher, so readable by anyone",
+         ),
+         Some(SentAs::IntegrityOnly) => (
+             EventType::Medium,
+@@ -212,12 +208,6 @@ impl IdentityDisclosureAnalyzer {
+         Self::default()
+     }
+ 
+-    /// Whether "ciphered" may mean the null cipher. A command that chose it counts from
+-    /// the start, not only once the UE has accepted it.
+-    fn may_be_null_cipher(&self) -> bool {
+-        self.null_cipher || self.proposed_null_cipher == Some(true)
+-    }
+-
+     /// Count one more packet since a pending response; its event once it has
+     /// waited too long.
+     fn expire(&mut self, timestamp: DateTime<FixedOffset>) -> Option<Event> {
+@@ -227,7 +217,7 @@ impl IdentityDisclosureAnalyzer {
+             return None;
+         }
+         self.pending = None;
+-        Some(device_identity_event(None, self.may_be_null_cipher()))
++        Some(device_identity_event(None))
+     }
+ 
+     /// Every event one message raises, in order.
+@@ -249,24 +239,13 @@ impl IdentityDisclosureAnalyzer {
+                         uplink_nas(msg).and_then(|nas| sent_as(nas, pending.identity))
+                 {
+                     self.pending = None;
+-                    events.push(device_identity_event(Some(sent), self.may_be_null_cipher()));
++                    events.push(device_identity_event(Some(sent)));
+                 }
+                 return events;
+             }
+             _ => return events,
+         };
+         match emm {
+-            EMMMessage::EMMSecurityModeCommand(command) => {
+-                self.proposed_null_cipher =
+-                    Some(command.nas_sec_algo.inner.ciph_algo == EPSEncryptionAlgorithmEEA0Null);
+-            }
+-            EMMMessage::EMMSecurityModeComplete(_) => {
+-                if let Some(null) = self.proposed_null_cipher.take() {
+-                    self.null_cipher = null;
+-                }
+-            }
+-            // The UE keeps the context it had (TS 24.301 5.4.3.5).
+-            EMMMessage::EMMSecurityModeReject(_) => self.proposed_null_cipher = None,
+             EMMMessage::EMMIdentityResponse(resp) => match resp.id.inner.identity_type() {
+                 IdentityType::Imsi => events.push(Event {
+                     event_type: EventType::Medium,
+@@ -285,22 +264,20 @@ impl IdentityDisclosureAnalyzer {
+                     };
+                     // One still waiting will not be matched any more.
+                     if self.pending.replace(next).is_some() {
+-                        events.push(device_identity_event(None, self.may_be_null_cipher()));
++                        events.push(device_identity_event(None));
+                     }
+                 }
+                 _ => {}
+             },
+-            EMMMessage::EMMAttachRequest(req) => {
+-                // A new attempt: a command left unanswered before it is void.
+-                self.proposed_null_cipher = None;
+-                if req.epsid.inner.identity_type() == IdentityType::Imsi {
+-                    events.push(Event {
+-                        event_type: EventType::Low,
+-                        message: "Attach Request used the IMSI as its EPS mobile identity \
+-                                  instead of a GUTI"
+-                            .to_string(),
+-                    });
+-                }
++            EMMMessage::EMMAttachRequest(req)
++                if req.epsid.inner.identity_type() == IdentityType::Imsi =>
++            {
++                events.push(Event {
++                    event_type: EventType::Low,
++                    message: "Attach Request used the IMSI as its EPS mobile identity \
++                              instead of a GUTI"
++                        .to_string(),
++                });
+             }
+             _ => {}
+         }
+@@ -329,8 +306,9 @@ impl Analyzer for IdentityDisclosureAnalyzer {
+     }
+ 
+     fn get_version(&self) -> u32 {
+-        // 1: the severity of an IMEI/IMEISV response follows how it was sent.
+-        1
++        // 2: a response still pending when the recording ends is reported (`finish`),
++        // and the null cipher is read from the copy rather than tracked as state.
++        2
+     }
+ 
+     /// One response waiting for its uplink copy can expire on a message that raises
+@@ -359,6 +337,16 @@ impl Analyzer for IdentityDisclosureAnalyzer {
+             HeuristicInput::External(_) => Vec::new(),
+         }
+     }
++
++    fn finish(&mut self) -> Vec<Event> {
++        // A response still waiting for its uplink copy when the recording ends is a
++        // disclosure the copy never got to downgrade: report it rather than lose it.
++        self.pending
++            .take()
++            .map(|_| device_identity_event(None))
++            .into_iter()
++            .collect()
++    }
+ }
+ 
+ #[cfg(test)]
+@@ -508,45 +496,21 @@ mod tests {
+     }
+ 
+     #[test]
+-    fn encryption_with_the_null_cipher_does_not_count() {
+-        let (null, strong) = (0x02, 0x22); // EEA0/EIA2, EEA2/EIA2
+-        let (complete, reject) = (|| emm_message(94, &[]), || emm_message(95, &[0x17]));
+-        let mut analyzer = IdentityDisclosureAnalyzer::new();
+-        let mut rated = |before: Vec<InformationElement>| {
+-            run(&mut analyzer, before);
+-            let sent = vec![response(IMEISV), uplink(&as_sent(IMEISV, 2))];
+-            run(&mut analyzer, sent)[0].1
+-        };
+-        assert_eq!(rated(vec![]), EventType::Informational);
+-        // Chosen but not accepted yet: assume the worst.
+-        assert_eq!(rated(vec![security_mode_command(null)]), EventType::Medium);
+-        // Rejected: the context before it stays.
+-        assert_eq!(rated(vec![reject()]), EventType::Informational);
+-        assert_eq!(
+-            rated(vec![security_mode_command(null), complete()]),
+-            EventType::Medium
+-        );
+-        // A rejected or unanswered stronger choice does not end the null cipher.
+-        assert_eq!(
+-            rated(vec![security_mode_command(strong), reject()]),
+-            EventType::Medium
+-        );
+-        assert_eq!(
+-            rated(vec![security_mode_command(strong)]),
+-            EventType::Medium
+-        );
+-        assert_eq!(rated(vec![complete()]), EventType::Informational);
+-        // Never answered: void once the UE starts over.
+-        let attach = emm_message(ATTACH_REQUEST, &hex(GUTI_ATTACH));
+-        assert_eq!(
+-            rated(vec![security_mode_command(null), attach]),
+-            EventType::Informational
++    fn a_security_mode_command_no_longer_downgrades_a_ciphered_response() {
++        // A genuinely encrypted (unreadable) response is Informational regardless of a
++        // Security Mode Command in the recording: a real null cipher leaves the copy
++        // readable, which the next test covers, so no security state is tracked.
++        let eea0 = security_mode_command(0x02); // EEA0/EIA2
++        let seen = run(
++            &mut IdentityDisclosureAnalyzer::new(),
++            vec![eea0, response(IMEISV), uplink(&as_sent(IMEISV, 2))],
+         );
++        assert_eq!(seen, [(2, EventType::Informational)]);
+     }
+ 
+     #[test]
+     fn a_ciphered_header_over_a_readable_response_is_the_null_cipher() {
+-        // No Security Mode Command in the recording: the UE resumed its context.
++        // A ciphered header over content that reads back as the response: the null cipher.
+         let mut sent = as_sent(IMEISV, 1);
+         sent[0] = 0x27;
+         let seen = run(
+@@ -704,4 +668,85 @@ mod tests {
+             collect_events(&mut analyzer, &[(InformationElement::GSM, packet_time(0))]).is_empty()
+         );
+     }
++
++    #[test]
++    fn finish_reports_a_response_whose_copy_never_arrived() {
++        let mut a = IdentityDisclosureAnalyzer::new();
++        let ie = response(IMEI);
++        assert!(
++            a.analyze_events(&HeuristicInput::InformationElement(&ie), 0, packet_time(0))
++                .is_empty()
++        );
++        let ev = a.finish();
++        assert_eq!(ev.len(), 1);
++        assert_eq!(ev[0].event_type, EventType::High);
++        assert!(ev[0].message.contains("not recorded"));
++        assert!(a.finish().is_empty(), "nothing left to flush");
++    }
++
++    #[test]
++    fn a_backward_clock_step_past_the_window_expires_a_pending_response() {
++        let ie = response(IMEISV);
++        let start = |a: &mut IdentityDisclosureAnalyzer| {
++            let input = HeuristicInput::InformationElement(&ie);
++            assert!(
++                a.analyze_events(&input, 0, packet_time_ms(10_000))
++                    .is_empty()
++            );
++        };
++        let skip = |a: &mut IdentityDisclosureAnalyzer, ms| {
++            a.analyze_events(&HeuristicInput::SkippedPacket, 1, packet_time_ms(ms))
++        };
++        // A small backward jitter within MAX_WAIT does not expire it.
++        let mut a = IdentityDisclosureAnalyzer::new();
++        start(&mut a);
++        assert!(skip(&mut a, 9_200).is_empty(), "0.8 s earlier");
++        // A larger backward step (abs > MAX_WAIT) expires it High.
++        let mut a = IdentityDisclosureAnalyzer::new();
++        start(&mut a);
++        let ev = skip(&mut a, 8_000); // 2 s earlier
++        assert_eq!(ev.len(), 1);
++        assert_eq!(ev[0].event_type, EventType::High);
++    }
++
++    #[test]
++    fn a_second_response_after_the_first_expired_is_reported_once() {
++        let mut a = IdentityDisclosureAnalyzer::new();
++        let first = response(IMEI);
++        assert!(
++            a.analyze_events(
++                &HeuristicInput::InformationElement(&first),
++                0,
++                packet_time_ms(0),
++            )
++            .is_empty()
++        );
++        // The first expires by time (a skipped packet past the window) -> High, once.
++        let ev = a.analyze_events(&HeuristicInput::SkippedPacket, 1, packet_time_ms(2_000));
++        assert_eq!(
++            ev.iter().map(|e| e.event_type).collect::<Vec<_>>(),
++            [EventType::High]
++        );
++        // A second response and its ciphered copy -> one Informational for the second.
++        let second = response(IMEISV);
++        assert!(
++            a.analyze_events(
++                &HeuristicInput::InformationElement(&second),
++                2,
++                packet_time_ms(2_010),
++            )
++            .is_empty()
++        );
++        let copy = uplink(&as_sent(IMEISV, 2));
++        let ev = a.analyze_events(
++            &HeuristicInput::InformationElement(&copy),
++            3,
++            packet_time_ms(2_020),
++        );
++        assert_eq!(
++            ev.iter().map(|e| e.event_type).collect::<Vec<_>>(),
++            [EventType::Informational]
++        );
++        assert!(a.finish().is_empty());
++    }
+ }
+-- 
+2.56.1
+

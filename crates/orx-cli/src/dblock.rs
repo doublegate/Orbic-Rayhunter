@@ -44,7 +44,8 @@ pub fn lock_with(db: &Path, wait: Duration) -> Result<DbLock, String> {
     // The database directory: created 0700 when missing, never a symlink (as
     // `subcmd::private_dir` treats it). Without trailing slashes: lstat of
     // `link/` follows the link and would miss it.
-    let db_bare = std::path::PathBuf::from(db.to_string_lossy().trim_end_matches('/'));
+    // Byte-wise, so a non-UTF-8 name is kept intact (T-OR-228).
+    let db_bare = crate::subcmd::without_trailing_slashes(db);
     let db = if db_bare.as_os_str().is_empty() {
         db
     } else {
@@ -199,5 +200,23 @@ mod tests {
         );
         let _ = std::fs::remove_file(&link);
         let _ = std::fs::remove_dir_all(&real);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_non_utf8_db_dir_with_a_trailing_slash_is_used_as_named() {
+        use std::os::unix::ffi::OsStrExt;
+        let base = db();
+        std::fs::create_dir_all(&base).unwrap();
+        let mut raw = base.as_os_str().as_bytes().to_vec();
+        raw.extend_from_slice(b"/caf\xe9/");
+        let slashed = PathBuf::from(std::ffi::OsStr::from_bytes(&raw));
+        let held = lock_with(&slashed, Duration::ZERO).unwrap();
+        // The directory created is the one named, not a lossy U+FFFD stand-in.
+        let named = base.join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+        assert!(lock_path(&named).is_file());
+        assert_eq!(std::fs::read_dir(&base).unwrap().count(), 1);
+        drop(held);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

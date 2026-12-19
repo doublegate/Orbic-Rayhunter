@@ -2,10 +2,18 @@
 //! daemon's `:8080` API (`/api/system-stats`, `/api/qmdl-manifest`) and probes a
 //! few ports, then prints a per-item `[ok]/[warn]/[fail]` summary. It never
 //! writes to the device.
+//!
+//! `--shell` (T-OR-190) adds two checks that need the `:24` root shell: the
+//! installed daemon's SHA-256 against `dist/SHA256SUMS`, and the `misc-daemon`
+//! boot hook. The shell is used only if it is already open; `orx check` never
+//! opens or closes it, and reports both checks as skipped (a failure, since they
+//! were asked for) when it is closed.
 
 use crate::json::Json;
 use crate::probe;
+use crate::transport::Shell;
 use std::net::SocketAddr;
+use std::path::Path;
 use std::time::Duration;
 
 /// Port the device-side `nc` root shell listens on when present (NOT
@@ -46,12 +54,163 @@ impl CheckReport {
     }
 }
 
-/// Run the health check against the device at `ip`.
-pub fn check(ip: &str, timeout: Duration) -> Result<CheckReport, String> {
+/// Run the health check against the device at `ip`. With `shell_sums`
+/// (`--shell`), also run [`shell_checks`] against that `SHA256SUMS`, over the
+/// `:24` shell only if it is already open.
+pub fn check(
+    ip: &str,
+    timeout: Duration,
+    shell_sums: Option<&Path>,
+) -> Result<CheckReport, String> {
     let daemon = probe::socket(ip, probe::RAYHUNTER_PORT)?;
     let rootshell = probe::socket(ip, ROOTSHELL_PORT)?;
     let installer = probe::socket(ip, INSTALLER_PORT)?;
-    Ok(check_inner(daemon, rootshell, installer, timeout))
+    let mut r = check_inner(daemon, rootshell, installer, timeout, shell_sums.is_some());
+    if let Some(sums) = shell_sums {
+        if probe::tcp_probe(rootshell, timeout) == probe::PortState::Open {
+            // Each command is a quick read (sha256sum of the daemon, cat of an
+            // init script); 30 s bounds a hung shell.
+            let mut shell = crate::transport::TcpShell::new(rootshell, Duration::from_secs(30));
+            r.items.extend(shell_checks(Some(&mut shell), sums));
+        } else {
+            r.items.extend(shell_checks(None, sums));
+        }
+    }
+    Ok(r)
+}
+
+/// The installed daemon and the init script `--shell` reads.
+const DAEMON_REMOTE: &str = "/data/rayhunter/rayhunter-daemon";
+const MISC_DAEMON: &str = "/etc/init.d/misc-daemon";
+/// The largest `SHA256SUMS` and `misc-daemon` read.
+const MAX_SUMS: u64 = 1024 * 1024;
+const MAX_MISC: usize = 256 * 1024;
+
+/// The `--shell` checks (T-OR-190), over `shell` when the `:24` shell is open
+/// (`None` when it is not: both are then reported as skipped, a failure). Every
+/// unreadable or unexpected result fails closed.
+pub fn shell_checks(shell: Option<&mut dyn Shell>, sums: &Path) -> Vec<(Level, String)> {
+    let Some(shell) = shell else {
+        let why = "skipped: the :24 root shell is not open (orx check never opens it; \
+                   open it, run again, then close it)";
+        return vec![
+            (Level::Fail, format!("installed daemon hash: {why}")),
+            (Level::Fail, format!("boot hook: {why}")),
+        ];
+    };
+    vec![daemon_hash_item(shell, sums), hook_item(shell)]
+}
+
+/// The installed daemon's SHA-256 (device `sha256sum`) against its `sums` entry.
+fn daemon_hash_item(shell: &mut dyn Shell, sums: &Path) -> (Level, String) {
+    let fail = |m: String| (Level::Fail, format!("installed daemon hash: {m}"));
+    let want = match read_sums(sums).and_then(|text| {
+        crate::install::sums_entry(&text, "rayhunter-daemon", &sums.display().to_string())
+    }) {
+        Ok(w) => w,
+        Err(e) => return fail(e),
+    };
+    let r = match shell.run(&format!("sha256sum {DAEMON_REMOTE}")) {
+        Ok(r) => r,
+        Err(e) => return fail(format!("the shell failed: {e}")),
+    };
+    if r.status != 0 {
+        return fail(format!(
+            "sha256sum exited {}: {:.120}",
+            r.status,
+            san(r.output.trim())
+        ));
+    }
+    let Some(got) = parse_sha256sum(&r.output, DAEMON_REMOTE) else {
+        return fail(format!(
+            "unreadable sha256sum output: {:.120}",
+            san(r.output.trim())
+        ));
+    };
+    if got.eq_ignore_ascii_case(&want) {
+        (
+            Level::Ok,
+            format!("installed daemon matches {} (sha256 {got})", sums.display()),
+        )
+    } else {
+        fail(format!(
+            "{DAEMON_REMOTE} is {got}, but {} lists {want} (a different build is installed)",
+            sums.display()
+        ))
+    }
+}
+
+/// The hash in a device `sha256sum <path>` output: exactly one non-empty line,
+/// `<64 hex>  <path>` (`None` for anything else).
+fn parse_sha256sum(output: &str, path: &str) -> Option<String> {
+    let lines: Vec<&str> = output.lines().filter(|l| !l.trim().is_empty()).collect();
+    let [line] = lines.as_slice() else {
+        return None;
+    };
+    let mut parts = line.split_whitespace();
+    let (hash, name) = (parts.next()?, parts.next()?);
+    let ok = parts.next().is_none()
+        && hash.len() == 64
+        && hash.bytes().all(|b| b.is_ascii_hexdigit())
+        && name == path;
+    ok.then(|| hash.to_ascii_lowercase())
+}
+
+/// The host `SHA256SUMS`: a regular file (never through a symlink), bounded, UTF-8.
+fn read_sums(path: &Path) -> Result<String, String> {
+    use std::io::Read;
+    let f = crate::pull::open_regular_nofollow(path)?
+        .ok_or_else(|| format!("{} not found (pass --sums <path>)", path.display()))?;
+    let mut bytes = Vec::new();
+    f.take(MAX_SUMS + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("read {}: {e}", path.display()))?;
+    if bytes.len() as u64 > MAX_SUMS {
+        return Err(format!(
+            "{} is larger than {MAX_SUMS} bytes",
+            path.display()
+        ));
+    }
+    String::from_utf8(bytes).map_err(|_| format!("{} is not UTF-8", path.display()))
+}
+
+/// The installed `misc-daemon`'s boot hook, from its exact bytes.
+fn hook_item(shell: &mut dyn Shell) -> (Level, String) {
+    let fail = |m: String| (Level::Fail, format!("boot hook: {m}"));
+    let mut sink = CappedSink {
+        buf: Vec::new(),
+        cap: MAX_MISC,
+    };
+    match shell.run_to(&format!("cat {MISC_DAEMON}"), &mut sink) {
+        Ok(0) => crate::install::hook_state(&sink.buf),
+        Ok(status) => fail(format!(
+            "cat {MISC_DAEMON} exited {status}: {:.120}",
+            san(String::from_utf8_lossy(&sink.buf).trim())
+        )),
+        Err(e) => fail(format!("cannot read {MISC_DAEMON}: {e}")),
+    }
+}
+
+/// A byte sink that refuses more than `cap` bytes (an init script is a few KiB).
+struct CappedSink {
+    buf: Vec<u8>,
+    cap: usize,
+}
+
+impl std::io::Write for CappedSink {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if self.buf.len() + data.len() > self.cap {
+            return Err(std::io::Error::other(format!(
+                "more than {} bytes",
+                self.cap
+            )));
+        }
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Core check against explicit addresses. The daemon API is queried on `daemon`
@@ -61,12 +220,15 @@ pub fn check(ip: &str, timeout: Duration) -> Result<CheckReport, String> {
 ///
 /// Fails closed: a broken or unexpected API response, or an exposed shell / stale
 /// installer listener, is a `Fail`, not a `Warn` -- the check must not report
-/// "healthy" when it cannot actually confirm health.
+/// "healthy" when it cannot actually confirm health. With `shell_opt_in`
+/// (`--shell`), an open root shell is what the user opened for the shell checks,
+/// so it is a `Warn` (close it when done) rather than a `Fail`.
 pub fn check_inner(
     daemon: SocketAddr,
     rootshell: SocketAddr,
     installer: SocketAddr,
     timeout: Duration,
+    shell_opt_in: bool,
 ) -> CheckReport {
     let mut r = CheckReport { items: Vec::new() };
 
@@ -151,13 +313,23 @@ pub fn check_inner(
             format!("daemon port {} unreachable", daemon.port()),
         ),
     }
-    report_closed_port(
-        &mut r,
-        "root shell",
-        rootshell,
-        "exposed; expected closed",
-        timeout,
-    );
+    if shell_opt_in && probe::tcp_probe(rootshell, timeout) == probe::PortState::Open {
+        r.push(
+            Level::Warn,
+            format!(
+                "root shell port {} is open (used by --shell; close it when done)",
+                rootshell.port()
+            ),
+        );
+    } else {
+        report_closed_port(
+            &mut r,
+            "root shell",
+            rootshell,
+            "exposed; expected closed",
+            timeout,
+        );
+    }
     report_closed_port(
         &mut r,
         "installer",
@@ -472,7 +644,7 @@ mod tests {
         );
         let rootshell = closed_addr();
         let installer = closed_addr();
-        let r = check_inner(daemon, rootshell, installer, Duration::from_secs(2));
+        let r = check_inner(daemon, rootshell, installer, Duration::from_secs(2), false);
         let text = r
             .items
             .iter()
@@ -498,7 +670,13 @@ mod tests {
         // A live listener for the "root shell" -> an OPEN port -> Fail.
         let shell = TcpListener::bind("127.0.0.1:0").unwrap();
         let shell_addr = shell.local_addr().unwrap();
-        let r = check_inner(daemon, shell_addr, closed_addr(), Duration::from_secs(2));
+        let r = check_inner(
+            daemon,
+            shell_addr,
+            closed_addr(),
+            Duration::from_secs(2),
+            false,
+        );
         assert!(!r.healthy(), "an exposed root shell must fail the check");
         assert!(
             r.items
@@ -629,7 +807,7 @@ mod tests {
         let t = Duration::from_millis(300);
         let a = |p| SocketAddr::from(([192, 0, 2, 1], p));
         let start = std::time::Instant::now();
-        let r = check_inner(a(8080), a(24), a(8081), t);
+        let r = check_inner(a(8080), a(24), a(8081), t, false);
         assert!(!r.healthy());
         assert!(r.items.iter().any(|(_, m)| m.contains("not checked")));
         assert!(!r.items.iter().any(|(l, _)| *l == Level::Ok));
@@ -651,7 +829,143 @@ mod tests {
     #[test]
     fn check_inner_fails_on_unparsable_stats() {
         let daemon = serve_stats("<html>not json</html>", r#"{"entries":[]}"#);
-        let r = check_inner(daemon, closed_addr(), closed_addr(), Duration::from_secs(2));
+        let r = check_inner(
+            daemon,
+            closed_addr(),
+            closed_addr(),
+            Duration::from_secs(2),
+            false,
+        );
         assert!(!r.healthy(), "unparsable system-stats must fail the check");
+    }
+
+    // --- T-OR-190: `--shell` ---
+
+    use crate::transport::CmdResult;
+    use crate::transport::fake::FakeShell;
+
+    /// A `SHA256SUMS` for `daemon` in `dir`, as `build.sh` writes it.
+    fn sums_for(dir: &Path, daemon: &[u8]) -> std::path::PathBuf {
+        let p = dir.join("SHA256SUMS");
+        std::fs::write(
+            &p,
+            format!("{}  rayhunter-daemon\n", crate::sha256::hex(daemon)),
+        )
+        .unwrap();
+        p
+    }
+
+    fn device(daemon: &[u8], misc: &[u8]) -> FakeShell {
+        let mut sh = FakeShell::default();
+        sh.fs.insert(DAEMON_REMOTE.into(), daemon.to_vec());
+        sh.responses.insert(
+            format!("cat {MISC_DAEMON}"),
+            CmdResult {
+                output: String::from_utf8(misc.to_vec()).unwrap(),
+                status: 0,
+            },
+        );
+        sh
+    }
+
+    #[test]
+    fn a_closed_shell_skips_both_checks_as_failures() {
+        let items = shell_checks(None, Path::new("dist/SHA256SUMS"));
+        assert_eq!(items.len(), 2);
+        assert!(
+            items
+                .iter()
+                .all(|(l, m)| *l == Level::Fail && m.contains("skipped")),
+            "{items:?}"
+        );
+        let r = CheckReport { items };
+        assert!(
+            !r.healthy(),
+            "asked-for checks that did not run fail the check"
+        );
+    }
+
+    #[test]
+    fn the_installed_daemon_is_compared_with_sha256sums() {
+        let d = crate::testutil::TestDir::new("checkshell");
+        let hooked = crate::install::insert_hook(&crate::install::tests::sample_stock()).unwrap();
+        let sums = sums_for(&d, b"daemon-bytes");
+        let items = shell_checks(Some(&mut device(b"daemon-bytes", &hooked)), &sums);
+        assert_eq!(items[0].0, Level::Ok, "{items:?}");
+        assert!(items[0].1.contains("matches"), "{items:?}");
+        // The synthetic stock is not the boot-verified one: hook intact, but a Warn.
+        assert_eq!(items[1].0, Level::Warn, "{items:?}");
+        // Another build installed.
+        let items = shell_checks(Some(&mut device(b"other-build", &hooked)), &sums);
+        assert_eq!(items[0].0, Level::Fail, "{items:?}");
+        assert!(items[0].1.contains("different build"), "{items:?}");
+        // No hook at all.
+        let stock = crate::install::tests::sample_stock();
+        let items = shell_checks(Some(&mut device(b"daemon-bytes", &stock)), &sums);
+        assert_eq!(items[1].0, Level::Fail, "{items:?}");
+        // A missing SHA256SUMS, or one without the daemon, fails closed.
+        let missing = d.join("nope");
+        let items = shell_checks(Some(&mut device(b"daemon-bytes", &hooked)), &missing);
+        assert_eq!(items[0].0, Level::Fail, "{items:?}");
+        std::fs::write(&sums, format!("{}  other\n", "a".repeat(64))).unwrap();
+        let items = shell_checks(Some(&mut device(b"daemon-bytes", &hooked)), &sums);
+        assert_eq!(items[0].0, Level::Fail, "{items:?}");
+    }
+
+    #[test]
+    fn unreadable_device_output_fails_closed() {
+        let d = crate::testutil::TestDir::new("checkshell");
+        let sums = sums_for(&d, b"daemon-bytes");
+        // No daemon on the device: sha256sum exits non-zero.
+        let mut sh = FakeShell::default();
+        let items = shell_checks(Some(&mut sh), &sums);
+        assert!(items.iter().all(|(l, _)| *l == Level::Fail), "{items:?}");
+        assert!(parse_sha256sum("", DAEMON_REMOTE).is_none());
+        let h = "a".repeat(64);
+        assert_eq!(
+            parse_sha256sum(&format!("{h}  {DAEMON_REMOTE}\n"), DAEMON_REMOTE),
+            Some(h.clone())
+        );
+        for bad in [
+            format!("{h}  /data/other"),
+            format!("{h}  {DAEMON_REMOTE}\n{h}  {DAEMON_REMOTE}"),
+            format!("{}  {DAEMON_REMOTE}", "g".repeat(64)),
+            format!("{h}  {DAEMON_REMOTE} extra"),
+        ] {
+            assert!(parse_sha256sum(&bad, DAEMON_REMOTE).is_none(), "{bad:?}");
+        }
+        // An oversized misc-daemon is refused, not read whole.
+        let mut big = device(b"daemon-bytes", b"");
+        big.responses.insert(
+            format!("cat {MISC_DAEMON}"),
+            CmdResult {
+                output: "x".repeat(MAX_MISC + 1),
+                status: 0,
+            },
+        );
+        let items = shell_checks(Some(&mut big), &sums);
+        assert_eq!(items[1].0, Level::Fail, "{items:?}");
+    }
+
+    #[test]
+    fn an_open_root_shell_is_a_warning_only_with_shell() {
+        let daemon = serve_stats(
+            r#"{"runtime_metadata":{"rayhunter_version":"0.13.0"}}"#,
+            r#"{"entries":[],"current_entry":{"name":"9"}}"#,
+        );
+        let shell = TcpListener::bind("127.0.0.1:0").unwrap();
+        let shell_addr = shell.local_addr().unwrap();
+        let t = Duration::from_secs(2);
+        let r = check_inner(daemon, shell_addr, closed_addr(), t, true);
+        assert!(
+            r.items
+                .iter()
+                .any(|(l, m)| *l == Level::Warn && m.contains("used by --shell")),
+            "{:?}",
+            r.items
+        );
+        assert!(r.healthy(), "{:?}", r.items);
+        let r = check_inner(daemon, shell_addr, closed_addr(), t, false);
+        assert!(!r.healthy(), "without --shell an open :24 still fails");
     }
 }

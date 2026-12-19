@@ -20,11 +20,16 @@ USAGE:
                                          Archive each writable device filesystem (tar+SHA-256)
     orx verify --dir <dir>               Re-hash a backup dir against its MANIFEST.txt
     orx pull-logs --to <dir> [--ip <addr>]
-                                         Download recordings (QMDL + analysis ndjson) from :8080
+                                         Download recordings (QMDL + analysis ndjson + GPS) and
+                                         the daemon's current log from :8080
     orx reanalyze --dir <dir> [--check-bin <path>] [--config <toml>]
                                          Re-score a pulled archive with the patched rayhunter-check
                                          (--config: analyzer selection from a rayhunter config.toml)
-    orx check [--ip <addr>]              Read-only device health report (daemon, stats, ports)
+    orx check [--ip <addr>] [--shell [--sums <path>]]
+                                         Read-only device health report (daemon, stats, ports);
+                                         --shell also checks the installed daemon against
+                                         SHA256SUMS (default dist/SHA256SUMS) and the boot hook,
+                                         over the :24 shell only if it is already open
     orx status [--ip <addr>]             Live at-a-glance snapshot (recording, detectors, storage)
     orx purge [--apply (--pulled <dir> | --force)] [--ip <addr>]
                                          Delete completed recordings (dry-run unless --apply; keeps active)
@@ -34,11 +39,13 @@ USAGE:
     orx alert set --ntfy-url <url>|--clear [--apply] [--backup-dir <dir>] [--ip <addr>]
                                          Write/clear the daemon's ntfy_url (dry-run unless --apply; restarts the
                                          daemon; snapshots the prior config to --backup-dir, default '.', first)
-    orx install --dir <backup> [--dist <d>] [--daemon <f>] [--config <toml>] [--ip <addr>]
-                [--allow-unstripped] [--allow-unverified] [--allow-unverified-hook] [--apply]
+    orx install --dir <backup> [--dist <d>] [--daemon <f>] [--config <toml> | --reset-config]
+                [--ip <addr>] [--allow-unstripped] [--allow-unverified] [--allow-unverified-hook]
+                [--apply]
                                          Deploy our firmware build (dry-run unless --apply)
     orx uninstall --dir <backup> [--ip <addr>] [--apply]
-                                         Reverse the install (dry-run unless --apply)
+                                         Reverse the install (dry-run unless --apply); removes
+                                         only what install deployed
     orx cells import --dir <pull archive> [--db <dir>] [--check-bin <path>]
                                          Add a pull's cell observations to the cell database
     orx cells list [--db <dir>]          Every cell seen: first/last seen, observations, recordings
@@ -82,8 +89,10 @@ Notes:
     and always refuse unless `orx verify --dir <backup>` would pass. --dist defaults to
     build/rayhunter/dist, --daemon to dist/rayhunter-daemon and --config to
     device/config/config.orbic.toml (all relative to the current directory: run from the
-    repository root). install REPLACES the device's config.toml with --config, so carry
-    any device-side setting (e.g. ntfy_url) into that file first. install verifies the daemon
+    repository root). install KEEPS the device's existing config.toml (it checks over the
+    :24 shell, also in a dry run, and refuses if it cannot tell); only a device without one
+    gets the template. --config <toml> writes that file instead, and --reset-config writes
+    the template over an existing config. install verifies the daemon
     against a SHA256SUMS beside it (refusing if it is missing unless --allow-unverified)
     and refuses an unstripped (devel) daemon unless --allow-unstripped. It writes the
     boot-hooked misc-daemon only when the backup's stock script is the boot-verified
@@ -608,9 +617,10 @@ fn cmd_status(ip: &str) -> ExitCode {
     }
 }
 
-/// `orx check`: read-only device health report (daemon + ports).
-fn cmd_check(ip: &str) -> ExitCode {
-    match check::check(ip, Duration::from_secs(10)) {
+/// `orx check`: read-only device health report (daemon + ports; with `sums`,
+/// the `--shell` checks too).
+fn cmd_check(ip: &str, sums: Option<&Path>) -> ExitCode {
+    match check::check(ip, Duration::from_secs(10), sums) {
         Ok(report) => {
             for (level, msg) in &report.items {
                 println!("{} {msg}", level.tag());
@@ -641,6 +651,9 @@ fn cmd_pull_logs(ip: &str, to: &Path) -> ExitCode {
                 o.bytes,
                 to.display()
             );
+            if let Some(log) = &o.daemon_log {
+                println!("daemon log -> {}", log.display());
+            }
             // T-OR-089: refresh the local archive index from the files now on
             // disk. A failure here must not mask a successful pull (the captures
             // are safely downloaded) -- report it and still exit success.
@@ -726,7 +739,10 @@ struct InstallOpts<'a> {
     backup: &'a Path,
     dist: &'a Path,
     daemon: &'a Path,
-    config: &'a Path,
+    /// `--config`: write this file (otherwise the device config is kept).
+    config: Option<&'a Path>,
+    /// `--reset-config`: write the template over an existing device config.
+    reset_config: bool,
     ip: &'a str,
     apply: bool,
     allow_unstripped: bool,
@@ -741,6 +757,7 @@ fn cmd_install(o: &InstallOpts) -> ExitCode {
         dist,
         daemon,
         config,
+        reset_config,
         ip,
         apply,
         allow_unstripped,
@@ -790,6 +807,43 @@ fn cmd_install(o: &InstallOpts) -> ExitCode {
             eprintln!("error: {e}");
             return ExitCode::from(1);
         }
+    }
+    let mut shell = match device_shell(ip) {
+        Ok(s) => s,
+        Err(code) => return code,
+    };
+    // T-OR-173: keep the device's config.toml unless told otherwise. The probe
+    // runs over the :24 shell (dry run too) and only when neither --config nor
+    // --reset-config decides it; a probe that cannot tell refuses the install.
+    let template = Path::new(DEFAULT_CONFIG_TEMPLATE);
+    let config = match install::choose_config(config, reset_config, template, || {
+        shell.set_timeout(Duration::from_secs(30));
+        let r = install::device_has_config(&mut shell);
+        shell.set_timeout(Duration::from_secs(600));
+        r
+    }) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(1);
+        }
+    };
+    match (config, o.config, reset_config) {
+        (install::ConfigPlan::Keep, _, _) => println!(
+            "config: keeping the device's existing config.toml (not overwritten; \
+             --reset-config replaces it with the template)"
+        ),
+        (install::ConfigPlan::Write(p), Some(_), _) => {
+            println!("config: writing {} (--config)", p.display())
+        }
+        (install::ConfigPlan::Write(p), None, true) => println!(
+            "config: writing the template {} over any existing config.toml (--reset-config)",
+            p.display()
+        ),
+        (install::ConfigPlan::Write(p), None, false) => println!(
+            "config: the device has no config.toml; writing the template {}",
+            p.display()
+        ),
     }
     let init = dist.join("scripts/rayhunter_daemon");
     let steps =
@@ -849,7 +903,7 @@ fn cmd_install(o: &InstallOpts) -> ExitCode {
             return ExitCode::from(1);
         }
     }
-    run_plan(&steps, backup, ip, apply, "install")
+    run_plan(&mut shell, &steps, backup, apply, "install")
 }
 
 /// `orx uninstall`: reverse the install (restore stock misc-daemon, remove our
@@ -871,30 +925,46 @@ fn cmd_uninstall(backup: &Path, ip: &str, apply: bool) -> ExitCode {
             return ExitCode::from(1); // same as cmd_install: a refusal, not a usage error
         }
     };
+    let mut shell = match device_shell(ip) {
+        Ok(s) => s,
+        Err(code) => return code,
+    };
     run_plan(
+        &mut shell,
         &install::uninstall_plan(stock),
         backup,
-        ip,
         apply,
         "uninstall",
     )
 }
 
-fn run_plan(steps: &[install::Step], backup: &Path, ip: &str, apply: bool, what: &str) -> ExitCode {
-    let addr = match probe::socket(ip, 24) {
-        Ok(a) => a,
+/// The default `orx install` config template (relative to the repository root).
+const DEFAULT_CONFIG_TEMPLATE: &str = "device/config/config.orbic.toml";
+
+/// The `:24` shell install and uninstall use (no connection is made here).
+fn device_shell(ip: &str) -> Result<transport::TcpShell, ExitCode> {
+    match probe::socket(ip, 24) {
+        Ok(addr) => Ok(transport::TcpShell::new(addr, Duration::from_secs(600))),
         Err(e) => {
             eprintln!("error: {e}");
-            return ExitCode::from(2);
+            Err(ExitCode::from(2))
         }
-    };
-    let mut shell = transport::TcpShell::new(addr, Duration::from_secs(600));
+    }
+}
+
+fn run_plan(
+    shell: &mut transport::TcpShell,
+    steps: &[install::Step],
+    backup: &Path,
+    apply: bool,
+    what: &str,
+) -> ExitCode {
     if apply {
         println!("APPLYING {what} (device will be written to and rebooted):");
     } else {
         println!("DRY RUN of {what} (pass --apply to execute); the backup gate is still checked:");
     }
-    match install::execute(&mut shell, steps, || verify::gate(backup), apply) {
+    match install::execute(shell, steps, || verify::gate(backup), apply) {
         Ok(()) => {
             if apply {
                 println!("{what} applied.");
@@ -1392,7 +1462,8 @@ fn value_flags(cmd: &str) -> &'static [&'static str] {
         "reanalyze" => &["--dir", "--check-bin", "--config"],
         "install" => &["--ip", "--dir", "--dist", "--daemon", "--config"],
         "uninstall" => &["--ip", "--dir"],
-        "doctor" | "rescue" | "check" | "status" => &["--ip"],
+        "check" => &["--ip", "--sums"],
+        "doctor" | "rescue" | "status" => &["--ip"],
         "bundle" => orx_cli::bundle::VALUE_FLAGS,
         "cells" => orx_cli::cells::VALUE_FLAGS,
         "interop" => orx_cli::interop::VALUE_FLAGS,
@@ -1592,16 +1663,27 @@ fn main() -> ExitCode {
         }
         Some("check") => {
             let mut ip: Option<String> = None;
+            let mut sums: Option<String> = None;
+            let mut shell = false;
             let mut rest = args[1..].iter();
             while let Some(arg) = rest.next() {
                 match arg.as_str() {
                     "--ip" => value!(rest, "--ip", ip),
+                    "--sums" => value!(rest, "--sums", sums),
+                    "--shell" => shell = true,
                     other => {
                         return usage_err(&format!("unexpected argument {}", redact_arg(other)));
                     }
                 }
             }
-            cmd_check(ip.as_deref().unwrap_or(probe::DEFAULT_DEVICE_IP))
+            if sums.is_some() && !shell {
+                return usage_err("--sums only applies with --shell");
+            }
+            let sums = shell.then(|| sums.unwrap_or_else(|| "dist/SHA256SUMS".to_string()));
+            cmd_check(
+                ip.as_deref().unwrap_or(probe::DEFAULT_DEVICE_IP),
+                sums.as_deref().map(Path::new),
+            )
         }
         Some("harden") => {
             let mut ip: Option<String> = None;
@@ -1703,6 +1785,7 @@ fn main() -> ExitCode {
             let mut allow_unstripped = false;
             let mut allow_unverified = false;
             let mut allow_unverified_hook = false;
+            let mut reset_config = false;
             let mut rest = args[1..].iter();
             while let Some(arg) = rest.next() {
                 match arg.as_str() {
@@ -1710,6 +1793,7 @@ fn main() -> ExitCode {
                     "--allow-unstripped" if cmd == "install" => allow_unstripped = true,
                     "--allow-unverified" if cmd == "install" => allow_unverified = true,
                     "--allow-unverified-hook" if cmd == "install" => allow_unverified_hook = true,
+                    "--reset-config" if cmd == "install" => reset_config = true,
                     "--ip" => value!(rest, "--ip", ip),
                     "--dir" => value!(rest, "--dir", backup),
                     "--dist" if cmd == "install" => value!(rest, "--dist", dist),
@@ -1725,15 +1809,20 @@ fn main() -> ExitCode {
             };
             let ip = ip.unwrap_or_else(|| probe::DEFAULT_DEVICE_IP.to_string());
             if cmd == "install" {
+                if config.is_some() && reset_config {
+                    return usage_err(
+                        "give --config <toml> (write that file) or --reset-config (write the \
+                         template), not both",
+                    );
+                }
                 let dist = dist.unwrap_or_else(|| "build/rayhunter/dist".to_string());
                 let daemon = daemon.unwrap_or_else(|| "dist/rayhunter-daemon".to_string());
-                let config =
-                    config.unwrap_or_else(|| "device/config/config.orbic.toml".to_string());
                 cmd_install(&InstallOpts {
                     backup: Path::new(&backup),
                     dist: Path::new(&dist),
                     daemon: Path::new(&daemon),
-                    config: Path::new(&config),
+                    config: config.as_deref().map(Path::new),
+                    reset_config,
                     ip: &ip,
                     apply,
                     allow_unstripped,

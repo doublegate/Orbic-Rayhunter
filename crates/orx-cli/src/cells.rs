@@ -207,6 +207,9 @@ fn load_recordings(db: &Path) -> Result<Vec<String>, String> {
     }
 }
 
+/// The largest `pull-metadata.json` read.
+const MAX_PULL_METADATA: u64 = 256 * 1024;
+
 /// The archive's `pull-metadata.json`, if any: a JSON object, at most 256 KiB.
 /// Read and validated before anything is written, so a bad file fails the import
 /// without changing the database.
@@ -215,9 +218,22 @@ pub fn read_pull_metadata(dir: &Path) -> Result<Option<Json>, String> {
     let Some(mut file) = crate::pull::open_regular_nofollow(&meta_path)? else {
         return Ok(None);
     };
-    let mut text = String::new();
-    std::io::Read::read_to_string(&mut std::io::Read::take(&mut file, 256 * 1024), &mut text)
-        .map_err(|e| format!("read {}: {e}", meta_path.display()))?;
+    // One byte past the limit, so an oversized file is reported as such rather
+    // than cut off and refused as malformed JSON (T-OR-228).
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(
+        &mut std::io::Read::take(&mut file, MAX_PULL_METADATA + 1),
+        &mut bytes,
+    )
+    .map_err(|e| format!("read {}: {e}", meta_path.display()))?;
+    if bytes.len() as u64 > MAX_PULL_METADATA {
+        return Err(format!(
+            "{} is larger than {MAX_PULL_METADATA} bytes",
+            meta_path.display()
+        ));
+    }
+    let text =
+        String::from_utf8(bytes).map_err(|_| format!("{} is not UTF-8", meta_path.display()))?;
     let meta = json::parse(&text).map_err(|e| format!("{}: {e}", meta_path.display()))?;
     if !matches!(meta, Json::Obj(_)) {
         return Err(format!("{}: not a JSON object", meta_path.display()));
@@ -246,16 +262,17 @@ pub fn record_recordings(db: &Path, dir: &Path, meta: Option<&Json>) -> Result<u
         .collect();
     names.sort();
     let mut lines = load_recordings(db)?;
-    let known: BTreeSet<String> = lines
-        .iter()
-        .filter_map(|l| {
-            json::parse(l)
-                .ok()?
-                .get("recording")?
-                .as_str()
-                .map(str::to_string)
-        })
-        .collect();
+    // A line that does not parse is refused, as `cells recordings` refuses it,
+    // rather than skipped: skipping it would describe its recording a second
+    // time and write the bad line back (T-OR-228).
+    let mut known: BTreeSet<String> = BTreeSet::new();
+    for (i, l) in lines.iter().enumerate() {
+        let v = json::parse(l)
+            .map_err(|e| format!("{} entry {}: {e}", recordings_path(db).display(), i + 1))?;
+        if let Some(name) = v.get("recording").and_then(Json::as_str) {
+            known.insert(name.to_string());
+        }
+    }
     let mut added = 0;
     for name in names.into_iter().filter(|n| !known.contains(n)) {
         let mut entry = meta.clone();
@@ -1450,5 +1467,38 @@ LTE,1,1,x,5,0,-30.0,10.0,1000,1,1,0,0,0";
         let lines = load_recordings(&db).unwrap();
         assert_eq!(lines.len(), 2);
         assert!(lines[0].contains("\"recording\":\"1795\"") && lines[0].contains("2.4.3"));
+    }
+
+    // --- T-OR-228 ---
+
+    #[test]
+    fn an_oversized_pull_metadata_file_is_reported_as_too_large() {
+        let dir = crate::testutil::TestDir::new("cellsbig");
+        let pad = " ".repeat(MAX_PULL_METADATA as usize);
+        std::fs::write(
+            dir.join("pull-metadata.json"),
+            format!("{{\"release_version\":\"2.4.3\"{pad}}}"),
+        )
+        .unwrap();
+        let e = read_pull_metadata(&dir).unwrap_err();
+        assert!(e.contains("larger than"), "{e}");
+    }
+
+    #[test]
+    fn a_malformed_recordings_line_is_refused_not_skipped() {
+        let db = crate::testutil::TestDir::new("cellsbad");
+        let dir = crate::testutil::TestDir::new("cellsbad");
+        std::fs::write(dir.join("1795.qmdl"), b"x").unwrap();
+        std::fs::create_dir_all(db.join("cells")).unwrap();
+        let bad = "{\"recording\":\"1795\"\n";
+        std::fs::write(recordings_path(&db), bad).unwrap();
+        let meta = crate::json::parse(r#"{"release_version":"2.4.3"}"#).unwrap();
+        let e = record_recordings(&db, &dir, Some(&meta)).unwrap_err();
+        assert!(e.contains("recordings.ndjson"), "{e}");
+        assert_eq!(
+            std::fs::read_to_string(recordings_path(&db)).unwrap(),
+            bad,
+            "left untouched"
+        );
     }
 }
