@@ -163,6 +163,43 @@ Candidates for a later standalone-battery session, once a recovery path exists (
 the stock screen),
 `atfwd_daemon` (worth doing as hardening regardless of savings) and `mbimd`.
 
+## Power profile (T-OR-152, v2.5.0)
+
+The daemon's `power_profile` config (default `stock`, a no-op) can apply one runtime CPU-frequency
+setting at start; it reverts on reboot and writes no partition, boot image or init script.
+
+Measured on `ORB400L_V1.2.0_BVZRT` (2026-12-19, over the `:24` shell, `scaling_*` under
+`/sys/devices/system/cpu/cpu0/cpufreq`):
+
+| Fact | Value |
+|---|---|
+| `scaling_available_governors` | `interactive performance` (no `powersave`/`conservative`) |
+| `scaling_governor` (stock) | `interactive` -- already power-aware (ramps with load) |
+| `scaling_available_frequencies` (kHz) | 400000 800000 998400 1094400 1190400 1248000 1305600 |
+| `scaling_min_freq` / `scaling_max_freq` (stock) | 806400 / 1305600 |
+
+Because the kernel offers no power-saving governor, the `battery` profile falls back to a
+**peak-frequency cap**: it writes `scaling_max_freq` to the highest bin at or below ~1 GHz, i.e.
+**998400 kHz** here, trimming the top four turbo bins (1094-1306 MHz) while leaving `interactive` in
+place. It only ever lowers the ceiling. The idle governor and ~800 MHz-1 GHz working range are
+unchanged, so interactive behaviour is preserved; only the rarely-needed turbo headroom is removed,
+which bounds peak power on load spikes (this is a receive-only logger, mostly idle).
+
+**Honesty note (profile-before-optimising):** the *mechanism* and the cap are verified; a quantified
+battery-life delta is **not** claimed here -- it needs a multi-day A/B soak (stock vs capped) on the
+same SIM/signal conditions, deferred to the T-OR-167 soak. The profile ships off by default so the
+stock behaviour is unchanged unless a user opts in.
+
+### Service footprint (T-OR-151, v2.5.0)
+
+`orx services` gives the read-only "before" picture for the one-at-a-time disable/measure/revert
+procedure in [STOCK-HARDENING.md](STOCK-HARDENING.md). Measured 2026-12-19: 167 processes, 40 with a
+measured RSS totalling ~76 MiB; the largest are `qt_daemon` (~9.5 MiB), `rayhunter-daemon`
+(~4.0 MiB), then the stock data stack (`dialup`, `QCMAP_ConnectionManager`, `netmgrd`, `goahead`,
+`qt_process`). A *persistent* service disable is a boot-affecting change deferred with the EDL
+cluster (no proven offline recovery this release); only a reversible runtime stop/start measurement
+is in scope on the primary.
+
 ## Metrics and method
 
 | Metric | Unit | Method |

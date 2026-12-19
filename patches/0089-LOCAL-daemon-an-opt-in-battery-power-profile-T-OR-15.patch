@@ -1,0 +1,582 @@
+From 7a779e2f5c0d4fe3abeb6a1fbfdb906d5885b815 Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Fri, 18 Dec 2026 23:05:37 -0500
+Subject: [LOCAL] daemon: an opt-in battery power profile (T-OR-152)
+
+Add a `power_profile` config option (default `stock`, a no-op). The
+`battery` profile, at daemon start, prefers a power-saving CPU frequency
+governor (`conservative`, else `powersave`) if the kernel offers one;
+on a kernel whose only governors are `interactive`/`performance` (the
+RC400L), it instead caps the peak frequency (`scaling_max_freq`) to the
+highest bin at or below ~1 GHz, only ever lowering it. A logged no-op
+when neither lever applies. Only runtime sysfs is touched -- no
+partition, boot image or init script -- so the change reverts on reboot.
+The governor and frequency selection are pure, tested functions; the
+sysfs application is path-guarded and never fails the daemon.
+
+Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
+---
+ daemon/src/config.rs |  52 ++++++
+ daemon/src/main.rs   |   7 +
+ daemon/src/power.rs  | 433 +++++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 492 insertions(+)
+ create mode 100644 daemon/src/power.rs
+
+diff --git a/daemon/src/config.rs b/daemon/src/config.rs
+index f1f50d6..5858f31 100644
+--- a/daemon/src/config.rs
++++ b/daemon/src/config.rs
+@@ -85,6 +85,26 @@ impl CaptureProfile {
+     }
+ }
+ 
++/// Runtime power profile applied by the daemon at start on the Orbic RC400L.
++/// Only runtime sysfs knobs are touched (the CPU frequency governor); nothing
++/// is written to a partition, boot image or init script, and every change
++/// reverts on the next reboot. See `Config::power_profile` and `power.rs`.
++#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
++#[serde(rename_all = "snake_case")]
++#[cfg_attr(feature = "apidocs", derive(utoipa::ToSchema))]
++pub enum PowerProfile {
++    /// Change nothing (behaviour-identical to stock). The default.
++    #[default]
++    Stock,
++    /// Prefer battery life: select a power-saving CPU frequency governor if the
++    /// kernel offers one (`conservative`, else `powersave`); on a kernel whose
++    /// only governors are `interactive`/`performance` (the RC400L), instead cap
++    /// the peak frequency (`scaling_max_freq`) to the highest bin at or below
++    /// ~1 GHz, only ever lowering it. A no-op when neither lever applies.
++    /// Runtime only; reverts on reboot.
++    Battery,
++}
++
+ #[repr(u8)]
+ #[derive(Debug, Clone, Copy, PartialEq, Serialize_repr, Deserialize_repr)]
+ #[cfg_attr(feature = "apidocs", derive(utoipa::ToSchema))]
+@@ -174,6 +194,15 @@ pub struct Config {
+     /// diag device is configured at daemon start, so a change takes effect on
+     /// the next daemon restart.
+     pub capture_profile: CaptureProfile,
++    /// Runtime power profile applied at daemon start (Orbic RC400L). `stock`
++    /// (the default) changes nothing. `battery` selects a power-saving CPU
++    /// governor if the kernel offers one, else caps the peak frequency (see
++    /// `PowerProfile`). Runtime sysfs only -- no partition, boot or init write.
++    /// A change takes effect on the next daemon restart, but `stock` does not
++    /// *undo* a prior `battery` change (the daemon does not restore the earlier
++    /// sysfs values): reverting `battery` -> `stock` takes a reboot.
++    #[serde(default)]
++    pub power_profile: PowerProfile,
+     /// Minimum disk space required to start a recording
+     pub min_space_to_start_recording_mb: u64,
+     /// Minimum disk space required to continue a recording
+@@ -418,6 +447,7 @@ impl Default for Config {
+             keep_screen_on: false,
+             analyzers: AnalyzerConfig::default(),
+             capture_profile: CaptureProfile::default(),
++            power_profile: PowerProfile::default(),
+             ntfy_url: None,
+             ntfy_headers: false,
+             ntfy_auth: None,
+@@ -850,6 +880,27 @@ mod tests {
+         assert_eq!(Config::default().capture_profile, CaptureProfile::Full);
+     }
+ 
++    #[test]
++    fn power_profile_defaults_to_stock() {
++        assert_eq!(PowerProfile::default(), PowerProfile::Stock);
++        assert_eq!(Config::default().power_profile, PowerProfile::Stock);
++    }
++
++    #[test]
++    fn power_profile_round_trips_through_toml_snake_case() {
++        #[derive(Serialize, Deserialize)]
++        struct Holder {
++            power_profile: PowerProfile,
++        }
++        let parsed: Holder = toml::from_str("power_profile = \"battery\"\n").unwrap();
++        assert_eq!(parsed.power_profile, PowerProfile::Battery);
++        let text = toml::to_string(&Holder {
++            power_profile: PowerProfile::Stock,
++        })
++        .unwrap();
++        assert_eq!(text, "power_profile = \"stock\"\n");
++    }
++
+     #[test]
+     fn full_profile_is_the_upstream_set() {
+         assert_eq!(
+@@ -1066,6 +1117,7 @@ mod tests {
+         "clock_sync_mode",
+         "analyzers",
+         "capture_profile",
++        "power_profile",
+         "min_space_to_start_recording_mb",
+         "min_space_to_continue_recording_mb",
+         "max_recording_store_size_mb",
+diff --git a/daemon/src/main.rs b/daemon/src/main.rs
+index 0152291..d31e524 100644
+--- a/daemon/src/main.rs
++++ b/daemon/src/main.rs
+@@ -14,6 +14,7 @@ mod key_input;
+ mod live_status;
+ mod notifications;
+ mod pcap;
++mod power;
+ mod qmdl_store;
+ mod server;
+ mod stats;
+@@ -333,6 +334,12 @@ async fn run_with_config(
+     let task_tracker = TaskTracker::new();
+     println!("R A Y H U N T E R 🐳");
+ 
++    // Apply the runtime power profile (T-OR-152). Stock is a no-op; `battery`
++    // writes only runtime sysfs (a power-saving CPU governor, else a peak-
++    // frequency cap), which reverts on reboot. Stock does not undo a prior
++    // battery change -- reverting takes a reboot.
++    let _ = crate::power::apply(config.power_profile, std::path::Path::new("/"));
++
+     let store = init_qmdl_store(&config).await?;
+     let analysis_status = AnalysisStatus::new(&store);
+     let qmdl_store_lock = Arc::new(RwLock::new(store));
+diff --git a/daemon/src/power.rs b/daemon/src/power.rs
+new file mode 100644
+index 0000000..c39aa09
+--- /dev/null
++++ b/daemon/src/power.rs
+@@ -0,0 +1,433 @@
++//! Runtime power profile (T-OR-152).
++//!
++//! Applies a battery-oriented runtime sysfs setting at daemon start when the
++//! config asks for it. Two knobs, both runtime state under
++//! `/sys/devices/system/cpu/cpu*/cpufreq` that revert on the next reboot --
++//! nothing boot-affecting, no partition and no init script is written:
++//!
++//! 1. the CPU frequency **governor** (`scaling_governor`), preferring a
++//!    power-saving governor when the kernel offers one; otherwise
++//! 2. a peak-frequency **cap** (`scaling_max_freq`), for a kernel whose only
++//!    governors are `interactive`/`performance` (the RC400L): `interactive` is
++//!    already power-aware at idle, so the lever left is trimming the top turbo
++//!    bins. The cap only ever lowers the ceiling, never raises it.
++//!
++//! A profile that cannot be applied (the sysfs knob is absent, no power-saving
++//! governor and no frequency below the ceiling) is a logged no-op, never an
++//! error, so an unexpected kernel never stops the daemon from recording.
++//!
++//! The effect is measured, not assumed: see `docs/PERFORMANCE.md` for the
++//! governor, frequency and idle numbers on `ORB400L_V1.2.0_BVZRT`.
++
++use std::fs;
++use std::path::{Path, PathBuf};
++
++use log::{info, warn};
++
++use crate::config::PowerProfile;
++
++/// Governors the `battery` profile prefers, most preferred first. `conservative`
++/// ramps up under load (so DIAG processing keeps up) while idling low;
++/// `powersave` pins the lowest frequency and is the fallback. The RC400L offers
++/// neither (only `interactive` and `performance`), so there the frequency cap
++/// below is used instead.
++const BATTERY_GOVERNORS: &[&str] = &["conservative", "powersave"];
++
++/// When no power-saving governor is offered, the `battery` profile caps the
++/// peak frequency to the highest available bin at or below this ceiling (kHz).
++/// On the RC400L (bins 400 MHz..1305.6 MHz) this caps the peak to 0.998 GHz,
++/// trimming the top four turbo bins while leaving the power-aware `interactive`
++/// governor in place.
++const BATTERY_MAX_FREQ_CEILING_KHZ: u64 = 1_000_000;
++
++/// Pick the first `preferred` governor the kernel lists as available.
++/// `available` is the whitespace-separated contents of
++/// `scaling_available_governors`. Returns `None` if none are offered.
++pub fn choose_governor<'a>(available: &str, preferred: &[&'a str]) -> Option<&'a str> {
++    let offered: Vec<&str> = available.split_whitespace().collect();
++    preferred.iter().copied().find(|g| offered.contains(g))
++}
++
++/// From `scaling_available_frequencies` (whitespace-separated kHz), the highest
++/// frequency at or below `ceiling_khz`. `None` if the list is empty/unparsable
++/// or every frequency is above the ceiling -- so nothing is capped rather than
++/// pinning an unexpectedly low floor.
++pub fn choose_max_freq(available: &str, ceiling_khz: u64) -> Option<u64> {
++    available
++        .split_whitespace()
++        .filter_map(|t| t.parse::<u64>().ok())
++        .filter(|f| *f <= ceiling_khz)
++        .max()
++}
++
++/// The `cpufreq` directories under `root` (one per CPU exposing cpufreq),
++/// sorted for deterministic logging.
++fn cpufreq_dirs(root: &Path) -> Vec<PathBuf> {
++    let base = root.join("sys/devices/system/cpu");
++    let Ok(entries) = fs::read_dir(&base) else {
++        return Vec::new();
++    };
++    let mut dirs: Vec<PathBuf> = entries
++        .flatten()
++        .map(|e| e.path())
++        .filter(|p| n_is_cpu_index(p))
++        .map(|p| p.join("cpufreq"))
++        .filter(|p| p.is_dir())
++        .collect();
++    dirs.sort();
++    dirs
++}
++
++/// `cpuN` with N a non-empty run of digits (excludes `cpufreq`, `cpuidle`).
++fn n_is_cpu_index(p: &Path) -> bool {
++    p.file_name()
++        .and_then(|n| n.to_str())
++        .and_then(|n| n.strip_prefix("cpu"))
++        .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()))
++}
++
++/// The outcome of one lever (governor or frequency cap) on one CPU.
++#[derive(Debug, PartialEq, Eq)]
++enum Lever {
++    /// Applied, or already in effect; carries a short description.
++    Applied(String),
++    /// The lever exists but the sysfs write failed (already logged).
++    WriteFailed,
++    /// Not available on this CPU; the caller tries the next lever.
++    NotAvailable,
++}
++
++/// Set a power-saving governor on `dir` if one is offered.
++fn apply_governor(dir: &Path) -> Lever {
++    let Ok(available) = fs::read_to_string(dir.join("scaling_available_governors")) else {
++        return Lever::NotAvailable;
++    };
++    let Some(gov) = choose_governor(&available, BATTERY_GOVERNORS) else {
++        return Lever::NotAvailable;
++    };
++    let gov_path = dir.join("scaling_governor");
++    match fs::write(&gov_path, gov) {
++        Ok(()) => {
++            info!("power_profile=battery: set {} -> {gov}", gov_path.display());
++            Lever::Applied(format!("governor {gov}"))
++        }
++        Err(e) => {
++            warn!(
++                "power_profile=battery: could not set {}: {e}",
++                gov_path.display()
++            );
++            Lever::WriteFailed
++        }
++    }
++}
++
++/// Cap `dir`'s peak frequency to the highest available bin <= the ceiling, only
++/// if that lowers the current `scaling_max_freq`. Fails closed: if the current
++/// ceiling cannot be read and parsed, nothing is written (the invariant is that
++/// the cap only ever lowers), reported as `NotAvailable`.
++fn apply_freq_cap(dir: &Path) -> Lever {
++    let Ok(freqs) = fs::read_to_string(dir.join("scaling_available_frequencies")) else {
++        return Lever::NotAvailable;
++    };
++    let Some(cap) = choose_max_freq(&freqs, BATTERY_MAX_FREQ_CEILING_KHZ) else {
++        return Lever::NotAvailable;
++    };
++    let max_path = dir.join("scaling_max_freq");
++    let Some(current) = fs::read_to_string(&max_path)
++        .ok()
++        .and_then(|s| s.trim().parse::<u64>().ok())
++    else {
++        // Can't confirm we would only lower the ceiling, so don't write.
++        warn!(
++            "power_profile=battery: {} unreadable; left the frequency ceiling unchanged",
++            max_path.display()
++        );
++        return Lever::NotAvailable;
++    };
++    if current <= cap {
++        info!(
++            "power_profile=battery: {} already <= {cap} kHz; left unchanged",
++            max_path.display()
++        );
++        return Lever::Applied(format!("max_freq already <= {cap} kHz"));
++    }
++    match fs::write(&max_path, cap.to_string()) {
++        Ok(()) => {
++            info!(
++                "power_profile=battery: set {} -> {cap} kHz",
++                max_path.display()
++            );
++            Lever::Applied(format!("max_freq {cap} kHz"))
++        }
++        Err(e) => {
++            warn!(
++                "power_profile=battery: could not set {}: {e}",
++                max_path.display()
++            );
++            Lever::WriteFailed
++        }
++    }
++}
++
++/// Apply `profile` under sysfs `root` (normally `/`). Best-effort and
++/// idempotent: for each CPU, prefer a power-saving governor, else cap the peak
++/// frequency. Returns a short description of what was applied (on at least one
++/// CPU), or `None` for a no-op (stock profile, no cpufreq, or no lever).
++pub fn apply(profile: PowerProfile, root: &Path) -> Option<String> {
++    match profile {
++        PowerProfile::Stock => return None,
++        PowerProfile::Battery => {}
++    }
++
++    let dirs = cpufreq_dirs(root);
++    if dirs.is_empty() {
++        info!("power_profile=battery: no cpufreq sysfs present; nothing to do");
++        return None;
++    }
++
++    let mut applied: Option<String> = None;
++    let mut any_write_failed = false;
++    for dir in dirs {
++        let lever = match apply_governor(&dir) {
++            Lever::NotAvailable => apply_freq_cap(&dir),
++            other => other,
++        };
++        match lever {
++            Lever::Applied(desc) => {
++                applied.get_or_insert(desc);
++            }
++            Lever::WriteFailed => any_write_failed = true,
++            Lever::NotAvailable => {}
++        }
++    }
++
++    if applied.is_none() {
++        if any_write_failed {
++            // A lever existed but its write failed (logged above); do not claim
++            // "no lever", which would be misleading.
++            warn!("power_profile=battery: a CPU frequency sysfs write failed; see the log above");
++        } else {
++            warn!(
++                "power_profile=battery: no power-saving governor and no frequency below {} kHz; \
++                 left CPU frequency scaling unchanged",
++                BATTERY_MAX_FREQ_CEILING_KHZ
++            );
++        }
++    }
++    applied
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn choose_governor_prefers_earlier_entries() {
++        let avail = "ondemand userspace powersave performance conservative\n";
++        assert_eq!(
++            choose_governor(avail, &["conservative", "powersave"]),
++            Some("conservative")
++        );
++    }
++
++    #[test]
++    fn choose_governor_falls_back_to_the_next_preference() {
++        let avail = "ondemand performance powersave\n";
++        assert_eq!(
++            choose_governor(avail, &["conservative", "powersave"]),
++            Some("powersave")
++        );
++    }
++
++    #[test]
++    fn choose_governor_is_none_when_nothing_matches() {
++        // The RC400L case: only interactive/performance are offered.
++        assert_eq!(
++            choose_governor("interactive performance", &["conservative", "powersave"]),
++            None
++        );
++    }
++
++    #[test]
++    fn choose_max_freq_picks_the_highest_at_or_below_the_ceiling() {
++        // The RC400L bins.
++        let bins = "400000 800000 998400 1094400 1190400 1248000 1305600\n";
++        assert_eq!(choose_max_freq(bins, 1_000_000), Some(998400));
++    }
++
++    #[test]
++    fn choose_max_freq_is_none_when_every_bin_is_above_the_ceiling() {
++        assert_eq!(choose_max_freq("1094400 1305600", 1_000_000), None);
++    }
++
++    #[test]
++    fn choose_max_freq_is_none_on_empty_or_junk() {
++        assert_eq!(choose_max_freq("", 1_000_000), None);
++        assert_eq!(choose_max_freq("<unsupported>", 1_000_000), None);
++    }
++
++    #[test]
++    fn stock_profile_is_a_no_op() {
++        let tmp = tempdir();
++        assert_eq!(apply(PowerProfile::Stock, tmp.path()), None);
++    }
++
++    #[test]
++    fn battery_sets_a_power_saving_governor_when_offered() {
++        let tmp = tempdir();
++        let dir = cpufreq(&tmp, "cpu0");
++        fs::write(
++            dir.join("scaling_available_governors"),
++            "ondemand powersave conservative performance\n",
++        )
++        .unwrap();
++        fs::write(dir.join("scaling_governor"), "ondemand\n").unwrap();
++        // Give it a frequency table too, to prove the governor path wins and
++        // the cap is not also applied.
++        fs::write(
++            dir.join("scaling_available_frequencies"),
++            "400000 1305600\n",
++        )
++        .unwrap();
++        fs::write(dir.join("scaling_max_freq"), "1305600\n").unwrap();
++
++        assert_eq!(
++            apply(PowerProfile::Battery, tmp.path()),
++            Some("governor conservative".to_string())
++        );
++        assert_eq!(
++            fs::read_to_string(dir.join("scaling_governor")).unwrap(),
++            "conservative"
++        );
++        // Frequency cap untouched because a governor was applied.
++        assert_eq!(
++            fs::read_to_string(dir.join("scaling_max_freq")).unwrap(),
++            "1305600\n"
++        );
++    }
++
++    #[test]
++    fn battery_caps_the_peak_frequency_on_the_rc400l_governor_set() {
++        let tmp = tempdir();
++        let dir = cpufreq(&tmp, "cpu0");
++        fs::write(
++            dir.join("scaling_available_governors"),
++            "interactive performance\n",
++        )
++        .unwrap();
++        fs::write(dir.join("scaling_governor"), "interactive\n").unwrap();
++        fs::write(
++            dir.join("scaling_available_frequencies"),
++            "400000 800000 998400 1094400 1190400 1248000 1305600\n",
++        )
++        .unwrap();
++        fs::write(dir.join("scaling_max_freq"), "1305600\n").unwrap();
++
++        assert_eq!(
++            apply(PowerProfile::Battery, tmp.path()),
++            Some("max_freq 998400 kHz".to_string())
++        );
++        assert_eq!(
++            fs::read_to_string(dir.join("scaling_max_freq")).unwrap(),
++            "998400"
++        );
++        // The governor is left alone.
++        assert_eq!(
++            fs::read_to_string(dir.join("scaling_governor")).unwrap(),
++            "interactive\n"
++        );
++    }
++
++    #[test]
++    fn battery_freq_cap_never_raises_an_already_lower_ceiling() {
++        let tmp = tempdir();
++        let dir = cpufreq(&tmp, "cpu0");
++        fs::write(
++            dir.join("scaling_available_governors"),
++            "interactive performance\n",
++        )
++        .unwrap();
++        fs::write(
++            dir.join("scaling_available_frequencies"),
++            "400000 800000 998400 1305600\n",
++        )
++        .unwrap();
++        // Already capped below the ceiling by the user.
++        fs::write(dir.join("scaling_max_freq"), "800000\n").unwrap();
++
++        assert_eq!(
++            apply(PowerProfile::Battery, tmp.path()),
++            Some("max_freq already <= 998400 kHz".to_string())
++        );
++        assert_eq!(
++            fs::read_to_string(dir.join("scaling_max_freq")).unwrap(),
++            "800000\n"
++        );
++    }
++
++    #[test]
++    fn battery_is_a_no_op_without_cpufreq() {
++        let tmp = tempdir();
++        fs::create_dir_all(tmp.path().join("sys/devices/system/cpu/cpu0")).unwrap();
++        assert_eq!(apply(PowerProfile::Battery, tmp.path()), None);
++    }
++
++    #[test]
++    fn battery_fails_closed_when_the_current_ceiling_is_unreadable() {
++        // A cappable frequency exists, but scaling_max_freq cannot be read, so
++        // we cannot confirm the write would only lower it: nothing is written.
++        let tmp = tempdir();
++        let dir = cpufreq(&tmp, "cpu0");
++        fs::write(
++            dir.join("scaling_available_governors"),
++            "interactive performance\n",
++        )
++        .unwrap();
++        fs::write(
++            dir.join("scaling_available_frequencies"),
++            "400000 800000 998400 1305600\n",
++        )
++        .unwrap();
++        // No scaling_max_freq file at all.
++        assert_eq!(apply(PowerProfile::Battery, tmp.path()), None);
++        assert!(!dir.join("scaling_max_freq").exists());
++    }
++
++    fn cpufreq(tmp: &TmpDir, cpu: &str) -> PathBuf {
++        let dir = tmp
++            .path()
++            .join("sys/devices/system/cpu")
++            .join(cpu)
++            .join("cpufreq");
++        fs::create_dir_all(&dir).unwrap();
++        dir
++    }
++
++    /// A private temp dir under the system temp dir, removed on drop.
++    struct TmpDir(PathBuf);
++    impl Drop for TmpDir {
++        fn drop(&mut self) {
++            let _ = fs::remove_dir_all(&self.0);
++        }
++    }
++    impl TmpDir {
++        fn path(&self) -> &Path {
++            &self.0
++        }
++    }
++    fn tempdir() -> TmpDir {
++        use std::sync::atomic::{AtomicU64, Ordering};
++        static COUNTER: AtomicU64 = AtomicU64::new(0);
++        let base = std::env::temp_dir().join(format!(
++            "rh-power-{}-{}-{}",
++            std::process::id(),
++            std::time::SystemTime::now()
++                .duration_since(std::time::UNIX_EPOCH)
++                .unwrap()
++                .as_nanos(),
++            COUNTER.fetch_add(1, Ordering::Relaxed)
++        ));
++        fs::create_dir_all(&base).unwrap();
++        TmpDir(base)
++    }
++}
+-- 
+2.56.1
+

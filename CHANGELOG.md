@@ -1,5 +1,41 @@
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-19
+
+Firmware / low-level tier, non-destructive subset. The high-risk EDL write-class cluster
+(T-OR-147 EDL write-restore proof, T-OR-194 UBI-rootfs recovery, T-OR-153 persistent kernel/boot
+writes, T-OR-149 boot hook for other builds) is explicitly **deferred**: it hinges on a deliberate
+induce-failure-then-restore drill over an EDL path never once exercised on this hardware, with no
+proven offline unbrick path, so it is not run this release. Everything here is reversible on the
+primary with no brick risk.
+
+### Added
+
+- **Opt-in battery power profile** (T-OR-152, patch 0089, `[LOCAL]`): a `power_profile` config key
+  (default `stock`, a no-op). `battery` selects a power-saving CPU governor (`conservative`, else
+  `powersave`) at daemon start if the kernel offers one; otherwise (the RC400L offers only
+  `interactive`/`performance`) it caps the peak frequency (`scaling_max_freq` to the highest bin
+  <= ~1 GHz, `998400` kHz here), only ever lowering it. Runtime sysfs only -- no partition, boot
+  image or init script -- so it reverts on reboot. `stock` does not undo a prior `battery` change
+  (reverting takes a reboot). The measured governor/frequency facts are in `docs/PERFORMANCE.md`; a
+  battery-life delta is not yet measured (deferred to a soak).
+- **`orx services`** (T-OR-151): a read-only process-footprint and `/etc/init.d` inventory over an
+  already-open `:24` root shell (never opens or closes it). It changes nothing on the device -- the
+  "before" picture for the manual, one-at-a-time service disable/measure/revert procedure. A
+  *persistent* service disable remains a boot-affecting change deferred with the EDL cluster above.
+
+### Changed
+
+- **NV/EFS2 read-only enumeration** (T-OR-154): documented the NV/EFS2 read surface for
+  capture-fidelity context from the existing NAND RE -- partition map and the DIAG-relevant items --
+  **without reading any live NV/EFS2 values**. No NV/EFS2 write is in scope regardless of the EDL
+  cluster.
+- **Diagchar driver RE** (T-OR-148): assessed as not needed this release -- the existing read-only
+  DIAG-contention RE (T-OR-099) already covers the shipped capture profiles; deeper RE is deferred
+  until a capture profile needs more than the stock client exposes.
+- **OTA-suppression persistence** (T-OR-150): verified the v1.9.0 suppression (T-OR-096) persists
+  across a reboot with the active SIM; see `docs/STOCK-HARDENING.md`.
+
 ## [2.4.7] - 2026-12-18
 
 ### Added
