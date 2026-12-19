@@ -33,7 +33,7 @@ writes **`pull-metadata.json`** (device versions, capture profile, detectors on;
 its hash, as it does the analysis report. An archive pulled before v2.4.3 has no GPS files: run
 `pull-logs` again before purging, which fetches the missing ones.
 
-From v2.5.0 (T-OR-192) each pull also saves the **daemon's own log**: `GET /api/log` serves the
+From v2.4.7 (T-OR-192) each pull also saves the **daemon's own log**: `GET /api/log` serves the
 current `/data/rayhunter/rayhunter.log`, stored as `rayhunter-log-<UTC YYYYMMDDTHHMMSSZ>.log`
 (the host's clock at pull time). The file is created exclusively (owner-only, 0600), so a later
 pull never overwrites an earlier log: two pulls in the same second add a `-<pid>-<n>` suffix. It

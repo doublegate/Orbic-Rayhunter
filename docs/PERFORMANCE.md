@@ -38,7 +38,7 @@ settled. The layered mitigations:
 - **Recovery** when the wedge comes from outside rayhunter: `orx rescue` reads `df` and recordings
   over the root shell when `:8080` is down ([BACKUP-AND-RECOVERY.md](BACKUP-AND-RECOVERY.md)).
   `orx pull-logs` saves the current `rayhunter.log` (from `GET /api/log`) into each pull as a dated
-  `rayhunter-log-*.log` (T-OR-192, v2.5.0; [HOST-PIPELINE.md](HOST-PIPELINE.md)). `rayhunter.log.1`
+  `rayhunter-log-*.log` (T-OR-192, v2.4.7; [HOST-PIPELINE.md](HOST-PIPELINE.md)). `rayhunter.log.1`
   has no API route: read it over the `:24` shell (`/data/rayhunter/rayhunter.log.1`) when
   diagnosing.
 

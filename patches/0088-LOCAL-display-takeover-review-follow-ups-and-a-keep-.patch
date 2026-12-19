@@ -1,4 +1,4 @@
-From d237a327cf6486a74186b0d9f0ed6f9940d674e9 Mon Sep 17 00:00:00 2001
+From 794941417b0e7886f27e12f66b8a69c677940602 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Fri, 18 Dec 2026 19:09:48 -0500
 Subject: [LOCAL] display: takeover review follow-ups, and a keep-screen-on
@@ -23,9 +23,9 @@ without the takeover, where the device's own UI owns the backlight.
 Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
 ---
  daemon/src/config.rs                      |   7 +
- daemon/src/display/generic_framebuffer.rs | 227 ++++++---
- daemon/src/display/stock_ui.rs            | 580 +++++++++++++++++++---
- 3 files changed, 665 insertions(+), 149 deletions(-)
+ daemon/src/display/generic_framebuffer.rs | 232 +++++---
+ daemon/src/display/stock_ui.rs            | 647 +++++++++++++++++++---
+ 3 files changed, 733 insertions(+), 153 deletions(-)
 
 diff --git a/daemon/src/config.rs b/daemon/src/config.rs
 index 6a67467..f1f50d6 100644
@@ -60,7 +60,7 @@ index 6a67467..f1f50d6 100644
          "ntfy_headers",
          "gotify_url",
 diff --git a/daemon/src/display/generic_framebuffer.rs b/daemon/src/display/generic_framebuffer.rs
-index 7dc6363..0c76a67 100644
+index 7dc6363..5941343 100644
 --- a/daemon/src/display/generic_framebuffer.rs
 +++ b/daemon/src/display/generic_framebuffer.rs
 @@ -147,11 +147,6 @@ struct Buttons {
@@ -232,9 +232,15 @@ index 7dc6363..0c76a67 100644
              // A takeover that had to be abandoned has already handed everything back; drop
              // it so the buttons and the screen follow the ordinary rules again.
              // (Defensive: `tick` below handles its own abandonment and continues at once.)
-@@ -1047,14 +1076,17 @@ pub fn update_ui(
-             // The press is sent once the program is ready for it, so the mark is armed (and,
-             // below, cleared again) on every pass until then.
+@@ -1044,17 +1073,21 @@ pub fn update_ui(
+             // press: mark that press as ours BEFORE it is sent (see `injected_menu`).
+             // Only when a press can actually be re-sent (a menu device is known): an armed
+             // mark with nothing injected would swallow the user's next real Menu press.
+-            // The press is sent once the program is ready for it, so the mark is armed (and,
+-            // below, cleared again) on every pass until then.
++            // Arm the "swallow our own injected press" mark only on the pass that will send
++            // one: while paused (an ordinary handover re-sends synchronously) or once a
++            // queued press is actually due (`menu_press_due`), not for the whole hand-back.
              let paused = takeover.as_ref().is_some_and(|t| {
 -                (t.policy.paused || t.handing_back()) && !t.abandoned() && t.can_inject_menu()
 +                (t.policy.paused || t.menu_press_due(now)) && !t.abandoned() && t.can_inject_menu()
@@ -252,7 +258,7 @@ index 7dc6363..0c76a67 100644
                      if handing_back {
                          b.hold_window_open(now);
                      }
-@@ -1148,16 +1180,30 @@ pub fn update_ui(
+@@ -1148,16 +1181,30 @@ pub fn update_ui(
                      sys = screens::poll_sys(&device, &qmdl_path).await;
                      sys_polled = Some(now);
                  }
@@ -285,7 +291,7 @@ index 7dc6363..0c76a67 100644
                              b.menu_yield,
                          )
                      })
-@@ -1165,13 +1211,7 @@ pub fn update_ui(
+@@ -1165,13 +1212,7 @@ pub fn update_ui(
                  let yield_now = if takeover.is_some() {
                      handover
                  } else {
@@ -300,7 +306,7 @@ index 7dc6363..0c76a67 100644
                  };
                  if yield_now {
                      continue;
-@@ -1466,7 +1506,7 @@ mod tests {
+@@ -1466,7 +1507,7 @@ mod tests {
          // still reach the device's menu over a warning (T-OR-223).
          let t0 = Instant::now();
          let mut b = Buttons::default();
@@ -309,7 +315,7 @@ index 7dc6363..0c76a67 100644
          let t1 = t0 + Duration::from_secs(1);
          // OK alone over a warning does not step aside...
          assert!(b.key_down(t1, false, || false));
-@@ -1489,7 +1529,7 @@ mod tests {
+@@ -1489,7 +1530,7 @@ mod tests {
          ));
          // OK during the window keeps it open (it navigates the menu).
          let t3 = t2 + Duration::from_secs(2);
@@ -318,7 +324,7 @@ index 7dc6363..0c76a67 100644
          assert!(b.key_down(t3, false, || false));
          assert!(should_yield(
              UiLevel::EffLogo,
-@@ -1500,7 +1540,7 @@ mod tests {
+@@ -1500,7 +1541,7 @@ mod tests {
          ));
          // A new warning ends it at once.
          let t4 = t3 + Duration::from_secs(1);
@@ -327,7 +333,7 @@ index 7dc6363..0c76a67 100644
          assert!(!should_yield(
              UiLevel::EffLogo,
              true,
-@@ -1579,7 +1619,7 @@ mod tests {
+@@ -1579,7 +1620,7 @@ mod tests {
          b.last_event = Some(t0);
          assert!(b.takeover_key(late, true, 0x99, || false));
          assert!(!b.hold_handover, "a menu handover is never a hold one");
@@ -336,7 +342,7 @@ index 7dc6363..0c76a67 100644
          assert!(
              !b.takeover_handover(late + Duration::from_millis(10)),
              "a new warning ends it"
-@@ -1588,23 +1628,38 @@ mod tests {
+@@ -1588,23 +1629,38 @@ mod tests {
  
      #[test]
      fn warning_numbers_carry_across_a_recording_boundary() {
@@ -386,7 +392,7 @@ index 7dc6363..0c76a67 100644
          // A deliberate Menu press opens the device's menu even over a warning (T-OR-223):
          // the warning only locked it out, for as long as the recording kept it.
          let t1 = t0 + Duration::from_secs(1);
-@@ -1612,11 +1667,11 @@ mod tests {
+@@ -1612,11 +1668,11 @@ mod tests {
          assert_eq!((b.last_event, b.menu_code), (Some(t1), Some(0x99)));
          assert!(b.takeover_handover(t1));
          // The same warning, still showing, does not end it...
@@ -400,7 +406,7 @@ index 7dc6363..0c76a67 100644
          assert!(!b.takeover_handover(t2));
          assert_eq!((b.last_event, b.menu_code), (None, None));
      }
-@@ -1632,7 +1687,7 @@ mod tests {
+@@ -1632,7 +1688,7 @@ mod tests {
      fn takeover_ok_press_over_a_warning_pages() {
          let t0 = Instant::now();
          let mut b = taken_over();
@@ -409,7 +415,7 @@ index 7dc6363..0c76a67 100644
          for i in 0..3u64 {
              let t = t0 + Duration::from_secs(i + 1);
              assert!(b.takeover_key(t, false, 116, || false));
-@@ -1654,7 +1709,7 @@ mod tests {
+@@ -1654,7 +1710,7 @@ mod tests {
          assert!(b.takeover_handover(t0));
          // A warning arrives mid-handover: the handover ends at once...
          let t1 = t0 + Duration::from_secs(1);
@@ -418,7 +424,7 @@ index 7dc6363..0c76a67 100644
          assert!(!b.takeover_handover(t1));
          assert_eq!((b.last_event, b.menu_code), (None, None));
          // ...and the next OK press turns a page instead of extending a handover.
-@@ -1668,17 +1723,17 @@ mod tests {
+@@ -1668,17 +1724,17 @@ mod tests {
      fn takeover_long_hold_over_a_warning_still_hands_over() {
          let t0 = Instant::now();
          let mut b = taken_over();
@@ -439,7 +445,7 @@ index 7dc6363..0c76a67 100644
          assert!(b.takeover_handover(up + Duration::from_millis(700)));
          // A press during it keeps it open (the follow-up power-off hold).
          let t2 = up + Duration::from_secs(1);
-@@ -1686,7 +1741,7 @@ mod tests {
+@@ -1686,7 +1742,7 @@ mod tests {
          assert_eq!(b.last_event, Some(t2));
          // Once the window ends the hold flag clears and the warning owns the screen.
          let end = t2 + INPUT_YIELD;
@@ -448,7 +454,7 @@ index 7dc6363..0c76a67 100644
          assert!(!b.hold_handover);
          assert!(!b.takeover_handover(end));
      }
-@@ -1730,7 +1785,7 @@ mod tests {
+@@ -1730,7 +1786,7 @@ mod tests {
              "a Menu press ends the hold's warning exemption"
          );
          // A warning now ends the handover like any menu handover.
@@ -457,7 +463,7 @@ index 7dc6363..0c76a67 100644
          assert!(!b.takeover_handover(t1 + Duration::from_millis(10)));
      }
  
-@@ -1739,9 +1794,9 @@ mod tests {
+@@ -1739,9 +1795,9 @@ mod tests {
          let t0 = Instant::now();
          let mut b = taken_over();
          assert!(b.takeover_key(t0, true, 0x99, || false));
@@ -469,7 +475,7 @@ index 7dc6363..0c76a67 100644
          assert_eq!(b.menu_code, None);
      }
  
-@@ -1800,11 +1855,25 @@ mod tests {
+@@ -1800,11 +1856,25 @@ mod tests {
          let mut b = taken_over();
          assert!(b.takeover_key(t0, true, 0x99, || false));
          b.injected_menu = b.menu_code.map(|code| (code, t0));
@@ -496,7 +502,7 @@ index 7dc6363..0c76a67 100644
      #[test]
      fn a_handover_waits_for_a_restarting_ui_unless_a_new_warning_ends_it() {
          let t0 = Instant::now();
-@@ -1813,12 +1882,12 @@ mod tests {
+@@ -1813,12 +1883,12 @@ mod tests {
          let mut now = t0;
          for _ in 0..10 {
              now += Duration::from_secs(3);
@@ -512,7 +518,7 @@ index 7dc6363..0c76a67 100644
          assert!(!b.takeover_handover(now), "the new warning ended it");
      }
 diff --git a/daemon/src/display/stock_ui.rs b/daemon/src/display/stock_ui.rs
-index f6154d3..dc2e1bb 100644
+index f6154d3..9e32e22 100644
 --- a/daemon/src/display/stock_ui.rs
 +++ b/daemon/src/display/stock_ui.rs
 @@ -21,7 +21,7 @@
@@ -524,7 +530,17 @@ index f6154d3..dc2e1bb 100644
  use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
  use std::path::{Path, PathBuf};
  use std::time::{Duration, Instant};
-@@ -176,12 +176,15 @@ fn respawned_stock_ui(watchdog: i32, old: (i32, u64)) -> Option<(i32, u64)> {
+@@ -64,6 +64,9 @@ const RESTART_POLL: Duration = Duration::from_millis(500);
+ /// its screen to sleep, and a press then only wakes it (it ignores keys while its
+ /// backlight is off), so the menu did not open (T-OR-230, kernel log of the test unit).
+ const MENU_SETTLE: Duration = Duration::from_millis(300);
++/// How long after a menu press falls due to keep retrying a failed write before giving up,
++/// so a persistently unwritable device does not hold the handover window open forever.
++const MENU_PRESS_GIVE_UP: Duration = Duration::from_secs(5);
+ /// The same for a restarted stock UI, from when its buttons are open: it shows a splash
+ /// screen first, which ignores keys (gone 2.3 to 3.6 s after the program started, on the
+ /// test unit).
+@@ -176,12 +179,15 @@ fn respawned_stock_ui(watchdog: i32, old: (i32, u64)) -> Option<(i32, u64)> {
          .flatten()
          .find_map(|entry| {
              let pid: i32 = entry.file_name().to_str()?.parse().ok()?;
@@ -545,7 +561,7 @@ index f6154d3..dc2e1bb 100644
          })
  }
  
-@@ -196,6 +199,19 @@ fn open_pipe(path: &Path) -> Option<std::fs::File> {
+@@ -196,6 +202,19 @@ fn open_pipe(path: &Path) -> Option<std::fs::File> {
      pipe.metadata().ok()?.file_type().is_fifo().then_some(pipe)
  }
  
@@ -565,7 +581,7 @@ index f6154d3..dc2e1bb 100644
  /// The bytes queued in `pipe` and how many it can hold.
  fn pipe_fill(pipe: &std::fs::File) -> Option<(usize, usize)> {
      let mut queued: libc::c_int = 0;
-@@ -208,10 +224,17 @@ fn pipe_fill(pipe: &std::fs::File) -> Option<(usize, usize)> {
+@@ -208,10 +227,17 @@ fn pipe_fill(pipe: &std::fs::File) -> Option<(usize, usize)> {
          )
      };
      if rc != 0 {
@@ -585,7 +601,7 @@ index f6154d3..dc2e1bb 100644
  }
  
  /// True once the pipe is at least half full. A pipe can be full, its writers waiting, with
-@@ -224,11 +247,9 @@ fn pipe_filling(path: &Path) -> bool {
+@@ -224,11 +250,9 @@ fn pipe_filling(path: &Path) -> bool {
          .is_some_and(|(queued, capacity)| queued >= capacity / 2)
  }
  
@@ -600,7 +616,21 @@ index f6154d3..dc2e1bb 100644
      let mut buffer = [0_u8; 4096];
      let mut total = 0;
      while total < DISCARD_LIMIT {
-@@ -243,6 +264,38 @@ fn discard_pipe(path: &Path) -> usize {
+@@ -240,9 +264,42 @@ fn discard_pipe(path: &Path) -> usize {
+             Err(_) => break,
+         }
+     }
++    if total >= DISCARD_LIMIT {
++        // The cap was hit, so the pipe may still be full and its writers still blocked.
++        // Warn once from here so every drain path (periodic, restart, dead-while-paused)
++        // surfaces it, not only discard_pipe.
++        static WARNED: std::sync::Once = std::sync::Once::new();
++        WARNED.call_once(|| {
++            warn!(
++                "stock_ui_takeover: hit the {DISCARD_LIMIT}-byte cap draining {STOCK_UI_COMM}'s message pipe; it may still be full"
++            );
++        });
++    }
      total
  }
  
@@ -609,17 +639,7 @@ index f6154d3..dc2e1bb 100644
 +    let Some(mut pipe) = open_pipe(path) else {
 +        return 0;
 +    };
-+    let total = drain_pipe(&mut pipe);
-+    if total >= DISCARD_LIMIT {
-+        // The cap was hit, so the pipe may still be full and its writers still blocked.
-+        static WARNED: std::sync::Once = std::sync::Once::new();
-+        WARNED.call_once(|| {
-+            warn!(
-+                "stock_ui_takeover: hit the {DISCARD_LIMIT}-byte cap draining {STOCK_UI_COMM}'s message pipe; it may still be full"
-+            );
-+        });
-+    }
-+    total
++    drain_pipe(&mut pipe)
 +}
 +
 +/// If the FIFO at `path` is at least half full, drain it and return how many bytes;
@@ -639,7 +659,7 @@ index f6154d3..dc2e1bb 100644
  /// Whether a pause of `paused_for` ends in a restart of the stock UI (see [`LONG_PAUSE`]).
  fn should_restart(paused_for: Duration) -> bool {
      paused_for >= LONG_PAUSE
-@@ -350,6 +403,8 @@ pub struct Policy {
+@@ -350,6 +407,8 @@ pub struct Policy {
      /// Sequence number of the warning last seen, so each new warning lights the screen,
      /// including one raised while an earlier warning is still showing.
      warning_seen: Option<u64>,
@@ -648,7 +668,7 @@ index f6154d3..dc2e1bb 100644
  }
  
  impl Policy {
-@@ -360,6 +415,7 @@ impl Policy {
+@@ -360,6 +419,7 @@ impl Policy {
              lit_until: now + SCREEN_TIMEOUT,
              seen_activity: None,
              warning_seen: None,
@@ -656,7 +676,7 @@ index f6154d3..dc2e1bb 100644
          }
      }
  
-@@ -402,7 +458,7 @@ impl Policy {
+@@ -402,7 +462,7 @@ impl Policy {
                  Action::LightOn
              };
          }
@@ -665,7 +685,7 @@ index f6154d3..dc2e1bb 100644
              self.lit = false;
              return Action::LightOff;
          }
-@@ -428,6 +484,9 @@ struct Restart {
+@@ -428,13 +488,22 @@ struct Restart {
      seen: Option<((i32, u64), Vec<PathBuf>)>,
      /// Its pipe has been emptied once more (see [`RESTART_UNSTICK`]).
      unstuck: bool,
@@ -675,8 +695,11 @@ index f6154d3..dc2e1bb 100644
  }
  
  /// A menu press still to be re-sent to the stock UI.
-@@ -435,6 +494,9 @@ struct MenuPress {
+ struct MenuPress {
      at: Instant,
++    /// Give up re-sending (and close the handover) once this passes: a bounded retry so a
++    /// failed write cannot livelock the window open.
++    give_up: Instant,
      /// The stock UI was asleep and has been sent a press to wake it.
      woken: bool,
 +    /// The menu key code to send, captured when the press was queued so a later press on
@@ -685,17 +708,20 @@ index f6154d3..dc2e1bb 100644
  }
  
  /// The live takeover: the grabbed devices, the paused program, the backlight.
-@@ -467,6 +529,9 @@ pub struct Takeover {
+@@ -467,6 +536,12 @@ pub struct Takeover {
      panel_lit: fn() -> bool,
      /// Lists a process's open input devices (replaced in tests).
      inputs_of: fn(i32) -> Option<Vec<PathBuf>>,
 +    /// Grabs (`true`) or releases (`false`) one device descriptor (replaced in tests to
 +    /// record the calls without a real input device).
 +    grab: fn(RawFd, bool) -> bool,
++    /// Whether the input devices are currently grabbed. A grab of an already-grabbed evdev
++    /// fd returns EBUSY on Linux, so a redundant grab is skipped (an ungrab is idempotent).
++    grabbed: bool,
      pub policy: Policy,
  }
  
-@@ -482,6 +547,7 @@ impl Takeover {
+@@ -482,6 +557,7 @@ impl Takeover {
          grabs: Vec<(PathBuf, OwnedFd)>,
          menu_device: Option<PathBuf>,
          now: Instant,
@@ -703,12 +729,13 @@ index f6154d3..dc2e1bb 100644
      ) -> Option<Self> {
          if stock_devices.is_empty() {
              warn!("stock_ui_takeover: {STOCK_UI_COMM} has no input device open; not taking over");
-@@ -521,7 +587,12 @@ impl Takeover {
+@@ -521,7 +597,13 @@ impl Takeover {
              menu_press: None,
              panel_lit,
              inputs_of: read_input_devices,
 -            policy: Policy::new(now),
 +            grab: grab_device,
++            grabbed: false,
 +            policy: {
 +                let mut p = Policy::new(now);
 +                p.keep_lit = keep_screen_on;
@@ -717,7 +744,7 @@ index f6154d3..dc2e1bb 100644
          };
          // A failed grab_all has already released every grab, and the program was never
          // paused, so there is nothing to undo: mark it abandoned so Drop does nothing. A
-@@ -570,7 +641,7 @@ impl Takeover {
+@@ -570,7 +652,7 @@ impl Takeover {
              return false;
          }
          if self.restart.is_some() {
@@ -726,7 +753,7 @@ index f6154d3..dc2e1bb 100644
              if self.abandoned || self.restart.is_some() || handover {
                  return false;
              }
-@@ -578,7 +649,7 @@ impl Takeover {
+@@ -578,7 +660,7 @@ impl Takeover {
          }
          if self.menu_press.is_some() {
              if handover {
@@ -735,7 +762,7 @@ index f6154d3..dc2e1bb 100644
              }
              self.menu_press = None; // a new warning ended the handover
          }
-@@ -597,9 +668,10 @@ impl Takeover {
+@@ -597,9 +679,10 @@ impl Takeover {
                  self.abandon();
                  return false;
              }
@@ -749,7 +776,7 @@ index f6154d3..dc2e1bb 100644
                  if !self.dropped {
                      info!(
                          "stock_ui_takeover: {STOCK_UI_COMM}'s message pipe was filling up after {} paused; dropped {bytes} bytes, so it will be restarted when it gets the screen back",
-@@ -627,6 +699,7 @@ impl Takeover {
+@@ -627,6 +710,7 @@ impl Takeover {
                          watchdog,
                          seen: None,
                          unstuck: false,
@@ -757,13 +784,14 @@ index f6154d3..dc2e1bb 100644
                      });
                      return false;
                  }
-@@ -669,41 +742,66 @@ impl Takeover {
+@@ -669,41 +753,74 @@ impl Takeover {
      fn queue_menu_press(&mut self, at: Instant, menu_code: Option<u16>) {
          self.menu_press = menu_code
              .filter(|_| self.can_inject_menu())
 -            .map(|_| MenuPress { at, woken: false });
 +            .map(|code| MenuPress {
 +                at,
++                give_up: at + MENU_PRESS_GIVE_UP,
 +                woken: false,
 +                code,
 +            });
@@ -791,6 +819,13 @@ index f6154d3..dc2e1bb 100644
 -        if !press.woken && !(self.panel_lit)() {
 -            press.woken = true;
 -            press.at = now + MENU_AFTER_WAKE;
++        if now >= press.give_up {
++            warn!(
++                "menu: gave up re-sending the press to {STOCK_UI_COMM}; its input device was not writable"
++            );
++            self.menu_press = None;
++            return false;
++        }
 +        let code = press.code;
 +        let woken = press.woken;
 +        let waking = !woken && !(self.panel_lit)();
@@ -836,7 +871,7 @@ index f6154d3..dc2e1bb 100644
          let seen = respawned_stock_ui(restart.watchdog, (self.pid, self.start_time))
              .and_then(|id| Some((id, (self.inputs_of)(id.0)?)))
              // Every button its predecessor had open, or a press could be sent too early.
-@@ -712,17 +810,35 @@ impl Takeover {
+@@ -712,17 +829,35 @@ impl Takeover {
              });
          let up = seen.is_some() && seen == restart.seen;
          restart.seen = seen;
@@ -874,7 +909,7 @@ index f6154d3..dc2e1bb 100644
                  self.queue_menu_press(now + MENU_SETTLE_RESTARTED, menu_code);
              }
              return;
-@@ -734,8 +850,10 @@ impl Takeover {
+@@ -734,8 +869,10 @@ impl Takeover {
              );
              self.restart = None;
              self.abandon();
@@ -887,8 +922,18 @@ index f6154d3..dc2e1bb 100644
              let bytes = discard_pipe(&self.pipe);
              warn!(
                  "stock_ui_takeover: the restarted {STOCK_UI_COMM} has not opened its buttons after {} s; dropped {bytes} bytes from its message pipe",
-@@ -801,12 +919,7 @@ impl Takeover {
-     fn set_grab(&self, on: bool) -> bool {
+@@ -798,15 +935,16 @@ impl Takeover {
+     }
+ 
+     /// `EVIOCGRAB` each device; true only if every call succeeded.
+-    fn set_grab(&self, on: bool) -> bool {
++    fn set_grab(&mut self, on: bool) -> bool {
++        // A grab of an already-grabbed evdev fd returns EBUSY, so a redundant grab is a
++        // no-op; an ungrab is idempotent, so it is always applied (e.g. a partial grab's
++        // cleanup). `grabbed` becomes true only on a fully successful grab.
++        if on && self.grabbed {
++            return true;
++        }
          let mut all = true;
          for (path, fd) in &self.grabs {
 -            // SAFETY: `fd` is an open input-device descriptor owned by `self.grabs` for the
@@ -901,7 +946,24 @@ index f6154d3..dc2e1bb 100644
                  all = false;
                  warn!(
                      "EVIOCGRAB({on}) on {}: {}",
-@@ -908,6 +1021,10 @@ impl Takeover {
+@@ -815,6 +953,7 @@ impl Takeover {
+                 );
+             }
+         }
++        self.grabbed = on && all;
+         all
+     }
+ 
+@@ -888,7 +1027,7 @@ impl Takeover {
+ 
+     /// Grab first released, then the program resumed (or, when it missed messages or was
+     /// paused for long, and with its watchdog present, restarted): never the other way round.
+-    fn release(&self) {
++    fn release(&mut self) {
+         self.set_grab(false);
+         // Only a live program: a zombie (exited, not yet reaped) is neither resumed nor
+         // killed, and is not logged as either.
+@@ -908,6 +1047,10 @@ impl Takeover {
                      );
                  }
              }
@@ -912,7 +974,7 @@ index f6154d3..dc2e1bb 100644
          }
          set_backlight(true);
      }
-@@ -960,6 +1077,14 @@ fn panel_lit() -> bool {
+@@ -960,6 +1103,14 @@ fn panel_lit() -> bool {
      std::fs::read_to_string(Path::new(PANEL).join("bl_gpio")).map_or(true, |v| v.trim() != "0")
  }
  
@@ -927,7 +989,7 @@ index f6154d3..dc2e1bb 100644
  /// Switch the panel as the stock UI does: lit is `sleep_mode=1, bl_gpio=1`, dark is
  /// `bl_gpio=0, sleep_mode=0` (values measured on the RC400L's ST7735S driver).
  fn set_backlight(on: bool) {
-@@ -981,6 +1106,21 @@ mod tests {
+@@ -981,6 +1132,21 @@ mod tests {
      use super::*;
      use std::io::Write;
  
@@ -949,7 +1011,7 @@ index f6154d3..dc2e1bb 100644
      #[test]
      fn recognises_devices() {
          assert!(is_event_device_path("/dev/input/event1"));
-@@ -1006,7 +1146,7 @@ mod tests {
+@@ -1006,7 +1172,7 @@ mod tests {
  
      #[test]
      fn start_fails_closed_without_devices() {
@@ -958,7 +1020,7 @@ index f6154d3..dc2e1bb 100644
      }
  
      #[test]
-@@ -1019,7 +1159,7 @@ mod tests {
+@@ -1019,7 +1185,7 @@ mod tests {
          ];
          let one = std::fs::File::open("/dev/null").unwrap();
          let grabs = vec![(stock[0].clone(), OwnedFd::from(one))];
@@ -967,7 +1029,7 @@ index f6154d3..dc2e1bb 100644
      }
  
      #[test]
-@@ -1045,7 +1185,7 @@ mod tests {
+@@ -1045,7 +1211,7 @@ mod tests {
              let stock = [PathBuf::from("/dev/input/event1")];
              let fd = OwnedFd::from(std::fs::File::open("/dev/null").unwrap());
              let grabs = vec![(stock[0].clone(), fd)];
@@ -976,31 +1038,34 @@ index f6154d3..dc2e1bb 100644
              assert!(!is_same_stock_ui(pid, 0));
          }
      }
-@@ -1100,6 +1240,7 @@ mod tests {
+@@ -1100,6 +1266,8 @@ mod tests {
              menu_press: None,
              panel_lit,
              inputs_of: read_input_devices,
 +            grab: grab_device,
++            grabbed: false,
              policy: Policy::new(Instant::now()),
          };
          assert!(!t.inputs_still_grabbed());
-@@ -1123,6 +1264,7 @@ mod tests {
+@@ -1123,6 +1291,8 @@ mod tests {
              menu_press: None,
              panel_lit,
              inputs_of: read_input_devices,
 +            grab: grab_device,
++            grabbed: false,
              policy: Policy::new(Instant::now()),
          };
          assert!(!t.can_inject_menu());
-@@ -1142,6 +1284,7 @@ mod tests {
+@@ -1142,6 +1312,8 @@ mod tests {
              menu_press: None,
              panel_lit,
              inputs_of: read_input_devices,
 +            grab: grab_device,
++            grabbed: false,
              policy: Policy::new(Instant::now()),
          };
          assert!(t.can_inject_menu());
-@@ -1180,6 +1323,26 @@ mod tests {
+@@ -1180,6 +1352,26 @@ mod tests {
          );
      }
  
@@ -1027,7 +1092,7 @@ index f6154d3..dc2e1bb 100644
      #[test]
      fn a_new_warning_lights_the_screen() {
          let t0 = Instant::now();
-@@ -1267,7 +1430,9 @@ mod tests {
+@@ -1267,7 +1459,9 @@ mod tests {
      fn spawn_retrying(
          mut spawn: impl FnMut() -> std::io::Result<std::process::Child>,
      ) -> std::process::Child {
@@ -1038,7 +1103,7 @@ index f6154d3..dc2e1bb 100644
              match spawn() {
                  Ok(child) => return child,
                  Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => {
-@@ -1329,7 +1494,8 @@ mod tests {
+@@ -1329,7 +1523,8 @@ mod tests {
                  }
              });
              // The program itself: the child, or the child's own child under the script.
@@ -1048,15 +1113,16 @@ index f6154d3..dc2e1bb 100644
              let pid = loop {
                  let candidate = if under_watchdog {
                      std::fs::read_dir("/proc").unwrap().flatten().find_map(|e| {
-@@ -1390,6 +1556,7 @@ mod tests {
+@@ -1390,6 +1585,8 @@ mod tests {
                  menu_press: None,
                  panel_lit: || true,
                  inputs_of: |_| Some(vec![PathBuf::from("/dev/input/event1")]),
 +                grab: grab_device,
++                grabbed: true,
                  policy: Policy::new(paused_since),
              }
          }
-@@ -1593,10 +1760,15 @@ mod tests {
+@@ -1593,10 +1790,15 @@ mod tests {
  
      #[test]
      fn a_pipe_full_of_part_used_pages_counts_as_filling() {
@@ -1074,7 +1140,7 @@ index f6154d3..dc2e1bb 100644
          let (queued, capacity) = pipe_fill(&open_pipe(&pipe).unwrap()).unwrap();
          assert!(queued < capacity / 4 * 3, "{queued} of {capacity}");
          assert!(pipe_filling(&pipe));
-@@ -1609,34 +1781,62 @@ mod tests {
+@@ -1609,34 +1811,62 @@ mod tests {
          let t0 = Instant::now();
          let mut t = fake.takeover(t0);
          t.dropped = true;
@@ -1156,7 +1222,7 @@ index f6154d3..dc2e1bb 100644
          assert!(t.restart.is_none() && !t.abandoned());
      }
  
-@@ -1646,12 +1846,18 @@ mod tests {
+@@ -1646,12 +1876,18 @@ mod tests {
          fake.stop();
          let t0 = Instant::now();
          let mut t = fake.takeover(t0);
@@ -1177,7 +1243,33 @@ index f6154d3..dc2e1bb 100644
          fake.wait_resumed();
      }
  
-@@ -1736,6 +1942,8 @@ mod tests {
+@@ -1730,12 +1966,34 @@ mod tests {
+         assert!(!t.handing_back() && t.policy.paused, "taken back at once");
+     }
+ 
++    #[test]
++    fn a_menu_press_whose_write_keeps_failing_is_given_up_on() {
++        let fake = FakeStockUi::spawn(false);
++        fake.stop();
++        let t0 = Instant::now();
++        let mut t = fake.takeover(t0);
++        // A menu device that cannot be written: inject_menu_press always fails.
++        t.menu_device = Some(fake._dir.path().join("no-such-dir").join("menu"));
++        t.panel_lit = || true; // no wake step
++        t.tick(t0, true, None, None, Some(0x8b));
++        assert!(t.handing_back(), "a press is queued");
++        // The write keeps failing, so the press is retried but never advances...
++        let due = t0 + MENU_SETTLE;
++        assert!(!t.tick(due, true, None, None, Some(0x8b)));
++        assert!(t.handing_back(), "still retrying before the deadline");
++        // ... until the give-up deadline, when it is dropped so the window can close.
++        assert!(!t.tick(due + MENU_PRESS_GIVE_UP, true, None, None, Some(0x8b)));
++        assert!(!t.handing_back(), "given up after the deadline");
++    }
++
+     #[test]
+     fn menu_after_dropped_messages_restarts_the_program_on_an_empty_pipe_and_opens_its_menu() {
+         let fake = FakeStockUi::spawn_respawning();
          fake.stop();
          let t0 = Instant::now();
          let mut t = fake.takeover(t0);
@@ -1186,7 +1278,7 @@ index f6154d3..dc2e1bb 100644
          let (pipe, _writer) = pipe_with(fake._dir.path(), None);
          t.pipe = pipe.clone();
          let menu = fake._dir.path().join("menu");
-@@ -1776,6 +1984,8 @@ mod tests {
+@@ -1776,6 +2034,8 @@ mod tests {
          let t0 = Instant::now();
          let mut t = fake.takeover(t0);
          t.dropped = true;
@@ -1195,7 +1287,7 @@ index f6154d3..dc2e1bb 100644
          let menu = fake._dir.path().join("menu");
          std::fs::write(&menu, b"").unwrap();
          t.menu_device = Some(menu.clone());
-@@ -1822,4 +2032,234 @@ mod tests {
+@@ -1822,4 +2082,247 @@ mod tests {
              std::thread::sleep(Duration::from_millis(20));
          }
      }
@@ -1220,11 +1312,13 @@ index f6154d3..dc2e1bb 100644
 +            panel_lit,
 +            inputs_of: read_input_devices,
 +            grab: grab_device,
++            grabbed: false,
 +            policy: Policy::new(t0),
 +        };
 +        assert!(!t.menu_press_due(t0), "nothing queued is never due");
 +        t.menu_press = Some(MenuPress {
 +            at: t0 + MENU_SETTLE,
++            give_up: t0 + MENU_SETTLE + MENU_PRESS_GIVE_UP,
 +            woken: false,
 +            code: 0x8b,
 +        });
@@ -1273,12 +1367,14 @@ index f6154d3..dc2e1bb 100644
 +            restart: None,
 +            menu_press: Some(MenuPress {
 +                at: t0,
++                give_up: t0 + MENU_PRESS_GIVE_UP,
 +                woken: false,
 +                code: 0x8b,
 +            }),
 +            panel_lit: || true,
 +            inputs_of: read_input_devices,
 +            grab: grab_ok,
++            grabbed: false,
 +            policy: Policy::new(t0),
 +        };
 +        assert!(!t.tick(t0 + Duration::from_millis(1), true, None, None, Some(0x8b)));
@@ -1330,13 +1426,22 @@ index f6154d3..dc2e1bb 100644
 +
 +    #[test]
 +    fn a_cancelled_restart_keeps_the_grabs_for_the_re_pause() {
-+        use std::cell::RefCell;
++        use std::cell::{Cell, RefCell};
 +        thread_local! {
 +            static OPS: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
++            // The fixture models a held-grab takeover, so the "kernel" starts grabbed.
++            static GRABBED: Cell<bool> = const { Cell::new(true) };
 +        }
 +        fn record(_fd: RawFd, on: bool) -> bool {
 +            OPS.with(|o| o.borrow_mut().push(on));
-+            true
++            // Simulate Linux EVIOCGRAB: grabbing an already-grabbed fd returns EBUSY.
++            GRABBED.with(|g| {
++                if on && g.get() {
++                    return false;
++                }
++                g.set(on);
++                true
++            })
 +        }
 +        let fake = FakeStockUi::spawn_respawning();
 +        fake.stop();

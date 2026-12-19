@@ -182,7 +182,7 @@ orx install --dir <backup-dir> --apply   # execute: writes to the device and reb
 `orx install` is **dry-run by default** (it prints the exact step plan and changes nothing) and
 **refuses unless `verify::gate()` passes** for `--dir` (a verified rootfs backup -- the rollback).
 
-**The device config is kept (T-OR-173, v2.5.0).** Unless `--config` or `--reset-config` decides
+**The device config is kept (T-OR-173, v2.4.7).** Unless `--config` or `--reset-config` decides
 it, install asks the device over the `:24` shell whether `/data/rayhunter/config.toml` exists --
 in a dry run too, so even a dry run needs the shell open -- and says what it will do:
 
@@ -260,7 +260,7 @@ disk/memory/battery and recording status, and probes ports: the daemon port (`:8
 open, while the root shell (`:24`) and installer transfer port (`:8081`) should be closed on a
 settled device. It prints an `[ok]/[warn]/[fail]` line per item and exits non-zero on any failure.
 
-With `--shell` (T-OR-190, v2.5.0), `orx check` also runs two checks that need the `:24` root shell:
+With `--shell` (T-OR-190, v2.4.7), `orx check` also runs two checks that need the `:24` root shell:
 
 ```sh
 orx check --shell [--sums <path>]   # --sums defaults to dist/SHA256SUMS
@@ -323,7 +323,7 @@ hooked script -- atomically (`<path>.orx-new` -> `chmod 755` -> `mv`), then remo
 files install deploys -- `/etc/init.d/rayhunter_daemon` and
 `/data/rayhunter/{rayhunter-daemon,config.toml}` -- and `rmdir`s the `/data/rayhunter/{scripts,bin}`
 directories it creates, leaving the recordings, and reboots. A directory that is not empty stays
-(T-OR-174, v2.5.0): upstream's installer keeps its Wi-Fi client helpers (`wpa_supplicant`,
+(T-OR-174, v2.4.7): upstream's installer keeps its Wi-Fi client helpers (`wpa_supplicant`,
 `wpa_cli`, `iw`) in `bin/`, and install never deploys anything there, so uninstall never removes a
 directory recursively. The device's `config.toml` is removed even when install kept it (it holds
 the daemon's secrets); keep your own copy if you will reinstall. A backup taken
@@ -389,7 +389,7 @@ downloaded, which is why the skip check compares the manifest size across runs r
 lengths.
 
 It also saves the daemon's current log (`GET /api/log`, which serves
-`/data/rayhunter/rayhunter.log`) as `rayhunter-log-<UTC YYYYMMDDTHHMMSSZ>.log` (T-OR-192, v2.5.0;
+`/data/rayhunter/rayhunter.log`) as `rayhunter-log-<UTC YYYYMMDDTHHMMSSZ>.log` (T-OR-192, v2.4.7;
 see [HOST-PIPELINE.md](HOST-PIPELINE.md)); the previous run's `rayhunter.log.1` is only reachable
 over the `:24` shell, which pull-logs never opens.
 

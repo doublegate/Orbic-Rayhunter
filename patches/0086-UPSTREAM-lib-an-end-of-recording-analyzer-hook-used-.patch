@@ -1,4 +1,4 @@
-From bc970652f2aceaf2593c89b90130c09530d962e8 Mon Sep 17 00:00:00 2001
+From c9200002e9eeea6822d57c28b62ec7f94908b8d8 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Fri, 18 Dec 2026 19:09:48 -0500
 Subject: [UPSTREAM] lib: an end-of-recording analyzer hook, used by
@@ -15,11 +15,34 @@ null cipher -- a null-ciphered response is readable, so it is read straight from
 the copy -- which removes the sticky-state cases (an unanswered Security Mode
 Command, a context kept across TAU/Service/Detach). Analyzer version -> 2.
 ---
+ check/src/main.rs                       |   4 +
  daemon/src/analysis.rs                  |  11 +-
- lib/src/analysis/analyzer.rs            |  74 ++++++++-
+ lib/src/analysis/analyzer.rs            |  76 ++++++++-
  lib/src/analysis/identity_disclosure.rs | 203 +++++++++++++++---------
- 3 files changed, 205 insertions(+), 83 deletions(-)
+ 4 files changed, 211 insertions(+), 83 deletions(-)
 
+diff --git a/check/src/main.rs b/check/src/main.rs
+index 83c5bd4..a8c9aa7 100644
+--- a/check/src/main.rs
++++ b/check/src/main.rs
+@@ -343,6 +343,8 @@ async fn analyze_pcap(
+         };
+         report.process_row(row, &analyzer_names);
+     }
++    // End-of-recording events, so offline analysis matches the live daemon (T-OR-233).
++    report.process_row(harness.finish(), &analyzer_names);
+     report.print_summary(show_skipped);
+     if let Some(writer) = json_writer {
+         writer
+@@ -373,6 +375,8 @@ async fn analyze_qmdl(
+     {
+         report.process_row(harness.analyze_qmdl_message(maybe_message), &analyzer_names);
+     }
++    // End-of-recording events, so offline analysis matches the live daemon (T-OR-233).
++    report.process_row(harness.finish(), &analyzer_names);
+     report.print_summary(show_skipped);
+     if let Some(writer) = json_writer {
+         writer
 diff --git a/daemon/src/analysis.rs b/daemon/src/analysis.rs
 index 08a741b..0c21461 100644
 --- a/daemon/src/analysis.rs
@@ -44,7 +67,7 @@ index 08a741b..0c21461 100644
          Ok(())
      }
 diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
-index 6c02c0b..00dc2ed 100644
+index 6c02c0b..e792665 100644
 --- a/lib/src/analysis/analyzer.rs
 +++ b/lib/src/analysis/analyzer.rs
 @@ -469,6 +469,13 @@ pub trait Analyzer {
@@ -90,12 +113,14 @@ index 6c02c0b..00dc2ed 100644
              }
              // The most severe event takes the analyzer's slot (`max_by_key`
              // keeps the LAST maximum, so search from the back to keep the first).
-@@ -1059,6 +1073,15 @@ impl Harness {
+@@ -1059,6 +1073,17 @@ impl Harness {
          self.assert_events_match_analyzers(&row.events);
      }
  
 +    /// Run every analyzer's end-of-recording [`Analyzer::finish`] into one final
 +    /// row. No packet is consumed; the row carries no packet timestamp.
++    /// Unlike per-packet dispatch, these events are NOT shown to observer analyzers
++    /// ([`Analyzer::observes_events`]): a fused score cannot react to them.
 +    pub fn finish(&mut self) -> AnalysisRow {
 +        let raised_by: Vec<Vec<Event>> = self.analyzers.iter_mut().map(|a| a.finish()).collect();
 +        let mut row = AnalysisRow::new();
@@ -106,7 +131,7 @@ index 6c02c0b..00dc2ed 100644
      fn packet_suffix(&self) -> String {
          format!(" (packet {})", self.packet_num)
      }
-@@ -1634,6 +1657,51 @@ mod tests {
+@@ -1634,6 +1659,51 @@ mod tests {
          assert!(row.additional_events[0].event.message.starts_with("second"));
      }
  
