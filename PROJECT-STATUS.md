@@ -27,14 +27,16 @@ of restating status. Updated at every sprint and phase boundary.
     `2026-12-19-pre-v2.5.0-install` (mirrored to the NAS); config kept unchanged; on-device daemon
     hash matches the RC (`e2b423f9...`); `orx check --shell` confirmed the daemon hash and boot hook;
     OTA block persists across the reboot; `:24` closed after.
-  - **T-OR-223 closed on hardware (2026-12-20):** the last open validation (a real pause of 6 h or
-    more) is confirmed. After ~38 h paused, a Menu press produced the designed long-pause behaviour
-    (`qt_daemon` killed and restarted by the vendor watchdog -- the brief "partial reboot" the owner
-    saw -- then one replayed Menu press opened the stock menu in ~7 s, handed back, idle-slept). It
-    was not a device reboot (uptime 138424 s; recording entry unchanged). With the real-warning path
-    already seen (v2.4.6), both halves of T-OR-223/T-OR-226/T-OR-230 are now validated on the unit.
-    Captures pulled and the 5 completed recordings purged (running capture kept); no catcher signal,
-    2 Medium IMSI-paging alerts (benign MME-restoration baseline on the active Fi SIM).
+  - **T-OR-223 closed on hardware (2026-12-20, v2.5.0 daemon `e2b423f9`):** the last open validation
+    (a real pause of 6 h or more) is confirmed. After ~38 h paused, a Menu press produced the designed
+    long-pause behavior: the daemon log (2026-12-20T20:46) records it killing the stale `qt_daemon`,
+    the vendor watchdog relaunching it (pid 196 -> 21521 in 2 s -- the brief "partial reboot" on the
+    display), one replayed Menu press opening the stock menu in ~7 s, hand-back, then the idle-timeout
+    sleep. It was not a device reboot (uptime 138424 s; running recording entry unchanged). With the
+    real-warning path already seen (v2.4.6), both halves of T-OR-223/T-OR-226/T-OR-230 are now
+    validated on the unit. Captures pulled and the 5 completed recordings purged (running capture
+    kept); no catcher signal, 2 Medium IMSI-paging alerts (benign MME-restoration baseline on the
+    active Fi SIM).
   - **v2.4.7** (patches 0086-0088 + host): a polish release. Host -- `orx install` keeps a device's
     existing config (T-OR-173, `--reset-config` forces the template), `orx uninstall` removes only
     what it deployed (T-OR-174), `orx check --shell` compares the daemon hash and boot hook (T-OR-190),
