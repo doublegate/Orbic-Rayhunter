@@ -46,7 +46,8 @@ of restating status. Updated at every sprint and phase boundary.
     style), block-bounded. Patch in `re/edl-nand-write/edl-streaming-direct-write.patch`; full record
     [ref-docs/orbic-edl-nand-write-2026-12-21.md](ref-docs/orbic-edl-nand-write-2026-12-21.md). Only
     **Step 3 (induce a `boot`-class failure -> restore -> cold-boot; T-OR-147/194/153/149)** now
-    remains, and is **spare-only** (Hard Rule 4: it writes `boot` and can brick the unit it runs on);
+    remains; it writes `boot` (can brick the unit) so it is **spare-first** -- rehearsed to success on
+    a spare, then per the 2026-12-21 owner decision repeated on the primary at an explicit gate;
     see [docs/FIRMWARE-MODIFICATION.md](docs/FIRMWARE-MODIFICATION.md).
 - Last updated: 2026-12-19 (**v2.5.0 released and installed**; tag v2.5.0 on 418f4df, PR #107;
   the device runs the tested v2.5.0 daemon `e2b423f9...`, config kept across the install).

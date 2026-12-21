@@ -22,7 +22,9 @@ third-party tooling/data; reference only.
 - `SCRUB` was restored to its exact factory-original content at the end; the unit cold-booted to
   normal service. `aboot`/`boot` verified byte-identical to backup throughout — never touched.
 - **T-OR-147 Step 2 (write-path validation) PASSES.** Step 3 (induce boot failure + restore +
-  cold-boot) remains, and is **spare-only** (Hard Rule 4): it writes a `boot`-class partition.
+  cold-boot) remains; it writes a `boot`-class partition and is **spare-first** -- rehearsed to
+  success on a spare, then (per the 2026-12-21 owner decision, at an explicit gate) repeated on the
+  primary; never the first target of this unproven write.
 
 ## Root cause (what was actually wrong)
 
@@ -74,7 +76,8 @@ for **reads** (the T-OR-098 backup path).
 
 `SCRUB` = partition offset `0x1F80000` = **block 126**, length `0xC0000` = **3 blocks (126–128)**.
 Note: the streaming partition table stores offset/length in **blocks**, not bytes.
-Reference block map: `mibib`=10, `aboot`=90, `boot`=95, `SCRUB`=126.
+Reference block map (blocks, from MIBIB): `mibib`=10–19, `aboot`=90–94, `boot`=95–125 (31 blocks),
+`SCRUB`=126–128. `aboot`, `boot` and `SCRUB` are contiguous (no blocks between `boot` and `SCRUB`).
 
 ## The write method (direct block program)
 
@@ -85,7 +88,7 @@ Ported from qtools `qwdirect` `w_linout` mode (logical/no-OOB input, controller 
 
 1. **Guard:** refuse any target outside the `allowed` block range — default `(126,129)` = SCRUB's
    exact blocks `126..128` (end-exclusive `129`), so a resolution bug can never reach
-   `boot`/`aboot`/`mibib`. A different partition (e.g. the spare-only `boot` drill) must pass an
+   `boot`/`aboot`/`mibib`. A different partition (e.g. the spare-first `boot` drill) must pass an
    explicit range.
 2. **Pre-scan** ALL target blocks for factory bad blocks *before* erasing anything (abort before any
    destructive op — never leave a half-erased partition), then `nand_post` (ECC on: `ECC_CFG & ~1`,
@@ -95,9 +98,10 @@ Ported from qtools `qwdirect` `w_linout` mode (logical/no-OOB input, controller 
    `memwrite(NAND_FLASH_BUFFER, ss+oobsize = 544 B)` → `NAND_EXEC_CMD=1` → `nandwait`.
 4. Page→codeword split (the Qualcomm "Linux" layout): the 4096-B page is fed as **7×516 + 1×484**
    from the logical image; each codeword buffer is 512+32 (data+OOB), 0xFF-padded, controller adds ECC.
-5. **Success is confirmed by the caller's read-back + SHA** (below); `program_linout` also reads
-   `NAND_FLASH_STATUS` after erase/program as a non-fatal diagnostic (the exact OP_ERR bit is to be
-   validated on a spare in Step 3, so it must not false-fail the proven path).
+5. **Success is confirmed ONLY by the caller's read-back + SHA** (below). The committed patch does
+   **not** read `NAND_FLASH_STATUS` (it matches the Step-2-proven run); proper per-codeword
+   OP_ERR + MPU_ERR (`0x100`) + `memwrite()`-return + erase-abort checking is a documented REQUIRED
+   Step-3-spare hardening, to be added and verified on-device before any `boot`-class write.
 
 ### Turnkey procedure (on a unit in EDL, `05c6:9008`)
 
@@ -130,19 +134,24 @@ python3 "$EDL/edl.py" reset --loader="$LOADER"   # -> normal boot
 
 `w <PART> <image>` resolves the partition's block range and programs only those blocks. The guard in
 `program_linout` refuses anything outside blocks **126–128** (SCRUB). A `boot`-class write
-(T-OR-147 Step 3) must **replace** `allowed` with `boot`'s exact range `(95, 126)` (blocks 95–125) --
-**not** widen the SCRUB default (that un-guards everything between) -- and because the `w` command
-calls `program_linout` with the default, the default or the call site must be edited; spare-only.
+(T-OR-147 Step 3) must **replace** `allowed` with `boot`'s exact range `(95, 126)` (= blocks 95–125,
+its 31 blocks) -- **not** widen the SCRUB default `(126, 129)` to e.g. `(95, 129)`, which would leave
+`SCRUB` (and anything in the widened span) writable in the same call. Because the `w` command calls
+`program_linout` with the default, the default or the call site must be edited. Step 3 is
+spare-first: the induce-failure/restore/cold-boot is rehearsed to success on a spare, and only then
+(per the 2026-12-21 owner decision, at an explicit gate) repeated on the primary.
 If `<image>` is smaller than the partition, trailing blocks are left unerased and the step-3
 whole-partition SHA will not match -- use a full-partition-sized image. **Always** keep step 1's
 backup and confirm step 3 before trusting the write.
 
-## Remaining: T-OR-147 Step 3 (spare-only)
+## Remaining: T-OR-147 Step 3 (spare-first; owner-gated primary)
 
 Write path is proven on the unused `SCRUB`. The gating proof still required before the high-risk tier
 (T-OR-153): induce a boot failure on a `boot`-class partition, then restore it over this same direct
-write and confirm a cold boot — on a **spare** (it can brick the unit it runs on). A `SCRUB` read-back
-match is necessary-but-not-sufficient; the real proof is a cold boot after a boot-partition restore.
+write and confirm a cold boot. It is **rehearsed to success on a spare first** (it can brick the unit
+it runs on); per the 2026-12-21 owner decision the proven drill is then repeated on the primary at an
+explicit gate. A `SCRUB` read-back match is necessary-but-not-sufficient; the real proof is a cold
+boot after a boot-partition restore.
 
 ## Hard rules carried forward
 

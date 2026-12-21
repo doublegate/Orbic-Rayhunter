@@ -8,8 +8,9 @@
   block-bounded). Root cause of the prior failure was bkerler/edl's NAND *write* code, not the loader
   or device. The round-trip is byte-identical through the ECC-on read pipeline; whether the
   controller-regenerated ECC/OOB matches what SBL/`aboot` expect at boot is **not** yet established --
-  that is Step 3's cold-boot proof, which remains and is **spare-only** (induce a `boot`-class
-  failure -> restore -> cold-boot). Research record: `ref-docs/orbic-edl-nand-write-2026-12-21.md`;
+  that is Step 3's cold-boot proof, which remains and is **spare-first** (induce a `boot`-class
+  failure -> restore -> cold-boot; rehearsed on a spare, then owner-gated primary). Research record:
+  `ref-docs/orbic-edl-nand-write-2026-12-21.md`;
   reusable patch: `re/edl-nand-write/edl-streaming-direct-write.patch`.
 
 ## [2.5.1] - 2026-12-21

@@ -1,8 +1,8 @@
 diff --git a/edlclient/Library/streaming.py b/edlclient/Library/streaming.py
-index 123d023..aafcc1a 100755
+index 123d023..7f03617 100755
 --- a/edlclient/Library/streaming.py
 +++ b/edlclient/Library/streaming.py
-@@ -694,6 +694,89 @@ class Streaming(metaclass=LogBase):
+@@ -694,6 +694,95 @@ class Streaming(metaclass=LogBase):
          self.nandwait()
          self.regs.NAND_DEV0_CFG0 = oldcfg
  
@@ -37,13 +37,16 @@ index 123d023..aafcc1a 100755
 +        spp = self.settings.sectors_per_page
 +        ppb = self.settings.num_pages_per_blk
 +        pagesize = self.settings.PAGESIZE
-+        oobsize = self.settings.OOBSIZE // spp
 +        # Fail closed if the detected geometry is not the layout this codeword split
-+        # assumes (512-B sectors, 516-B Linux codewords), rather than silently misalign.
-+        if not (ss == 512 and pagesize == ss * spp and oobsize >= 4 and ss > 4 * (spp - 1)):
-+            self.error("program_linout: unexpected geometry ss=%d pagesize=%d spp=%d oob=%d" %
-+                       (ss, pagesize, spp, self.settings.OOBSIZE))
++        # assumes (512-B sectors, 516-B Linux codewords), rather than silently misalign or
++        # divide by zero. Check spp/ppb > 0 and the OOB split BEFORE any division.
++        if not (spp > 0 and ppb > 0 and ss == 512 and pagesize == ss * spp
++                and self.settings.OOBSIZE % spp == 0 and self.settings.OOBSIZE // spp >= 4
++                and ss > 4 * (spp - 1)):
++            self.error("program_linout: unexpected geometry ss=%d pagesize=%d spp=%d ppb=%d oob=%d" %
++                       (ss, pagesize, spp, ppb, self.settings.OOBSIZE))
 +            return False
++        oobsize = self.settings.OOBSIZE // spp
 +        blocksize = pagesize * ppb
 +        nblocks = (len(data) + blocksize - 1) // blocksize
 +        if not (allowed[0] <= start_block and start_block + nblocks <= allowed[1]):
@@ -81,7 +84,10 @@ index 123d023..aafcc1a 100755
 +                        off = (spp - 1) * (ss + 4)
 +                        chunk = srcbuf[off: off + (ss - 4 * (spp - 1))]
 +                    datacmd[0:len(chunk)] = chunk
-+                    self.memwrite(self.nanddevice.NAND_FLASH_BUFFER, bytes(datacmd))
++                    if not self.memwrite(self.nanddevice.NAND_FLASH_BUFFER, bytes(datacmd)):
++                        self.error("program_linout: memwrite failed at block %d page %d sector %d"
++                                   % (block, page, sector))
++                        return False
 +                    self.regs.NAND_EXEC_CMD = 1
 +                    self.nandwait()
 +                progbar.show_progress(prefix="Write", pos=min(pos, total), total=total, display=info)
@@ -93,10 +99,10 @@ index 123d023..aafcc1a 100755
          nandcstate = {}
          for i in range(0, 0xec, 4):
 diff --git a/edlclient/Library/streaming_client.py b/edlclient/Library/streaming_client.py
-index 22600ff..2eb7cc8 100644
+index 22600ff..887a9c1 100644
 --- a/edlclient/Library/streaming_client.py
 +++ b/edlclient/Library/streaming_client.py
-@@ -383,36 +383,42 @@ class streaming_client(metaclass=LogBase):
+@@ -383,88 +383,53 @@ class streaming_client(metaclass=LogBase):
                  else:
                  """
                  rpartitions = self.streaming.get_partitions(partitionfilename or "")
@@ -159,12 +165,72 @@ index 22600ff..2eb7cc8 100644
 +                        return True
                      else:
 -                        self.error(f"Error: Couldn't detect partition: {partitionname}\nAvailable partitions:")
--                        self.print_partitions(rpartitions)
 +                        self.printer(f"Error writing {filename} to {partitionname}.")
 +                        return False
 +                else:
-+                    self.error(f"Error: Couldn't detect partition: {partitionname}\nAvailable partitions:")
-+                    self.print_partitions(rpartitions)
++                    self.error(f"Error: Couldn't detect partition: {partitionname}")
++                    if rpartitions:
++                        self.error("Available partitions:")
+                         self.print_partitions(rpartitions)
                  return False
              elif cmd == "wl":
-                 if not self.check_param(["<directory>"]):
+-                if not self.check_param(["<directory>"]):
+-                    return False
+-                directory = options["<directory>"]
+-                if options["--skip"]:
+-                    skip = options["--skip"].split(",")
+-                else:
+-                    skip = []
+-                if not os.path.exists(directory):
+-                    self.error(f"Error: Couldn't find directory: {directory}")
+-                    return False
+-                filenames = []
+-                if self.streaming.enter_flash_mode():
+-                    if self.streaming.modules is not None:
+-                        self.streaming.modules.writeprepare()
+-                    rpartitions = self.streaming.get_partitions()
+-                    for dirName, subdirList, fileList in os.walk(directory):
+-                        for fname in fileList:
+-                            filenames.append(os.path.join(dirName, fname))
+-                            for filename in filenames:
+-                                for partition in rpartitions:
+-                                    partname = filename[filename.rfind("/") + 1:]
+-                                    if ".bin" in partname[-4:]:
+-                                        partname = partname[:-4]
+-                                    if partition == partname:
+-                                        if partition in skip:
+-                                            continue
+-                                        spartition = rpartitions[partition]
+-                                        offset = spartition["offset"]
+-                                        length = spartition["length"]
+-                                        # attr1 = spartition["attr1"]
+-                                        # attr2 = spartition["attr2"]
+-                                        # attr3 = spartition["attr3"]
+-                                        try:
+-                                            filesize = os.stat(filename).st_size
+-                                        except OSError as err:
+-                                            self.error(f"Failed to access {filename}: {err}")
+-                                            return False
+-                                        sectors = int(filesize /
+-                                                      self.streaming.settings.num_pages_per_blk /
+-                                                      self.streaming.settings.PAGESIZE)
+-                                        if sectors > length:
+-                                            self.error(
+-                                                f"Error: {filename} has {sectors} sectors but partition only has {length}.")
+-                                            return False
+-                                        self.printer(f"Writing {filename} to partition {str(partition)}.")
+-                                        self.streaming.write_flash(partition, filename)
+-                        else:
+-                            self.printer("Couldn't write partition. Either wrong memorytype given or no gpt partition.")
+-                            return False
+-                return True
++                # Disabled by edl-streaming-direct-write.patch: the upstream write-all path
++                # uses the unsafe enter_flash_mode/write_flash (ptable override + section
++                # header) route that can invoke the loader's repartition/erase and corrupt
++                # mibib. Use the per-partition `w` (direct block program) instead.
++                self.error("wl is disabled by edl-streaming-direct-write.patch "
++                           "(unsafe repartition path); use per-partition `w`")
++                return False
+             elif cmd == "ws":
+                 self.error("ws command isn't supported by streaming loader")  # todo
+                 return False

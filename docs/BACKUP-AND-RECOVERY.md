@@ -249,9 +249,9 @@ Rayhunter's own `auto_check_updates` only queries GitHub releases and is unrelat
 | AP lost after enabling Wi-Fi client mode (#1033, reported on V1.2.0) | yes if ADB or the RNDIS link still reaches the device | `adb -s <serial> forward tcp:8080 tcp:8080`, disable client mode; keep `wifi_enabled = false` |
 | Admin password forgotten | yes | hardware reset button under the back cover restores the default ([ref-docs/rayhunter-install-orbic.md](../ref-docs/rayhunter-install-orbic.md) section 3.1); its effect on installed Rayhunter files is TBD (on-device) |
 | OTA to a newer firmware | no known downgrade | prevention only (OTA blocking above) |
-| Corrupted UBI rootfs, `boot`, `aboot`, `modem` | partially (raw `boot` write path proven, T-OR-147 Step 2; boot-recovery cold-boot Step 3 unproven) | with a working shell and `ubiupdatevol` / `flash_erase` + `nandwrite`, or the EDL **streaming** direct block write (Step 2, [ref-docs/orbic-edl-nand-write-2026-12-21.md](../ref-docs/orbic-edl-nand-write-2026-12-21.md)) -- the firehose programmer does **not** write this chip |
+| Corrupted UBI rootfs, `boot`, `aboot`, `modem` | partially: the EDL NAND **write path** is proven only on the unused `SCRUB` (T-OR-147 Step 2) -- a `boot`-class restore cold-boot (Step 3) is unproven, `aboot` is never-touch, and UBI rootfs needs volume/bad-block handling (not a raw write) | with a working shell and `ubiupdatevol` / `flash_erase` + `nandwrite`, or the EDL **streaming** direct block write (Step 2, [ref-docs/orbic-edl-nand-write-2026-12-21.md](../ref-docs/orbic-edl-nand-write-2026-12-21.md)) -- the firehose programmer does **not** write this chip |
 | Lost or corrupted `efs2` / `dynamic_nv` (IMEI, RF calibration) | no proven path | the backup preserves the data for analysis; no tested write-back procedure exists |
-| Device does not boot at all | not today | EDL via test point (below) once a loader is proven (T-OR-098) |
+| Device does not boot at all | partially | EDL via the Reset+Power combo (T-OR-098 read + Step-2 streaming write both proven); a full `boot`-class restore cold-boot (Step 3) is not yet proven |
 
 ### Restore the USB mode files
 

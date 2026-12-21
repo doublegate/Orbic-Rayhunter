@@ -110,12 +110,17 @@ T-OR-147, see below):
 **Status (2026-12-21): Step 2 (the write path) is PROVEN.** A direct, ECC-regenerating NAND write
 over EDL now round-trips **byte-identically** on this device -- two distinct 768K images were written
 to the unused `scrub` partition and read back verbatim (SHA-verified), then `scrub` was restored to its
-pristine original and the unit cold-booted to normal service. It uses the HWID-matched **streaming**
+pristine original and the unit cold-booted to normal service. (The exact MIBIB partition name is
+`SCRUB`, uppercase, and the `edl.py` streaming client matches it case-sensitively; docs use lowercase
+`scrub` in prose.) It uses the HWID-matched **streaming**
 loader (`…_enprg_peek.bin`, not firehose) plus a **direct block program** that drives the NAND
 controller directly, block-bounded, with no partition-table operation. Full record + exact loader,
 verbs, geometry and hashes: [../ref-docs/orbic-edl-nand-write-2026-12-21.md](../ref-docs/orbic-edl-nand-write-2026-12-21.md).
-**Step 3 (induce a `boot`-class failure -> restore -> cold-boot) remains and is spare-only** -- so the
-"no confirmed software unbrick path" caveat now narrows to that step. (Root cause of the long block:
+**Step 3 (induce a `boot`-class failure -> restore -> cold-boot) remains.** It is **spare-first**:
+the induce-failure/restore/cold-boot must be rehearsed to success on a spare, and only then -- per the
+owner decision in the blockquote below, at an explicit gate -- repeated on the primary; it is never
+the first target of this unproven write. So the "no confirmed software unbrick path" caveat now
+narrows to that step. (Root cause of the long block:
 not the loader or device, but bkerler/edl's NAND *write* code -- firehose `program` silently
 mis-commits on this chip, and its high-level streaming write is unfinished; driving the loader's
 low-level controller interface directly, qtools-`qwdirect`-style, writes correctly.)
@@ -160,8 +165,9 @@ T-OR-147 (on a spare unit, as the proof; see the owner decision above) must:
    forced into EDL, write a RAW `boot`-class partition back over the **streaming-loader direct block
    program proven in Step 2** (NOT the firehose `program`, which mis-commits on this chip) -- by
    calling `program_linout` with `allowed` **replaced** by `boot`'s exact block range `(95, 126)`
-   (blocks 95-125), never by merely widening the SCRUB default `(126, 129)` (which would un-guard
-   every block between `boot` and SCRUB); note the `w` command calls `program_linout` with the
+   (= blocks 95-125, its 31 blocks; `boot` and `SCRUB` are contiguous), never by merely widening the
+   SCRUB default `(126, 129)` to e.g. `(95, 129)`, which would leave `SCRUB` and anything in the
+   widened span writable in the same call; note the `w` command calls `program_linout` with the
    default, so the default or the call site must be edited for a `boot` write -- from the payload-only
    logical dump and **cold-boot from that non-booting state** -- the recovery
   must succeed over pure EDL **without relying on a running on-device OS or tools** (that is the whole
