@@ -107,8 +107,20 @@ T-OR-147, see below):
 
 ## The gating milestone: T-OR-147 (EDL write-restore proof)
 
-No NAND write over EDL has ever been proven on this device, and there is **no confirmed software
-unbrick path**. The existing T-OR-098 dump is ECC-corrected logical partition data with no OOB -- which
+**Status (2026-12-21): Step 2 (the write path) is PROVEN.** A direct, ECC-regenerating NAND write
+over EDL now round-trips **byte-identically** on this device -- two distinct 768K images were written
+to the unused `scrub` partition and read back verbatim (SHA-verified), then `scrub` was restored to its
+pristine original and the unit cold-booted to normal service. It uses the HWID-matched **streaming**
+loader (`…_enprg_peek.bin`, not firehose) plus a **direct block program** that drives the NAND
+controller directly, block-bounded, with no partition-table operation. Full record + exact loader,
+verbs, geometry and hashes: [../ref-docs/orbic-edl-nand-write-2026-12-21.md](../ref-docs/orbic-edl-nand-write-2026-12-21.md).
+**Step 3 (induce a `boot`-class failure -> restore -> cold-boot) remains and is spare-only** -- so the
+"no confirmed software unbrick path" caveat now narrows to that step. (Root cause of the long block:
+not the loader or device, but bkerler/edl's NAND *write* code -- firehose `program` silently
+mis-commits on this chip, and its high-level streaming write is unfinished; driving the loader's
+low-level controller interface directly, qtools-`qwdirect`-style, writes correctly.)
+
+The existing T-OR-098 dump is ECC-corrected logical partition data with no OOB -- which
 **is** the correct input for the two primary restore paths (an ECC-regenerating firehose `program`/
 `nandwrite` for raw partitions; `ubireader` -> `ubiupdatevol` for UBI volumes), so the gap is not the
 dump representation but the unexercised write verb (see
@@ -132,11 +144,15 @@ T-OR-147 (on a spare unit, as the proof; see the owner decision above) must:
    the `program` write skip it identically before relying on that image (a skipped-vs-padded mismatch
    shifts every later eraseblock; see the
    [2026-12-07 errata](../ref-docs/orbic-edl-write-restore-errata-2026-12-07.md)).
-2. Validate a write-capable firehose loader for HWID 000480e1 with a scratch write to the `scrub`
-   partition in default ECC mode. **First confirm `scrub` is genuinely unused** (inspect the partition
-   table/contents). A read-back byte-match is **necessary but not sufficient** -- the ECC-enabled read
-   masks a mis-written spare area; inspect OOB via a raw read where possible, and treat the cold boot
-   in step 3 as the real proof that ECC was regenerated correctly.
+2. Validate the write path with a scratch write to the verified-unused `scrub` partition. **DONE,
+   2026-12-21** (on the primary's `scrub`, per the owner decision): the firehose `program` path is a
+   dead end on this chip (silent mis-commit via bkerler/edl); the working path is the **streaming**
+   loader + the direct block program (`re/edl-nand-write/edl-streaming-direct-write.patch`;
+   [../ref-docs/orbic-edl-nand-write-2026-12-21.md](../ref-docs/orbic-edl-nand-write-2026-12-21.md)).
+   A read-back byte-match is **necessary but not sufficient** -- here it was confirmed with two
+   distinct images and a restore to the pristine original, but the ECC-enabled read can still mask a
+   mis-written spare area, so the cold boot in step 3 remains the real proof that ECC is regenerated
+   correctly.
 3. **Gating proof** -- the specific recovery the High tier depends on: with the spare powered off /
    forced into EDL, write a RAW `boot`-class partition back over the firehose `program` (default ECC)
    from the payload-only logical dump and **cold-boot from that non-booting state** -- the recovery
