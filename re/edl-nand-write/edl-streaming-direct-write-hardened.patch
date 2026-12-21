@@ -1,12 +1,12 @@
 diff --git a/edlclient/Library/streaming.py b/edlclient/Library/streaming.py
-index 123d023..6429987 100755
+index 123d023..7f62310 100755
 --- a/edlclient/Library/streaming.py
 +++ b/edlclient/Library/streaming.py
-@@ -694,6 +694,113 @@ class Streaming(metaclass=LogBase):
+@@ -694,6 +694,122 @@ class Streaming(metaclass=LogBase):
          self.nandwait()
          self.regs.NAND_DEV0_CFG0 = oldcfg
  
-+    def program_linout(self, start_block, data, allowed=(126, 129), info=True):
++    def program_linout(self, start_block, data, allowed=(126, 129), info=True, status_fatal=True):
 +        # Direct ECC-regenerating NAND program of a logical (no-OOB) image to a block
 +        # range, mirroring qtools qwdirect w_linout. Addresses blocks directly (no
 +        # partition table / section headers), so the blast radius is exactly the blocks
@@ -31,6 +31,13 @@ index 123d023..6429987 100755
 +        # -> cold boot, per docs) before it is trusted as the production write path -- in
 +        # particular the 0x110 status mask must not false-fail a good write. Until then the
 +        # merged minimal patch remains the proven path.
++        #
++        # `status_fatal` (default True = production): abort when a status error bit is set.
++        # Pass False for the FIRST on-device characterization run (the `w` command sets it
++        # from ORX_EDL_STATUS_OBSERVE=1): the raw NAND_FLASH_STATUS is still logged after
++        # every erase/codeword, but a set bit does NOT abort -- so a known-good write reveals
++        # this chip's real post-op status and confirms (or corrects) the 0x110 mask before it
++        # is trusted as fatal. The read-back + SHA/cmp remains the success oracle either way.
 +        #
 +        # `allowed` defaults to SCRUB's exact blocks (126..128; end-exclusive 129) -- a hard
 +        # blast-radius guard. A caller writing a different partition (e.g. the spare-first
@@ -76,9 +83,10 @@ index 123d023..6429987 100755
 +            self.block_erase(block)
 +            fs = self.regs.NAND_FLASH_STATUS
 +            if fs & FS_ERR:
-+                self.error("program_linout: erase of block %d failed (NAND_FLASH_STATUS=0x%08X)" %
-+                           (block, fs))
-+                return False
++                self.warning("program_linout: erase block %d NAND_FLASH_STATUS=0x%08X (OP_ERR|MPU_ERR)" %
++                             (block, fs))
++                if status_fatal:
++                    return False
 +            self.nand_post()  # re-assert ECC config after erase, per block
 +            for page in range(ppb):
 +                if pos >= len(data):
@@ -105,9 +113,10 @@ index 123d023..6429987 100755
 +                    self.nandwait()
 +                    fs = self.regs.NAND_FLASH_STATUS  # per-codeword: each EXEC overwrites the status
 +                    if fs & FS_ERR:
-+                        self.error("program_linout: program failed at block %d page %d codeword %d "
-+                                   "(NAND_FLASH_STATUS=0x%08X)" % (block, page, sector, fs))
-+                        return False
++                        self.warning("program_linout: program block %d page %d codeword %d "
++                                     "NAND_FLASH_STATUS=0x%08X (OP_ERR|MPU_ERR)" % (block, page, sector, fs))
++                        if status_fatal:
++                            return False
 +                progbar.show_progress(prefix="Write", pos=min(pos, total), total=total, display=info)
 +        progbar.show_progress(prefix="Write", pos=total, total=total, display=info)
 +        self.nand_post()
@@ -117,10 +126,10 @@ index 123d023..6429987 100755
          nandcstate = {}
          for i in range(0, 0xec, 4):
 diff --git a/edlclient/Library/streaming_client.py b/edlclient/Library/streaming_client.py
-index 22600ff..47ee0f5 100644
+index 22600ff..4416c78 100644
 --- a/edlclient/Library/streaming_client.py
 +++ b/edlclient/Library/streaming_client.py
-@@ -383,88 +383,64 @@ class streaming_client(metaclass=LogBase):
+@@ -383,88 +383,69 @@ class streaming_client(metaclass=LogBase):
                  else:
                  """
                  rpartitions = self.streaming.get_partitions(partitionfilename or "")
@@ -186,10 +195,15 @@ index 22600ff..47ee0f5 100644
 +                                     f"{partitionname} ({length * blocksize} B): trailing blocks are "
 +                                     f"left unerased (stale), and a whole-partition read-back SHA will "
 +                                     f"not match. Use a full-partition-sized image.")
++                    status_fatal = os.environ.get("ORX_EDL_STATUS_OBSERVE", "") not in ("1", "true", "True")
++                    if not status_fatal:
++                        self.warning("ORX_EDL_STATUS_OBSERVE set: logging NAND_FLASH_STATUS but NOT "
++                                     "aborting on OP_ERR/MPU_ERR (read-back verify is the oracle). "
++                                     "Use for the first characterization run only.")
 +                    self.printer(f"Direct ECC-regenerating write: {len(filedata)} B -> "
 +                                 f"{partitionname} @ block {start_block} "
 +                                 f"({length} blocks)")
-+                    if self.streaming.program_linout(start_block, filedata):
++                    if self.streaming.program_linout(start_block, filedata, status_fatal=status_fatal):
 +                        self.printer(f"Wrote {filename} to {partitionname} (block {start_block}).")
 +                        return True
                      else:

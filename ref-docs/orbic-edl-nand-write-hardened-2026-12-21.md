@@ -41,8 +41,12 @@ This exact hardened code has **not run on hardware**. Before it is trusted or me
 2. **Re-verify on `SCRUB` in EDL** exactly as Step 2 was proven (the fail-closed turnkey procedure in
    the parent ref-doc): write a full-partition image → read-back + `cmp -s` → restore the pristine
    original → `edl reset` → cold boot → `orx check`.
-3. Specifically confirm the **`0x110` status mask does not false-fail** a good erase/program (if it
-   does, tune the mask against the controller's actual post-op `NAND_FLASH_STATUS`, logged above).
+3. Confirm the **`0x110` status mask does not false-fail** a good erase/program. Do the FIRST write
+   with **`ORX_EDL_STATUS_OBSERVE=1`** (the `w` command then passes `status_fatal=False` to
+   `program_linout`): the raw `NAND_FLASH_STATUS` is logged after every erase/codeword but a set bit
+   does **not** abort, so a known-good full write reveals this chip's real post-op status. If any
+   logged value has a `0x110` bit set on that good write, narrow the mask to the truly-fatal bits
+   before trusting it. Then re-run WITHOUT the env var (fatal) and confirm a clean write + `cmp -s`.
 4. Only then merge it as the production writer (superseding the minimal patch) and update the parent
    docs/`docs/FIRMWARE-MODIFICATION.md`.
 
