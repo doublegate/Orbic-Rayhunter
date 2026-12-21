@@ -2,7 +2,10 @@
 
 Outcome of the T-OR-147 write-path investigation on the **primary** unit (owner-authorized
 SCRUB-only safe-write-test; see [FIRMWARE-MODIFICATION.md](../docs/FIRMWARE-MODIFICATION.md) owner
-decision). **A working, verified, ECC-correct EDL NAND write-restore now exists for this device.**
+decision). **A working EDL NAND write-restore now exists for this device** — the direct write
+round-trips byte-identically (the controller regenerates ECC). *Caveat (Step 3): a self-consistent
+ECC-on read does not by itself prove the exact OOB/ECC layout SBL/`aboot` expect — the cold boot
+after a `boot`-partition restore is the final proof.*
 Builds on the read-only backup ([orbic-edl-write-restore-2026-12-06.md](orbic-edl-write-restore-2026-12-06.md),
 T-OR-098) and supersedes-by-extension that doc's open "no confirmed write loader" item. Untrusted
 third-party tooling/data; reference only.
@@ -10,9 +13,12 @@ third-party tooling/data; reference only.
 ## Result
 
 - Wrote two distinct 768K images to the unused `SCRUB` partition over EDL and read each back
-  **byte-identical** (SHA-verified): a marker image (`61683b40…`) and the pristine original
-  (`fa066df8…`). ECC is regenerated correctly by the NAND controller (verified through the
-  ECC-enabled read pipeline).
+  **byte-identical** (SHA-verified): a marker image
+  (`61683b4095d4a7a6486a55a93bd15c2866e1abcc024f6ee6f0549bbe72f48fff`) and the pristine original
+  (`fa066df870e979ff8884f0e8b63e334a10c3340eea232c97ffe4693648f0ef7b`). The controller regenerates
+  the ECC and the ECC-enabled read pipeline returns the written bytes verbatim. (A self-consistent
+  ECC-on read does not by itself prove the OOB/ECC layout SBL/`aboot` expect — that is the Step-3
+  cold-boot caveat.)
 - `SCRUB` was restored to its exact factory-original content at the end; the unit cold-booted to
   normal service. `aboot`/`boot` verified byte-identical to backup throughout — never touched.
 - **T-OR-147 Step 2 (write-path validation) PASSES.** Step 3 (induce boot failure + restore +
@@ -23,7 +29,9 @@ third-party tooling/data; reference only.
 Not the loader, not the device — **the EDL client's NAND write code (bkerler/edl)**:
 
 - **Firehose write is broken for this chip.** Both the generic `prog_nand_firehose_9x07.mbn`
-  (`2e32df16…`, 128376 B) and the HWID-matched factory `…_fhprg_9x07.mbn` (`5bfdaffe…`, 132016 B)
+  (`2e32df166a2d67facf500db19e1b741d11d1f183aa8decb2c944319da88a41b6`, 128376 B) and the HWID-matched
+  factory `…_fhprg_9x07.mbn` (`5bfdaffeac9d308f02da146cf04e671e157ccfaf20875d4b702697cc0a3b3a31`,
+  132016 B)
   authenticate and **read** correctly, but `program` **ACKs success while committing nothing usable**
   (write marker absent even from a raw, ECC-disabled read; the ECC-on read returns deterministic
   garbage with spurious UBI headers). Identical failure on both loaders ⇒ the firehose loader's
@@ -70,33 +78,57 @@ Reference block map: `mibib`=10, `aboot`=90, `boot`=95, `SCRUB`=126.
 
 ## The write method (direct block program)
 
-Implemented as `Streaming.program_linout(start_block, data, allowed=(120,130))` and wired into the
-`w` command, in **`re/edl-nand-write/edl-streaming-direct-write.patch`** (against the
-`~/Code/GH_Clone-Projects/edl` clone; `git apply`-clean, re-syncable — the clone is kept pristine).
+Implemented as `Streaming.program_linout(start_block, data, allowed=(126,129))` and wired into the
+`w` command, in **`re/edl-nand-write/edl-streaming-direct-write.patch`** (against `<edl-repo>` =
+`bkerler/edl` @ commit `2ce7cf2`; `git apply`-clean, re-syncable — the clone is kept pristine).
 Ported from qtools `qwdirect` `w_linout` mode (logical/no-OOB input, controller regenerates ECC):
 
-1. ECC on (`NAND_DEV0_ECC_CFG & ~1`, `CFG1 & ~1`; `nand_post`).
-2. Per block (bounded to the `allowed` range — a hard guard so a resolution bug can never address
-   `boot`/`aboot`/`mibib`): `check_block` (bad-block skip) → `block_erase`.
-3. Per page: `nand_reset` → `set_address(block,page)` → `NAND_FLASH_CMD = 0x39` (PRG_PAGE_ALL,
-   ECC computed by controller) → for each of 8 codewords: `memwrite(NAND_FLASH_BUFFER, 544 B)` →
-   `NAND_EXEC_CMD=1` → `nandwait`.
+1. **Guard:** refuse any target outside the `allowed` block range — default `(126,129)` = SCRUB's
+   exact blocks `126..128` (end-exclusive `129`), so a resolution bug can never reach
+   `boot`/`aboot`/`mibib`. A different partition (e.g. the spare-only `boot` drill) must pass an
+   explicit range.
+2. **Pre-scan** ALL target blocks for factory bad blocks *before* erasing anything (abort before any
+   destructive op — never leave a half-erased partition), then `nand_post` (ECC on: `ECC_CFG & ~1`,
+   `CFG1 & ~1`).
+3. Per block: `block_erase`. Per page: `nand_reset` → `set_address(block,page)` →
+   `NAND_FLASH_CMD = 0x39` (PRG_PAGE_ALL, ECC computed by controller) → for each of 8 codewords:
+   `memwrite(NAND_FLASH_BUFFER, ss+oobsize = 544 B)` → `NAND_EXEC_CMD=1` → `nandwait`.
 4. Page→codeword split (the Qualcomm "Linux" layout): the 4096-B page is fed as **7×516 + 1×484**
    from the logical image; each codeword buffer is 512+32 (data+OOB), 0xFF-padded, controller adds ECC.
+5. **Success is confirmed by the caller's read-back + SHA** (below); `program_linout` also reads
+   `NAND_FLASH_STATUS` after erase/program as a non-fatal diagnostic (the exact OP_ERR bit is to be
+   validated on a spare in Step 3, so it must not false-fail the proven path).
 
 ### Turnkey procedure (on a unit in EDL, `05c6:9008`)
 
 ```sh
-git -C ~/Code/GH_Clone-Projects/edl apply <repo>/re/edl-nand-write/edl-streaming-direct-write.patch
-python3 ~/Code/GH_Clone-Projects/edl/edl.py w SCRUB <image> \
-    --loader=<enprg_peek.bin> --memory=nand          # direct, block-bounded write
-python3 .../edl.py r SCRUB <out> --loader=<enprg_peek.bin> --memory=nand  # read-back verify
-python3 .../edl.py reset --loader=<enprg_peek.bin>   # -> normal boot
+EDL=<edl-repo>          # the bkerler/edl clone (@ 2ce7cf2); patch applied
+LOADER=<enprg_peek.bin>
+
+git -C "$EDL" apply <repo>/re/edl-nand-write/edl-streaming-direct-write.patch
+
+# 1. MANDATORY backup gate -- read the target partition and checksum it FIRST.
+python3 "$EDL/edl.py" r SCRUB scrub.pre.bin --loader="$LOADER" --memory=nand
+sha256sum scrub.pre.bin        # keep this; it is the undo image
+
+# 2. Write (direct, block-bounded to SCRUB's blocks 126-128).
+python3 "$EDL/edl.py" w SCRUB <image> --loader="$LOADER" --memory=nand
+
+# 3. MANDATORY read-back verify -- this is the definitive success proof.
+python3 "$EDL/edl.py" r SCRUB scrub.post.bin --loader="$LOADER" --memory=nand
+sha256sum scrub.post.bin       # must equal sha256(<image>)
+
+# 4. Restore/undo (if needed): write the backup image back, then re-verify as step 3.
+python3 "$EDL/edl.py" w SCRUB scrub.pre.bin --loader="$LOADER" --memory=nand
+
+python3 "$EDL/edl.py" reset --loader="$LOADER"   # -> normal boot
 ```
 
 `w <PART> <image>` resolves the partition's block range and programs only those blocks. The guard in
-`program_linout` currently refuses anything outside blocks 120–129 (SCRUB). A `boot`-class write
-(T-OR-147 Step 3) must **deliberately widen the guard** to include block 95 — a spare-only change.
+`program_linout` refuses anything outside blocks **126–128** (SCRUB). A `boot`-class write
+(T-OR-147 Step 3) must **deliberately widen the guard** to include block 95 (pass an explicit
+`allowed`) — a spare-only change. **Always** keep step 1's backup and confirm step 3 before trusting
+the write.
 
 ## Remaining: T-OR-147 Step 3 (spare-only)
 

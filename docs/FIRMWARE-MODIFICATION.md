@@ -121,8 +121,9 @@ mis-commits on this chip, and its high-level streaming write is unfinished; driv
 low-level controller interface directly, qtools-`qwdirect`-style, writes correctly.)
 
 The existing T-OR-098 dump is ECC-corrected logical partition data with no OOB -- which
-**is** the correct input for the two primary restore paths (an ECC-regenerating firehose `program`/
-`nandwrite` for raw partitions; `ubireader` -> `ubiupdatevol` for UBI volumes), so the gap is not the
+**is** the correct input for the two primary restore paths (for raw partitions, the **streaming-loader
+direct block program** proven in Step 2 -- **NOT** the firehose `program`, which silently mis-commits
+on this chip; `ubireader` -> `ubiupdatevol` for UBI volumes), so the gap is not the
 dump representation but the unexercised write verb (see
 [../ref-docs/orbic-edl-write-restore-2026-12-06.md](../ref-docs/orbic-edl-write-restore-2026-12-06.md)).
 > **Owner decision (2026-12-21):** the induce-failure/restore drill will ultimately be run on the
@@ -154,8 +155,10 @@ T-OR-147 (on a spare unit, as the proof; see the owner decision above) must:
    mis-written spare area, so the cold boot in step 3 remains the real proof that ECC is regenerated
    correctly.
 3. **Gating proof** -- the specific recovery the High tier depends on: with the spare powered off /
-   forced into EDL, write a RAW `boot`-class partition back over the firehose `program` (default ECC)
-   from the payload-only logical dump and **cold-boot from that non-booting state** -- the recovery
+   forced into EDL, write a RAW `boot`-class partition back over the **streaming-loader direct block
+   program proven in Step 2** (NOT the firehose `program`, which mis-commits on this chip) -- widening
+   the `program_linout` guard to include `boot`'s block (95) on the spare -- from the payload-only
+   logical dump and **cold-boot from that non-booting state** -- the recovery
   must succeed over pure EDL **without relying on a running on-device OS or tools** (that is the whole
   point: T-OR-153 can leave the device unable to boot Linux). **The drill must first INDUCE the
   failure** -- write altered content to the target partition and confirm the device no longer boots --
