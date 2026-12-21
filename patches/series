@@ -90,3 +90,5 @@
 0087-UPSTREAM-daemon-write-the-final-QMDL-size-before-clo.patch
 0088-LOCAL-display-takeover-review-follow-ups-and-a-keep-.patch
 0089-LOCAL-daemon-an-opt-in-battery-power-profile-T-OR-15.patch
+0090-UPSTREAM-lib-analyzer-review-follow-ups-reordering-o.patch
+0091-LOCAL-daemon-review-follow-ups-menu-code-grab-fd-exi.patch
