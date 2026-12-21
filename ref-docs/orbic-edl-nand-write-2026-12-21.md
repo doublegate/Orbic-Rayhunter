@@ -102,16 +102,20 @@ Ported from qtools `qwdirect` `w_linout` mode (logical/no-OOB input, controller 
 ### Turnkey procedure (on a unit in EDL, `05c6:9008`)
 
 ```sh
-EDL=<edl-repo>          # the bkerler/edl clone (@ 2ce7cf2); patch applied
+EDL=<edl-repo>          # a fresh bkerler/edl clone at commit 2ce7cf2 (patch NOT yet applied)
 LOADER=<enprg_peek.bin>
 
+# 0. Apply the patch to a pristine clone, and pin the untrusted loader by hash before use.
 git -C "$EDL" apply <repo>/re/edl-nand-write/edl-streaming-direct-write.patch
+sha256sum "$LOADER"   # must be 8cd89982f77721021572d05aad0d9b1c5e822e8c8f4828abc5aaeb23fa4f5fcd
 
 # 1. MANDATORY backup gate -- read the target partition and checksum it FIRST.
 python3 "$EDL/edl.py" r SCRUB scrub.pre.bin --loader="$LOADER" --memory=nand
 sha256sum scrub.pre.bin        # keep this; it is the undo image
+stat -c%s scrub.pre.bin        # expect 786432 (3 blocks); matches the T-OR-098 SCRUB baseline
 
-# 2. Write (direct, block-bounded to SCRUB's blocks 126-128).
+# 2. Write (direct, block-bounded to SCRUB's blocks 126-128). <image> must be the full
+#    partition size (786432 B) for the whole-partition SHA check in step 3 to hold.
 python3 "$EDL/edl.py" w SCRUB <image> --loader="$LOADER" --memory=nand
 
 # 3. MANDATORY read-back verify -- this is the definitive success proof.
@@ -126,9 +130,12 @@ python3 "$EDL/edl.py" reset --loader="$LOADER"   # -> normal boot
 
 `w <PART> <image>` resolves the partition's block range and programs only those blocks. The guard in
 `program_linout` refuses anything outside blocks **126–128** (SCRUB). A `boot`-class write
-(T-OR-147 Step 3) must **deliberately widen the guard** to include block 95 (pass an explicit
-`allowed`) — a spare-only change. **Always** keep step 1's backup and confirm step 3 before trusting
-the write.
+(T-OR-147 Step 3) must **replace** `allowed` with `boot`'s exact range `(95, 126)` (blocks 95–125) --
+**not** widen the SCRUB default (that un-guards everything between) -- and because the `w` command
+calls `program_linout` with the default, the default or the call site must be edited; spare-only.
+If `<image>` is smaller than the partition, trailing blocks are left unerased and the step-3
+whole-partition SHA will not match -- use a full-partition-sized image. **Always** keep step 1's
+backup and confirm step 3 before trusting the write.
 
 ## Remaining: T-OR-147 Step 3 (spare-only)
 

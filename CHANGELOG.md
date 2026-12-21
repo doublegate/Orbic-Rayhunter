@@ -6,9 +6,11 @@
   ECC-regenerating NAND write over EDL now round-trips byte-identically, via the HWID-matched
   streaming loader (`…_enprg_peek.bin`) plus a direct block program (ported from qtools `qwdirect`,
   block-bounded). Root cause of the prior failure was bkerler/edl's NAND *write* code, not the loader
-  or device. Research record: `ref-docs/orbic-edl-nand-write-2026-12-21.md`; reusable patch:
-  `re/edl-nand-write/edl-streaming-direct-write.patch`. Step 3 (induce a `boot`-class failure ->
-  restore -> cold-boot) remains and is spare-only.
+  or device. The round-trip is byte-identical through the ECC-on read pipeline; whether the
+  controller-regenerated ECC/OOB matches what SBL/`aboot` expect at boot is **not** yet established --
+  that is Step 3's cold-boot proof, which remains and is **spare-only** (induce a `boot`-class
+  failure -> restore -> cold-boot). Research record: `ref-docs/orbic-edl-nand-write-2026-12-21.md`;
+  reusable patch: `re/edl-nand-write/edl-streaming-direct-write.patch`.
 
 ## [2.5.1] - 2026-12-21
 

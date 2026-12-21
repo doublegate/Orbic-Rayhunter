@@ -123,9 +123,11 @@ low-level controller interface directly, qtools-`qwdirect`-style, writes correct
 The existing T-OR-098 dump is ECC-corrected logical partition data with no OOB -- which
 **is** the correct input for the two primary restore paths (for raw partitions, the **streaming-loader
 direct block program** proven in Step 2 -- **NOT** the firehose `program`, which silently mis-commits
-on this chip; `ubireader` -> `ubiupdatevol` for UBI volumes), so the gap is not the
-dump representation but the unexercised write verb (see
-[../ref-docs/orbic-edl-write-restore-2026-12-06.md](../ref-docs/orbic-edl-write-restore-2026-12-06.md)).
+on this chip; `ubireader` -> `ubiupdatevol` for UBI volumes). The dump representation was never the
+gap, and as of Step 2 the write verb is no longer unexercised; the **remaining gap is Step 3's
+cold-boot proof** that the controller-regenerated ECC/OOB on a restored `boot` partition matches what
+SBL/`aboot` expect at boot (a self-consistent ECC-on read-back does not establish that). See
+[../ref-docs/orbic-edl-write-restore-2026-12-06.md](../ref-docs/orbic-edl-write-restore-2026-12-06.md).
 > **Owner decision (2026-12-21):** the induce-failure/restore drill will ultimately be run on the
 > **primary** unit, not only a spare -- the owner accepts the brick risk to validate the path on the
 > production device. This does **not** relax the method: the restore path must be **proven first**
@@ -156,8 +158,11 @@ T-OR-147 (on a spare unit, as the proof; see the owner decision above) must:
    correctly.
 3. **Gating proof** -- the specific recovery the High tier depends on: with the spare powered off /
    forced into EDL, write a RAW `boot`-class partition back over the **streaming-loader direct block
-   program proven in Step 2** (NOT the firehose `program`, which mis-commits on this chip) -- widening
-   the `program_linout` guard to include `boot`'s block (95) on the spare -- from the payload-only
+   program proven in Step 2** (NOT the firehose `program`, which mis-commits on this chip) -- by
+   calling `program_linout` with `allowed` **replaced** by `boot`'s exact block range `(95, 126)`
+   (blocks 95-125), never by merely widening the SCRUB default `(126, 129)` (which would un-guard
+   every block between `boot` and SCRUB); note the `w` command calls `program_linout` with the
+   default, so the default or the call site must be edited for a `boot` write -- from the payload-only
    logical dump and **cold-boot from that non-booting state** -- the recovery
   must succeed over pure EDL **without relying on a running on-device OS or tools** (that is the whole
   point: T-OR-153 can leave the device unable to boot Linux). **The drill must first INDUCE the
