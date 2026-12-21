@@ -44,7 +44,13 @@ of restating status. Updated at every sprint and phase boundary.
     (the firehose loaders' NAND-program/ECC config is wrong for this chip *and* bkerler/edl's firehose/
     streaming write code is incomplete), not the device; the fix drives the loader's low-level controller directly (qtools-`qwdirect`
     style), block-bounded. Patch in `re/edl-nand-write/edl-streaming-direct-write.patch`; full record
-    [ref-docs/orbic-edl-nand-write-2026-12-21.md](ref-docs/orbic-edl-nand-write-2026-12-21.md). Only
+    [ref-docs/orbic-edl-nand-write-2026-12-21.md](ref-docs/orbic-edl-nand-write-2026-12-21.md). The
+    **full hardened writer** (bad-block pre-scan, per-codeword OP_ERR/MPU_ERR + erase-status +
+    `memwrite()`-return aborts, per-block ECC re-assert) was then **re-verified on the primary's
+    `scrub` the same way (2026-12-21)** -- observe + fatal-path writes byte-identical, `0x110` mask
+    confirmed not to false-fire, cold-booted healthy; it is the production EDL writer and satisfies
+    Step 3 precondition (a). Hardened patch `re/edl-nand-write/edl-streaming-direct-write-hardened.patch`;
+    record [ref-docs/orbic-edl-nand-write-hardened-2026-12-21.md](ref-docs/orbic-edl-nand-write-hardened-2026-12-21.md). Only
     **Step 3 (induce a `boot`-class failure -> restore -> cold-boot; T-OR-147/194/153/149)** now
     remains; it writes `boot` (can brick the unit) so it is **spare-first** -- rehearsed to success on
     a spare, then per the 2026-12-21 owner decision repeated on the primary at an explicit gate;

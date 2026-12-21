@@ -116,6 +116,17 @@ pristine original and the unit cold-booted to normal service. (The exact MIBIB p
 loader (`…_enprg_peek.bin`, not firehose) plus a **direct block program** that drives the NAND
 controller directly, block-bounded, with no partition-table operation. Full record + exact loader,
 verbs, geometry and hashes: [../ref-docs/orbic-edl-nand-write-2026-12-21.md](../ref-docs/orbic-edl-nand-write-2026-12-21.md).
+
+**Update (2026-12-21): the full hardened writer is also on-device-proven.** The hardened
+`program_linout` -- bad-block pre-scan before any erase, per-codeword `NAND_FLASH_STATUS`
+OP_ERR/MPU_ERR checks, erase-status and `memwrite()`-return aborts, per-block ECC re-assert -- was
+re-verified on the primary's `scrub` the same way (an observe-mode and a production fatal-path write
+both round-tripped byte-identically; the `0x110` OP_ERR/MPU_ERR mask was confirmed **not** to
+false-fire on a good erase/program; `scrub` restored pristine; cold-booted healthy). It is the
+**production writer** and satisfies Step 3 precondition (a) below. Patch:
+`re/edl-nand-write/edl-streaming-direct-write-hardened.patch`; record:
+[../ref-docs/orbic-edl-nand-write-hardened-2026-12-21.md](../ref-docs/orbic-edl-nand-write-hardened-2026-12-21.md).
+
 **Step 3 (induce a `boot`-class failure -> restore -> cold-boot) remains.** It is **spare-first**:
 the induce-failure/restore/cold-boot must be rehearsed to success on a spare, and only then -- per the
 owner decision in the blockquote below, at an explicit gate -- repeated on the primary; it is never
@@ -171,7 +182,10 @@ T-OR-147 (on a spare unit, as the proof; see the owner decision above) must:
    `program_linout`, proven only on the unused `SCRUB`, must NOT be used to write `boot`):**
    (a) the **hardened** `program_linout` -- full bad-block **pre-scan** before erasing, per-codeword
    `NAND_FLASH_STATUS` **OP_ERR/MPU_ERR** checks, `memwrite()`-return and erase-status aborts -- added
-   **and itself re-verified on-device** (on `SCRUB`) exactly as Step 2 was proven; and (b) the target
+   **and itself re-verified on-device** (on `SCRUB`) exactly as Step 2 was proven. **SATISFIED
+   (2026-12-21):** the hardened writer is on-device-proven (see the status block above); use
+   `edl-streaming-direct-write-hardened.patch`, never the minimal patch, for a `boot`-class write.
+   And (b) the target
    unit's own `boot` block range read from **its** MIBIB (do not assume this unit's blocks 95-125),
    passed as an explicit `allowed=(start, end_exclusive)` that is **replaced**, never widened. Then the
    recovery

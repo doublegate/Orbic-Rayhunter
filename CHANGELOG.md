@@ -13,6 +13,15 @@
   failure -> restore -> cold-boot; rehearsed on a spare, then owner-gated primary). Research record:
   `ref-docs/orbic-edl-nand-write-2026-12-21.md`;
   reusable patch: `re/edl-nand-write/edl-streaming-direct-write.patch`.
+- EDL NAND write **hardened writer** proven on-device (2026-12-21): the full `program_linout` with a
+  bad-block pre-scan before any erase, per-codeword `NAND_FLASH_STATUS` OP_ERR/MPU_ERR checks,
+  erase-status and `memwrite()`-return aborts, and a per-block ECC re-assert -- re-verified on the
+  primary's `scrub` (an observe-mode and a production fatal-path write both round-tripped
+  byte-identically; the `0x110` mask was confirmed **not** to false-fire on a good erase/program;
+  `scrub` restored pristine; cold-booted healthy). It is the production EDL writer and satisfies
+  T-OR-147 Step 3 precondition (a); it also adds an `ORX_EDL_STATUS_OBSERVE` characterization mode.
+  Patch: `re/edl-nand-write/edl-streaming-direct-write-hardened.patch`; record:
+  `ref-docs/orbic-edl-nand-write-hardened-2026-12-21.md`.
 
 ## [2.5.1] - 2026-12-21
 
