@@ -850,11 +850,15 @@ pub fn uninstall_plan(stock_misc_daemon: Vec<u8>) -> Vec<Step> {
             // upstream's installer keeps its Wi-Fi client helpers (wpa_supplicant,
             // wpa_cli, iw) in bin/, so a directory that is not empty stays. A
             // symlink is left alone. The loop's status is 0 either way: a kept
-            // directory is the intended outcome, not a failure.
+            // directory is the intended outcome, not a failure. A non-empty dir
+            // is reported as "kept non-empty"; an *empty* dir whose rmdir still
+            // fails (read-only fs, no permission) is reported separately rather
+            // than mislabelled as non-empty (T-OR-234).
             desc: "remove the install dirs if empty".into(),
             command: format!(
                 "for d in {}; do if [ -d \"$d\" ] && [ ! -L \"$d\" ]; then \
-                 rmdir \"$d\" 2>/dev/null || echo \"kept non-empty $d\"; fi; done",
+                 if [ -n \"$(ls -A \"$d\" 2>/dev/null)\" ]; then echo \"kept non-empty $d\"; \
+                 else rmdir \"$d\" 2>/dev/null || echo \"kept (rmdir failed) $d\"; fi; fi; done",
                 INSTALL_DIRS.join(" ")
             ),
         },
@@ -2132,6 +2136,16 @@ pub(crate) mod tests {
         assert!(out.status.success(), "{out:?}");
         assert!(!root.join("scripts").exists(), "the empty dir is removed");
         assert_eq!(std::fs::read(root.join("bin/wpa_cli")).unwrap(), b"helper");
+        // The non-empty bin/ is reported as non-empty, not as an rmdir failure.
+        let msg = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            msg.contains("kept non-empty"),
+            "non-empty dir reported: {msg}"
+        );
+        assert!(
+            !msg.contains("rmdir failed"),
+            "empty dirs removed cleanly: {msg}"
+        );
         // Run again: nothing left to remove is not an error either.
         let again = std::process::Command::new("sh")
             .arg("-c")

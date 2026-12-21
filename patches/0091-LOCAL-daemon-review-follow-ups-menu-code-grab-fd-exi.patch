@@ -1,0 +1,393 @@
+From 9c54916a608eedd34328f1f5e57221b38640d7e4 Mon Sep 17 00:00:00 2001
+From: DoubleGate <parobek@gmail.com>
+Date: Mon, 21 Dec 2026 01:06:04 -0500
+Subject: [LOCAL] daemon: review follow-ups (menu code, grab fd, exit close,
+ re-date)
+
+Non-blocking review-backlog items (T-OR-234, T-OR-211):
+
+- display: menu_press_due returns Option<u16> so the "swallow our own injected
+  press" mark is armed with the queued MenuPress::code actually re-sent, not
+  the button state machine's current menu code (behaviour identical when they
+  match, the normal case).
+- display: grab_device takes a BorrowedFd instead of a raw i32, tying the fd's
+  validity to the borrow across the EVIOCGRAB ioctl.
+- diag: run_diag_read_thread closes the current entry on ANY loop exit (clean
+  exit, dropped channel, diag-stream error, or the stream ending) via a single
+  post-loop close, not only the Exit arm; the stream-ended case no longer
+  panics on unwrap.
+- qmdl_store/diag: a re-date left half done (rename failed and its undo failed)
+  returns a distinct RedateHalfDone error, so the caller spends its once-per-run
+  budget and does not re-date the half-moved entry again on a second clock step.
+- diag: start adds the untrusted web-UI clock offset with checked arithmetic,
+  falling back to the raw clock instead of panicking on an overflow; the
+  corrected-clock marker is set only when a non-zero correction was actually
+  applied, so the raw-clock fallback does not later block a re-date.
+- qmdl_store: document that rename_no_overwrite requires hard-link support
+  (UBIFS has it) and note renameat2(RENAME_NOREPLACE) as the upstream path.
+
+Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
+---
+ daemon/src/diag.rs                        | 84 ++++++++++++++++-------
+ daemon/src/display/generic_framebuffer.rs | 20 ++++--
+ daemon/src/display/stock_ui.rs            | 52 ++++++++------
+ daemon/src/qmdl_store.rs                  | 26 +++++--
+ 4 files changed, 129 insertions(+), 53 deletions(-)
+
+diff --git a/daemon/src/diag.rs b/daemon/src/diag.rs
+index 727db1a..d4cca97 100644
+--- a/daemon/src/diag.rs
++++ b/daemon/src/diag.rs
+@@ -245,10 +245,24 @@ impl DiagTask {
+         let offset = rayhunter::clock::get_offset();
+         self.clock_steps
+             .observe(raw_now, crate::clock_step::boot_clock());
+-        self.started_with_clock_offset = offset != TimeDelta::zero();
+-        let (qmdl_gz_file, analysis_file) = qmdl_store
+-            .new_entry_at(self.gps_mode, raw_now + offset)
+-            .await?;
++        // The offset comes from the web UI's time-offset API, so it is untrusted:
++        // add it checked and fall back to the raw clock rather than panicking the
++        // recording start on an overflowing correction (T-OR-211).
++        let corrected = raw_now.checked_add_signed(offset);
++        // Mark the recording corrected-clock-named only when a non-zero correction
++        // was ACTUALLY applied: on the overflow fallback the name comes from the
++        // raw clock, so the marker must be false or a later clock step would
++        // wrongly refuse to re-date it (T-OR-211 review).
++        self.started_with_clock_offset = corrected.is_some() && offset != TimeDelta::zero();
++        let named_at = corrected.unwrap_or_else(|| {
++            warn!(
++                "clock offset of {} s overflows the timestamp; naming the recording from the raw clock",
++                offset.num_seconds()
++            );
++            raw_now
++        });
++        let (qmdl_gz_file, analysis_file) =
++            qmdl_store.new_entry_at(self.gps_mode, named_at).await?;
+ 
+         // For fixed-mode sessions, write the configured coordinates to the storage
+         // immediately so the per-session GPS is stored durably and isn't affected
+@@ -480,6 +494,17 @@ impl DiagTask {
+                             step.num_seconds()
+                         );
+                     }
++                    Err(RecordingStoreError::RedateHalfDone(e)) => {
++                        // The entry is partly moved and is finished at the next start;
++                        // spend the budget so a second clock step this run does not
++                        // re-date the half-moved entry again (T-OR-211).
++                        self.clock_step_redated = true;
++                        warn!(
++                            "system clock stepped by {} s; the re-date was left half done and \
++                             will be finished at the next start: {e}",
++                            step.num_seconds()
++                        );
++                    }
+                     Err(e) => warn!(
+                         "system clock stepped by {} s; could not re-date the current recording: {e}",
+                         step.num_seconds()
+@@ -696,7 +721,7 @@ pub fn run_diag_read_thread(
+             .send(DiagDeviceCtrlMessage::StartRecording { response_tx: None })
+             .await
+             .unwrap();
+-        loop {
++        let exit_result = loop {
+             tokio::select! {
+                 msg = qmdl_file_rx.recv() => {
+                     match msg {
+@@ -712,22 +737,11 @@ pub fn run_diag_read_thread(
+                             diag_task.stop(qmdl_store.deref_mut(), None).await;
+                         },
+                         // None means all the Senders have been dropped, so it's
+-                        // time to go
++                        // time to go. The current entry is closed after the loop,
++                        // on every exit path, not only here (T-OR-234).
+                         Some(DiagDeviceCtrlMessage::Exit) | None => {
+                             info!("Diag reader thread exiting...");
+-                            let mut qmdl_store = qmdl_store_lock.write().await;
+-                            // Write the final QMDL size (stop_current_recording) BEFORE
+-                            // closing the entry, so the size has a current entry to apply
+-                            // to and is not lost -- T-OR-183.
+-                            diag_task.stop_current_recording(qmdl_store.deref_mut()).await;
+-                            if qmdl_store.current_entry.is_some() {
+-                                info!("Closing current QMDL entry...");
+-                                if let Err(e) = qmdl_store.close_current_entry().await {
+-                                    error!("couldn't close current entry on shutdown: {e}");
+-                                }
+-                                info!("Done!");
+-                            }
+-                            return Ok(())
++                            break Ok(());
+                         },
+                         Some(DiagDeviceCtrlMessage::DeleteEntry { name, response_tx }) => {
+                             let mut qmdl_store = qmdl_store_lock.write().await;
+@@ -750,8 +764,8 @@ pub fn run_diag_read_thread(
+                     }
+                 }
+                 maybe_container = diag_stream.next() => {
+-                    match maybe_container.unwrap() {
+-                        Ok(container) => {
++                    match maybe_container {
++                        Some(Ok(container)) => {
+                             // The raw DIAG tap (T-OR-141), recording or not. A
+                             // send never blocks; with no client it is skipped.
+                             if let Some(tap) = &diag_tap
+@@ -765,14 +779,38 @@ pub fn run_diag_read_thread(
+                             let mut qmdl_store = qmdl_store_lock.write().await;
+                             diag_task.process_container(qmdl_store.deref_mut(), container).await
+                         },
+-                        Err(err) => {
++                        Some(Err(err)) => {
+                             error!("error reading diag device: {err}");
+-                            return Err(err);
++                            break Err(err);
++                        }
++                        // The DIAG stream ended; exit cleanly and close the entry
++                        // after the loop rather than panicking on unwrap (T-OR-234).
++                        None => {
++                            info!("Diag stream ended; exiting...");
++                            break Ok(());
+                         }
+                     }
+                 }
+             }
++        };
++        // Close the current entry on ANY exit from the loop -- a clean Exit, a
++        // dropped control channel, a diag-stream error, or the stream ending --
++        // not only the Exit arm, so the final QMDL size is written and the entry
++        // is never left open (T-OR-234, keeping the T-OR-183 size-before-close order).
++        {
++            let mut qmdl_store = qmdl_store_lock.write().await;
++            diag_task
++                .stop_current_recording(qmdl_store.deref_mut())
++                .await;
++            if qmdl_store.current_entry.is_some() {
++                info!("Closing current QMDL entry...");
++                if let Err(e) = qmdl_store.close_current_entry().await {
++                    error!("couldn't close current entry on exit: {e}");
++                }
++                info!("Done!");
++            }
+         }
++        exit_result
+     });
+ }
+ 
+diff --git a/daemon/src/display/generic_framebuffer.rs b/daemon/src/display/generic_framebuffer.rs
+index 5941343..14e43ce 100644
+--- a/daemon/src/display/generic_framebuffer.rs
++++ b/daemon/src/display/generic_framebuffer.rs
+@@ -1076,8 +1076,15 @@ pub fn update_ui(
+             // Arm the "swallow our own injected press" mark only on the pass that will send
+             // one: while paused (an ordinary handover re-sends synchronously) or once a
+             // queued press is actually due (`menu_press_due`), not for the whole hand-back.
++            // The queued press's own code when one is due this pass (T-OR-234): the
++            // injected-press mark is armed with the exact code that will be re-sent, not
++            // whatever the button state machine's current menu code happens to be.
++            let due_code = takeover
++                .as_ref()
++                .filter(|t| !t.abandoned() && t.can_inject_menu())
++                .and_then(|t| t.menu_press_due(now));
+             let paused = takeover.as_ref().is_some_and(|t| {
+-                (t.policy.paused || t.menu_press_due(now)) && !t.abandoned() && t.can_inject_menu()
++                (t.policy.paused || due_code.is_some()) && !t.abandoned() && t.can_inject_menu()
+             });
+             let handing_back = takeover.as_ref().is_some_and(|t| t.handing_back());
+             // Tell the button state machine directly whether the warning showing is new.
+@@ -1092,8 +1099,13 @@ pub fn update_ui(
+                         b.hold_window_open(now);
+                     }
+                     let handover = b.takeover_handover(now);
+-                    if paused && handover && b.menu_code.is_some() {
+-                        b.injected_menu = b.menu_code.map(|code| (code, now));
++                    // Arm with the queued press code when one is due, else the button's
++                    // menu code (the synchronous paused-handover path has no queued press).
++                    if paused
++                        && handover
++                        && let Some(code) = due_code.or(b.menu_code)
++                    {
++                        b.injected_menu = Some((code, now));
+                     }
+                     (
+                         b.last_event,
+@@ -1125,7 +1137,7 @@ pub fn update_ui(
+                         if let Ok(mut b) = buttons.lock()
+                             && paused
+                             && handover
+-                            && b.injected_menu.map(|(code, _)| code) == menu_code
++                            && b.injected_menu.map(|(code, _)| code) == due_code.or(menu_code)
+                         {
+                             b.injected_menu = None;
+                         }
+diff --git a/daemon/src/display/stock_ui.rs b/daemon/src/display/stock_ui.rs
+index ff2ca57..6662947 100644
+--- a/daemon/src/display/stock_ui.rs
++++ b/daemon/src/display/stock_ui.rs
+@@ -21,7 +21,7 @@
+ //! powered the unit off).
+ 
+ use std::io::Read;
+-use std::os::fd::{AsRawFd, OwnedFd, RawFd};
++use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
+ use std::os::unix::fs::{FileTypeExt, OpenOptionsExt};
+ use std::path::{Path, PathBuf};
+ use std::time::{Duration, Instant};
+@@ -538,7 +538,7 @@ pub struct Takeover {
+     inputs_of: fn(i32) -> Option<Vec<PathBuf>>,
+     /// Grabs (`true`) or releases (`false`) one device descriptor (replaced in tests to
+     /// record the calls without a real input device).
+-    grab: fn(RawFd, bool) -> bool,
++    grab: fn(BorrowedFd, bool) -> bool,
+     /// Whether the input devices are currently grabbed. A grab of an already-grabbed evdev
+     /// fd returns EBUSY on Linux, so a redundant grab is skipped (an ungrab is idempotent).
+     grabbed: bool,
+@@ -761,11 +761,16 @@ impl Takeover {
+             });
+     }
+ 
+-    /// True when a queued menu press is due to be sent at `now`. The display loop arms its
+-    /// "swallow our own injected press" mark only on the pass this is true, so the mark is
+-    /// never left set on a pass that injects nothing.
+-    pub fn menu_press_due(&self, now: Instant) -> bool {
+-        self.menu_press.as_ref().is_some_and(|p| now >= p.at)
++    /// The queued menu press's key code when it is due to be sent at `now`, else `None`. The
++    /// display loop arms its "swallow our own injected press" mark only on the pass this is
++    /// `Some`, so the mark is never left set on a pass that injects nothing, and it arms the
++    /// mark with the code that will actually be re-sent (`MenuPress::code`) rather than the
++    /// button state machine's current menu code (T-OR-234).
++    pub fn menu_press_due(&self, now: Instant) -> Option<u16> {
++        self.menu_press
++            .as_ref()
++            .filter(|p| now >= p.at)
++            .map(|p| p.code)
+     }
+ 
+     /// Re-send the menu press when it is due; a stock UI that has gone to sleep is woken by
+@@ -947,7 +952,7 @@ impl Takeover {
+         }
+         let mut all = true;
+         for (path, fd) in &self.grabs {
+-            if !(self.grab)(fd.as_raw_fd(), on) {
++            if !(self.grab)(fd.as_fd(), on) {
+                 all = false;
+                 warn!(
+                     "EVIOCGRAB({on}) on {}: {}",
+@@ -1107,11 +1112,11 @@ fn panel_lit() -> bool {
+ }
+ 
+ /// Grab (`on`) or release a single input-device descriptor via `EVIOCGRAB`; true on success.
+-fn grab_device(fd: RawFd, on: bool) -> bool {
+-    // SAFETY: `fd` is an open input-device descriptor owned by the caller's `self.grabs` for
+-    // the life of the takeover; EVIOCGRAB reads its argument by value (passed at full
+-    // register width) and retains no pointer.
+-    unsafe { libc::ioctl(fd, EVIOCGRAB as _, libc::c_ulong::from(on)) == 0 }
++fn grab_device(fd: BorrowedFd<'_>, on: bool) -> bool {
++    // SAFETY: `fd` is borrowed from an open input-device descriptor owned by the caller's
++    // `self.grabs` for the life of the takeover; EVIOCGRAB reads its argument by value
++    // (passed at full register width) and retains no pointer.
++    unsafe { libc::ioctl(fd.as_raw_fd(), EVIOCGRAB as _, libc::c_ulong::from(on)) == 0 }
+ }
+ 
+ /// Switch the panel as the stock UI does: lit is `sleep_mode=1, bl_gpio=1`, dark is
+@@ -1137,7 +1142,7 @@ mod tests {
+ 
+     /// A grab seam that always succeeds, for tests whose grabbed paths are `/dev/null` (on
+     /// which a real `EVIOCGRAB` would fail).
+-    fn grab_ok(_fd: RawFd, _on: bool) -> bool {
++    fn grab_ok(_fd: BorrowedFd<'_>, _on: bool) -> bool {
+         true
+     }
+ 
+@@ -2129,17 +2134,24 @@ mod tests {
+             grabbed: false,
+             policy: Policy::new(t0),
+         };
+-        assert!(!t.menu_press_due(t0), "nothing queued is never due");
++        assert_eq!(t.menu_press_due(t0), None, "nothing queued is never due");
+         t.menu_press = Some(MenuPress {
+             at: t0 + MENU_SETTLE,
+             give_up: t0 + MENU_SETTLE + MENU_PRESS_GIVE_UP,
+             woken: false,
+             code: 0x8b,
+         });
+-        assert!(!t.menu_press_due(t0));
+-        assert!(!t.menu_press_due(t0 + MENU_SETTLE - Duration::from_millis(1)));
+-        assert!(t.menu_press_due(t0 + MENU_SETTLE));
+-        assert!(t.menu_press_due(t0 + MENU_SETTLE + Duration::from_secs(1)));
++        assert_eq!(t.menu_press_due(t0), None);
++        assert_eq!(
++            t.menu_press_due(t0 + MENU_SETTLE - Duration::from_millis(1)),
++            None
++        );
++        // When due it yields the queued press's own code, not a bool (T-OR-234).
++        assert_eq!(t.menu_press_due(t0 + MENU_SETTLE), Some(0x8b));
++        assert_eq!(
++            t.menu_press_due(t0 + MENU_SETTLE + Duration::from_secs(1)),
++            Some(0x8b)
++        );
+     }
+ 
+     #[test]
+@@ -2246,7 +2258,7 @@ mod tests {
+             // The fixture models a held-grab takeover, so the "kernel" starts grabbed.
+             static GRABBED: Cell<bool> = const { Cell::new(true) };
+         }
+-        fn record(_fd: RawFd, on: bool) -> bool {
++        fn record(_fd: BorrowedFd<'_>, on: bool) -> bool {
+             OPS.with(|o| o.borrow_mut().push(on));
+             // Simulate Linux EVIOCGRAB: grabbing an already-grabbed fd returns EBUSY.
+             GRABBED.with(|g| {
+diff --git a/daemon/src/qmdl_store.rs b/daemon/src/qmdl_store.rs
+index e5b0f37..a4d05f0 100644
+--- a/daemon/src/qmdl_store.rs
++++ b/daemon/src/qmdl_store.rs
+@@ -28,6 +28,16 @@ fn plausible_start(t: DateTime<Local>) -> bool {
+ /// Rename `from` to `to` without ever replacing an existing `to`: a hard link
+ /// (which fails if `to` exists) and then removing `from`. Open handles follow
+ /// the inode, so a recording being written keeps writing into it.
++// Rename `from` to `to` only if `to` does not already exist. Implemented as
++// hard-link-then-unlink so the no-overwrite check and the move are not a
++// TOCTOU window: `hard_link` itself fails with `EEXIST` when `to` exists.
++//
++// REQUIREMENT (T-OR-211): this needs a filesystem with hard-link support. The
++// device's UBIFS has it, so re-date works on-device; the recording store is
++// documented as requiring hard links. The portable `[UPSTREAM]` alternative is
++// `renameat2(RENAME_NOREPLACE)` (Linux 3.15+), which also covers link-less
++// filesystems; it is deferred here to avoid changing the on-device re-date path
++// before `RENAME_NOREPLACE` support on the device's kernel/UBIFS is verified.
+ async fn rename_no_overwrite(from: &Path, to: &Path) -> io::Result<()> {
+     fs::hard_link(from, to).await?;
+     if let Err(e) = fs::remove_file(from).await {
+@@ -57,6 +67,8 @@ pub enum RecordingStoreError {
+     NoSuchEntryError,
+     #[error("Couldn't create file: {0}")]
+     CreateFileError(tokio::io::Error),
++    #[error("A re-date was left half done (some files moved, undo failed): {0}")]
++    RedateHalfDone(tokio::io::Error),
+     #[error("Couldn't read file: {0}")]
+     ReadFileError(tokio::io::Error),
+     #[error("Couldn't write file: {0}")]
+@@ -581,13 +593,15 @@ impl RecordingStore {
+                     if let Err(undo) = self.write_manifest().await {
+                         warn!("could not restore the manifest after a failed re-date: {undo}");
+                     }
+-                } else {
+-                    // Some files stay at the new name: keep the manifest's new
+-                    // name and `original_name` (already written), so the next
+-                    // start finds them and moves the rest.
+-                    warn!("a re-date was left half done; it is finished at the next start");
++                    return Err(RecordingStoreError::CreateFileError(e));
+                 }
+-                return Err(RecordingStoreError::CreateFileError(e));
++                // Some files stay at the new name: keep the manifest's new name
++                // and `original_name` (already written), so the next start finds
++                // them and moves the rest. Report this distinctly so the caller
++                // spends its once-per-run re-date budget and does not re-date the
++                // half-moved entry again on a second clock step (T-OR-211).
++                warn!("a re-date was left half done; it is finished at the next start");
++                return Err(RecordingStoreError::RedateHalfDone(e));
+             }
+             moved.push(pair);
+         }
+-- 
+2.56.1
+

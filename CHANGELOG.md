@@ -1,5 +1,45 @@
 ## [Unreleased]
 
+## [2.5.1] - 2026-12-21
+
+Review-backlog cleanup on the primary unit: the unfinished non-blocking review comments from the
+v2.4.7 (PR #105) and v2.5.0 (PR #107) rounds, plus a few older deferred follow-ups. No new features;
+every change is a correctness, safety or efficiency fix. The firmware EDL write-class cluster
+(T-OR-147/149/153/194) remains deferred to its own drill.
+
+### Changed
+
+- **`orx services`** (T-OR-235): the `/proc` probe uses one `awk` per process for name/RSS instead
+  of two `sed` passes, cutting its forks on the single-core armv7 modem; the `/etc/init.d` inventory
+  now marks each script boot-enabled from its `/etc/rc*.d` links.
+- **`orx check --shell`** (T-OR-234): probes the `:24` root-shell port once and reuses the result
+  for the `--shell` gate, instead of probing it up to three times on an unreachable host.
+- **`orx uninstall`** (T-OR-234): reports a directory left because it is non-empty separately from
+  one whose `rmdir` failed on a read-only filesystem or permissions, instead of labelling both
+  "kept non-empty".
+- **daemon harness** (T-OR-213): caches whether any analyzer observes others' events as analyzers
+  are added, rather than rescanning every analyzer on each message.
+
+### Fixed
+
+- **`identity_disclosure`** (T-OR-233, hardened per the T-OR-234 review): reads an uplink Identity
+  Response copy that a reordered feed logs before the decrypted NAS entry, so its protection is
+  reported instead of "copy never arrived". Only a content-confirmed readable copy (Plain /
+  IntegrityOnly / NullCiphered) is carried backward; a length-only Ciphered match is not, so a
+  coincidental same-length uplink can never downgrade a genuine disclosure to Informational.
+- **`orx` cell database** (T-OR-234): `record_recordings` refuses a manifest line that parses as
+  JSON but is not an object with a string `recording`, instead of silently keeping it and
+  re-describing its recording.
+- **daemon recording loop** (T-OR-234): the DIAG reader closes the current entry on every exit path
+  (dropped control channel, stream error, or the stream ending), not only a clean shutdown, and no
+  longer panics if the DIAG stream ends.
+- **daemon re-date** (T-OR-211): a re-date left half done (a rename and its undo both failed) no
+  longer gets re-dated again by a second clock step in the same run; the web-UI clock offset is
+  added to the recording's start time with checked arithmetic, falling back to the raw clock instead
+  of panicking on an overflowing correction.
+- **daemon menu handover** (T-OR-234): the "swallow our own injected press" mark uses the queued
+  menu-press key code; the input-grab seam takes a `BorrowedFd` rather than a raw descriptor.
+
 ## [2.5.0] - 2026-12-19
 
 Firmware / low-level tier, non-destructive subset. The high-risk EDL write-class cluster
