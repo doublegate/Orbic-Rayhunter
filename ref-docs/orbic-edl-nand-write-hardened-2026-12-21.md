@@ -1,0 +1,51 @@
+# Orbic RC400L EDL NAND write — hardened writer (2026-12-21, PENDING on-device verification)
+
+Dated supplement to [orbic-edl-nand-write-2026-12-21.md](orbic-edl-nand-write-2026-12-21.md) (the
+Step-2 write-path proof). It records the **full hardened** `program_linout` built after PR #112
+merged, which re-adds everything that was stripped back to the exact proven-minimal version to
+satisfy the PR review. **Not yet on-device-verified** — see the gate below. Lives on branch
+`feat/edl-nand-write-hardened`, file
+`re/edl-nand-write/edl-streaming-direct-write-hardened.patch` (alongside, not replacing, the merged
+proven-minimal `edl-streaming-direct-write.patch`).
+
+## What the hardened version adds (over the merged minimal patch)
+
+All of these were implemented, reverted to match "exactly what ran on `SCRUB`" for the merge, and are
+now restored in the hardened writer:
+
+1. **Bad-block PRE-SCAN** — `check_block()` on every target block **before any `block_erase`**, so a
+   factory bad block aborts before any destructive op (the minimal version's as-run per-block in-loop
+   check could leave earlier blocks erased if a later block were bad). `check_block()` returns
+   `1`=bad / `0`=good; abort on `!= 0`.
+2. **Erase-status check** — after each `block_erase`, abort if `NAND_FLASH_STATUS & 0x110`.
+3. **Per-block ECC re-assert** — `nand_post()` after each erase.
+4. **`memwrite()`-return check** — abort if the buffer transfer reports failure.
+5. **Per-CODEWORD program-status check** — after **every** `NAND_EXEC_CMD` + `nandwait`, abort if
+   `NAND_FLASH_STATUS & 0x110`. It must be per-codeword (not per-page): each `NAND_EXEC_CMD`
+   overwrites the status, so a once-per-page check would lose the first 7 codewords' errors.
+
+`0x110` = `OP_ERR (0x10) | MPU_ERR (0x100)` — the `NAND_FLASH_STATUS` error mask bkerler/edl's own
+`check_block` uses on this controller. Raw status is logged on any failure.
+
+Kept from the minimal version (pure-Python, inert on a good write): empty-image reject, fail-closed
+geometry check (`spp>0, ppb>0, ss==512, pagesize==ss*spp, OOBSIZE%spp==0, oob>=4, ss>4*(spp-1)`),
+tightened `allowed` default `(126,129)`, `ss+oobsize` buffer, clamped progress; and in
+`streaming_client`: bounded `rf.read`, `stat`-reject-before-read, non-empty `rpartitions` guard,
+partial-image warning, and the `wl` disable.
+
+## MANDATORY gate before this becomes the production path
+
+This exact hardened code has **not run on hardware**. Before it is trusted or merged:
+
+1. Apply the hardened patch to a pristine `bkerler/edl` clone (@ `2ce7cf2d8e7767e0d7f1bba9b25905a5095f85c4`).
+2. **Re-verify on `SCRUB` in EDL** exactly as Step 2 was proven (the fail-closed turnkey procedure in
+   the parent ref-doc): write a full-partition image → read-back + `cmp -s` → restore the pristine
+   original → `edl reset` → cold boot → `orx check`.
+3. Specifically confirm the **`0x110` status mask does not false-fail** a good erase/program (if it
+   does, tune the mask against the controller's actual post-op `NAND_FLASH_STATUS`, logged above).
+4. Only then merge it as the production writer (superseding the minimal patch) and update the parent
+   docs/`docs/FIRMWARE-MODIFICATION.md`.
+
+Once verified, this writer is also the prerequisite for **T-OR-147 Step 3** (the spare-first
+`boot`-class induce-failure → restore → cold-boot), which needs exactly these status/bad-block gates.
+See [orbic-edl-nand-write-2026-12-21.md](orbic-edl-nand-write-2026-12-21.md).
