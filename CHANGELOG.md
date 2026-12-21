@@ -1,5 +1,19 @@
 ## [Unreleased]
 
+### Added
+
+- EDL NAND write-restore path **proven** on the device (T-OR-147 Step 2, 2026-12-21): a direct,
+  ECC-regenerating NAND write over EDL now round-trips byte-identically, via the HWID-matched
+  streaming loader (`…_enprg_peek.bin`) plus a direct block program (ported from qtools `qwdirect`,
+  block-bounded). Root cause of the prior failure was the firehose write path (the firehose loaders'
+  NAND-program/ECC config is wrong for this chip and bkerler/edl's firehose/streaming write code is
+  incomplete), not the device. The round-trip is byte-identical through the ECC-on read pipeline; whether the
+  controller-regenerated ECC/OOB matches what SBL/`aboot` expect at boot is **not** yet established --
+  that is Step 3's cold-boot proof, which remains and is **spare-first** (induce a `boot`-class
+  failure -> restore -> cold-boot; rehearsed on a spare, then owner-gated primary). Research record:
+  `ref-docs/orbic-edl-nand-write-2026-12-21.md`;
+  reusable patch: `re/edl-nand-write/edl-streaming-direct-write.patch`.
+
 ## [2.5.1] - 2026-12-21
 
 Review-backlog cleanup on the primary unit: the unfinished non-blocking review comments from the

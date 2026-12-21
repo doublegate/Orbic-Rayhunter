@@ -1,9 +1,14 @@
 # Backup and Recovery
 
-There is no software unbrick path for the RC400L. EDL (`05c6:9008`) is reachable only through a
-hardware test point, and no working firehose programmer is known for this device
-([ref-docs/orbic-rc400l-hardware.md](../ref-docs/orbic-rc400l-hardware.md) section 4). A
-verified, pre-write backup is therefore the only recovery asset this project can count on.
+EDL (`05c6:9008`) is reachable only through the Reset+Power hardware combo, and the **firehose**
+programmer does **not** write this device's NAND (bkerler/edl's firehose NAND write mis-commits on
+this chip; [ref-docs/orbic-edl-nand-write-2026-12-21.md](../ref-docs/orbic-edl-nand-write-2026-12-21.md)).
+As of
+2026-12-21 a **streaming-loader direct block write** over EDL is proven to round-trip on the unused
+`scrub` partition (T-OR-147 Step 2;
+[ref-docs/orbic-edl-nand-write-2026-12-21.md](../ref-docs/orbic-edl-nand-write-2026-12-21.md)), but a
+full `boot`-class induce-failure -> restore -> cold-boot recovery (Step 3) is **not** yet proven. A
+verified, pre-write backup therefore remains the recovery asset this project counts on.
 
 The backup is a `tar` archive of every writable filesystem, not a raw NAND image. Raw
 `nanddump`/`dd` of `/dev/mtd*` DEADLOCKS this device: raw MTD access contends with the live UBI
@@ -245,9 +250,9 @@ Rayhunter's own `auto_check_updates` only queries GitHub releases and is unrelat
 | AP lost after enabling Wi-Fi client mode (#1033, reported on V1.2.0) | yes if ADB or the RNDIS link still reaches the device | `adb -s <serial> forward tcp:8080 tcp:8080`, disable client mode; keep `wifi_enabled = false` |
 | Admin password forgotten | yes | hardware reset button under the back cover restores the default ([ref-docs/rayhunter-install-orbic.md](../ref-docs/rayhunter-install-orbic.md) section 3.1); its effect on installed Rayhunter files is TBD (on-device) |
 | OTA to a newer firmware | no known downgrade | prevention only (OTA blocking above) |
-| Corrupted UBI rootfs, `boot`, `aboot`, `modem` | not with proven tooling | only with a working shell and `ubiupdatevol` / `flash_erase` + `nandwrite`, or an EDL programmer that does not exist yet |
+| Corrupted UBI rootfs, `boot`, `aboot`, `modem` | partially: the EDL NAND **write path** is proven only on the unused `SCRUB` (T-OR-147 Step 2) -- a `boot`-class restore cold-boot (Step 3) is unproven, `aboot` is never-touch, and UBI rootfs needs volume/bad-block handling (not a raw write) | with a working shell and `ubiupdatevol` / `flash_erase` + `nandwrite`, or the EDL **streaming** direct block write (Step 2, [ref-docs/orbic-edl-nand-write-2026-12-21.md](../ref-docs/orbic-edl-nand-write-2026-12-21.md)) -- the firehose programmer does **not** write this chip |
 | Lost or corrupted `efs2` / `dynamic_nv` (IMEI, RF calibration) | no proven path | the backup preserves the data for analysis; no tested write-back procedure exists |
-| Device does not boot at all | not today | EDL via test point (below) once a loader is proven (T-OR-098) |
+| Device does not boot at all | not yet (unproven) | EDL via the Reset+Power combo reads (T-OR-098) and writes `SCRUB` (Step-2 streaming write); a `boot`-class restore that cold-boots (Step 3) is **not yet proven**, so full recovery of a non-booting unit is not yet established |
 
 ### Restore the USB mode files
 

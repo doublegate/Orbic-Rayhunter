@@ -51,6 +51,11 @@ rayhunter-log-*.log
 /re/*
 !/re/README.md
 !/re/notes/
+# Our own tool-fix patch (Python source diff, no secrets) -- committed for reuse/reproducibility.
+# Re-ignore everything else in the dir (loaders, dumps, captures must NEVER be committed).
+!/re/edl-nand-write/
+/re/edl-nand-write/*
+!/re/edl-nand-write/*.patch
 /re/ghidra/
 /re/extracted/
 /re/system_rootfs/

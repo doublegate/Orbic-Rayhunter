@@ -36,10 +36,19 @@ of restating status. Updated at every sprint and phase boundary.
     only); T-OR-019 `capture_profile=full` on the active Fi SIM (home PLMN 310-260) records
     user-plane (0x11EB); T-OR-201 one clean boot, no unexplained reboot (stays a watch item);
     T-OR-200 (white-screen-on-dark-restart) needs a dedicated framebuffer repro, deferred as a
-    watch item. Only the **D EDL drill (T-OR-147/194/153/149)** now remains -- to be run on the
-    primary by owner decision (2026-12-21), behind the mandatory prove-restore-first gate (scratch
-    write + a spare induce/restore rehearsal before the primary's boot is broken; see
-    [docs/FIRMWARE-MODIFICATION.md](docs/FIRMWARE-MODIFICATION.md)).
+    watch item. **D EDL drill -- Step 2 (write path) PROVEN on the primary's `scrub` (2026-12-21):**
+    a direct, ECC-regenerating EDL NAND write now round-trips **byte-identically** (two distinct
+    images written and read back verbatim; `scrub` then restored to its pristine original; unit
+    cold-booted healthy) via the HWID-matched **streaming** loader (`…_enprg_peek.bin`) + a direct
+    block program -- **not** firehose. Root cause of the long block was the **firehose write path**
+    (the firehose loaders' NAND-program/ECC config is wrong for this chip *and* bkerler/edl's firehose/
+    streaming write code is incomplete), not the device; the fix drives the loader's low-level controller directly (qtools-`qwdirect`
+    style), block-bounded. Patch in `re/edl-nand-write/edl-streaming-direct-write.patch`; full record
+    [ref-docs/orbic-edl-nand-write-2026-12-21.md](ref-docs/orbic-edl-nand-write-2026-12-21.md). Only
+    **Step 3 (induce a `boot`-class failure -> restore -> cold-boot; T-OR-147/194/153/149)** now
+    remains; it writes `boot` (can brick the unit) so it is **spare-first** -- rehearsed to success on
+    a spare, then per the 2026-12-21 owner decision repeated on the primary at an explicit gate;
+    see [docs/FIRMWARE-MODIFICATION.md](docs/FIRMWARE-MODIFICATION.md).
 - Last updated: 2026-12-19 (**v2.5.0 released and installed**; tag v2.5.0 on 418f4df, PR #107;
   the device runs the tested v2.5.0 daemon `e2b423f9...`, config kept across the install).
   - **Release:** <https://github.com/doublegate/Orbic-Rayhunter/releases/tag/v2.5.0>. Assets: orx
@@ -450,7 +459,7 @@ write-restore proof (T-OR-147). Phases 8-14 (v2.1.0-v3.0.0) are planned in
 
 | Risk | Impact | Mitigation |
 |---|---|---|
-| No software unbrick path (EDL via test point only, no loader) | a bad write can permanently brick the unit | verified backup gate before every write ([docs/BACKUP-AND-RECOVERY.md](docs/BACKUP-AND-RECOVERY.md)) |
+| Offline unbrick path only partly proven (EDL NAND *write* now works -- streaming loader + direct block program, T-OR-147 Step 2, 2026-12-21; `boot`-recovery cold-boot Step 3 still unproven) | a bad `boot`/kernel write could still brick the unit until Step 3 is validated on a spare | verified backup gate before every write ([docs/BACKUP-AND-RECOVERY.md](docs/BACKUP-AND-RECOVERY.md)); write path + patch in [ref-docs/orbic-edl-nand-write-2026-12-21.md](ref-docs/orbic-edl-nand-write-2026-12-21.md) |
 | No public report of the current network installer on V1.2.0 | install may fail; fallback `orbic-usb` has bricked units | Phase 2 rehearsal with restore; USB only with warnings |
 | A root shell is needed to take the backup | the first device action precedes the backup | use the least invasive network shell; check what it persists (T-OR-013) |
 | Verizon OTA (newer builds up to V1.3.2) with an active SIM | may remove the install or close the root path; not reversible | OTA block before the SIM goes in (T-OR-018) |
@@ -472,7 +481,10 @@ write-restore proof (T-OR-147). Phases 8-14 (v2.1.0-v3.0.0) are planned in
    preservation (T-OR-173).
 4. Active-SIM work as soon as a SIM is activated: T-OR-019 (0x11EB), T-OR-061 (true-positive
    calibration), T-OR-150 (OTA suppression under an active SIM).
-5. The T-OR-147 EDL write-restore proof on a spare unit, which gates the v2.5.0 firmware tier.
+5. T-OR-147 **Step 3** -- the `boot`-class induce-failure -> restore -> cold-boot proof on a **spare**
+   unit (Step 2, the EDL NAND write path, is proven as of 2026-12-21; see
+   [ref-docs/orbic-edl-nand-write-2026-12-21.md](ref-docs/orbic-edl-nand-write-2026-12-21.md)). Gates
+   the v2.5.0 high-risk firmware tier.
 
 ## Next steps
 
