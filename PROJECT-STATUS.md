@@ -36,7 +36,10 @@ of restating status. Updated at every sprint and phase boundary.
     only); T-OR-019 `capture_profile=full` on the active Fi SIM (home PLMN 310-260) records
     user-plane (0x11EB); T-OR-201 one clean boot, no unexplained reboot (stays a watch item);
     T-OR-200 (white-screen-on-dark-restart) needs a dedicated framebuffer repro, deferred as a
-    watch item. Only the **D EDL drill (T-OR-147/194/153/149)** on the primary now remains.
+    watch item. Only the **D EDL drill (T-OR-147/194/153/149)** now remains -- to be run on the
+    primary by owner decision (2026-12-21), behind the mandatory prove-restore-first gate (scratch
+    write + a spare induce/restore rehearsal before the primary's boot is broken; see
+    [docs/FIRMWARE-MODIFICATION.md](docs/FIRMWARE-MODIFICATION.md)).
 - Last updated: 2026-12-19 (**v2.5.0 released and installed**; tag v2.5.0 on 418f4df, PR #107;
   the device runs the tested v2.5.0 daemon `e2b423f9...`, config kept across the install).
   - **Release:** <https://github.com/doublegate/Orbic-Rayhunter/releases/tag/v2.5.0>. Assets: orx

@@ -113,7 +113,17 @@ unbrick path**. The existing T-OR-098 dump is ECC-corrected logical partition da
 `nandwrite` for raw partitions; `ubireader` -> `ubiupdatevol` for UBI volumes), so the gap is not the
 dump representation but the unexercised write verb (see
 [../ref-docs/orbic-edl-write-restore-2026-12-06.md](../ref-docs/orbic-edl-write-restore-2026-12-06.md)).
-T-OR-147 (on a spare unit) must:
+> **Owner decision (2026-12-21):** the induce-failure/restore drill will ultimately be run on the
+> **primary** unit, not only a spare -- the owner accepts the brick risk to validate the path on the
+> production device. This does **not** relax the method: the restore path must be **proven first**
+> (the scratch-write of step 2, then a full induce-failure -> EDL restore -> cold-boot rehearsal on a
+> **spare**, steps 1-3 below) before the failure is induced on the primary, and execution stops for
+> explicit go-ahead at the gate immediately before the primary's boot is broken. If the restore
+> cannot be proven on the spare, the primary induce-failure is not attempted. The spare steps below
+> therefore remain mandatory as the proof; the change is only that the proven drill is then repeated
+> on the primary.
+
+T-OR-147 (on a spare unit, as the proof; see the owner decision above) must:
 
 1. Capture a verified backup of the spare: the logical `edl rl` dump + per-UBI-volume images
    (`ubireader`). These payload-only images are what the primary restore paths consume. For each
