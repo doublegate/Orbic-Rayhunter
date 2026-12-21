@@ -1,12 +1,29 @@
-# Orbic RC400L EDL NAND write — hardened writer (2026-12-21, PENDING on-device verification)
+# Orbic RC400L EDL NAND write — hardened writer (2026-12-21, PROVEN on-device)
 
 Dated supplement to [orbic-edl-nand-write-2026-12-21.md](orbic-edl-nand-write-2026-12-21.md) (the
 Step-2 write-path proof). It records the **full hardened** `program_linout` built after PR #112
 merged, which re-adds everything that was stripped back to the exact proven-minimal version to
-satisfy the PR review. **Not yet on-device-verified** — see the gate below. Lives on branch
-`feat/edl-nand-write-hardened`, file
+satisfy the PR review. Lives on branch `feat/edl-nand-write-hardened`, file
 `re/edl-nand-write/edl-streaming-direct-write-hardened.patch` (alongside, not replacing, the merged
 proven-minimal `edl-streaming-direct-write.patch`).
+
+## On-device verification — PASSED (2026-12-21, primary unit SCRUB)
+
+Ran the gate below on the primary in EDL (`05c6:9008`), streaming loader `enprg_peek.bin`
+(`8cd89982…`):
+
+- **Backup gate:** read SCRUB → 786432 B, sha `fa066df870e979ff8884f0e8b63e334a10c3340eea232c97ffe4693648f0ef7b` (pristine).
+- **Observe write** (`ORX_EDL_STATUS_OBSERVE=1`, `status_fatal=False`): full-partition write →
+  read-back **byte-identical** (`cmp -s`); **no `NAND_FLASH_STATUS` error bits logged** on the good write.
+- **Fatal-path write** (production default, no env var): full-partition write → read-back
+  **byte-identical**; completing on the fatal path directly proves the **`0x110` mask never
+  false-fires** on a good erase/program.
+- **Restore + reset:** SCRUB left at pristine `fa066df8…`; `edl reset` → **cold-booted to normal
+  `05c6:f626`**; `orx doctor`: stock UI + **Rayhunter 0.13.0** both reachable (healthy).
+
+Note: `edl.py` forces its logger to `ERROR` outside debug mode, so the status log uses `self.error`
+(and the observe advisory uses `self.printer`) to stay visible — a logging-only follow-up to the run
+above; the NAND op sequence is unchanged, so the on-device proof carries.
 
 ## What the hardened version adds (over the merged minimal patch)
 
@@ -33,9 +50,7 @@ tightened `allowed` default `(126,129)`, `ss+oobsize` buffer, clamped progress; 
 `streaming_client`: bounded `rf.read`, `stat`-reject-before-read, non-empty `rpartitions` guard,
 partial-image warning, and the `wl` disable.
 
-## MANDATORY gate before this becomes the production path
-
-This exact hardened code has **not run on hardware**. Before it is trusted or merged:
+## The gate (reproducible procedure — PASSED 2026-12-21, see results above)
 
 1. Apply the hardened patch to a pristine `bkerler/edl` clone (@ `2ce7cf2d8e7767e0d7f1bba9b25905a5095f85c4`).
 2. **Re-verify on `SCRUB` in EDL** exactly as Step 2 was proven (the fail-closed turnkey procedure in
