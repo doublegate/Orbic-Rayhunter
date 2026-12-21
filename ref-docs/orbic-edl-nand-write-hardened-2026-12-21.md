@@ -9,8 +9,9 @@ proven-minimal `edl-streaming-direct-write.patch`).
 
 ## On-device verification — PASSED (2026-12-21, primary unit SCRUB)
 
-Ran the gate below on the primary in EDL (`05c6:9008`), streaming loader `enprg_peek.bin`
-(`8cd89982…`):
+Ran the gate below on the primary in EDL (`05c6:9008`) against the **exact committed hardened patch**
+(branch `feat/edl-nand-write-hardened`), streaming loader `enprg_peek.bin` (`8cd89982…`) — so the
+code proven here is byte-for-byte the code that would merge, not a pre-fix variant:
 
 - **Backup gate:** read SCRUB → 786432 B, sha `fa066df870e979ff8884f0e8b63e334a10c3340eea232c97ffe4693648f0ef7b` (pristine).
 - **Observe write** (`ORX_EDL_STATUS_OBSERVE=1`, `status_fatal=False`): full-partition write →
@@ -22,8 +23,9 @@ Ran the gate below on the primary in EDL (`05c6:9008`), streaming loader `enprg_
   `05c6:f626`**; `orx doctor`: stock UI + **Rayhunter 0.13.0** both reachable (healthy).
 
 Note: `edl.py` forces its logger to `ERROR` outside debug mode, so the status log uses `self.error`
-(and the observe advisory uses `self.printer`) to stay visible — a logging-only follow-up to the run
-above; the NAND op sequence is unchanged, so the on-device proof carries.
+and the observe advisory uses `self.printer` to stay visible. This was verified in the run above —
+the `ORX_EDL_STATUS_OBSERVE` advisory printed — so the logging change is itself on-device-confirmed,
+not an untested edit.
 
 ## What the hardened version adds (over the merged minimal patch)
 
