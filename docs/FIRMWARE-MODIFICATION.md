@@ -120,9 +120,9 @@ verbs, geometry and hashes: [../ref-docs/orbic-edl-nand-write-2026-12-21.md](../
 the induce-failure/restore/cold-boot must be rehearsed to success on a spare, and only then -- per the
 owner decision in the blockquote below, at an explicit gate -- repeated on the primary; it is never
 the first target of this unproven write. So the "no confirmed software unbrick path" caveat now
-narrows to that step. (Root cause of the long block:
-not the loader or device, but bkerler/edl's NAND *write* code -- firehose `program` silently
-mis-commits on this chip, and its high-level streaming write is unfinished; driving the loader's
+narrows to that step. (Root cause of the long block: not the device, but the **firehose write path**
+-- the firehose loaders' NAND-program/ECC config is wrong for this chip, and bkerler/edl's firehose
+`program` (and its high-level streaming write) code is incomplete; driving the streaming loader's
 low-level controller interface directly, qtools-`qwdirect`-style, writes correctly.)
 
 The existing T-OR-098 dump is ECC-corrected logical partition data with no OOB -- which

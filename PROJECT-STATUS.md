@@ -40,9 +40,9 @@ of restating status. Updated at every sprint and phase boundary.
     a direct, ECC-regenerating EDL NAND write now round-trips **byte-identically** (two distinct
     images written and read back verbatim; `scrub` then restored to its pristine original; unit
     cold-booted healthy) via the HWID-matched **streaming** loader (`…_enprg_peek.bin`) + a direct
-    block program -- **not** firehose. Root cause of the long block was bkerler/edl's NAND *write*
-    code (firehose silently mis-commits on this chip; its streaming write is unfinished), not the
-    loader or device; the fix drives the loader's low-level controller directly (qtools-`qwdirect`
+    block program -- **not** firehose. Root cause of the long block was the **firehose write path**
+    (the firehose loaders' NAND-program/ECC config is wrong for this chip *and* bkerler/edl's firehose/
+    streaming write code is incomplete), not the device; the fix drives the loader's low-level controller directly (qtools-`qwdirect`
     style), block-bounded. Patch in `re/edl-nand-write/edl-streaming-direct-write.patch`; full record
     [ref-docs/orbic-edl-nand-write-2026-12-21.md](ref-docs/orbic-edl-nand-write-2026-12-21.md). Only
     **Step 3 (induce a `boot`-class failure -> restore -> cold-boot; T-OR-147/194/153/149)** now

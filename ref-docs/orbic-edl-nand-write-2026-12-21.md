@@ -1,4 +1,4 @@
-# Orbic RC400L EDL NAND write — SOLVED (2026-12-21)
+# Orbic RC400L EDL NAND write — write path proven (T-OR-147 Step 2, 2026-12-21)
 
 Outcome of the T-OR-147 write-path investigation on the **primary** unit (owner-authorized
 SCRUB-only safe-write-test; see [FIRMWARE-MODIFICATION.md](../docs/FIRMWARE-MODIFICATION.md) owner
@@ -28,7 +28,9 @@ third-party tooling/data; reference only.
 
 ## Root cause (what was actually wrong)
 
-Not the loader, not the device — **the EDL client's NAND write code (bkerler/edl)**:
+Not the device/hardware (it writes correctly via the streaming loader's low-level controller path)
+— **the firehose write path**: the firehose loaders' NAND-program/ECC config is wrong for this chip,
+*and* bkerler/edl's firehose (and its high-level streaming) write code is incomplete:
 
 - **Firehose write is broken for this chip.** Both the generic `prog_nand_firehose_9x07.mbn`
   (`2e32df166a2d67facf500db19e1b741d11d1f183aa8decb2c944319da88a41b6`, 128376 B) and the HWID-matched
@@ -83,35 +85,38 @@ Reference block map (blocks, from MIBIB): `mibib`=10–19, `aboot`=90–94, `boo
 
 Implemented as `Streaming.program_linout(start_block, data, allowed=(126,129))` and wired into the
 `w` command, in **`re/edl-nand-write/edl-streaming-direct-write.patch`** (against `<edl-repo>` =
-`bkerler/edl` @ commit `2ce7cf2`; `git apply`-clean, re-syncable — the clone is kept pristine).
+`bkerler/edl` @ commit `2ce7cf2d8e7767e0d7f1bba9b25905a5095f85c4`; `git apply`-clean, re-syncable —
+the clone is kept pristine).
 Ported from qtools `qwdirect` `w_linout` mode (logical/no-OOB input, controller regenerates ECC):
 
 1. **Guard:** refuse any target outside the `allowed` block range — default `(126,129)` = SCRUB's
    exact blocks `126..128` (end-exclusive `129`), so a resolution bug can never reach
    `boot`/`aboot`/`mibib`. A different partition (e.g. the spare-first `boot` drill) must pass an
    explicit range.
-2. **Pre-scan** ALL target blocks for factory bad blocks *before* erasing anything (abort before any
-   destructive op — never leave a half-erased partition), then `nand_post` (ECC on: `ECC_CFG & ~1`,
-   `CFG1 & ~1`).
-3. Per block: `block_erase`. Per page: `nand_reset` → `set_address(block,page)` →
-   `NAND_FLASH_CMD = 0x39` (PRG_PAGE_ALL, ECC computed by controller) → for each of 8 codewords:
+2. Pure-Python fail-closed geometry check (512-B sectors, 516-B Linux codewords), then `nand_post`
+   (ECC on: `ECC_CFG & ~1`, `CFG1 & ~1`).
+3. Per block: the as-run **per-block in-loop `check_block`** (abort on a bad block), then
+   `block_erase`. Per page: `nand_reset` → `set_address(block,page)` → `NAND_FLASH_CMD = 0x39`
+   (PRG_PAGE_ALL, ECC computed by controller) → for each of 8 codewords:
    `memwrite(NAND_FLASH_BUFFER, ss+oobsize = 544 B)` → `NAND_EXEC_CMD=1` → `nandwait`.
 4. Page→codeword split (the Qualcomm "Linux" layout): the 4096-B page is fed as **7×516 + 1×484**
    from the logical image; each codeword buffer is 512+32 (data+OOB), 0xFF-padded, controller adds ECC.
-5. **Success is confirmed ONLY by the caller's read-back + SHA** (below). The committed patch does
-   **not** read `NAND_FLASH_STATUS` (it matches the Step-2-proven run); proper per-codeword
-   OP_ERR + MPU_ERR (`0x100`) + `memwrite()`-return + erase-abort checking is a documented REQUIRED
-   Step-3-spare hardening, to be added and verified on-device before any `boot`-class write.
+5. **Success is confirmed ONLY by the caller's read-back + SHA** (below). The committed patch is the
+   Step-2-proven path: it does **not** read `NAND_FLASH_STATUS`, does **not** check `memwrite()`'s
+   return, and uses the per-block in-loop bad-block check. REQUIRED Step-3-spare hardening (add AND
+   re-verify on a spare before any `boot`-class write): a full bad-block **pre-scan** before erasing;
+   per-codeword OP_ERR + MPU_ERR (`0x100`) with the raw status logged; and a `memwrite()`-return check.
 
 ### Turnkey procedure (on a unit in EDL, `05c6:9008`)
 
 ```sh
-EDL=<edl-repo>          # a fresh bkerler/edl clone at commit 2ce7cf2 (patch NOT yet applied)
-LOADER=<enprg_peek.bin>
+EDL=<edl-repo>          # a fresh bkerler/edl clone at 2ce7cf2d8e7767e0d7f1bba9b25905a5095f85c4
+LOADER=<enprg_peek.bin>  # (patch NOT yet applied)
 
-# 0. Apply the patch to a pristine clone, and pin the untrusted loader by hash before use.
+# 0. Pin the clone commit, apply the patch, and verify the untrusted loader fail-closed.
+test "$(git -C "$EDL" rev-parse HEAD)" = 2ce7cf2d8e7767e0d7f1bba9b25905a5095f85c4
 git -C "$EDL" apply <repo>/re/edl-nand-write/edl-streaming-direct-write.patch
-sha256sum "$LOADER"   # must be 8cd89982f77721021572d05aad0d9b1c5e822e8c8f4828abc5aaeb23fa4f5fcd
+echo "8cd89982f77721021572d05aad0d9b1c5e822e8c8f4828abc5aaeb23fa4f5fcd  $LOADER" | sha256sum -c -
 
 # 1. MANDATORY backup gate -- read the target partition and checksum it FIRST.
 python3 "$EDL/edl.py" r SCRUB scrub.pre.bin --loader="$LOADER" --memory=nand

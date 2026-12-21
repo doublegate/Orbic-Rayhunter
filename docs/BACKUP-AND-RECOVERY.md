@@ -2,7 +2,8 @@
 
 EDL (`05c6:9008`) is reachable only through the Reset+Power hardware combo, and the **firehose**
 programmer does **not** write this device's NAND (bkerler/edl's firehose NAND write mis-commits on
-this chip; [ref-docs/orbic-rc400l-hardware.md](../ref-docs/orbic-rc400l-hardware.md) section 4). As of
+this chip; [ref-docs/orbic-edl-nand-write-2026-12-21.md](../ref-docs/orbic-edl-nand-write-2026-12-21.md)).
+As of
 2026-12-21 a **streaming-loader direct block write** over EDL is proven to round-trip on the unused
 `scrub` partition (T-OR-147 Step 2;
 [ref-docs/orbic-edl-nand-write-2026-12-21.md](../ref-docs/orbic-edl-nand-write-2026-12-21.md)), but a
@@ -251,7 +252,7 @@ Rayhunter's own `auto_check_updates` only queries GitHub releases and is unrelat
 | OTA to a newer firmware | no known downgrade | prevention only (OTA blocking above) |
 | Corrupted UBI rootfs, `boot`, `aboot`, `modem` | partially: the EDL NAND **write path** is proven only on the unused `SCRUB` (T-OR-147 Step 2) -- a `boot`-class restore cold-boot (Step 3) is unproven, `aboot` is never-touch, and UBI rootfs needs volume/bad-block handling (not a raw write) | with a working shell and `ubiupdatevol` / `flash_erase` + `nandwrite`, or the EDL **streaming** direct block write (Step 2, [ref-docs/orbic-edl-nand-write-2026-12-21.md](../ref-docs/orbic-edl-nand-write-2026-12-21.md)) -- the firehose programmer does **not** write this chip |
 | Lost or corrupted `efs2` / `dynamic_nv` (IMEI, RF calibration) | no proven path | the backup preserves the data for analysis; no tested write-back procedure exists |
-| Device does not boot at all | partially | EDL via the Reset+Power combo (T-OR-098 read + Step-2 streaming write both proven); a full `boot`-class restore cold-boot (Step 3) is not yet proven |
+| Device does not boot at all | not yet (unproven) | EDL via the Reset+Power combo reads (T-OR-098) and writes `SCRUB` (Step-2 streaming write); a `boot`-class restore that cold-boots (Step 3) is **not yet proven**, so full recovery of a non-booting unit is not yet established |
 
 ### Restore the USB mode files
 
