@@ -3,6 +3,43 @@
 Single source of truth for the current state of Orbic-Rayhunter. Other files point here instead
 of restating status. Updated at every sprint and phase boundary.
 
+- Last updated: 2026-12-21 (**v2.5.1 released and installed**; tag v2.5.1 on 259f02e, PR #110;
+  the device runs the tested v2.5.1 daemon `b93d6b47...`, config kept across the install).
+  - **Release:** <https://github.com/doublegate/Orbic-Rayhunter/releases/tag/v2.5.1>. Assets (the
+    device-tested binaries, replacing the CI rebuild per RELEASE-PROCESS step 10): daemon (sha256
+    `b93d6b4705a2bf203ce1057bf8429e08cb80de3b6bf5fcbce713994951806441`), `rootshell`
+    (byte-identical `c5eb9fe3...`), `orx-x86_64-linux` (`7d51fbef...`), `SHA256SUMS`. Review: agy
+    ("none found" after two rounds), Codex and CodeRabbit (two rounds; all findings fixed or
+    adjudicated, all threads resolved).
+  - **v2.5.1** (patches 0090-0091 + host): a **review-backlog cleanup**, no new features -- the
+    unfinished non-blocking review comments from v2.4.7 (PR #105, T-OR-234) and v2.5.0 (PR #107,
+    T-OR-235) plus older follow-ups (T-OR-211, T-OR-213). **Host:** `orx services` single-`awk`
+    process probe + `S*`-start-link boot-enabled marking on the boot runlevels (rcS.d + rc5.d),
+    `orx check --shell` single `:24` probe that still audits when `:8080` is down, `orx uninstall`
+    rmdir-failure wording, `record_recordings` non-object refusal. **Daemon/lib:**
+    `identity_disclosure` reordered-copy handling (readable-only, no ciphered downgrade; classified
+    at stash), `run_diag_read_thread` close-on-any-exit (no stream-end panic), `menu_press_due`
+    `Option<u16>`, `grab_device` `BorrowedFd`, re-date half-done + checked clock offset + marker,
+    harness observer-flag cache, `Harness::finish` observer decision documented. **Deferred
+    (ticketed):** T-OR-236 (poll_sys/fb0 one-pass race), T-OR-237 (test-18c flake), T-OR-238
+    (`legacy_rat_l3` upstream edge cases), T-OR-213 #1 (calibration-gated) and #4 (`catcher_score`
+    unbuilt, owner-deferred to its lab-calibrated slot).
+  - **On the unit (v2.5.1):** installed without `--config` over the verified backup
+    `2026-12-21-pre-v2.5.1-install` (NAS-mirrored); config kept (incl. `stock_ui_takeover=true`,
+    `capture_profile=full`); on-device daemon hash matches the RC (`b93d6b47...`); `orx check
+    --shell` confirmed the hash and boot hook; reboot-persistent; `:24` closed after. **Device
+    session (T-OR-235/151/154/019/200/201):** `orx services` `awk` probe verified on busybox and
+    the corrected boot-enabled inventory (**44 of 76**, halt/reboot and K-links excluded);
+    T-OR-151 a reversible init.d stop/start measured (miniupnpd ~556 KiB) and reverted, and no
+    non-essential service runs at boot (little to reclaim; ~74 MiB used / ~101 MiB available);
+    T-OR-154 the daemon holds `/dev/diag`, so a live NV/EFS2 read stays out of scope (documented
+    only); T-OR-019 `capture_profile=full` on the active Fi SIM (home PLMN 310-260) records
+    user-plane (0x11EB); T-OR-201 one clean boot, no unexplained reboot (stays a watch item);
+    T-OR-200 (white-screen-on-dark-restart) needs a dedicated framebuffer repro, deferred as a
+    watch item. Only the **D EDL drill (T-OR-147/194/153/149)** now remains -- to be run on the
+    primary by owner decision (2026-12-21), behind the mandatory prove-restore-first gate (scratch
+    write + a spare induce/restore rehearsal before the primary's boot is broken; see
+    [docs/FIRMWARE-MODIFICATION.md](docs/FIRMWARE-MODIFICATION.md)).
 - Last updated: 2026-12-19 (**v2.5.0 released and installed**; tag v2.5.0 on 418f4df, PR #107;
   the device runs the tested v2.5.0 daemon `e2b423f9...`, config kept across the install).
   - **Release:** <https://github.com/doublegate/Orbic-Rayhunter/releases/tag/v2.5.0>. Assets: orx
