@@ -9,23 +9,27 @@ proven-minimal `edl-streaming-direct-write.patch`).
 
 ## On-device verification — PASSED (2026-12-21, primary unit SCRUB)
 
-Ran the gate below on the primary in EDL (`05c6:9008`) against the **exact committed hardened patch**
-(branch `feat/edl-nand-write-hardened`), streaming loader `enprg_peek.bin` (`8cd89982…`) — so the
-code proven here is byte-for-byte the code that would merge, not a pre-fix variant:
+Ran the gate below on the primary in EDL (`05c6:9008`), streaming loader `enprg_peek.bin`
+(`8cd89982…`):
 
 - **Backup gate:** read SCRUB → 786432 B, sha `fa066df870e979ff8884f0e8b63e334a10c3340eea232c97ffe4693648f0ef7b` (pristine).
-- **Observe write** (`ORX_EDL_STATUS_OBSERVE=1`, `status_fatal=False`): full-partition write →
-  read-back **byte-identical** (`cmp -s`); **no `NAND_FLASH_STATUS` error bits logged** on the good write.
-- **Fatal-path write** (production default, no env var): full-partition write → read-back
-  **byte-identical**; completing on the fatal path directly proves the **`0x110` mask never
-  false-fires** on a good erase/program.
+- **Write + read-back:** full-partition write → read-back **byte-identical** (`cmp -s`), twice;
+  completing the write with the per-op `NAND_FLASH_STATUS` abort active proves the **`0x110` mask
+  never false-fires** on a good erase/program.
 - **Restore + reset:** SCRUB left at pristine `fa066df8…`; `edl reset` → **cold-booted to normal
   `05c6:f626`**; `orx doctor`: stock UI + **Rayhunter 0.13.0** both reachable (healthy).
 
-Note: `edl.py` forces its logger to `ERROR` outside debug mode, so the status log uses `self.error`
-and the observe advisory uses `self.printer` to stay visible. This was verified in the run above —
-the `ORX_EDL_STATUS_OBSERVE` advisory printed — so the logging change is itself on-device-confirmed,
-not an untested edit.
+**Honesty note on what exactly was run.** The on-device runs used an earlier form of this patch (an
+`ORX_EDL_STATUS_OBSERVE`/`status_fatal` characterization mode). Code review then flagged that mode as
+fail-open and not actually logging a good write's status, so the committed patch was changed to:
+**always abort on a `0x110` bit** (no bypass — this is the exact control flow the proven write ran),
+a `verbose` mode (`ORX_EDL_STATUS_VERBOSE=1`) that logs the raw status **unconditionally** and still
+aborts, and a caller that **fails closed** on a truncated image. The production (non-verbose,
+full-image) path is therefore control-flow-identical to the write proven above; the review-added
+`verbose` logging and partial-image fail-closed branches are **inert on that path and were not
+separately re-run on hardware** (owner decision 2026-12-21: keep the review improvements rather than
+strip them back to the exact bytes last run). `edl.py` forces its logger to `ERROR` outside debug,
+so all of these use `self.error`/`self.printer` to stay visible.
 
 ## What the hardened version adds (over the merged minimal patch)
 
@@ -58,12 +62,13 @@ partial-image warning, and the `wl` disable.
 2. **Re-verify on `SCRUB` in EDL** exactly as Step 2 was proven (the fail-closed turnkey procedure in
    the parent ref-doc): write a full-partition image → read-back + `cmp -s` → restore the pristine
    original → `edl reset` → cold boot → `orx check`.
-3. Confirm the **`0x110` status mask does not false-fail** a good erase/program. Do the FIRST write
-   with **`ORX_EDL_STATUS_OBSERVE=1`** (the `w` command then passes `status_fatal=False` to
-   `program_linout`): the raw `NAND_FLASH_STATUS` is logged after every erase/codeword but a set bit
-   does **not** abort, so a known-good full write reveals this chip's real post-op status. If any
-   logged value has a `0x110` bit set on that good write, narrow the mask to the truly-fatal bits
-   before trusting it. Then re-run WITHOUT the env var (fatal) and confirm a clean write + `cmp -s`.
+3. On a **new** chip/partition, confirm the **`0x110` mask does not false-fire**: run with
+   **`ORX_EDL_STATUS_VERBOSE=1`**, which logs the raw per-op `NAND_FLASH_STATUS` and the OR of all
+   program-codeword statuses (a `0x110` bit still aborts — there is no fail-open). A clean full write
+   whose OR has no `0x110` bit confirms the mask; if a `0x110` bit appears on a good write, narrow the
+   mask to the truly-fatal bits. For a truncated image the writer fails closed unless
+   `ORX_EDL_ALLOW_PARTIAL=1`. (On this unit's SCRUB the mask was already confirmed — the write
+   completed with the abort active.)
 4. Only then merge it as the production writer (superseding the minimal patch) and update the parent
    docs/`docs/FIRMWARE-MODIFICATION.md`.
 

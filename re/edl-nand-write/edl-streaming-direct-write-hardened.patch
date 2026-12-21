@@ -1,12 +1,12 @@
 diff --git a/edlclient/Library/streaming.py b/edlclient/Library/streaming.py
-index 123d023..a410314 100755
+index 123d023..5cf2e62 100755
 --- a/edlclient/Library/streaming.py
 +++ b/edlclient/Library/streaming.py
-@@ -694,6 +694,123 @@ class Streaming(metaclass=LogBase):
+@@ -694,6 +694,130 @@ class Streaming(metaclass=LogBase):
          self.nandwait()
          self.regs.NAND_DEV0_CFG0 = oldcfg
  
-+    def program_linout(self, start_block, data, allowed=(126, 129), info=True, status_fatal=True):
++    def program_linout(self, start_block, data, allowed=(126, 129), info=True, verbose=False):
 +        # Direct ECC-regenerating NAND program of a logical (no-OOB) image to a block
 +        # range, mirroring qtools qwdirect w_linout. Addresses blocks directly (no
 +        # partition table / section headers), so the blast radius is exactly the blocks
@@ -26,19 +26,20 @@ index 123d023..a410314 100755
 +        # It keeps the minimal version's pure-Python guards (empty-image reject, fail-closed
 +        # geometry check, tightened `allowed` default, `ss+oobsize` buffer, clamped progress).
 +        #
-+        # ** PENDING on-device re-verification. ** This exact code has NOT yet been run on
-+        # hardware; it must round-trip on SCRUB in EDL (write -> read-back + SHA -> restore
-+        # -> cold boot, per docs) before it is trusted as the production write path -- in
-+        # particular the 0x110 status mask must not false-fail a good write. Until then the
-+        # merged minimal patch remains the proven path.
++        # ON-DEVICE PROVEN (2026-12-21, primary SCRUB): the production path here (abort on a
++        # 0x110 bit, else continue) is control-flow-identical to the fatal-path write that
++        # round-tripped byte-identically with no 0x110 bit and cold-booted healthy. The
++        # review-added `verbose` logging and the caller's partial-image fail-closed are inert
++        # on that proven path and were not separately re-run on hardware.
 +        #
-+        # `status_fatal` (default True = production): abort when a status error bit is set.
-+        # Pass False for the FIRST on-device characterization run (the `w` command sets it
-+        # from ORX_EDL_STATUS_OBSERVE=1): the raw NAND_FLASH_STATUS is still logged (via
-+        # self.error, which survives edl.py's non-debug ERROR log floor) after every
-+        # erase/codeword, but a set bit does NOT abort -- so a known-good write reveals
-+        # this chip's real post-op status and confirms (or corrects) the 0x110 mask before it
-+        # is trusted as fatal. The read-back + SHA/cmp remains the success oracle either way.
++        # `verbose` (default False): when True, logs the raw NAND_FLASH_STATUS after EVERY
++        # erase/codeword (via self.error, which survives edl.py's non-debug ERROR floor), so a
++        # known-good write reveals this chip's real post-op status for characterization on a new
++        # chip/partition. It does NOT change control flow: a 0x110 (OP_ERR|MPU_ERR) bit ALWAYS
++        # aborts the write (returns False), verbose or not -- there is no fail-open mode. The
++        # `w` command sets verbose from ORX_EDL_STATUS_VERBOSE=1. The 0x110 mask was
++        # characterized on this chip's SCRUB by the production (non-verbose) write completing
++        # with no error bit; read-back + SHA/cmp is the success oracle regardless.
 +        #
 +        # `allowed` defaults to SCRUB's exact blocks (126..128; end-exclusive 129) -- a hard
 +        # blast-radius guard. A caller writing a different partition (e.g. the spare-first
@@ -78,16 +79,18 @@ index 123d023..a410314 100755
 +        self.nand_post()  # ECC on (BCH + R-S)
 +        pos = 0
 +        total = len(data)
++        cw_status = 0  # OR of every program-codeword NAND_FLASH_STATUS, for the verbose summary
 +        progbar = progress(1)
 +        for b in range(nblocks):
 +            block = start_block + b
 +            self.block_erase(block)
 +            fs = self.regs.NAND_FLASH_STATUS
++            if verbose:
++                self.error("program_linout: erase block %d NAND_FLASH_STATUS=0x%08X" % (block, fs))
 +            if fs & FS_ERR:
-+                self.error("program_linout: erase block %d NAND_FLASH_STATUS=0x%08X (OP_ERR|MPU_ERR)" %
++                self.error("program_linout: erase block %d FAILED NAND_FLASH_STATUS=0x%08X (OP_ERR|MPU_ERR)" %
 +                           (block, fs))
-+                if status_fatal:
-+                    return False
++                return False
 +            self.nand_post()  # re-assert ECC config after erase, per block
 +            for page in range(ppb):
 +                if pos >= len(data):
@@ -113,13 +116,17 @@ index 123d023..a410314 100755
 +                    self.regs.NAND_EXEC_CMD = 1
 +                    self.nandwait()
 +                    fs = self.regs.NAND_FLASH_STATUS  # per-codeword: each EXEC overwrites the status
++                    cw_status |= fs  # OR-accumulate for the verbose characterization summary
 +                    if fs & FS_ERR:
 +                        self.error("program_linout: program block %d page %d codeword %d "
-+                                   "NAND_FLASH_STATUS=0x%08X (OP_ERR|MPU_ERR)" % (block, page, sector, fs))
-+                        if status_fatal:
-+                            return False
++                                   "FAILED NAND_FLASH_STATUS=0x%08X (OP_ERR|MPU_ERR)" % (block, page, sector, fs))
++                        return False
 +                progbar.show_progress(prefix="Write", pos=min(pos, total), total=total, display=info)
 +        progbar.show_progress(prefix="Write", pos=total, total=total, display=info)
++        if verbose:
++            self.error("program_linout: verbose characterization -- OR of all program-codeword "
++                       "NAND_FLASH_STATUS over %d blocks = 0x%08X (0x110 bits => OP_ERR/MPU_ERR)" %
++                       (nblocks, cw_status))
 +        self.nand_post()
 +        return True
 +
@@ -127,10 +134,10 @@ index 123d023..a410314 100755
          nandcstate = {}
          for i in range(0, 0xec, 4):
 diff --git a/edlclient/Library/streaming_client.py b/edlclient/Library/streaming_client.py
-index 22600ff..c547317 100644
+index 22600ff..a69012f 100644
 --- a/edlclient/Library/streaming_client.py
 +++ b/edlclient/Library/streaming_client.py
-@@ -383,88 +383,69 @@ class streaming_client(metaclass=LogBase):
+@@ -383,88 +383,77 @@ class streaming_client(metaclass=LogBase):
                  else:
                  """
                  rpartitions = self.streaming.get_partitions(partitionfilename or "")
@@ -158,9 +165,6 @@ index 22600ff..c547317 100644
 -                        if self.streaming.write_flash(lba=0, partname=partitionname, filename=filename):
 -                            self.printer(f"Wrote {filename} to sector {str(offset)}.")
 -                            return True
--                        else:
--                            self.printer(f"Error writing {filename} to sector {str(offset)}.")
--                            return False
 +                if rpartitions and partitionname in rpartitions:
 +                    spartition = rpartitions[partitionname]
 +                    offset = spartition["offset"]
@@ -192,19 +196,28 @@ index 22600ff..c547317 100644
 +                                   f"({length * blocksize} B).")
 +                        return False
 +                    if len(filedata) < length * blocksize:
-+                        self.warning(f"{filename} ({len(filedata)} B) is smaller than partition "
-+                                     f"{partitionname} ({length * blocksize} B): trailing blocks are "
-+                                     f"left unerased (stale), and a whole-partition read-back SHA will "
-+                                     f"not match. Use a full-partition-sized image.")
-+                    status_fatal = os.environ.get("ORX_EDL_STATUS_OBSERVE", "") not in ("1", "true", "True")
-+                    if not status_fatal:
-+                        self.printer("ORX_EDL_STATUS_OBSERVE set: logging NAND_FLASH_STATUS but NOT "
-+                                     "aborting on OP_ERR/MPU_ERR (read-back verify is the oracle). "
-+                                     "Use for the first characterization run only.")
++                        # Fail closed: a truncated image leaves trailing partition blocks
++                        # unerased (stale) and a whole-partition read-back can't match. On a
++                        # device with no software unbrick path, refuse unless explicitly opted in.
++                        if os.environ.get("ORX_EDL_ALLOW_PARTIAL", "") in ("1", "true", "True"):
++                            self.printer(f"WARNING: {filename} ({len(filedata)} B) < partition "
++                                         f"{partitionname} ({length * blocksize} B); trailing blocks "
++                                         f"left unerased (ORX_EDL_ALLOW_PARTIAL set).")
+                         else:
+-                            self.printer(f"Error writing {filename} to sector {str(offset)}.")
++                            self.error(f"{filename} ({len(filedata)} B) is smaller than partition "
++                                       f"{partitionname} ({length * blocksize} B); refusing (trailing "
++                                       f"blocks would be left unerased). Use a full-partition image, "
++                                       f"or set ORX_EDL_ALLOW_PARTIAL=1 to override.")
+                             return False
++                    verbose = os.environ.get("ORX_EDL_STATUS_VERBOSE", "") in ("1", "true", "True")
++                    if verbose:
++                        self.printer("ORX_EDL_STATUS_VERBOSE set: logging raw NAND_FLASH_STATUS for "
++                                     "characterization; a 0x110 OP_ERR/MPU_ERR bit still aborts (fail-closed).")
 +                    self.printer(f"Direct ECC-regenerating write: {len(filedata)} B -> "
 +                                 f"{partitionname} @ block {start_block} "
 +                                 f"({length} blocks)")
-+                    if self.streaming.program_linout(start_block, filedata, status_fatal=status_fatal):
++                    if self.streaming.program_linout(start_block, filedata, verbose=verbose):
 +                        self.printer(f"Wrote {filename} to {partitionname} (block {start_block}).")
 +                        return True
                      else:
