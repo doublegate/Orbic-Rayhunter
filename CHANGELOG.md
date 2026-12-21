@@ -16,9 +16,9 @@
 - EDL NAND write **hardened writer** proven on-device (2026-12-21): the full `program_linout` with a
   bad-block pre-scan before any erase, per-codeword `NAND_FLASH_STATUS` OP_ERR/MPU_ERR checks,
   erase-status and `memwrite()`-return aborts, and a per-block ECC re-assert -- re-verified on the
-  primary's `scrub` (an observe-mode and a production fatal-path write both round-tripped
-  byte-identically; the `0x110` mask was confirmed **not** to false-fire on a good erase/program;
-  `scrub` restored pristine; cold-booted healthy). It is the production EDL writer and satisfies
+  primary's `scrub` (two full-partition writes both round-tripped byte-identically with the per-op
+  `0x110` abort active, confirming the mask does **not** false-fire; `scrub` restored pristine;
+  cold-booted healthy). It is the production EDL writer and satisfies
   T-OR-147 Step 3 precondition (a). It adds an `ORX_EDL_STATUS_VERBOSE` characterization mode (logs
   the raw status unconditionally, never suppresses the abort) and fails closed on a truncated image.
   Patch: `re/edl-nand-write/edl-streaming-direct-write-hardened.patch`; record:

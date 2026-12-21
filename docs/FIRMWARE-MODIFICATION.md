@@ -120,12 +120,25 @@ verbs, geometry and hashes: [../ref-docs/orbic-edl-nand-write-2026-12-21.md](../
 **Update (2026-12-21): the full hardened writer is also on-device-proven.** The hardened
 `program_linout` -- bad-block pre-scan before any erase, per-codeword `NAND_FLASH_STATUS`
 OP_ERR/MPU_ERR checks, erase-status and `memwrite()`-return aborts, per-block ECC re-assert -- was
-re-verified on the primary's `scrub` the same way (an observe-mode and a production fatal-path write
-both round-tripped byte-identically; the `0x110` OP_ERR/MPU_ERR mask was confirmed **not** to
-false-fire on a good erase/program; `scrub` restored pristine; cold-booted healthy). It is the
-**production writer** and satisfies Step 3 precondition (a) below. Patch:
+re-verified on the primary's `scrub` the same way (two full-partition writes both round-tripped
+byte-identically with the per-op `0x110` OP_ERR/MPU_ERR abort active, confirming the mask does
+**not** false-fire; `scrub` restored pristine; cold-booted healthy). It is the **production writer**
+and satisfies Step 3 precondition (a) below. The committed patch carries review-driven refinements
+(a safe `ORX_EDL_STATUS_VERBOSE` characterization mode, truncated-image fail-closed) made after that
+run; see the ref-doc's honesty note for exactly what was and was not re-executed on hardware. Patch:
 `re/edl-nand-write/edl-streaming-direct-write-hardened.patch`; record:
 [../ref-docs/orbic-edl-nand-write-hardened-2026-12-21.md](../ref-docs/orbic-edl-nand-write-hardened-2026-12-21.md).
+
+**Operating the hardened `w` command (environment variables).** The writer always aborts on a
+`0x110` (OP_ERR/MPU_ERR) `NAND_FLASH_STATUS` bit — there is no fail-open path. Two opt-in env vars
+tune only logging/acceptance, never the abort:
+
+- `ORX_EDL_STATUS_VERBOSE=1` — log the raw per-erase `NAND_FLASH_STATUS` and the OR of all
+  program-codeword statuses (for characterizing a new chip/partition's real post-op status, incl.
+  bits outside `0x110`). A set `0x110` bit still aborts.
+- `ORX_EDL_ALLOW_PARTIAL=1` — allow an image smaller than the partition (trailing blocks stay
+  unerased). **Off by default the writer fails closed** on a truncated image, since a partial write
+  leaves stale blocks and no whole-partition read-back can match.
 
 **Step 3 (induce a `boot`-class failure -> restore -> cold-boot) remains.** It is **spare-first**:
 the induce-failure/restore/cold-boot must be rehearsed to success on a spare, and only then -- per the
@@ -187,8 +200,13 @@ T-OR-147 (on a spare unit, as the proof; see the owner decision above) must:
    `edl-streaming-direct-write-hardened.patch`, never the minimal patch, for a `boot`-class write.
    And (b) the target
    unit's own `boot` block range read from **its** MIBIB (do not assume this unit's blocks 95-125),
-   passed as an explicit `allowed=(start, end_exclusive)` that is **replaced**, never widened. Then the
-   recovery
+   passed as an explicit `allowed=(start, end_exclusive)` that is **replaced**, never widened. Note:
+   the `w` command calls `program_linout` with the SCRUB default and does **not** forward `allowed`,
+   so a `boot`-class write requires hand-editing the `allowed` default (or the call site) in the
+   patched `bkerler/edl` source for that run — a deliberate divergence from the reviewed patch, to be
+   recorded. Also: the bad-block **pre-scan aborts** (does not skip) on any factory bad block, so a
+   spare whose `boot` MIBIB range contains one cannot be written by this patch as-is (it would need
+   skip handling verified against the read side first). Then the recovery
   must succeed over pure EDL **without relying on a running on-device OS or tools** (that is the whole
   point: T-OR-153 can leave the device unable to boot Linux). **The drill must first INDUCE the
   failure** -- write altered content to the target partition and confirm the device no longer boots --

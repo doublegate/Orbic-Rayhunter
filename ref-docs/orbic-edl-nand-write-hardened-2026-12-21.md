@@ -3,9 +3,8 @@
 Dated supplement to [orbic-edl-nand-write-2026-12-21.md](orbic-edl-nand-write-2026-12-21.md) (the
 Step-2 write-path proof). It records the **full hardened** `program_linout` built after PR #112
 merged, which re-adds everything that was stripped back to the exact proven-minimal version to
-satisfy the PR review. Lives on branch `feat/edl-nand-write-hardened`, file
-`re/edl-nand-write/edl-streaming-direct-write-hardened.patch` (alongside, not replacing, the merged
-proven-minimal `edl-streaming-direct-write.patch`).
+satisfy the PR review. The patch is `re/edl-nand-write/edl-streaming-direct-write-hardened.patch`
+(alongside, not replacing, the proven-minimal `edl-streaming-direct-write.patch`).
 
 ## On-device verification — PASSED (2026-12-21, primary unit SCRUB)
 
@@ -18,6 +17,17 @@ Ran the gate below on the primary in EDL (`05c6:9008`), streaming loader `enprg_
   never false-fires** on a good erase/program.
 - **Restore + reset:** SCRUB left at pristine `fa066df8…`; `edl reset` → **cold-booted to normal
   `05c6:f626`**; `orx doctor`: stock UI + **Rayhunter 0.13.0** both reachable (healthy).
+
+**On the payload identity (what "byte-identical" does and does not prove here).** The image written
+in these runs was the pristine `scrub.bin` (`fa066df8…`), i.e. the content SCRUB already held, so the
+matching read-back alone does not prove the flash *changed*. It is not vacuous: each block is
+`block_erase`d to `0xFF` **before** the page program, so a read-back of `fa066df8…` after a full
+erase/program cycle proves the reprogram actually ran (a no-op/skipped write would read `0xFF`, not
+the image). The stronger distinct-content proof for this exact erase/program code path was already
+done in Step 2 (PR #112), which wrote a **distinct marker image**, confirmed it read back, then
+restored pristine. A future `ORX_EDL_STATUS_VERBOSE=1` run should write a distinct marker and record
+its SHA here, and will also surface the full `NAND_FLASH_STATUS` (incl. bits 23:16 / `FS_DEVICE_STS_ERR`
+`0x10000`, the die FAIL byte) via the OR-accumulator, not just the `0x110` mask.
 
 **Honesty note on what exactly was run.** The on-device runs used an earlier form of this patch (an
 `ORX_EDL_STATUS_OBSERVE`/`status_fatal` characterization mode). Code review then flagged that mode as
@@ -53,15 +63,17 @@ now restored in the hardened writer:
 Kept from the minimal version (pure-Python, inert on a good write): empty-image reject, fail-closed
 geometry check (`spp>0, ppb>0, ss==512, pagesize==ss*spp, OOBSIZE%spp==0, oob>=4, ss>4*(spp-1)`),
 tightened `allowed` default `(126,129)`, `ss+oobsize` buffer, clamped progress; and in
-`streaming_client`: bounded `rf.read`, `stat`-reject-before-read, non-empty `rpartitions` guard,
-partial-image warning, and the `wl` disable.
+`streaming_client`: bounded `rf.read`, `stat`-reject-before-read, non-positive-geometry reject,
+non-empty `rpartitions` guard, and the `wl` disable. A truncated image now **fails closed**
+(`self.error` + return) unless `ORX_EDL_ALLOW_PARTIAL=1` is set — stricter than the minimal patch's
+warning.
 
 ## The gate (reproducible procedure — PASSED 2026-12-21, see results above)
 
 1. Apply the hardened patch to a pristine `bkerler/edl` clone (@ `2ce7cf2d8e7767e0d7f1bba9b25905a5095f85c4`).
 2. **Re-verify on `SCRUB` in EDL** exactly as Step 2 was proven (the fail-closed turnkey procedure in
    the parent ref-doc): write a full-partition image → read-back + `cmp -s` → restore the pristine
-   original → `edl reset` → cold boot → `orx check`.
+   original → `edl reset` → cold boot → `orx doctor` (device-health check).
 3. On a **new** chip/partition, confirm the **`0x110` mask does not false-fire**: run with
    **`ORX_EDL_STATUS_VERBOSE=1`**, which logs the raw per-op `NAND_FLASH_STATUS` and the OR of all
    program-codeword statuses (a `0x110` bit still aborts — there is no fail-open). A clean full write
@@ -69,8 +81,9 @@ partial-image warning, and the `wl` disable.
    mask to the truly-fatal bits. For a truncated image the writer fails closed unless
    `ORX_EDL_ALLOW_PARTIAL=1`. (On this unit's SCRUB the mask was already confirmed — the write
    completed with the abort active.)
-4. Only then merge it as the production writer (superseding the minimal patch) and update the parent
-   docs/`docs/FIRMWARE-MODIFICATION.md`.
+4. Merge it as the production writer (superseding the minimal patch) and update the parent docs
+   — **done** in the PR that landed this file; `docs/FIRMWARE-MODIFICATION.md` is the authoritative
+   spec and documents `ORX_EDL_STATUS_VERBOSE` / `ORX_EDL_ALLOW_PARTIAL`.
 
 Once verified, this writer is also the prerequisite for **T-OR-147 Step 3** (the spare-first
 `boot`-class induce-failure → restore → cold-boot), which needs exactly these status/bad-block gates.

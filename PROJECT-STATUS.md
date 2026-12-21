@@ -47,7 +47,7 @@ of restating status. Updated at every sprint and phase boundary.
     [ref-docs/orbic-edl-nand-write-2026-12-21.md](ref-docs/orbic-edl-nand-write-2026-12-21.md). The
     **full hardened writer** (bad-block pre-scan, per-codeword OP_ERR/MPU_ERR + erase-status +
     `memwrite()`-return aborts, per-block ECC re-assert) was then **re-verified on the primary's
-    `scrub` the same way (2026-12-21)** -- observe + fatal-path writes byte-identical, `0x110` mask
+    `scrub` the same way (2026-12-21)** -- two full-partition writes round-tripped byte-identical, `0x110` mask
     confirmed not to false-fire, cold-booted healthy; it is the production EDL writer and satisfies
     Step 3 precondition (a). Hardened patch `re/edl-nand-write/edl-streaming-direct-write-hardened.patch`;
     record [ref-docs/orbic-edl-nand-write-hardened-2026-12-21.md](ref-docs/orbic-edl-nand-write-hardened-2026-12-21.md). Only
