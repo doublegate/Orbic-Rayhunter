@@ -1,4 +1,4 @@
-From 86cad93df4ceb02302a2d4a2dd2329bc73c85b6d Mon Sep 17 00:00:00 2001
+From 00c69e5901851e7ae629c64bca6ca8a3dfac5d55 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Mon, 21 Dec 2026 01:06:04 -0500
 Subject: [LOCAL] daemon: review follow-ups (menu code, grab fd, exit close,

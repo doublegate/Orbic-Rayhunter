@@ -1,6 +1,6 @@
-From 955aba3eb43d544de2612f35b1e00366992470d1 Mon Sep 17 00:00:00 2001
+From 412974f8e25fc4a91118d4c52307e9cfc1c85dd3 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
-Date: Mon, 21 Dec 2026 01:05:49 -0500
+Date: Mon, 21 Dec 2026 01:25:59 -0500
 Subject: [UPSTREAM] lib: analyzer review follow-ups (reordering, observer
  cache)
 
@@ -11,20 +11,21 @@ Non-blocking review-backlog items (T-OR-233, T-OR-213, T-OR-234):
   stashed briefly (same window as a pending response) so the response that
   follows reads how it was sent, instead of reporting the copy as never
   arrived. Only a CONTENT-CONFIRMED readable copy (Plain / IntegrityOnly /
-  NullCiphered) is carried backward: a length-only Ciphered match could be a
-  coincidental same-length uplink, and using it would downgrade a genuine
-  disclosure to Informational, so a ciphered early copy is not stashed and the
-  response is reported High if nothing confirms it. Stale early copies drop
-  silently. Three tests added, including the no-downgrade case.
+  NullCiphered) is stashed, and its (identity, SentAs) classification is kept
+  and reused as-is -- never re-parsed against a different identity -- so a
+  length-only Ciphered match can never be substituted to downgrade a genuine
+  disclosure to Informational, and a copy for the other identity falls through
+  to waiting for a forward copy. Reported High if nothing confirms it. Four
+  tests, including the no-downgrade and too-old cases.
 - Harness: cache "some analyzer observes events" as analyzers are added
   instead of re-scanning every analyzer per message.
 - Harness::finish: document the deliberate decision that end-of-recording
   events are not shown to observer analyzers (a per-message hook), and why a
   future fused score exposes its own finish instead.
 ---
- lib/src/analysis/analyzer.rs            |  23 ++++-
- lib/src/analysis/identity_disclosure.rs | 131 +++++++++++++++++++++---
- 2 files changed, 132 insertions(+), 22 deletions(-)
+ lib/src/analysis/analyzer.rs            |  23 +++-
+ lib/src/analysis/identity_disclosure.rs | 143 +++++++++++++++++++++---
+ 2 files changed, 144 insertions(+), 22 deletions(-)
 
 diff --git a/lib/src/analysis/analyzer.rs b/lib/src/analysis/analyzer.rs
 index b8ab5c3..2ae1333 100644
@@ -89,18 +90,22 @@ index b8ab5c3..2ae1333 100644
          let raised_by: Vec<Vec<Event>> = self.analyzers.iter_mut().map(|a| a.finish()).collect();
          let mut row = AnalysisRow::new();
 diff --git a/lib/src/analysis/identity_disclosure.rs b/lib/src/analysis/identity_disclosure.rs
-index f6848d8..4d42afe 100644
+index f6848d8..b2d7e5b 100644
 --- a/lib/src/analysis/identity_disclosure.rs
 +++ b/lib/src/analysis/identity_disclosure.rs
-@@ -166,9 +166,19 @@ struct Pending {
+@@ -166,9 +166,23 @@ struct Pending {
      packets: u32,
  }
  
-+/// An uplink copy of an Identity Response seen before its decrypted NAS log
-+/// entry (a reordered feed): kept briefly so the response that follows can read
-+/// how it was sent, rather than waiting for a copy that already passed (T-OR-233).
++/// A readable uplink copy of an Identity Response seen before its decrypted NAS
++/// log entry (a reordered feed): kept briefly so the response that follows can
++/// read how it was sent, rather than waiting for a copy that already passed
++/// (T-OR-233). The classification (`identity`, `sent`) is fixed when the copy is
++/// stashed and reused as-is, never re-parsed against a different identity, so a
++/// length-only ciphered match for the other identity can never be substituted.
 +struct EarlyCopy {
-+    nas: Vec<u8>,
++    identity: DeviceIdentity,
++    sent: SentAs,
 +    since: DateTime<FixedOffset>,
 +    packets: u32,
 +}
@@ -112,7 +117,7 @@ index f6848d8..4d42afe 100644
  }
  
  /// The event for an IMEI/IMEISV response sent as `sent` (`None`: no copy seen).
-@@ -211,6 +221,14 @@ impl IdentityDisclosureAnalyzer {
+@@ -211,6 +225,14 @@ impl IdentityDisclosureAnalyzer {
      /// Count one more packet since a pending response; its event once it has
      /// waited too long.
      fn expire(&mut self, timestamp: DateTime<FixedOffset>) -> Option<Event> {
@@ -127,7 +132,7 @@ index f6848d8..4d42afe 100644
          let pending = self.pending.as_mut()?;
          pending.packets += 1;
          if pending.packets <= MAX_WAIT_PACKETS && (timestamp - pending.since).abs() <= MAX_WAIT {
-@@ -234,12 +252,34 @@ impl IdentityDisclosureAnalyzer {
+@@ -234,12 +256,40 @@ impl IdentityDisclosureAnalyzer {
          let emm = match lte.as_ref() {
              LteInformationElement::NAS(NASMessage::EMMMessage(emm)) => emm,
              LteInformationElement::UlDcch(msg) => {
@@ -143,32 +148,38 @@ index f6848d8..4d42afe 100644
 +                            self.pending = None;
 +                            events.push(device_identity_event(Some(sent)));
 +                        }
-+                    } else {
++                    } else if let Some((identity, sent)) =
++                        [DeviceIdentity::Imei, DeviceIdentity::Imeisv]
++                            .into_iter()
++                            .find_map(|id| {
++                                sent_as(nas, id)
++                                    .filter(|s| *s != SentAs::Ciphered)
++                                    .map(|s| (id, s))
++                            })
++                    {
 +                        // No response pending yet: the copy was logged before the
 +                        // decrypted NAS (a reordered feed). Stash it ONLY if it is a
 +                        // content-confirmed readable Identity Response (Plain,
-+                        // IntegrityOnly or NullCiphered). A length-only `Ciphered`
-+                        // match is recognised by length alone, so a coincidental
-+                        // same-length uplink could be taken for the copy; carrying
-+                        // that backward would downgrade a genuine disclosure to
-+                        // Informational. Readability is identity-independent here --
-+                        // either device identity confirming a readable form keeps it
-+                        // (T-OR-233; hardened per the T-OR-234 security review).
-+                        let readable = [DeviceIdentity::Imei, DeviceIdentity::Imeisv]
-+                            .into_iter()
-+                            .any(|id| matches!(sent_as(nas, id), Some(s) if s != SentAs::Ciphered));
-+                        if readable {
-+                            self.early_copy = Some(EarlyCopy {
-+                                nas: nas.to_vec(),
-+                                since: timestamp,
-+                                packets: 0,
-+                            });
-+                        }
++                        // IntegrityOnly or NullCiphered), and keep that classification.
++                        // A length-only `Ciphered` match is recognised by length
++                        // alone, so a coincidental same-length uplink could be taken
++                        // for the copy; carrying that backward would downgrade a
++                        // genuine disclosure to Informational. Storing the identity
++                        // and `SentAs` here (rather than the raw octets) means the
++                        // read side never re-parses the copy as a ciphered-length
++                        // match for the other identity (T-OR-233; hardened per the
++                        // T-OR-234 security review).
++                        self.early_copy = Some(EarlyCopy {
++                            identity,
++                            sent,
++                            since: timestamp,
++                            packets: 0,
++                        });
 +                    }
                  }
                  return events;
              }
-@@ -253,18 +293,30 @@ impl IdentityDisclosureAnalyzer {
+@@ -253,18 +303,32 @@ impl IdentityDisclosureAnalyzer {
                          .to_string(),
                  }),
                  id @ (IdentityType::Imei | IdentityType::Imeisv) => {
@@ -190,13 +201,15 @@ index f6848d8..4d42afe 100644
 -                        events.push(device_identity_event(None));
 +                    // The uplink copy may already have arrived (a reordered feed):
 +                    // read how it was sent now rather than waiting for a copy that
-+                    // already passed (T-OR-233).
++                    // already passed (T-OR-233). Use the copy's stored classification
++                    // only when it was for THIS identity; a copy stashed for the other
++                    // identity falls through to waiting for a forward copy.
 +                    if let Some(copy) = self.early_copy.take()
++                        && copy.identity == identity
 +                        && (timestamp - copy.since).abs() <= MAX_WAIT
 +                        && copy.packets <= MAX_WAIT_PACKETS
-+                        && let Some(sent) = sent_as(&copy.nas, identity)
 +                    {
-+                        events.push(device_identity_event(Some(sent)));
++                        events.push(device_identity_event(Some(copy.sent)));
 +                    } else {
 +                        let next = Pending {
 +                            identity,
@@ -210,7 +223,7 @@ index f6848d8..4d42afe 100644
                      }
                  }
                  _ => {}
-@@ -573,6 +625,51 @@ mod tests {
+@@ -573,6 +637,51 @@ mod tests {
          assert!(seen.is_empty());
      }
  

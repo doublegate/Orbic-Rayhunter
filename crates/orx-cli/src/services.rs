@@ -80,12 +80,14 @@ pub fn parse_procs(output: &str) -> Vec<Proc> {
     procs
 }
 
-/// Strip a System-V `rc*.d` link prefix (`S90foo` / `K10foo` -> `foo`). Returns
-/// `None` for a line that is not an `S`/`K` + digits link, e.g. a busybox `ls`
-/// directory header like `/etc/rcS.d:` or a blank line.
+/// Strip a System-V *start* link prefix (`S90foo` -> `foo`). Returns `None` for a
+/// line that is not an `S` + digits link -- a `K*` kill/stop link, a busybox `ls`
+/// directory header like `/etc/rcS.d:`, or a blank line. Only `S` links start a
+/// service; `K` links stop one (an explicitly disabled service keeps a `K` link),
+/// so they must not count as boot-enabled (T-OR-234 review).
 fn rcd_base(entry: &str) -> Option<&str> {
     let first = entry.chars().next()?;
-    if first != 'S' && first != 'K' {
+    if first != 'S' {
         return None;
     }
     let rest = &entry[1..];
@@ -99,10 +101,12 @@ fn rcd_base(entry: &str) -> Option<&str> {
     (!base.is_empty()).then_some(base)
 }
 
-/// Parse `ls -1 /etc/init.d` (one script per line) together with `ls -1
-/// /etc/rc*.d` (the boot links). Script names are trimmed, sorted and
-/// de-duplicated; each is marked boot-enabled when a `/etc/rc*.d` link points at
-/// it (T-OR-235). The init.d listing alone does not say what runs at boot.
+/// Parse `ls -1 /etc/init.d` (one script per line) together with the start links
+/// of the boot/multi-user runlevels (`rcS.d`, `rc1.d`..`rc5.d`; the caller
+/// excludes the halt/reboot runlevels `rc0.d`/`rc6.d`). Script names are trimmed,
+/// sorted and de-duplicated; each is marked boot-enabled when an `S*` start link
+/// points at it (T-OR-235). The init.d listing alone does not say what runs at
+/// boot, and a `K*` stop link means the opposite, so only `S*` links count.
 pub fn parse_initd(initd_ls: &str, rcd_ls: &str) -> Vec<InitdEntry> {
     let enabled: std::collections::BTreeSet<&str> =
         rcd_ls.lines().filter_map(|l| rcd_base(l.trim())).collect();
@@ -139,9 +143,15 @@ pub fn inventory(shell: &mut dyn Shell) -> Result<ServicesReport, String> {
     // `ls` exits non-zero if /etc/init.d is absent; an empty list is reported,
     // not an error, so a device without it still gives the process inventory.
     let initd_res = shell.run("ls -1 /etc/init.d 2>/dev/null")?;
-    // The boot links; absent `rc*.d` dirs just yield empty output (non-zero
-    // status), so a device without them still gives the init.d list, unmarked.
-    let rcd_res = shell.run("ls -1 /etc/rc*.d 2>/dev/null")?;
+    // The boot/multi-user runlevel start links: sysinit (`rcS.d`) and `rc1.d`
+    // through `rc5.d`. `rc0.d` (halt) and `rc6.d` (reboot) are deliberately
+    // excluded -- their `S*` links (e.g. `S90reboot`) run at shutdown, not boot,
+    // so counting them would misreport a service as boot-enabled (T-OR-234
+    // review). Absent dirs just yield empty output, so a device without them
+    // still gives the init.d list, unmarked.
+    let rcd_res = shell.run(
+        "ls -1 /etc/rcS.d /etc/rc1.d /etc/rc2.d /etc/rc3.d /etc/rc4.d /etc/rc5.d 2>/dev/null",
+    )?;
     let initd = parse_initd(&initd_res.output, &rcd_res.output);
     Ok(ServicesReport { procs, initd })
 }
@@ -234,21 +244,29 @@ mod tests {
 
     #[test]
     fn parse_initd_sorts_dedupes_and_marks_boot_enabled() {
-        let initd = "misc-daemon\natfwd\n\nmisc-daemon\nnetwork\n";
-        // busybox `ls -1 /etc/rc*.d` output: a dir header, S/K links, a blank.
-        let rcd = "/etc/rcS.d:\nS40network\nS90misc-daemon\n\nK10absent\n";
+        let initd = "misc-daemon\natfwd\n\nmisc-daemon\nnetwork\natfwd-stopped\n";
+        // busybox `ls -1 <rcS.d rc1.d..rc5.d>` output: dir headers, S links, a
+        // blank, and a K (stop) link that must NOT count as boot-enabled.
+        let rcd = "/etc/rcS.d:\nS40network\nS90misc-daemon\n\n/etc/rc5.d:\nK30atfwd-stopped\n";
         let got = parse_initd(initd, rcd);
         let names: Vec<&str> = got.iter().map(|e| e.name.as_str()).collect();
-        assert_eq!(names, vec!["atfwd", "misc-daemon", "network"]);
-        assert!(!got[0].boot_enabled, "atfwd has no rc*.d link");
-        assert!(got[1].boot_enabled, "misc-daemon linked via S90");
-        assert!(got[2].boot_enabled, "network linked via S40");
+        assert_eq!(
+            names,
+            vec!["atfwd", "atfwd-stopped", "misc-daemon", "network"]
+        );
+        assert!(!got[0].boot_enabled, "atfwd has no link");
+        assert!(
+            !got[1].boot_enabled,
+            "atfwd-stopped is a K (stop) link, not boot-enabled"
+        );
+        assert!(got[2].boot_enabled, "misc-daemon linked via S90");
+        assert!(got[3].boot_enabled, "network linked via S40");
     }
 
     #[test]
-    fn rcd_base_strips_prefix_and_rejects_non_links() {
+    fn rcd_base_takes_start_links_only() {
         assert_eq!(rcd_base("S90misc-daemon"), Some("misc-daemon"));
-        assert_eq!(rcd_base("K10network"), Some("network"));
+        assert_eq!(rcd_base("K10network"), None); // kill/stop link, not boot-enabled
         assert_eq!(rcd_base("/etc/rcS.d:"), None); // busybox dir header
         assert_eq!(rcd_base("README"), None);
         assert_eq!(rcd_base("S90"), None); // no base name
