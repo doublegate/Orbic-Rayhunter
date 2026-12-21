@@ -111,44 +111,55 @@ Ported from qtools `qwdirect` `w_linout` mode (logical/no-OOB input, controller 
 
 ### Turnkey procedure (on a unit in EDL, `05c6:9008`)
 
-```sh
-set -euo pipefail        # fail closed: abort if any step below fails
+```bash
+set -euo pipefail        # bash: fail closed -- abort if any command below fails (incl. the asserts)
 EDL=<edl-repo>           # a fresh bkerler/edl clone at 2ce7cf2d8e7767e0d7f1bba9b25905a5095f85c4
 LOADER=<enprg_peek.bin>  # (patch NOT yet applied)
+IMAGE=<image>            # must be exactly SCRUB's size (786432 B) -- see step 2
+SIZE=786432
 
-# 0. Pin the clone commit, require a clean worktree, apply the patch, and verify the loader.
+# edl.py does NOT reliably exit non-zero when a streaming read/write fails, so every step
+# below ASSERTS (size / cmp) rather than eyeballing printed hashes.
+
+# 0. Pin the clone commit, require a clean worktree, apply the patch, verify the loader.
 test "$(git -C "$EDL" rev-parse HEAD)" = 2ce7cf2d8e7767e0d7f1bba9b25905a5095f85c4
 git -C "$EDL" diff --quiet && git -C "$EDL" diff --cached --quiet   # worktree must be clean
 git -C "$EDL" apply <repo>/re/edl-nand-write/edl-streaming-direct-write.patch
 echo "8cd89982f77721021572d05aad0d9b1c5e822e8c8f4828abc5aaeb23fa4f5fcd  $LOADER" | sha256sum -c -
 
-# 1. MANDATORY backup gate -- read the target partition and checksum it FIRST.
+# 1. MANDATORY backup gate -- read SCRUB to a FRESH file and ASSERT its size.
+test ! -e scrub.pre.bin                       # refuse to reuse a stale backup
 python3 "$EDL/edl.py" r SCRUB scrub.pre.bin --loader="$LOADER" --memory=nand
-sha256sum scrub.pre.bin        # keep this; it is the undo image
-stat -c%s scrub.pre.bin        # expect 786432 (3 blocks); matches the T-OR-098 SCRUB baseline
+test "$(stat -c%s scrub.pre.bin)" -eq "$SIZE" # backup must be the full partition
+sha256sum scrub.pre.bin                       # record; this is the undo image
 
-# 2. Write (direct, block-bounded to SCRUB's blocks 126-128). <image> must be the full
-#    partition size (786432 B) for the whole-partition SHA check in step 3 to hold.
-python3 "$EDL/edl.py" w SCRUB <image> --loader="$LOADER" --memory=nand
+# 2. Write. IMAGE must be the full partition size for the step-3 whole-partition compare.
+test "$(stat -c%s "$IMAGE")" -eq "$SIZE"
+python3 "$EDL/edl.py" w SCRUB "$IMAGE" --loader="$LOADER" --memory=nand
 
-# 3. MANDATORY read-back verify -- this is the definitive success proof.
+# 3. MANDATORY read-back verify -- the definitive success proof; ASSERT byte-equality.
+rm -f scrub.post.bin
 python3 "$EDL/edl.py" r SCRUB scrub.post.bin --loader="$LOADER" --memory=nand
-sha256sum scrub.post.bin       # must equal sha256(<image>)
+cmp -s scrub.post.bin "$IMAGE"                # non-zero (aborts) on ANY mismatch
 
-# 4. Restore/undo (if needed): write the backup image back, then re-verify as step 3.
+# 4. Restore/undo (ONLY if needed) -- separate, with its OWN read-back assert before reset.
 python3 "$EDL/edl.py" w SCRUB scrub.pre.bin --loader="$LOADER" --memory=nand
+rm -f scrub.restore.bin
+python3 "$EDL/edl.py" r SCRUB scrub.restore.bin --loader="$LOADER" --memory=nand
+cmp -s scrub.restore.bin scrub.pre.bin        # restore must match the backup
 
 python3 "$EDL/edl.py" reset --loader="$LOADER"   # -> normal boot
 ```
 
 `w <PART> <image>` resolves the partition's block range and programs only those blocks. The guard in
 `program_linout` refuses anything outside blocks **126–128** (SCRUB). A `boot`-class write
-(T-OR-147 Step 3) must **replace** `allowed` with `boot`'s exact range `(95, 126)` (= blocks 95–125,
-its 31 blocks) -- **not** widen the SCRUB default `(126, 129)` to e.g. `(95, 129)`, which would leave
-`SCRUB` (and anything in the widened span) writable in the same call. Because the `w` command calls
-`program_linout` with the default, the default or the call site must be edited. Step 3 is
-spare-first: the induce-failure/restore/cold-boot is rehearsed to success on a spare, and only then
-(per the 2026-12-21 owner decision, at an explicit gate) repeated on the primary.
+(T-OR-147 Step 3) is **NOT supported by this committed minimal patch and must not be attempted with
+it** (it is proven only on `SCRUB`). It requires, first, the **hardened** `program_linout` (the
+Step-3 hardening listed above) added and re-verified on-device; then the `allowed` range **replaced**
+with the **target unit's own `boot` block range read from its MIBIB** (never hardcode a range, and
+never merely widen the SCRUB default). Step 3 is spare-first: the induce-failure/restore/cold-boot is
+rehearsed to success on a spare, and only then (per the 2026-12-21 owner decision, at an explicit
+gate) repeated on the primary. See `docs/FIRMWARE-MODIFICATION.md` for the authoritative gate.
 If `<image>` is smaller than the partition, trailing blocks are left unerased and the step-3
 whole-partition SHA will not match -- use a full-partition-sized image. **Always** keep step 1's
 backup and confirm step 3 before trusting the write.
