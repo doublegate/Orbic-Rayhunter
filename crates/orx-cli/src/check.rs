@@ -65,9 +65,11 @@ pub fn check(
     let daemon = probe::socket(ip, probe::RAYHUNTER_PORT)?;
     let rootshell = probe::socket(ip, ROOTSHELL_PORT)?;
     let installer = probe::socket(ip, INSTALLER_PORT)?;
-    let mut r = check_inner(daemon, rootshell, installer, timeout, shell_sums.is_some());
+    let (mut r, rootshell_state) =
+        check_inner(daemon, rootshell, installer, timeout, shell_sums.is_some());
     if let Some(sums) = shell_sums {
-        if probe::tcp_probe(rootshell, timeout) == probe::PortState::Open {
+        // Reuse the root-shell state probed in `check_inner`; do not re-probe :24.
+        if rootshell_state == probe::PortState::Open {
             // Each command is a quick read (sha256sum of the daemon, cat of an
             // init script); 30 s bounds a hung shell.
             let mut shell = crate::transport::TcpShell::new(rootshell, Duration::from_secs(30));
@@ -223,13 +225,17 @@ impl std::io::Write for CappedSink {
 /// "healthy" when it cannot actually confirm health. With `shell_opt_in`
 /// (`--shell`), an open root shell is what the user opened for the shell checks,
 /// so it is a `Warn` (close it when done) rather than a `Fail`.
+/// Returns the report and the root-shell `PortState` probed once here, so the
+/// caller's `--shell` gate reuses it rather than probing `:24` again (T-OR-234).
+/// On an unreachable daemon it returns early with `Unreachable` (the shell is
+/// not probed at all).
 pub fn check_inner(
     daemon: SocketAddr,
     rootshell: SocketAddr,
     installer: SocketAddr,
     timeout: Duration,
     shell_opt_in: bool,
-) -> CheckReport {
+) -> (CheckReport, probe::PortState) {
     let mut r = CheckReport { items: Vec::new() };
 
     // 0. A device that does not answer at all would make every probe below
@@ -253,7 +259,7 @@ pub fn check_inner(
                 format!("{what}: not checked (device unreachable)"),
             );
         }
-        return r;
+        return (r, probe::PortState::Unreachable);
     }
 
     // 1. Daemon reachable + system stats. Anything that stops us confirming a
@@ -313,7 +319,10 @@ pub fn check_inner(
             format!("daemon port {} unreachable", daemon.port()),
         ),
     }
-    if shell_opt_in && probe::tcp_probe(rootshell, timeout) == probe::PortState::Open {
+    // Probe the root shell once; `check` reuses this state for the --shell gate
+    // instead of re-probing :24 (T-OR-234).
+    let rootshell_state = probe::tcp_probe(rootshell, timeout);
+    if shell_opt_in && rootshell_state == probe::PortState::Open {
         r.push(
             Level::Warn,
             format!(
@@ -322,12 +331,12 @@ pub fn check_inner(
             ),
         );
     } else {
-        report_closed_port(
+        report_closed_state(
             &mut r,
             "root shell",
-            rootshell,
+            rootshell.port(),
             "exposed; expected closed",
-            timeout,
+            rootshell_state,
         );
     }
     report_closed_port(
@@ -338,7 +347,7 @@ pub fn check_inner(
         timeout,
     );
 
-    r
+    (r, rootshell_state)
 }
 
 /// Report a port that is EXPECTED to be closed. Only an actively refused
@@ -351,20 +360,34 @@ fn report_closed_port(
     open_hint: &str,
     timeout: Duration,
 ) {
-    match probe::tcp_probe(addr, timeout) {
-        probe::PortState::Refused => {
-            r.push(Level::Ok, format!("{label} port {} closed", addr.port()))
-        }
+    report_closed_state(
+        r,
+        label,
+        addr.port(),
+        open_hint,
+        probe::tcp_probe(addr, timeout),
+    );
+}
+
+/// Report a closed-expected port from an ALREADY-probed state, so a port whose
+/// state is known (the root shell is probed once in `check_inner`) is not probed
+/// a second time (T-OR-234).
+fn report_closed_state(
+    r: &mut CheckReport,
+    label: &str,
+    port: u16,
+    open_hint: &str,
+    state: probe::PortState,
+) {
+    match state {
+        probe::PortState::Refused => r.push(Level::Ok, format!("{label} port {port} closed")),
         probe::PortState::Open => r.push(
             Level::Fail,
-            format!("{label} port {} is OPEN ({open_hint})", addr.port()),
+            format!("{label} port {port} is OPEN ({open_hint})"),
         ),
         probe::PortState::Unreachable => r.push(
             Level::Fail,
-            format!(
-                "{label} port {} unreachable (cannot confirm closed)",
-                addr.port()
-            ),
+            format!("{label} port {port} unreachable (cannot confirm closed)"),
         ),
     }
 }
@@ -644,7 +667,7 @@ mod tests {
         );
         let rootshell = closed_addr();
         let installer = closed_addr();
-        let r = check_inner(daemon, rootshell, installer, Duration::from_secs(2), false);
+        let (r, _) = check_inner(daemon, rootshell, installer, Duration::from_secs(2), false);
         let text = r
             .items
             .iter()
@@ -670,7 +693,7 @@ mod tests {
         // A live listener for the "root shell" -> an OPEN port -> Fail.
         let shell = TcpListener::bind("127.0.0.1:0").unwrap();
         let shell_addr = shell.local_addr().unwrap();
-        let r = check_inner(
+        let (r, _) = check_inner(
             daemon,
             shell_addr,
             closed_addr(),
@@ -807,7 +830,7 @@ mod tests {
         let t = Duration::from_millis(300);
         let a = |p| SocketAddr::from(([192, 0, 2, 1], p));
         let start = std::time::Instant::now();
-        let r = check_inner(a(8080), a(24), a(8081), t, false);
+        let (r, _) = check_inner(a(8080), a(24), a(8081), t, false);
         assert!(!r.healthy());
         assert!(r.items.iter().any(|(_, m)| m.contains("not checked")));
         assert!(!r.items.iter().any(|(l, _)| *l == Level::Ok));
@@ -829,7 +852,7 @@ mod tests {
     #[test]
     fn check_inner_fails_on_unparsable_stats() {
         let daemon = serve_stats("<html>not json</html>", r#"{"entries":[]}"#);
-        let r = check_inner(
+        let (r, _) = check_inner(
             daemon,
             closed_addr(),
             closed_addr(),
@@ -956,7 +979,7 @@ mod tests {
         let shell = TcpListener::bind("127.0.0.1:0").unwrap();
         let shell_addr = shell.local_addr().unwrap();
         let t = Duration::from_secs(2);
-        let r = check_inner(daemon, shell_addr, closed_addr(), t, true);
+        let (r, _) = check_inner(daemon, shell_addr, closed_addr(), t, true);
         assert!(
             r.items
                 .iter()
@@ -965,7 +988,7 @@ mod tests {
             r.items
         );
         assert!(r.healthy(), "{:?}", r.items);
-        let r = check_inner(daemon, shell_addr, closed_addr(), t, false);
+        let (r, _) = check_inner(daemon, shell_addr, closed_addr(), t, false);
         assert!(!r.healthy(), "without --shell an open :24 still fails");
     }
 }

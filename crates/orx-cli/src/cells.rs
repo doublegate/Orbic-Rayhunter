@@ -264,14 +264,21 @@ pub fn record_recordings(db: &Path, dir: &Path, meta: Option<&Json>) -> Result<u
     let mut lines = load_recordings(db)?;
     // A line that does not parse is refused, as `cells recordings` refuses it,
     // rather than skipped: skipping it would describe its recording a second
-    // time and write the bad line back (T-OR-228).
+    // time and write the bad line back (T-OR-228). A line that parses but is not
+    // an object with a string `recording` is corrupt in the same way and is
+    // refused too, not silently retained (T-OR-234).
     let mut known: BTreeSet<String> = BTreeSet::new();
     for (i, l) in lines.iter().enumerate() {
         let v = json::parse(l)
             .map_err(|e| format!("{} entry {}: {e}", recordings_path(db).display(), i + 1))?;
-        if let Some(name) = v.get("recording").and_then(Json::as_str) {
-            known.insert(name.to_string());
-        }
+        let name = v.get("recording").and_then(Json::as_str).ok_or_else(|| {
+            format!(
+                "{} entry {}: not an object with a string `recording`",
+                recordings_path(db).display(),
+                i + 1
+            )
+        })?;
+        known.insert(name.to_string());
     }
     let mut added = 0;
     for name in names.into_iter().filter(|n| !known.contains(n)) {
@@ -1495,6 +1502,27 @@ LTE,1,1,x,5,0,-30.0,10.0,1000,1,1,0,0,0";
         let meta = crate::json::parse(r#"{"release_version":"2.4.3"}"#).unwrap();
         let e = record_recordings(&db, &dir, Some(&meta)).unwrap_err();
         assert!(e.contains("recordings.ndjson"), "{e}");
+        assert_eq!(
+            std::fs::read_to_string(recordings_path(&db)).unwrap(),
+            bad,
+            "left untouched"
+        );
+    }
+
+    #[test]
+    fn a_valid_json_non_recording_line_is_refused_not_skipped() {
+        // A line that parses as JSON but is not an object with a string
+        // `recording` (here a JSON array) is corrupt; refusing it stops the
+        // describe pass from re-adding the recording and rewriting the bad line.
+        let db = crate::testutil::TestDir::new("cellsbad2");
+        let dir = crate::testutil::TestDir::new("cellsbad2");
+        std::fs::write(dir.join("1795.qmdl"), b"x").unwrap();
+        std::fs::create_dir_all(db.join("cells")).unwrap();
+        let bad = "[1,2,3]\n";
+        std::fs::write(recordings_path(&db), bad).unwrap();
+        let meta = crate::json::parse(r#"{"release_version":"2.4.3"}"#).unwrap();
+        let e = record_recordings(&db, &dir, Some(&meta)).unwrap_err();
+        assert!(e.contains("not an object with a string `recording`"), "{e}");
         assert_eq!(
             std::fs::read_to_string(recordings_path(&db)).unwrap(),
             bad,

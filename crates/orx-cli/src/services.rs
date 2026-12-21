@@ -20,13 +20,17 @@ use crate::transport::Shell;
 /// One shell command, emitting `pid|name|rss_kb|cmdline` per process. `rss` is
 /// blank for a process with no `VmRSS` (a kernel thread); `cmdline` is blank for
 /// a kernel thread (fall back to the name in `[...]`).
+///
+/// One `awk` per process parses `Name:`/`VmRSS:` from `status` (replacing the two
+/// `sed` passes), cutting the probe's forks from three per process to two on the
+/// single-core armv7 modem (T-OR-235). `cmdline` keeps a `tr` because it is
+/// NUL-separated and busybox `awk` does not translate embedded NULs reliably.
 const PROC_CMD: &str = "for d in /proc/[0-9]*; do \
 [ -r \"$d/status\" ] || continue; \
 pid=${d#/proc/}; \
-name=$(sed -n 's/^Name:[[:space:]]*//p' $d/status 2>/dev/null | tr -d '|\\r'); \
-rss=$(sed -n 's/^VmRSS:[[:space:]]*\\([0-9]*\\).*/\\1/p' $d/status 2>/dev/null); \
-cmd=$(tr '\\0\\n\\r' '   ' < $d/cmdline 2>/dev/null); \
-printf '%s|%s|%s|%s\\n' \"$pid\" \"$name\" \"$rss\" \"$cmd\"; done";
+awk -v pid=\"$pid\" '/^Name:/{n=$2;for(i=3;i<=NF;i++)n=n\" \"$i} /^VmRSS:/{r=$2} END{gsub(/[|\\r]/,\"\",n);printf \"%s|%s|%s|\",pid,n,r}' \"$d/status\" 2>/dev/null; \
+tr '\\0\\n\\r' '   ' < \"$d/cmdline\" 2>/dev/null; \
+printf '\\n'; done";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Proc {
@@ -37,9 +41,16 @@ pub struct Proc {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+pub struct InitdEntry {
+    pub name: String,
+    /// True when a `/etc/rc*.d` entry links this script (it starts at boot).
+    pub boot_enabled: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub struct ServicesReport {
     pub procs: Vec<Proc>,
-    pub initd: Vec<String>,
+    pub initd: Vec<InitdEntry>,
 }
 
 /// Parse the `pid|name|rss|cmd` lines. Non-numeric or short lines are skipped.
@@ -69,17 +80,46 @@ pub fn parse_procs(output: &str) -> Vec<Proc> {
     procs
 }
 
-/// Parse `ls -1 /etc/init.d`: one script name per line, blanks dropped, sorted.
-pub fn parse_initd(output: &str) -> Vec<String> {
-    let mut v: Vec<String> = output
+/// Strip a System-V `rc*.d` link prefix (`S90foo` / `K10foo` -> `foo`). Returns
+/// `None` for a line that is not an `S`/`K` + digits link, e.g. a busybox `ls`
+/// directory header like `/etc/rcS.d:` or a blank line.
+fn rcd_base(entry: &str) -> Option<&str> {
+    let first = entry.chars().next()?;
+    if first != 'S' && first != 'K' {
+        return None;
+    }
+    let rest = &entry[1..];
+    let split = rest
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(rest.len());
+    if split == 0 {
+        return None; // needs at least one digit after S/K
+    }
+    let base = &rest[split..];
+    (!base.is_empty()).then_some(base)
+}
+
+/// Parse `ls -1 /etc/init.d` (one script per line) together with `ls -1
+/// /etc/rc*.d` (the boot links). Script names are trimmed, sorted and
+/// de-duplicated; each is marked boot-enabled when a `/etc/rc*.d` link points at
+/// it (T-OR-235). The init.d listing alone does not say what runs at boot.
+pub fn parse_initd(initd_ls: &str, rcd_ls: &str) -> Vec<InitdEntry> {
+    let enabled: std::collections::BTreeSet<&str> =
+        rcd_ls.lines().filter_map(|l| rcd_base(l.trim())).collect();
+    let mut names: Vec<&str> = initd_ls
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty())
-        .map(str::to_string)
         .collect();
-    v.sort();
-    v.dedup();
-    v
+    names.sort_unstable();
+    names.dedup();
+    names
+        .into_iter()
+        .map(|name| InitdEntry {
+            name: name.to_string(),
+            boot_enabled: enabled.contains(name),
+        })
+        .collect()
 }
 
 /// Run the two read-only probes and assemble the report.
@@ -99,7 +139,10 @@ pub fn inventory(shell: &mut dyn Shell) -> Result<ServicesReport, String> {
     // `ls` exits non-zero if /etc/init.d is absent; an empty list is reported,
     // not an error, so a device without it still gives the process inventory.
     let initd_res = shell.run("ls -1 /etc/init.d 2>/dev/null")?;
-    let initd = parse_initd(&initd_res.output);
+    // The boot links; absent `rc*.d` dirs just yield empty output (non-zero
+    // status), so a device without them still gives the init.d list, unmarked.
+    let rcd_res = shell.run("ls -1 /etc/rc*.d 2>/dev/null")?;
+    let initd = parse_initd(&initd_res.output, &rcd_res.output);
     Ok(ServicesReport { procs, initd })
 }
 
@@ -135,9 +178,17 @@ pub fn render(report: &ServicesReport) -> String {
         };
         let _ = writeln!(out, "{:>6}  {:>9}  {}", p.pid, rss, label);
     }
-    let _ = writeln!(out, "\n/etc/init.d ({} scripts):", report.initd.len());
-    for s in &report.initd {
-        let _ = writeln!(out, "  {}", crate::check::san(s));
+    let boot_enabled = report.initd.iter().filter(|e| e.boot_enabled).count();
+    let _ = writeln!(
+        out,
+        "\n/etc/init.d ({} scripts, {} boot-enabled):",
+        report.initd.len(),
+        boot_enabled
+    );
+    for e in &report.initd {
+        // name is an untrusted device string: sanitise before display.
+        let mark = if e.boot_enabled { "  (boot)" } else { "" };
+        let _ = writeln!(out, "  {}{}", crate::check::san(&e.name), mark);
     }
     out
 }
@@ -182,9 +233,26 @@ mod tests {
     }
 
     #[test]
-    fn parse_initd_sorts_and_dedupes() {
-        let out = "misc-daemon\natfwd\n\nmisc-daemon\nnetwork\n";
-        assert_eq!(parse_initd(out), vec!["atfwd", "misc-daemon", "network"]);
+    fn parse_initd_sorts_dedupes_and_marks_boot_enabled() {
+        let initd = "misc-daemon\natfwd\n\nmisc-daemon\nnetwork\n";
+        // busybox `ls -1 /etc/rc*.d` output: a dir header, S/K links, a blank.
+        let rcd = "/etc/rcS.d:\nS40network\nS90misc-daemon\n\nK10absent\n";
+        let got = parse_initd(initd, rcd);
+        let names: Vec<&str> = got.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["atfwd", "misc-daemon", "network"]);
+        assert!(!got[0].boot_enabled, "atfwd has no rc*.d link");
+        assert!(got[1].boot_enabled, "misc-daemon linked via S90");
+        assert!(got[2].boot_enabled, "network linked via S40");
+    }
+
+    #[test]
+    fn rcd_base_strips_prefix_and_rejects_non_links() {
+        assert_eq!(rcd_base("S90misc-daemon"), Some("misc-daemon"));
+        assert_eq!(rcd_base("K10network"), Some("network"));
+        assert_eq!(rcd_base("/etc/rcS.d:"), None); // busybox dir header
+        assert_eq!(rcd_base("README"), None);
+        assert_eq!(rcd_base("S90"), None); // no base name
+        assert_eq!(rcd_base("Sfoo"), None); // no digits
     }
 
     #[test]
@@ -204,13 +272,17 @@ mod tests {
                     cmd: String::new(),
                 },
             ],
-            initd: vec!["misc-daemon".into()],
+            initd: vec![InitdEntry {
+                name: "misc-daemon".into(),
+                boot_enabled: true,
+            }],
         };
         let text = render(&report);
         assert!(text.contains("totalling 12044 KiB"));
         assert!(text.contains("/usr/bin/qt_daemon"));
         assert!(text.contains("[kworker/0]"));
-        assert!(text.contains("/etc/init.d (1 scripts)"));
+        assert!(text.contains("/etc/init.d (1 scripts, 1 boot-enabled)"));
+        assert!(text.contains("misc-daemon  (boot)"));
     }
 
     #[test]
@@ -224,7 +296,10 @@ mod tests {
                 rss_kb: Some(10),
                 cmd: "sh\x1b[31m\u{202e}evil\n  12345  99999  [ok] forged".into(),
             }],
-            initd: vec!["ok\x1b[0m\u{200e}svc".into()],
+            initd: vec![InitdEntry {
+                name: "ok\x1b[0m\u{200e}svc".into(),
+                boot_enabled: false,
+            }],
         };
         let text = render(&report);
         assert!(!text.contains('\x1b'), "ANSI escape leaked: {text:?}");
@@ -302,6 +377,11 @@ mod tests {
         // the transport returns Ok, not Err). initd is empty and inventory is Ok.
         let mut sh = MockShell::new(vec![
             ok("5|sh|100|/bin/sh\n77|qt_daemon|12044|/usr/bin/qt_daemon"),
+            Ok(CmdResult {
+                output: String::new(),
+                status: 2,
+            }),
+            // the rc*.d probe also returns empty on a device without the dirs
             Ok(CmdResult {
                 output: String::new(),
                 status: 2,
