@@ -104,17 +104,21 @@ Ported from qtools `qwdirect` `w_linout` mode (logical/no-OOB input, controller 
 5. **Success is confirmed ONLY by the caller's read-back + SHA** (below). The committed patch is the
    Step-2-proven path: it does **not** read `NAND_FLASH_STATUS`, does **not** check `memwrite()`'s
    return, and uses the per-block in-loop bad-block check. REQUIRED Step-3-spare hardening (add AND
-   re-verify on a spare before any `boot`-class write): a full bad-block **pre-scan** before erasing;
-   per-codeword OP_ERR + MPU_ERR (`0x100`) with the raw status logged; and a `memwrite()`-return check.
+   re-verify on a spare before any `boot`-class write): a full bad-block **pre-scan** before erasing
+   (and confirm `check_block` returns an explicit `False` for a good block); an erase-status check
+   after each `block_erase`; per-codeword OP_ERR + MPU_ERR (`0x100`) with the raw status logged; a
+   `memwrite()`-return check; and re-asserting ECC config per block.
 
 ### Turnkey procedure (on a unit in EDL, `05c6:9008`)
 
 ```sh
-EDL=<edl-repo>          # a fresh bkerler/edl clone at 2ce7cf2d8e7767e0d7f1bba9b25905a5095f85c4
+set -euo pipefail        # fail closed: abort if any step below fails
+EDL=<edl-repo>           # a fresh bkerler/edl clone at 2ce7cf2d8e7767e0d7f1bba9b25905a5095f85c4
 LOADER=<enprg_peek.bin>  # (patch NOT yet applied)
 
-# 0. Pin the clone commit, apply the patch, and verify the untrusted loader fail-closed.
+# 0. Pin the clone commit, require a clean worktree, apply the patch, and verify the loader.
 test "$(git -C "$EDL" rev-parse HEAD)" = 2ce7cf2d8e7767e0d7f1bba9b25905a5095f85c4
+git -C "$EDL" diff --quiet && git -C "$EDL" diff --cached --quiet   # worktree must be clean
 git -C "$EDL" apply <repo>/re/edl-nand-write/edl-streaming-direct-write.patch
 echo "8cd89982f77721021572d05aad0d9b1c5e822e8c8f4828abc5aaeb23fa4f5fcd  $LOADER" | sha256sum -c -
 

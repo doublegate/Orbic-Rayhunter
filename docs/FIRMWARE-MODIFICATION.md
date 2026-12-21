@@ -148,10 +148,12 @@ T-OR-147 (on a spare unit, as the proof; see the owner decision above) must:
 1. Capture a verified backup of the spare: the logical `edl rl` dump + per-UBI-volume images
    (`ubireader`). These payload-only images are what the primary restore paths consume. For each
    partition, compare the image size with the partition size from the partition table and record
-   whether it contains a factory bad block; for any that does, confirm on the spare that the read and
-   the `program` write skip it identically before relying on that image (a skipped-vs-padded mismatch
-   shifts every later eraseblock; see the
-   [2026-12-07 errata](../ref-docs/orbic-edl-write-restore-errata-2026-12-07.md)).
+   whether it contains a factory bad block (a skipped-vs-padded mismatch shifts every later
+   eraseblock; see the
+   [2026-12-07 errata](../ref-docs/orbic-edl-write-restore-errata-2026-12-07.md)). **Note:** the
+   committed `program_linout` **aborts** on a factory bad block (it does not skip), so a target
+   partition that contains one is not writable by it until the hardened version (Step 3 precondition)
+   adds bad-block-skip handling verified against the read side.
 2. Validate the write path with a scratch write to the verified-unused `scrub` partition. **DONE,
    2026-12-21** (on the primary's `scrub`, per the owner decision): the firehose `program` path is a
    dead end on this chip (silent mis-commit via bkerler/edl); the working path is the **streaming**
@@ -163,13 +165,16 @@ T-OR-147 (on a spare unit, as the proof; see the owner decision above) must:
    correctly.
 3. **Gating proof** -- the specific recovery the High tier depends on: with the spare powered off /
    forced into EDL, write a RAW `boot`-class partition back over the **streaming-loader direct block
-   program proven in Step 2** (NOT the firehose `program`, which mis-commits on this chip) -- by
-   calling `program_linout` with `allowed` **replaced** by `boot`'s exact block range `(95, 126)`
-   (= blocks 95-125, its 31 blocks; `boot` and `SCRUB` are contiguous), never by merely widening the
-   SCRUB default `(126, 129)` to e.g. `(95, 129)`, which would leave `SCRUB` and anything in the
-   widened span writable in the same call; note the `w` command calls `program_linout` with the
-   default, so the default or the call site must be edited for a `boot` write -- from the payload-only
-   logical dump and **cold-boot from that non-booting state** -- the recovery
+   program** (NOT the firehose `program`, which mis-commits on this chip) and **cold-boot from that
+   non-booting state**.
+   **Hard preconditions -- ALL required before any `boot`-class write (the committed minimal
+   `program_linout`, proven only on the unused `SCRUB`, must NOT be used to write `boot`):**
+   (a) the **hardened** `program_linout` -- full bad-block **pre-scan** before erasing, per-codeword
+   `NAND_FLASH_STATUS` **OP_ERR/MPU_ERR** checks, `memwrite()`-return and erase-status aborts -- added
+   **and itself re-verified on-device** (on `SCRUB`) exactly as Step 2 was proven; and (b) the target
+   unit's own `boot` block range read from **its** MIBIB (do not assume this unit's blocks 95-125),
+   passed as an explicit `allowed=(start, end_exclusive)` that is **replaced**, never widened. Then the
+   recovery
   must succeed over pure EDL **without relying on a running on-device OS or tools** (that is the whole
   point: T-OR-153 can leave the device unable to boot Linux). **The drill must first INDUCE the
   failure** -- write altered content to the target partition and confirm the device no longer boots --

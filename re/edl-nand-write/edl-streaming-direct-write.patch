@@ -1,8 +1,8 @@
 diff --git a/edlclient/Library/streaming.py b/edlclient/Library/streaming.py
-index 123d023..b2a75c6 100755
+index 123d023..7238e69 100755
 --- a/edlclient/Library/streaming.py
 +++ b/edlclient/Library/streaming.py
-@@ -694,6 +694,89 @@ class Streaming(metaclass=LogBase):
+@@ -694,6 +694,91 @@ class Streaming(metaclass=LogBase):
          self.nandwait()
          self.regs.NAND_DEV0_CFG0 = oldcfg
  
@@ -27,9 +27,11 @@ index 123d023..b2a75c6 100755
 +        #
 +        # NOT on this path -- REQUIRED Step-3-spare hardening (add AND re-verify on a spare
 +        # before any boot-class write): a full bad-block PRE-SCAN before erasing (the as-run
-+        # in-loop check can leave earlier blocks erased if a later block is bad); per-CODEWORD
-+        # NAND_FLASH_STATUS checks (each NAND_EXEC_CMD overwrites the status) for OP_ERR +
-+        # MPU_ERR (0x100) with the raw status logged; and a memwrite()-return check. Until
++        # in-loop check can leave earlier blocks erased if a later block is bad; also confirm
++        # check_block() returns an explicit False for a good block); an erase-status check
++        # after each block_erase(); per-CODEWORD NAND_FLASH_STATUS checks (each NAND_EXEC_CMD
++        # overwrites the status) for OP_ERR + MPU_ERR (0x100) with the raw status logged; a
++        # memwrite()-return check; and re-asserting ECC config (nand_post) per block. Until
 +        # then, success is established ONLY by the caller's mandatory read-back + SHA compare.
 +        if not data:
 +            self.error("program_linout: empty image, nothing to write")
@@ -93,10 +95,10 @@ index 123d023..b2a75c6 100755
          nandcstate = {}
          for i in range(0, 0xec, 4):
 diff --git a/edlclient/Library/streaming_client.py b/edlclient/Library/streaming_client.py
-index 22600ff..31008a2 100644
+index 22600ff..47ee0f5 100644
 --- a/edlclient/Library/streaming_client.py
 +++ b/edlclient/Library/streaming_client.py
-@@ -383,88 +383,58 @@ class streaming_client(metaclass=LogBase):
+@@ -383,88 +383,64 @@ class streaming_client(metaclass=LogBase):
                  else:
                  """
                  rpartitions = self.streaming.get_partitions(partitionfilename or "")
@@ -147,9 +149,15 @@ index 22600ff..31008a2 100644
 +                        return False
 +                    try:
 +                        with open(filename, "rb") as rf:
-+                            filedata = rf.read()
++                            # Bound the read (+1) so a growing/special file that passed the stat()
++                            # check above can't slurp unboundedly or exceed the partition (TOCTOU).
++                            filedata = rf.read(length * blocksize + 1)
 +                    except OSError as err:
 +                        self.error(f"Failed to access {filename}: {err}")
++                        return False
++                    if len(filedata) > length * blocksize:
++                        self.error(f"Error: {filename} exceeds partition {partitionname} "
++                                   f"({length * blocksize} B).")
 +                        return False
 +                    if len(filedata) < length * blocksize:
 +                        self.warning(f"{filename} ({len(filedata)} B) is smaller than partition "
