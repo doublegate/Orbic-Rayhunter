@@ -1,4 +1,4 @@
-From 00c69e5901851e7ae629c64bca6ca8a3dfac5d55 Mon Sep 17 00:00:00 2001
+From 9c54916a608eedd34328f1f5e57221b38640d7e4 Mon Sep 17 00:00:00 2001
 From: DoubleGate <parobek@gmail.com>
 Date: Mon, 21 Dec 2026 01:06:04 -0500
 Subject: [LOCAL] daemon: review follow-ups (menu code, grab fd, exit close,
@@ -20,33 +20,42 @@ Non-blocking review-backlog items (T-OR-234, T-OR-211):
   returns a distinct RedateHalfDone error, so the caller spends its once-per-run
   budget and does not re-date the half-moved entry again on a second clock step.
 - diag: start adds the untrusted web-UI clock offset with checked arithmetic,
-  falling back to the raw clock instead of panicking on an overflow.
+  falling back to the raw clock instead of panicking on an overflow; the
+  corrected-clock marker is set only when a non-zero correction was actually
+  applied, so the raw-clock fallback does not later block a re-date.
 - qmdl_store: document that rename_no_overwrite requires hard-link support
   (UBIFS has it) and note renameat2(RENAME_NOREPLACE) as the upstream path.
 
 Co-Authored-By: Claude Opus 4.8 <noreply@anthropic.com>
 ---
- daemon/src/diag.rs                        | 77 ++++++++++++++++-------
+ daemon/src/diag.rs                        | 84 ++++++++++++++++-------
  daemon/src/display/generic_framebuffer.rs | 20 ++++--
- daemon/src/display/stock_ui.rs            | 52 +++++++++------
- daemon/src/qmdl_store.rs                  | 26 ++++++--
- 4 files changed, 123 insertions(+), 52 deletions(-)
+ daemon/src/display/stock_ui.rs            | 52 ++++++++------
+ daemon/src/qmdl_store.rs                  | 26 +++++--
+ 4 files changed, 129 insertions(+), 53 deletions(-)
 
 diff --git a/daemon/src/diag.rs b/daemon/src/diag.rs
-index 727db1a..5f50ad5 100644
+index 727db1a..d4cca97 100644
 --- a/daemon/src/diag.rs
 +++ b/daemon/src/diag.rs
-@@ -246,9 +246,18 @@ impl DiagTask {
+@@ -245,10 +245,24 @@ impl DiagTask {
+         let offset = rayhunter::clock::get_offset();
          self.clock_steps
              .observe(raw_now, crate::clock_step::boot_clock());
-         self.started_with_clock_offset = offset != TimeDelta::zero();
+-        self.started_with_clock_offset = offset != TimeDelta::zero();
 -        let (qmdl_gz_file, analysis_file) = qmdl_store
 -            .new_entry_at(self.gps_mode, raw_now + offset)
 -            .await?;
 +        // The offset comes from the web UI's time-offset API, so it is untrusted:
 +        // add it checked and fall back to the raw clock rather than panicking the
 +        // recording start on an overflowing correction (T-OR-211).
-+        let named_at = raw_now.checked_add_signed(offset).unwrap_or_else(|| {
++        let corrected = raw_now.checked_add_signed(offset);
++        // Mark the recording corrected-clock-named only when a non-zero correction
++        // was ACTUALLY applied: on the overflow fallback the name comes from the
++        // raw clock, so the marker must be false or a later clock step would
++        // wrongly refuse to re-date it (T-OR-211 review).
++        self.started_with_clock_offset = corrected.is_some() && offset != TimeDelta::zero();
++        let named_at = corrected.unwrap_or_else(|| {
 +            warn!(
 +                "clock offset of {} s overflows the timestamp; naming the recording from the raw clock",
 +                offset.num_seconds()
@@ -58,7 +67,7 @@ index 727db1a..5f50ad5 100644
  
          // For fixed-mode sessions, write the configured coordinates to the storage
          // immediately so the per-session GPS is stored durably and isn't affected
-@@ -480,6 +489,17 @@ impl DiagTask {
+@@ -480,6 +494,17 @@ impl DiagTask {
                              step.num_seconds()
                          );
                      }
@@ -76,7 +85,7 @@ index 727db1a..5f50ad5 100644
                      Err(e) => warn!(
                          "system clock stepped by {} s; could not re-date the current recording: {e}",
                          step.num_seconds()
-@@ -696,7 +716,7 @@ pub fn run_diag_read_thread(
+@@ -696,7 +721,7 @@ pub fn run_diag_read_thread(
              .send(DiagDeviceCtrlMessage::StartRecording { response_tx: None })
              .await
              .unwrap();
@@ -85,7 +94,7 @@ index 727db1a..5f50ad5 100644
              tokio::select! {
                  msg = qmdl_file_rx.recv() => {
                      match msg {
-@@ -712,22 +732,11 @@ pub fn run_diag_read_thread(
+@@ -712,22 +737,11 @@ pub fn run_diag_read_thread(
                              diag_task.stop(qmdl_store.deref_mut(), None).await;
                          },
                          // None means all the Senders have been dropped, so it's
@@ -111,7 +120,7 @@ index 727db1a..5f50ad5 100644
                          },
                          Some(DiagDeviceCtrlMessage::DeleteEntry { name, response_tx }) => {
                              let mut qmdl_store = qmdl_store_lock.write().await;
-@@ -750,8 +759,8 @@ pub fn run_diag_read_thread(
+@@ -750,8 +764,8 @@ pub fn run_diag_read_thread(
                      }
                  }
                  maybe_container = diag_stream.next() => {
@@ -122,7 +131,7 @@ index 727db1a..5f50ad5 100644
                              // The raw DIAG tap (T-OR-141), recording or not. A
                              // send never blocks; with no client it is skipped.
                              if let Some(tap) = &diag_tap
-@@ -765,14 +774,38 @@ pub fn run_diag_read_thread(
+@@ -765,14 +779,38 @@ pub fn run_diag_read_thread(
                              let mut qmdl_store = qmdl_store_lock.write().await;
                              diag_task.process_container(qmdl_store.deref_mut(), container).await
                          },

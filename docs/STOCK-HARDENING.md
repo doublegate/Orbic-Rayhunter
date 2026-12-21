@@ -178,6 +178,18 @@ scripts/orbic-open-shell.py     # :24 is not reboot-persistent
 orx services                    # process footprint + /etc/init.d inventory (read-only)
 ```
 
+Each `/etc/init.d` entry is tagged **`(boot)`** when a *start* link (`S<NN><name>`) for it exists on
+the device's boot sequence -- sysinit (`/etc/rcS.d`) plus the default runlevel (`/etc/rc5.d`; the
+RC400L boots to runlevel 5). The header also gives a boot-enabled count. A script listed **without**
+`(boot)` is present but not started at boot (so stopping it at runtime, if it is even running, is the
+only effect to measure; it will not come back on its own). Links that do **not** mean "starts at
+boot" are excluded on purpose: `K<NN>` kill/stop links, and the `S*` links under the halt (`rc0.d`)
+and reboot (`rc6.d`) runlevels, which run at shutdown. The mark reflects the link **name** per the
+System-V `S<NN><name>` convention, which the RC400L's links follow; it does not resolve each link's
+target. Use `(boot)` to tell a service that would return after a reboot (boot-enabled) from one that
+would stay stopped until something restarts it -- the persistent-disable step that removes a `(boot)`
+link is still deferred (below).
+
 **Never stop these.** `misc-daemon` is the project's device-safety floor (it is also what the boot
 hook rides on) -- do not stop or disable it. Do not stop the Wi-Fi/network/data stack either --
 `hostapd`, `QCMAP_ConnectionManager`, `netmgrd`, `dnsmasq`, the `dialup`/`wland` family -- or you lose

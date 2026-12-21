@@ -259,7 +259,17 @@ pub fn check_inner(
                 format!("{what}: not checked (device unreachable)"),
             );
         }
-        return (r, probe::PortState::Unreachable);
+        // The daemon port is unreachable, but `--shell` runs its audits over the
+        // independent `:24` shell: probe it once here so a reachable root shell
+        // still yields the hash and boot-hook results even when `:8080` is
+        // filtered/down, instead of silently reporting the shell not open
+        // (T-OR-234 review). Without `--shell` there is nothing to gain.
+        let shell_state = if shell_opt_in {
+            probe::tcp_probe(rootshell, timeout)
+        } else {
+            probe::PortState::Unreachable
+        };
+        return (r, shell_state);
     }
 
     // 1. Daemon reachable + system stats. Anything that stops us confirming a
@@ -835,6 +845,28 @@ mod tests {
         assert!(r.items.iter().any(|(_, m)| m.contains("not checked")));
         assert!(!r.items.iter().any(|(l, _)| *l == Level::Ok));
         assert!(start.elapsed() < t * 3, "took {:?}", start.elapsed());
+    }
+
+    #[test]
+    fn an_unreachable_daemon_still_probes_the_shell_for_shell_mode() {
+        // The daemon is unreachable (TEST-NET-1 times out) but `:24` is open and
+        // `--shell` was requested: check_inner must return the shell's real state
+        // so the caller can still run its hash/boot-hook audits (T-OR-234 review).
+        let t = Duration::from_millis(300);
+        let shell = TcpListener::bind("127.0.0.1:0").unwrap();
+        let shell_addr = shell.local_addr().unwrap();
+        let daemon = SocketAddr::from(([192, 0, 2, 1], 8080));
+        let installer = SocketAddr::from(([192, 0, 2, 1], 8081));
+        let (r, shell_state) = check_inner(daemon, shell_addr, installer, t, true);
+        assert!(!r.healthy(), "an unreachable daemon still fails the check");
+        assert_eq!(
+            shell_state,
+            probe::PortState::Open,
+            "the open shell was probed so --shell audits can run"
+        );
+        // Without --shell the unreachable path does not probe the shell at all.
+        let (_, no_shell) = check_inner(daemon, shell_addr, installer, t, false);
+        assert_eq!(no_shell, probe::PortState::Unreachable);
     }
 
     #[test]

@@ -143,15 +143,14 @@ pub fn inventory(shell: &mut dyn Shell) -> Result<ServicesReport, String> {
     // `ls` exits non-zero if /etc/init.d is absent; an empty list is reported,
     // not an error, so a device without it still gives the process inventory.
     let initd_res = shell.run("ls -1 /etc/init.d 2>/dev/null")?;
-    // The boot/multi-user runlevel start links: sysinit (`rcS.d`) and `rc1.d`
-    // through `rc5.d`. `rc0.d` (halt) and `rc6.d` (reboot) are deliberately
-    // excluded -- their `S*` links (e.g. `S90reboot`) run at shutdown, not boot,
-    // so counting them would misreport a service as boot-enabled (T-OR-234
-    // review). Absent dirs just yield empty output, so a device without them
-    // still gives the init.d list, unmarked.
-    let rcd_res = shell.run(
-        "ls -1 /etc/rcS.d /etc/rc1.d /etc/rc2.d /etc/rc3.d /etc/rc4.d /etc/rc5.d 2>/dev/null",
-    )?;
+    // The start links on the device's actual boot sequence: sysinit (`rcS.d`),
+    // always run, plus the default runlevel. The RC400L boots to runlevel 5
+    // (`init [5]`), so `rc5.d` is the entered runlevel; `rc0.d`/`rc6.d`
+    // (halt/reboot) and the unentered runlevels `rc1.d`..`rc4.d` are excluded, so
+    // a service is marked boot-enabled only when it actually starts at boot
+    // (T-OR-234 review). Absent dirs just yield empty output, so a device without
+    // them still gives the init.d list, unmarked.
+    let rcd_res = shell.run("ls -1 /etc/rcS.d /etc/rc5.d 2>/dev/null")?;
     let initd = parse_initd(&initd_res.output, &rcd_res.output);
     Ok(ServicesReport { procs, initd })
 }
