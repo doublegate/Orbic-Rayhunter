@@ -23,9 +23,11 @@ reasons raised in review:
 **The gate** (before T-OR-147 Step 3 precondition (a) may be marked satisfied): run the EXACT
 committed patch on SCRUB in EDL with a **distinct marker image** and `ORX_EDL_STATUS_VERBOSE=1` —
 write marker → read-back **== marker** (proves the flash actually changed) → restore pristine →
-read-back **== pristine** → `edl reset` → cold-boot → `orx doctor`; record the marker SHA
-(`822bfc0b…`) and the raw `NAND_FLASH_STATUS` OR/AND here. Procedure:
-`backups/edl-loaders/RUNBOOK-hardened-verify.md`. The production path (abort on an `FS_ERR` bit, else
+read-back **== pristine** → `edl reset` → cold-boot → `orx doctor`. Procedure:
+`backups/edl-loaders/RUNBOOK-hardened-verify.md`. **Where the result goes:** this ref-doc is PENDING
+only until that run; its PASSED results (marker SHA `822bfc0b…`, the raw `NAND_FLASH_STATUS` OR/AND,
+cold-boot) are filled into THIS file **before** the PR merges — after merge `ref-docs/` is immutable,
+so any later correction goes in a new dated supplement, never an edit here. The production path (abort on an `FS_ERR` bit, else
 continue) is control-flow-identical to the proven minimal writer; the hardened additions are exactly
 what this run validates. `edl.py` forces its logger to `ERROR` outside debug, so the status/verbose
 lines use `self.error` (prefixed "VERBOSE (not a failure)") / `self.printer` to stay visible.
@@ -43,7 +45,7 @@ now restored in the hardened writer:
 2. **Erase-status check** — after each `block_erase`, abort if `NAND_FLASH_STATUS & FS_ERR`.
 3. **Per-block ECC re-assert** — `nand_post()` after each erase.
 4. **`memwrite()`-return check** — abort if the buffer transfer reports failure; a non-int status read
-   also aborts (`isinstance(fs, int)`).
+   also aborts (`type(fs) is not int` — bool-safe, since `bool` subclasses `int`).
 5. **Per-CODEWORD program-status check** — after **every** `NAND_EXEC_CMD` + `nandwait`, abort if
    `NAND_FLASH_STATUS & FS_ERR`. It must be per-codeword (not per-page): each `NAND_EXEC_CMD`
    overwrites the status, so a once-per-page check would lose the first 7 codewords' errors.

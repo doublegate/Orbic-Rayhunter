@@ -1,5 +1,5 @@
 diff --git a/edlclient/Library/streaming.py b/edlclient/Library/streaming.py
-index 123d023..a6e15a4 100755
+index 123d023..3ee88b6 100755
 --- a/edlclient/Library/streaming.py
 +++ b/edlclient/Library/streaming.py
 @@ -694,6 +694,159 @@ class Streaming(metaclass=LogBase):
@@ -96,7 +96,7 @@ index 123d023..a6e15a4 100755
 +                block = start_block + b
 +                self.block_erase(block)
 +                fs = self.regs.NAND_FLASH_STATUS
-+                if not isinstance(fs, int):
++                if type(fs) is not int:   # bool subclasses int; a False from a transport error must fail closed
 +                    self.error("program_linout: erase block %d -- NAND_FLASH_STATUS read failed (%r)" %
 +                               (block, fs))
 +                    return False
@@ -134,7 +134,7 @@ index 123d023..a6e15a4 100755
 +                        self.regs.NAND_EXEC_CMD = 1
 +                        self.nandwait()
 +                        fs = self.regs.NAND_FLASH_STATUS  # per-codeword: each EXEC overwrites the status
-+                        if not isinstance(fs, int):
++                        if type(fs) is not int:   # bool subclasses int; a False transport read must fail closed
 +                            self.error("program_linout: block %d page %d codeword %d -- NAND_FLASH_STATUS "
 +                                       "read failed (%r)" % (block, page, sector, fs))
 +                            return False
