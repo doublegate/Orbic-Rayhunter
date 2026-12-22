@@ -21,6 +21,8 @@ SCRUB = [126, 127, 128]
 
 
 def load(name):
+    # A "+++ b/file" header stays in, as "++ b/file": it ends the last
+    # function of the file before it.
     added = [
         line[1:] for line in PATCH.read_text().splitlines() if line.startswith("+")
     ]
@@ -33,7 +35,7 @@ def load(name):
     )
     bar = types.SimpleNamespace(show_progress=lambda **_: None)
     scope = {"progress": lambda _: bar}
-    exec(textwrap.dedent("\n".join(added[start:end])), scope)  # noqa: S102 (our own committed patch)
+    exec(textwrap.dedent("\n".join(added[start:end])), scope)  # noqa: S102
     return scope[name]
 
 
@@ -57,7 +59,7 @@ class Sim:
     block_is_bad = load("block_is_bad")
     program_linout = load("program_linout")
 
-    def __init__(self, bad=None, override=None, **regs):
+    def __init__(self, bad=None, override=None, at=None, stuck=(), **regs):
         self.reg = {
             "NAND_DEV0_CFG0": CFG0,
             "NAND_DEV0_CFG1": CFG1,
@@ -72,12 +74,21 @@ class Sim:
             PAGESIZE=4096,
         )
         self.bad, self.override = bad or {}, override or {}
+        self.at, self.stuck = (
+            at,
+            stuck,
+        )  # fault only at (block, page, codeword); unwritable registers
         self.regs, self.addr, self.cw, self.reading = Regs(self), (0, 0), 0, False
         self.erased, self.errors = [], []
 
     def read(self, name):
         # Overrides apply to the pre-scan only, so an abort is due to the scan and not a later check.
-        if name in self.override and (self.reading or name.startswith("NAND_DEV0")):
+        here = self.at is None or self.at == (*self.addr, self.cw)
+        if (
+            name in self.override
+            and here
+            and (self.reading or name.startswith("NAND_DEV0"))
+        ):
             return self.override[name]
         if name == "NAND_FLASH_STATUS":
             return 0xE000A0
@@ -87,6 +98,8 @@ class Sim:
         return self.reg[name]
 
     def write(self, name, value):
+        if name in self.stuck:
+            return
         self.reg[name] = value
         if name == "NAND_FLASH_CMD":
             self.cw, self.reading = 0, value == 0x34
@@ -153,7 +166,27 @@ def main():
     case("CFG1 with another marker position", Sim(NAND_DEV0_CFG1=0x0804645C))
     case("CFG1 with the marker in the spare area", Sim(NAND_DEV0_CFG1=CFG1 | 1 << 16))
     case("CFG1 with a 16-bit bus", Sim(NAND_DEV0_CFG1=CFG1 | 2))
+    case("CFG1 without BCH", Sim(NAND_DEV0_CFG1=CFG1 & ~(1 << 27)))
     case("ECC_CFG with 4-bit BCH", Sim(NAND_DEV0_ECC_CFG=0x42040700))
+
+    for reg in ("NAND_DEV0_CFG1", "NAND_DEV0_ECC_CFG"):
+        case(f"{reg} does not accept writes", Sim(stuck=(reg,)))
+    late = {"NAND_FLASH_STATUS": 0xE000B0}
+    case(
+        "read error in the last codeword of the last page",
+        Sim(override=late, at=(128, 1, 8)),
+    )
+    case("NAND_BUFFER_STATUS=0", Sim(override={"NAND_BUFFER_STATUS": 0}))
+
+    for want, sim in (
+        (0, Sim()),
+        (1, Sim(bad={(127, 1): 0})),
+        (None, Sim(override={"NAND_BUFFER_STATUS": -1})),
+        (None, Sim(override=late, at=(127, 1, 8))),
+    ):
+        got = sim.block_is_bad(127)
+        if got is not want:
+            fails.append(f"block_is_bad() returned {got}, expected {want}")
 
     if "check_block(" in "\n".join(
         line

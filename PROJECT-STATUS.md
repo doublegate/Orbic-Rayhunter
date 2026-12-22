@@ -46,8 +46,9 @@ of restating status. Updated at every sprint and phase boundary.
     style), block-bounded. Patch in `re/edl-nand-write/edl-streaming-direct-write.patch`; full record
     [ref-docs/orbic-edl-nand-write-2026-12-21.md](ref-docs/orbic-edl-nand-write-2026-12-21.md). The
     **full hardened writer** (bad-block pre-scan, per-codeword OP_ERR/MPU_ERR/DEVICE_STS_ERR +
-    erase-status + `memwrite()`-return aborts, per-block ECC re-assert, try/finally ECC re-assert) is
-    the production EDL writer, whose write mechanism was **PROVEN on-device 2026-12-21** by running
+    erase-status + `memwrite()`-return aborts, per-block ECC re-assert, try/finally ECC re-assert) was
+    the production EDL writer until 2026-12-22 (never use it for boot-class partitions); its write
+    mechanism was **PROVEN on-device 2026-12-21** by running
     the patch as committed that day (its bad-block pre-scan never read the flash; it was replaced on
     2026-12-22, and the replacement is simulated only) on the primary's `scrub` with a **distinct marker image** -- the marker read back byte-identical
     (flash actually changed, not a silent no-op), `scrub` was restored pristine, the unit cold-booted

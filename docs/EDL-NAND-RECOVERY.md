@@ -195,7 +195,9 @@ the marker on this layout is in the last. The hardened patch used it until 2026-
 could not detect anything. It now uses its own `block_is_bad()`, which works like the Linux driver for
 this controller: ECC off, the read's status checked, the marker of the last codeword, first and second
 page (where Linux expects markers on Toshiba SLC parts). It refuses to write if a register read fails or
-if the controller is not set to this chip's layout.
+if the controller is not set to this chip's 8-bit layout. That layout is what the 2026-12-22 captures
+imply: they only decode with 532-byte codewords. If the check refuses on the device, the registers it
+prints show the actual setup.
 
 `tests/edl-bad-block.py` runs it against a simulated controller. It counts as proven once it flags a block
 that is really bad on a device (T-OR-240).

@@ -1,8 +1,8 @@
 diff --git a/edlclient/Library/streaming.py b/edlclient/Library/streaming.py
-index 123d023..c7cd8fd 100755
+index 123d023..8a3621f 100755
 --- a/edlclient/Library/streaming.py
 +++ b/edlclient/Library/streaming.py
-@@ -694,6 +694,234 @@ class Streaming(metaclass=LogBase):
+@@ -694,6 +694,239 @@ class Streaming(metaclass=LogBase):
          self.nandwait()
          self.regs.NAND_DEV0_CFG0 = oldcfg
  
@@ -11,8 +11,9 @@ index 123d023..c7cd8fd 100755
 +        # Used instead of check_block(), which sets NAND_FLASH_EXEC: that is not a mapped register, so
 +        # it never reads the flash (qtools writes nand_exec there), and it looks at the first codeword.
 +        # As in Linux (qcom_nandc_block_bad, nand_toshiba): ECC off, status checked, marker taken from
-+        # the last codeword, first and second page. The marker is flash byte PAGESIZE; the controller
-+        # strips it from the data and reports it in NAND_BUFFER_STATUS[23:16].
++        # the last codeword, first and second page. Unlike Linux, which finds the marker in the data
++        # buffer, and like qtools, it is read from NAND_BUFFER_STATUS[23:16]: in this layout the
++        # controller strips it (flash byte PAGESIZE) from the data.
 +        def valid(v):   # mempeek() returns -1 on failure; all-ones is a dead bus
 +            return type(v) is int and 0 <= v < 0xFFFFFFFF
 +
@@ -24,13 +25,17 @@ index 123d023..c7cd8fd 100755
 +        if not (valid(cfg0) and valid(cfg1) and valid(ecc)
 +                and self.settings.PAGESIZE == 4096 and self.settings.sectors_per_page == 8
 +                and cfg0 & 0x07FFFFC0 == 0x010409C0      # spare 2, UD 516, 8 codewords
-+                and cfg1 & 0x0001FFC2 == 0x00005D40      # marker byte 373, in the data area, x8
++                and cfg1 & 0x0801FFC2 == 0x08005D40      # BCH, marker byte 373, in the data area, x8
 +                and ecc & 0x03FF1F30 == 0x02040D10):     # 516 data bytes, 13 parity bytes, BCH-8
 +            self.error("block_is_bad: unsupported layout CFG0=%r CFG1=%r ECC_CFG=%r" % (cfg0, cfg1, ecc))
 +            return None
 +        try:
 +            self.regs.NAND_DEV0_ECC_CFG = ecc | 1
 +            self.regs.NAND_DEV0_CFG1 = cfg1 | 1
++            off = (self.regs.NAND_DEV0_ECC_CFG, self.regs.NAND_DEV0_CFG1)
++            if off != (ecc | 1, cfg1 | 1):
++                self.error("block_is_bad: could not switch ECC off (ECC_CFG, CFG1 = %r)" % (off,))
++                return None
 +            for page in (0, 1):
 +                self.nand_reset()
 +                self.regs.NAND_FLASH_CMD = self.nanddevice.NAND_CMD_PAGE_READ_ALL

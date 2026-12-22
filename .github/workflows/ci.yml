@@ -168,8 +168,8 @@ jobs:
       - name: Lint and self-test the host Python tools
         run: |
           python -m pip install --quiet 'ruff==0.17.6'
-          ruff check scripts/*.py
-          ruff format --check scripts/*.py
+          ruff check scripts/*.py tests/*.py
+          ruff format --check scripts/*.py tests/*.py
           python -I scripts/orbic-ui-read.py --selftest
           python -I scripts/orbic-shell.py --selftest
           python -I scripts/orbic-open-shell.py --selftest --require-upstream

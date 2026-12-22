@@ -223,19 +223,11 @@ T-OR-147 (on a spare unit, as the proof; see the owner decision above) must:
    above):** the committed hardened patch passed the discriminating marker run on `SCRUB` (marker read
    back verbatim → restored pristine → cold-booted healthy; `FS_ERR` never fired). Neither
    streaming patch may be used for a `boot`-class write: both write 4-bit parity.
-   **BUT two gaps remain open for a `boot`-class write (see the ref-doc "Known limitations"):** (i)
-   bad-block **DETECTION** is **unverified on hardware**. The pre-scan in the version run on 2026-12-21
-   never read the flash; it was replaced on 2026-12-22 by `block_is_bad()`, tested only in simulation
-   (see [EDL-NAND-RECOVERY.md](EDL-NAND-RECOVERY.md)). Prove it on a known bad block before relying on it
-   for any partition that may contain one; and (ii) the status checks are active-high only (a `0x0` or write-protected read can pass), so a **mandatory whole-partition
-   read-back + `cmp`** after the write is the real success oracle and is required, not optional.
-   And (b) the target unit's own `boot` block range read from **its** MIBIB (do not assume this unit's
-   blocks 95-125), set via **`ORX_EDL_ALLOWED_BLOCKS=START:END_EXCLUSIVE`** (e.g. `95:126`) — the `w`
-   command forwards it to `program_linout` as `allowed`, so no source edit is needed — **replaced**,
-   never widened. Also: the bad-block **pre-scan aborts** (does not skip) on any **detected** factory
-   bad block (detection itself unverified on this layout, per (i)), so a spare whose `boot` MIBIB range
-   contains one cannot be written by this patch as-is (it would need skip handling verified against the
-   read side first). Then the recovery
+   The conditions that stood here for a streaming `boot` write are withdrawn with it. For a streaming
+   write to `SCRUB`, two limits remain: bad-block **detection** is unverified on hardware (the pre-scan
+   run on 2026-12-21 never read the flash, and its replacement is only simulated, see
+   [EDL-NAND-RECOVERY.md](EDL-NAND-RECOVERY.md)), and the status checks are active-high only (a `0x0` or
+   write-protected read can pass), so a **whole-partition read-back + `cmp`** is required. The recovery
   must succeed over pure EDL **without relying on a running on-device OS or tools** (that is the whole
   point: T-OR-153 can leave the device unable to boot Linux). **The drill must first INDUCE the
   failure** -- write altered content to the target partition and confirm the device no longer boots --
