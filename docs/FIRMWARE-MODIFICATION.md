@@ -5,6 +5,11 @@ Qualcomm MDM9207 (unblown secure-boot fuse) running Linux 3.18.48 on UBI-over-NA
 [DEVICE-PROFILE.md](DEVICE-PROFILE.md) and the RE corpus. Restore research:
 [../ref-docs/orbic-edl-write-restore-2026-12-06.md](../ref-docs/orbic-edl-write-restore-2026-12-06.md).
 
+> **EDL NAND recovery (2026-12-22, T-OR-239):** boot-class partitions
+> (`SBL`/`MIBIB`/`aboot`/`boot`/`recovery`) use **8-bit BCH** ECC; the streaming direct writer emits
+> **4-bit** and bricks them. Restore over EDL only with **QFirehose + the firehose programmer**, which
+> is proven on `boot`. Procedure and limits: [EDL-NAND-RECOVERY.md](EDL-NAND-RECOVERY.md).
+
 ## Hard rules (every firmware change)
 
 1. **Verified full backup first** (`orx backup` + `orx verify`, T-OR-017) -- no device write without

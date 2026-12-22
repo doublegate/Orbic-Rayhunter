@@ -56,6 +56,8 @@ rayhunter-log-*.log
 !/re/edl-nand-write/
 /re/edl-nand-write/*
 !/re/edl-nand-write/*.patch
+# Committed docs here (provenance, procedure); loaders/dumps/.bin/.mbn stay ignored by the rules above.
+!/re/edl-nand-write/*.md
 /re/ghidra/
 /re/extracted/
 /re/system_rootfs/

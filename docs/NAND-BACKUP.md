@@ -1,5 +1,10 @@
 # Full logical NAND partition backup (EDL / firehose)
 
+> **Update 2026-12-22:** `boot` has been restored from this image set with QFirehose and cold-booted;
+> no other partition has. The images of `modem`, `TZ` and `system` appear to skip bad blocks and must
+> not be written back whole. For restores, [EDL-NAND-RECOVERY.md](EDL-NAND-RECOVERY.md) supersedes the
+> statements below.
+
 Status: **ACHIEVED on hardware 2026-11-28.** A complete, read-only **logical** image of all 17 NAND
 partitions (ECC-corrected main-area data, no OOB; see "What this gives" below) was taken from the
 reference RC400L via EDL + firehose, hashed, and cross-checked against an independent read for

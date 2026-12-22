@@ -56,11 +56,10 @@ of restating status. Updated at every sprint and phase boundary.
     bad-block *detection* unverified on this layout + mandatory whole-partition read-back; see the
     ref-doc "Known limitations"). Hardened patch
     `re/edl-nand-write/edl-streaming-direct-write-hardened.patch`;
-    record [ref-docs/orbic-edl-nand-write-hardened-2026-12-21.md](ref-docs/orbic-edl-nand-write-hardened-2026-12-21.md). Only
-    **Step 3 (induce a `boot`-class failure -> restore -> cold-boot; T-OR-147/194/153/149)** now
-    remains; it writes `boot` (can brick the unit) so it is **spare-first** -- rehearsed to success on
-    a spare, then per the 2026-12-21 owner decision repeated on the primary at an explicit gate;
-    see [docs/FIRMWARE-MODIFICATION.md](docs/FIRMWARE-MODIFICATION.md).
+    record [ref-docs/orbic-edl-nand-write-hardened-2026-12-21.md](ref-docs/orbic-edl-nand-write-hardened-2026-12-21.md). **Step 3
+    ran on the primary on 2026-12-22** (owner-gated): the streaming write bricked `boot`, and QFirehose
+    with the firehose programmer recovered it (T-OR-239). The streaming writer must not be used on
+    boot-class partitions; see [docs/EDL-NAND-RECOVERY.md](docs/EDL-NAND-RECOVERY.md).
 - Last updated: 2026-12-19 (**v2.5.0 released and installed**; tag v2.5.0 on 418f4df, PR #107;
   the device runs the tested v2.5.0 daemon `e2b423f9...`, config kept across the install).
   - **Release:** <https://github.com/doublegate/Orbic-Rayhunter/releases/tag/v2.5.0>. Assets: orx
@@ -471,7 +470,7 @@ write-restore proof (T-OR-147). Phases 8-14 (v2.1.0-v3.0.0) are planned in
 
 | Risk | Impact | Mitigation |
 |---|---|---|
-| Offline unbrick path only partly proven (EDL NAND *write* now works -- streaming loader + direct block program, T-OR-147 Step 2, 2026-12-21; `boot`-recovery cold-boot Step 3 still unproven) | a bad `boot`/kernel write could still brick the unit until Step 3 is validated on a spare | verified backup gate before every write ([docs/BACKUP-AND-RECOVERY.md](docs/BACKUP-AND-RECOVERY.md)); write path + patch in [ref-docs/orbic-edl-nand-write-2026-12-21.md](ref-docs/orbic-edl-nand-write-2026-12-21.md) |
+| Offline unbrick is proven for `boot` only (T-OR-239, 2026-12-22): the streaming writer (4-bit BCH) bricked the primary's `boot`, and **QFirehose + the firehose programmer** (8-bit) recovered it | restoring any other partition is untested; `modem`, `TZ` and `system` appear to have bad blocks, so their logical images must not be written whole; the streaming writer bricks boot-class partitions | `scripts/edl-restore.sh` needs a verified full backup and refuses the unsafe partitions; raw captures are experimental and not restorable yet (T-OR-240); [docs/EDL-NAND-RECOVERY.md](docs/EDL-NAND-RECOVERY.md) |
 | No public report of the current network installer on V1.2.0 | install may fail; fallback `orbic-usb` has bricked units | Phase 2 rehearsal with restore; USB only with warnings |
 | A root shell is needed to take the backup | the first device action precedes the backup | use the least invasive network shell; check what it persists (T-OR-013) |
 | Verizon OTA (newer builds up to V1.3.2) with an active SIM | may remove the install or close the root path; not reversible | OTA block before the SIM goes in (T-OR-018) |
@@ -493,10 +492,9 @@ write-restore proof (T-OR-147). Phases 8-14 (v2.1.0-v3.0.0) are planned in
    preservation (T-OR-173).
 4. Active-SIM work as soon as a SIM is activated: T-OR-019 (0x11EB), T-OR-061 (true-positive
    calibration), T-OR-150 (OTA suppression under an active SIM).
-5. T-OR-147 **Step 3** -- the `boot`-class induce-failure -> restore -> cold-boot proof on a **spare**
-   unit (Step 2, the EDL NAND write path, is proven as of 2026-12-21; see
-   [ref-docs/orbic-edl-nand-write-2026-12-21.md](ref-docs/orbic-edl-nand-write-2026-12-21.md)). Gates
-   the v2.5.0 high-risk firmware tier.
+5. T-OR-240: prove a raw-OOB restore on `SCRUB` (raw write, then a normal ECC-on read) before any
+   raw write to another partition. T-OR-147 Step 3 closed on 2026-12-22 (`boot` recovered via
+   QFirehose, T-OR-239).
 
 ## Next steps
 
