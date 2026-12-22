@@ -1,5 +1,5 @@
 diff --git a/edlclient/Library/streaming_client.py b/edlclient/Library/streaming_client.py
-index 22600ff..1b9e4d2 100644
+index 22600ff..79f3545 100644
 --- a/edlclient/Library/streaming_client.py
 +++ b/edlclient/Library/streaming_client.py
 @@ -108,6 +108,61 @@ class streaming_client(metaclass=LogBase):
@@ -21,7 +21,7 @@ index 22600ff..1b9e4d2 100644
 +                            self.error("ORX_RAWOOB: need START>=0 and NBLOCKS>0"); return False
 +                    else:
 +                        rparts = self.streaming.get_partitions()
-+                        if partitionname not in rparts:
++                        if not rparts or partitionname not in rparts:
 +                            self.error(f"ORX_RAWOOB: unknown partition {partitionname}"); return False
 +                        off = rparts[partitionname]["offset"]; length = rparts[partitionname]["length"]
 +                    if off + length > self.streaming.settings.MAXBLOCK:

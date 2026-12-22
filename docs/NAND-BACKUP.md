@@ -1,7 +1,8 @@
 # Full logical NAND partition backup (EDL / firehose)
 
 > **Update 2026-12-22:** `boot` has been restored from this image set with QFirehose and cold-booted;
-> no other partition has. The images of `modem`, `TZ` and `system` appear to skip bad blocks and must
+> no other partition has. The images of `modem`, `TZ`, `efs2_bak` and
+> `system` appear to skip bad blocks and must
 > not be written back whole. For restores, [EDL-NAND-RECOVERY.md](EDL-NAND-RECOVERY.md) supersedes the
 > statements below.
 

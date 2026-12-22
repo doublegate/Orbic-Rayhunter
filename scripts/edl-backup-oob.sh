@@ -43,7 +43,6 @@ for name in "${ORDER[@]}"; do
     "$OUT/partition-map.txt" || edl_die "the device's map does not match the built-in one for $name; see $OUT/partition-map.txt"
 done
 
-failed=()
 for name in "${ORDER[@]}"; do
   IFS=: read -r start count <<<"${EDL_PART[$name]}"
   file="$OUT/$name.rawoob.bin"
@@ -55,11 +54,10 @@ for name in "${ORDER[@]}"; do
     && grep -q 'RAWOOB done' "$OUT/$name.log" && [ -f "$file" ] && [ "$(stat -c%s "$file")" -eq "$want" ]; then
     echo "  $want B"
   else
-    echo "  FAILED: $name (see $OUT/$name.log)" >&2
-    failed+=("$name")
+    rm -f "$file"
+    edl_die "capture of $name failed, no SHA256SUMS written (see $OUT/$name.log)"
   fi
 done
 
-[ ${#failed[@]} -eq 0 ] || edl_die "incomplete capture, no SHA256SUMS written; failed: ${failed[*]}"
 (cd "$OUT" && sha256sum ./*.rawoob.bin > SHA256SUMS)
 echo "captured ${#ORDER[@]} partitions in $OUT; copy the directory off this machine"

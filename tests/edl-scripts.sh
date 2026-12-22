@@ -22,6 +22,29 @@ bad() { echo "FAIL $*"; fails=$((fails + 1)); }
     [ "$start" -eq "$next" ] || { echo "gap or overlap at block $start"; exit 1; }
     next=$((start + count))
   done < <(printf '%s\n' "${EDL_PART[@]}" | sort -n)
+  # The unit's own table, as printed by edl.py printgpt.
+  while read -r name offset length _; do
+    [ "${EDL_PART[$name]}" = "$((16#$offset / EDL_BLOCK_BYTES)):$((16#$length / EDL_BLOCK_BYTES))" ] \
+      || { echo "$name differs from the device's table"; exit 1; }
+  done <<'EOF'
+SBL 00000000 00280000 0xff/0x1/0x0 0
+MIBIB 00280000 00280000 0xff/0x1/0xff 0
+EFS2 00500000 00C00000 0xff/0x1/0xff 0
+dynamic_nv 01100000 00140000 0xff/0x1/0xff 0
+efs2_bak 01240000 00140000 0xff/0x1/0x0 0
+TZ 01380000 00240000 0xff/0x1/0x0 0
+RPM 015C0000 000C0000 0xff/0x1/0x0 0
+aboot 01680000 00140000 0xff/0x1/0x0 0
+boot 017C0000 007C0000 0xff/0x1/0x0 0
+SCRUB 01F80000 000C0000 0xff/0x1/0x0 0
+modem 02040000 037C0000 0xff/0x1/0x0 0
+misc 05800000 000C0000 0xff/0x1/0x0 0
+recovery 058C0000 007C0000 0xff/0x1/0x0 0
+usrdata 06080000 018C0000 0xff/0x1/0x0 0
+recoveryfs 07940000 018C0000 0xff/0x1/0x0 0
+sec 09200000 00080000 0xff/0x1/0x0 0
+system 09280000 16D80000 0xff/0x1/0x0 0
+EOF
   [ "$next" -eq 2048 ] && [ ${#EDL_PART[@]} -eq 17 ] && [ "${EDL_PART[boot]}" = 95:31 ] \
     && [ $((95 * EDL_PAGES_PER_BLOCK)) -eq 6080 ] && [ $((31 * EDL_PAGES_PER_BLOCK)) -eq 1984 ]
 ) || bad "the real partition map is inconsistent"
@@ -50,6 +73,7 @@ cat > "$T/edl/edl.py" <<'EOF'
 import os, sys
 if sys.argv[1] == "printgpt":
     print(open(os.environ["STUB_MAP"]).read())
+    sys.exit(int(os.environ.get("STUB_GPT_RC", "0")))
 else:
     name = os.path.basename(sys.argv[3]).split(".")[0]
     short = name == os.environ.get("STUB_SHORT")
@@ -60,7 +84,7 @@ EOF
 chmod +x "$T/bin/lsusb" "$T/loaders/QFirehose_nippynetworks_fbbb4fee"
 for n in "${!EDL_PART[@]}"; do
   head -c "$EDL_BLOCK_BYTES" /dev/zero > "$T/backup/${n,,}.bin"
-  printf '%s %08x %08x x 0\n' "$n" $((${EDL_PART[$n]%%:*} * EDL_BLOCK_BYTES)) "$EDL_BLOCK_BYTES"
+  printf '%-16s\t%08X\t%08X\t0xff/0x1/0x0\t0\n' "$n" $((${EDL_PART[$n]%%:*} * EDL_BLOCK_BYTES)) "$EDL_BLOCK_BYTES"
 done > "$T/map"
 echo bootdata | dd of="$T/backup/boot.bin" conv=notrunc status=none
 (cd "$T/backup" && sha256sum ./*.bin > SHA256SUMS)
@@ -98,6 +122,9 @@ refuse "not in EDL" 1 "not in EDL" env STUB_USB=05c6:f626 "$R" boot "$T/backup" 
 for p in "${!EDL_PART[@]}"; do
   case "$p" in boot | SCRUB) ;; *) refuse "$p refused" 1 "refusing $p" "$R" "$p" "$T/backup" --yes ;; esac
 done
+yes_prompt() { printf 'y\n' | "$R" scrub "$T/backup"; }
+check "confirmation at the prompt" 0 "reported success for SCRUB" yes_prompt
+refuse "empty partition" 1 "unknown partition ''" "$R" "" "$T/backup" --yes
 refuse "unknown partition" 1 "unknown partition" "$R" ../x "$T/backup" --yes
 cp -R "$T/backup" "$T/b2"; echo x | dd of="$T/b2/sbl.bin" conv=notrunc status=none
 refuse "damaged backup of another partition" 1 "failed verification" "$R" boot "$T/b2" --yes
@@ -119,9 +146,10 @@ check "backup completes" 0 "captured 17 partitions" "$B" "$T/o1"
 [ "$(stat -c%a "$T/o1" "$T/o1/EFS2.rawoob.bin" | tr '\n' ' ')" = "700 600 " ] || bad "capture is readable by others"
 [ "$(wc -l < "$T/o1/SHA256SUMS")" -eq 17 ] || { echo "FAIL manifest count"; fails=$((fails + 1)); }
 check "existing output refused" 1 "already exists" "$B" "$T/o1"
-check "short capture fails" 1 "failed: boot" env STUB_SHORT=boot "$B" "$T/o2"
+check "short capture fails" 1 "capture of boot failed" env STUB_SHORT=boot "$B" "$T/o2"
 [ ! -e "$T/o2/SHA256SUMS" ] || { echo "FAIL manifest written over a partial capture"; fails=$((fails + 1)); }
-check "missing completion line fails" 1 "failed: TZ" env STUB_NODONE=TZ "$B" "$T/o3"
+check "missing completion line fails" 1 "capture of TZ failed" env STUB_NODONE=TZ "$B" "$T/o3"
+check "printgpt failure" 1 "printgpt failed" env STUB_GPT_RC=1 "$B" "$T/o5"
 grep -v '^modem' "$T/map" > "$T/map2"
 check "changed partition map refused" 1 "does not match" env STUB_MAP="$T/map2" "$B" "$T/o4"
 

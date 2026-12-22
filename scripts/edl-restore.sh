@@ -27,6 +27,8 @@ EOF
 
 [ $# -ge 2 ] || usage
 PART="$1"; BACKUP="$2"; shift 2
+[[ "$BACKUP" != -* ]] || BACKUP="./$BACKUP"
+[ "$PART" != scrub ] || PART=SCRUB
 YES=0
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -40,7 +42,7 @@ done
 case "$PART" in
   boot | SCRUB) ;;
   *)
-    [ -n "${EDL_PART[$PART]:-}" ] || edl_die "unknown partition '$PART'"
+    [ -n "$PART" ] && [ -n "${EDL_PART[$PART]:-}" ] || edl_die "unknown partition '$PART'"
     edl_die "refusing $PART: only boot and SCRUB may be written (see docs/EDL-NAND-RECOVERY.md)" ;;
 esac
 
@@ -53,6 +55,7 @@ IMG="$BACKUP/${PART,,}.bin"
 edl_verify_sha "$PROGRAMMER" "$EDL_SHA_FIREHOSE"
 echo "verifying the full backup in $BACKUP ..."
 edl_verify_full_backup "$BACKUP"
+IMG_SHA="$(sha256sum "$IMG")"; IMG_SHA="${IMG_SHA%% *}"
 edl_require_edl
 
 echo "About to ERASE and write $PART: blocks $START_BLOCK..$((START_BLOCK + NBLOCKS - 1)) from $IMG"
@@ -70,6 +73,9 @@ FH="$PKG/update/firehose"
 mkdir -p "$FH"
 cp "$PROGRAMMER" "$FH/prog_nand_firehose_9x07.mbn"
 cp "$IMG" "$FH/image.bin"
+# The files could have changed while the prompt was open, so check the staged copies too.
+edl_verify_sha "$FH/prog_nand_firehose_9x07.mbn" "$EDL_SHA_FIREHOSE"
+edl_verify_sha "$FH/image.bin" "$IMG_SHA"
 GEOMETRY="PAGES_PER_BLOCK=\"$EDL_PAGES_PER_BLOCK\" SECTOR_SIZE_IN_BYTES=\"$EDL_PAGE_BYTES\" num_partition_sectors=\"$NUM\" physical_partition_number=\"0\" start_sector=\"$START\""
 cat > "$FH/rawprogram_nand_restore.xml" <<XML
 <?xml version="1.0" ?>
@@ -83,4 +89,4 @@ XML
   || edl_die "QFirehose failed; $PART may be erased or partly written (log: $LOG)"
 grep -q 'Upgrade module successfully' "$LOG" \
   || edl_die "QFirehose did not report success; $PART may be erased or partly written (log: $LOG)"
-echo "QFirehose reported success for $PART. Confirm that the unit cold-boots (05c6:f626)."
+echo "QFirehose reported success for $PART. Confirm that the unit cold-boots (05c6:f626). Log: $LOG"
