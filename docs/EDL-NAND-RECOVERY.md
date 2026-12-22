@@ -14,7 +14,9 @@ is `ref-docs/orbic-edl-qfirehose-recovery-2026-12-22.md`.
 | Restore from a raw capture | **Not available.** Not proven, so no tool is shipped (T-OR-240) |
 
 The current `edl-restore.sh` is a hardened rewrite of the script used on the device. It is tested
-against stub tools (`tests/edl-scripts.sh`) but has not itself run against the unit yet.
+against stub tools (`tests/edl-scripts.sh`) but has not itself run against the unit yet (T-OR-240). It
+sends the same `<erase>` and `<program>` elements, with the same attributes, as the two successful runs
+of 2026-12-22; only the file names in the package differ.
 
 ## TL;DR
 

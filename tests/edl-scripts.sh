@@ -144,6 +144,10 @@ refuse "truncated image of another partition" 1 "expected" "$R" boot "$T/b2" --y
 mkdir "$T/l2"; cp "$T"/loaders/* "$T/l2/"; echo x >> "$T/l2/fhprg_9x07_factory.mbn"
 refuse "altered programmer" 1 "SHA256 mismatch" env ORX_EDL_LOADERS="$T/l2" "$R" boot "$T/backup" --yes
 
+cp -R "$T/backup" "$T/b3"
+{ echo '# old boot.bin'; sed -E 's/^[0-9a-f]{64}/\U&/' "$T/backup/SHA256SUMS"; } > "$T/b3/SHA256SUMS"
+check "comments and uppercase checksums are accepted" 0 "reported success for boot" "$R" boot "$T/b3" --yes
+
 B="$T/repo/scripts/edl-backup-oob.sh"
 check "backup needs ORX_EDL_CLONE" 1 "set ORX_EDL_CLONE" "$B" "$T/o0"
 export ORX_EDL_CLONE="$T/edl"

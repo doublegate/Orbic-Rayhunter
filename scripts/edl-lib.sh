@@ -38,6 +38,14 @@ edl_verify_sha() {   # <file> <expected-sha256>
   [ "${got%% *}" = "$2" ] || edl_die "SHA256 mismatch for $1: got ${got%% *}, want $2"
 }
 
+# Print the lowercase checksum recorded for <partition>.bin in <dir>/SHA256SUMS; fail if there is none.
+edl_manifest_sha() {   # <dir> <partition>
+  local line
+  line="$(grep -m 1 -E "^[0-9a-fA-F]{64} [ *](\./)?${2,,}\.bin\$" "$1/SHA256SUMS")" || return 1
+  line="${line:0:64}"
+  echo "${line,,}"
+}
+
 # A complete backup directory: SHA256SUMS has a checksum record for <partition>.bin (lowercase) for
 # every partition in the map, each file has the partition's exact size, and every record verifies.
 edl_verify_full_backup() {   # <dir>
@@ -45,7 +53,7 @@ edl_verify_full_backup() {   # <dir>
   [ -f "$1/SHA256SUMS" ] || edl_die "no SHA256SUMS in $1; a verified full backup is required"
   for name in "${!EDL_PART[@]}"; do
     file="${name,,}.bin"
-    grep -qE "^[0-9a-fA-F]{64} [ *](\./)?${file/./\\.}\$" "$1/SHA256SUMS" \
+    edl_manifest_sha "$1" "$name" >/dev/null \
       || edl_die "backup is incomplete: no checksum record for $file in $1/SHA256SUMS"
     [ -f "$1/$file" ] || edl_die "backup is incomplete: $1/$file is missing"
     size="$(stat -c%s "$1/$file")"

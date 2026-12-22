@@ -55,7 +55,7 @@ IMG="$BACKUP/${PART,,}.bin"
 edl_verify_sha "$PROGRAMMER" "$EDL_SHA_FIREHOSE"
 echo "verifying the full backup in $BACKUP ..."
 edl_verify_full_backup "$BACKUP"
-IMG_SHA="$(grep -E "[ *](\./)?${PART,,}\.bin\$" "$BACKUP/SHA256SUMS" | head -n 1 | cut -c1-64)"
+IMG_SHA="$(edl_manifest_sha "$BACKUP" "$PART")"
 edl_require_edl
 
 echo "About to ERASE and write $PART: blocks $START_BLOCK..$((START_BLOCK + NBLOCKS - 1)) from $IMG"
@@ -64,6 +64,7 @@ echo "The image must come from this same unit, whose $PART must have no bad bloc
 if [ "$YES" -ne 1 ]; then
   read -r -p "Proceed? [y/N] " answer || answer=""
   case "$answer" in y | Y) ;; *) echo "aborted" >&2; exit 1 ;; esac
+  edl_require_edl   # the attached devices may have changed while the prompt was open
 fi
 
 PKG="$(mktemp -d)"

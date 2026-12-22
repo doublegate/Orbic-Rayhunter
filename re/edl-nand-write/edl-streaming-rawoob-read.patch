@@ -1,5 +1,5 @@
 diff --git a/edlclient/Library/streaming_client.py b/edlclient/Library/streaming_client.py
-index 22600ff..5771f65 100644
+index 22600ff..c17d0e9 100644
 --- a/edlclient/Library/streaming_client.py
 +++ b/edlclient/Library/streaming_client.py
 @@ -108,6 +108,63 @@ class streaming_client(metaclass=LogBase):
@@ -46,7 +46,7 @@ index 22600ff..5771f65 100644
 +                        # drops a data byte per page).
 +                        st.regs.NAND_DEV0_ECC_CFG = cfgeccbak | 1
 +                        st.regs.NAND_DEV0_CFG1 = cfg1bak | 1
-+                        if not all(v > 0 and v & 1 for v in (st.regs.NAND_DEV0_ECC_CFG, st.regs.NAND_DEV0_CFG1)):
++                        if not all(type(v) is int and 0 < v < 0xFFFFFFFF and v & 1 for v in (st.regs.NAND_DEV0_ECC_CFG, st.regs.NAND_DEV0_CFG1)):
 +                            self.error("ORX_RAWOOB: could not turn ECC off"); return False
 +                        with open(filename, "wb") as fw:
 +                            for i_blk, blk in enumerate(range(off, off + length), 1):
