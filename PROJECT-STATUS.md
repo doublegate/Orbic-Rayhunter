@@ -51,7 +51,9 @@ of restating status. Updated at every sprint and phase boundary.
     the primary's `scrub` with a **distinct marker image** -- the marker read back byte-identical
     (flash actually changed, not a silent no-op), `scrub` was restored pristine, the unit cold-booted
     healthy, and verbose characterization showed `FS_ERR=0x10110` never fires on a good write; so
-    **Step 3 precondition (a) is satisfied**. Hardened patch
+    **Step 3 precondition (a)'s write mechanism is satisfied** (two gaps remain before a `boot` write:
+    bad-block *detection* unverified on this layout + mandatory whole-partition read-back; see the
+    ref-doc "Known limitations"). Hardened patch
     `re/edl-nand-write/edl-streaming-direct-write-hardened.patch`;
     record [ref-docs/orbic-edl-nand-write-hardened-2026-12-21.md](ref-docs/orbic-edl-nand-write-hardened-2026-12-21.md). Only
     **Step 3 (induce a `boot`-class failure -> restore -> cold-boot; T-OR-147/194/153/149)** now
