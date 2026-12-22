@@ -8,11 +8,13 @@ satisfy that PR's review. The patch is `re/edl-nand-write/edl-streaming-direct-w
 
 ## Verification — PASSED on-device (2026-12-21, primary SCRUB, discriminating marker run)
 
-The Step-2 write path (minimal patch) is proven in the parent ref-doc. This hardened patch was then
-verified by running the **committed patch** (the on-device run executed patch sha256
+The Step-2 write path (minimal patch) is proven in the parent ref-doc. This hardened patch's
+**write mechanism** was then verified on-device. The on-device run executed patch sha256
 `911b966a28127bc6e9ad3e7f39bbf5ec7921c49d64f3437d660fa299890ed4b9`; the patch as it now stands in the
-repo, sha256 `e5fc7234277fc23f769eed33e7d9d81a9a6c8822a6c788d8df1df80f3fec8044`, differs only in this
-VERIFICATION-STATUS comment block — the executable code is byte-identical) on the primary in EDL (`05c6:9008`),
+repo (sha256 `7b1f2d23b80b7e008128d514e95ad95ee1c932d0788e808f99336d9f66d2c5bc`) has **byte-identical
+executable code** and differs only in comments — the tested file carried a verification-status comment
+block that has since been removed (this patch now asserts no verification status of its own; that lives
+here). Verified on the primary in EDL (`05c6:9008`),
 streaming loader `enprg_peek.bin` (`8cd89982…`), with a **distinct marker image** — the discriminating
 test (an earlier run had written the pristine image back, which cannot prove the flash changed):
 
@@ -87,9 +89,11 @@ The operator's convenience copies of the loader, marker and runbook live under `
 (gitignored — device/loader artifacts are not committed), but the marker is reproducible from the
 one-liner above, so this procedure stands on its own from the repo. A `boot`-class write (Step 3) sets
 the blast-radius guard via `ORX_EDL_ALLOWED_BLOCKS=START:END_EXCLUSIVE` (no source edit); SCRUB-only
-by default. This gate **passed** on 2026-12-21 (results above), so T-OR-147 Step 3 precondition (a)
-(a hardened writer re-verified on-device) is now **satisfied**, and the parent docs
-(`docs/FIRMWARE-MODIFICATION.md`, etc.) record it as proven.
+by default. This gate **passed** on 2026-12-21 (results above), so precondition (a)'s **write
+mechanism** is proven on-device. Two gaps in the "Known limitations" below remain open before a
+`boot`-class write (bad-block *detection* unverified on this layout; active-high-only status checks),
+so precondition (a) is not *fully* met for `boot` until those are closed and re-verified on the
+Step-3 spare. The parent docs (`docs/FIRMWARE-MODIFICATION.md`, etc.) carry the same qualification.
 
 Now verified, this writer is the prerequisite for **T-OR-147 Step 3** (the spare-first `boot`-class
 induce-failure → restore → cold-boot), which needs exactly these status/bad-block gates.
@@ -118,3 +122,9 @@ real success oracle — it catches any write failure these gaps could miss:
 - **Register setters discard `memwrite()`/`__setattr__` returns.** A dropped `NAND_EXEC_CMD` could
   leave the previous codeword's passing status in place — which is exactly why the whole-partition
   read-back is mandatory, not optional.
+- **`finally: nand_post()` runs even on a busy/unreadable abort.** A `fs & 0xF` busy-abort (or a
+  non-`int` status read) returns `False`, and the `finally` then writes ECC/`NAND_DEV0_CFG*` config to
+  a controller whose op may still be in flight. Not exercised in the proven run (`fs & 0xF` was `0`);
+  it only triggers after an already-failed op, and the recovery path (restore pristine) reconfigures
+  the controller. A Step-3-spare hardening should track busy/unreadable state and skip the `finally`
+  `nand_post()` on those aborts (an executable change, so it re-runs the on-device gate).

@@ -47,7 +47,8 @@ of restating status. Updated at every sprint and phase boundary.
     [ref-docs/orbic-edl-nand-write-2026-12-21.md](ref-docs/orbic-edl-nand-write-2026-12-21.md). The
     **full hardened writer** (bad-block pre-scan, per-codeword OP_ERR/MPU_ERR/DEVICE_STS_ERR +
     erase-status + `memwrite()`-return aborts, per-block ECC re-assert, try/finally ECC re-assert) is
-    the production EDL writer, **PROVEN on-device 2026-12-21** by running the exact committed patch on
+    the production EDL writer, whose write mechanism was **PROVEN on-device 2026-12-21** by running
+    the committed patch's executable code (the tested file differed only in a since-removed comment) on
     the primary's `scrub` with a **distinct marker image** -- the marker read back byte-identical
     (flash actually changed, not a silent no-op), `scrub` was restored pristine, the unit cold-booted
     healthy, and verbose characterization showed `FS_ERR=0x10110` never fires on a good write; so

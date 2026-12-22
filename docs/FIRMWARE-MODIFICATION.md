@@ -120,8 +120,9 @@ verbs, geometry and hashes: [../ref-docs/orbic-edl-nand-write-2026-12-21.md](../
 **Update (2026-12-21): the full hardened writer is on-device-PROVEN (discriminating marker run).**
 The hardened `program_linout` -- bad-block pre-scan before any erase, per-codeword `NAND_FLASH_STATUS`
 OP_ERR/MPU_ERR/DEVICE_STS_ERR (`FS_ERR=0x10110`) + busy (`fs & 0xF`) checks, erase-status and
-`memwrite()`-return aborts, per-block ECC re-assert -- was verified by running the **exact committed
-patch** on the primary's `scrub` with a **distinct marker image**: the marker (`822bfc0b…`) read back
+`memwrite()`-return aborts, per-block ECC re-assert -- had its write mechanism verified by running the
+committed patch's executable code (the tested file differed only in a since-removed status comment)
+on the primary's `scrub` with a **distinct marker image**: the marker (`822bfc0b…`) read back
 byte-identical (proving the flash actually **changed** from the pristine bytes, not a silent no-op),
 then `scrub` was restored to pristine `fa066df8…` and the unit cold-booted healthy. Verbose
 characterization: erase `NAND_FLASH_STATUS=0x00E000A0`, program OR `0x00E070A0` — `& FS_ERR` = 0 on
