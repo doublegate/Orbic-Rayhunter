@@ -42,6 +42,15 @@
   Patch: `re/edl-nand-write/edl-streaming-direct-write-hardened.patch`; record:
   `ref-docs/orbic-edl-nand-write-hardened-2026-12-21.md`.
 
+### Fixed
+
+- The hardened EDL NAND writer's bad-block pre-scan never read the flash (a misnamed register in
+  bkerler/edl's `check_block()`), so a marked block would have been erased. It now uses its own check
+  that reads the marker and refuses to write when it cannot tell. Tested in simulation only (T-OR-240).
+- EDL recovery docs: raw restore is untested, not failed; `TZ` and `efs2_bak` have no skipped blocks; the
+  8-bit parity can be checked offline. See
+  `ref-docs/orbic-edl-qfirehose-recovery-errata-2026-12-22.md`.
+
 ## [2.5.1] - 2026-12-21
 
 Review-backlog cleanup on the primary unit: the unfinished non-blocking review comments from the

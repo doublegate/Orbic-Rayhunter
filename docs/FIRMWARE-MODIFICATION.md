@@ -222,10 +222,10 @@ T-OR-147 (on a spare unit, as the proof; see the owner decision above) must:
    back verbatim → restored pristine → cold-booted healthy; `FS_ERR` never fired). Use
    `edl-streaming-direct-write-hardened.patch` (never the minimal patch) for a `boot`-class write.
    **BUT two gaps remain open for a `boot`-class write (see the ref-doc "Known limitations"):** (i)
-   `check_block` bad-block **DETECTION** is **unverified** on this 4 KiB-page / 516-B-codeword layout
-   (the SCRUB run only proved no false-positive on healthy blocks); verify the BBM offset/page against
-   the NAND datasheet or a known bad block **before** trusting the pre-scan on a `boot` range — an
-   undetected factory bad block would be erased and programmed across; and (ii) the status checks are
+   bad-block **DETECTION** is **unverified on hardware**. The pre-scan in the version run on 2026-12-21
+   never read the flash; it was replaced on 2026-12-22 by `block_is_bad()`, tested only in simulation
+   (see [EDL-NAND-RECOVERY.md](EDL-NAND-RECOVERY.md)). Prove it on a known bad block **before** trusting
+   it on a `boot` range — an undetected factory bad block would be erased and programmed across; and (ii) the status checks are
    active-high only (a `0x0` or write-protected read can pass), so a **mandatory whole-partition
    read-back + `cmp`** after the write is the real success oracle and is required, not optional.
    And (b) the target unit's own `boot` block range read from **its** MIBIB (do not assume this unit's
