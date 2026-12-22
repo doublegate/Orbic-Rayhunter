@@ -16,10 +16,9 @@ PROGRAMMER="$LOADERS/fhprg_9x07_factory.mbn"
 
 usage() {
   cat >&2 <<EOF
-Usage: $0 <partition> <backup-dir> [--unproven] [--yes]
-  <backup-dir>  full logical backup (all partitions + SHA256SUMS); every file is verified first and
-                <backup-dir>/<partition>.bin is written
-  --unproven    allow a partition other than boot or SCRUB
+Usage: $0 boot|SCRUB <backup-dir> [--yes]
+  <backup-dir>  this unit's full logical backup (all partitions + SHA256SUMS). Every file is verified
+                first, then boot.bin or scrub.bin is written
   --yes         do not ask for confirmation
 Env: ORX_EDL_LOADERS (loader directory), ORX_QFIREHOSE (QFirehose binary)
 EOF
@@ -28,25 +27,21 @@ EOF
 
 [ $# -ge 2 ] || usage
 PART="$1"; BACKUP="$2"; shift 2
-UNPROVEN=0; YES=0
+YES=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --unproven) UNPROVEN=1 ;;
     --yes) YES=1 ;;
     *) echo "unknown argument: $1" >&2; usage ;;
   esac
   shift
 done
 
+# The only writable targets under docs/FIRMWARE-MODIFICATION.md, and the only ones ever tested.
 case "$PART" in
   boot | SCRUB) ;;
-  EFS2 | dynamic_nv | efs2_bak | sec)
-    edl_die "refusing $PART: NV/EFS2-class writes are out of scope" ;;
-  TZ | modem | system)
-    edl_die "refusing $PART: it appears to contain bad blocks, so its logical image runs past the partition end" ;;
-  SBL | MIBIB | RPM | aboot | misc | recovery | usrdata | recoveryfs)
-    [ "$UNPROVEN" -eq 1 ] || edl_die "restoring $PART has never been tested; pass --unproven to go ahead" ;;
-  *) edl_die "unknown partition '$PART'; known: ${!EDL_PART[*]}" ;;
+  *)
+    [ -n "${EDL_PART[$PART]:-}" ] || edl_die "unknown partition '$PART'"
+    edl_die "refusing $PART: only boot and SCRUB may be written (see docs/EDL-NAND-RECOVERY.md)" ;;
 esac
 
 IFS=: read -r START_BLOCK NBLOCKS <<<"${EDL_PART[$PART]}"
@@ -58,18 +53,18 @@ IMG="$BACKUP/${PART,,}.bin"
 edl_verify_sha "$PROGRAMMER" "$EDL_SHA_FIREHOSE"
 echo "verifying the full backup in $BACKUP ..."
 edl_verify_full_backup "$BACKUP"
-SIZE="$(stat -c%s "$IMG")"
-[ "$SIZE" -eq $((NBLOCKS * EDL_BLOCK_BYTES)) ] \
-  || edl_die "$IMG is $SIZE B, expected $((NBLOCKS * EDL_BLOCK_BYTES)) B"
 edl_require_edl
 
 echo "About to ERASE and write $PART: blocks $START_BLOCK..$((START_BLOCK + NBLOCKS - 1)) from $IMG"
+echo "This range is fixed for firmware ORB400L_V1.2.0_BVZRT and is not checked against the device."
+echo "The image must come from this same unit, whose $PART must have no bad blocks."
 if [ "$YES" -ne 1 ]; then
   read -r -p "Proceed? [y/N] " answer || answer=""
   case "$answer" in y | Y) ;; *) echo "aborted" >&2; exit 1 ;; esac
 fi
 
 PKG="$(mktemp -d)"
+LOG="$(mktemp --tmpdir edl-restore-XXXXXX.log)"   # kept, for diagnosis
 trap 'rm -rf "$PKG"' EXIT
 FH="$PKG/update/firehose"
 mkdir -p "$FH"
@@ -84,7 +79,8 @@ cat > "$FH/rawprogram_nand_restore.xml" <<XML
 </data>
 XML
 
-"$QFIREHOSE" -f "$PKG" -n 2>&1 | tee "$PKG/qfirehose.log" || edl_die "QFirehose failed; $PART may be erased or partly written"
-grep -q 'Upgrade module successfully' "$PKG/qfirehose.log" \
-  || edl_die "QFirehose did not report success; $PART may be erased or partly written"
+"$QFIREHOSE" -f "$PKG" -n 2>&1 | tee "$LOG" \
+  || edl_die "QFirehose failed; $PART may be erased or partly written (log: $LOG)"
+grep -q 'Upgrade module successfully' "$LOG" \
+  || edl_die "QFirehose did not report success; $PART may be erased or partly written (log: $LOG)"
 echo "QFirehose reported success for $PART. Confirm that the unit cold-boots (05c6:f626)."

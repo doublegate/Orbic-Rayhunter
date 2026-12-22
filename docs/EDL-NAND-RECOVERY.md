@@ -125,20 +125,23 @@ This writes a logical (no-OOB) image, and the programmer generates the 8-bit par
 
 1. Have a verified full logical backup: every `<partition>.bin` plus `SHA256SUMS`.
 2. Enter EDL fresh (`05c6:9008`) and run nothing else first.
-3. `scripts/edl-restore.sh boot <backup-dir>`. It checks the programmer hash, that the backup is
-   complete, that every file in it verifies, and the image size. Then it asks before writing. Only
+3. `scripts/edl-restore.sh boot <backup-dir>`. It checks the programmer hash, and that every
+   partition's image is present, has the right size and verifies. Then it asks before writing. Only
    the named partition is in the package.
 4. The unit resets. For `boot`, confirm a cold boot (`05c6:f626`), the stock UI (302) and Rayhunter
    on `:8080`.
 
-What the script refuses:
+The script writes only `boot` and `SCRUB`, the targets
+[`FIRMWARE-MODIFICATION.md`](FIRMWARE-MODIFICATION.md) allows and the only ones ever tested. It cannot
+check two things, and says so before asking for confirmation: that the unit runs
+`ORB400L_V1.2.0_BVZRT` (the block ranges are fixed), and that the target has no bad blocks. A logical
+dump skips a bad block, so the image then ends with data from beyond the partition while still having
+the right size.
 
-- `EFS2`, `dynamic_nv`, `efs2_bak`, `sec`: NV/EFS2-class writes are out of scope.
-- `TZ`, `modem`, `system`: each has at least one block that reads as all zeros in the raw capture,
-  which looks like a bad block. In `modem` the logical image is shifted by one block from that point,
-  so the dump skipped it and its last block lies beyond the partition. Writing such an image
-  full-length could run into the next partition.
-- Anything else except `boot` and `SCRUB`, unless `--unproven` is given.
+On the primary, `TZ`, `efs2_bak`, `modem` and `system` have blocks that read as all zeros in the raw
+capture, which looks like bad blocks. In `modem` the logical image is shifted by one block from that
+point. Do not write those images back whole with any tool. No zero-reading block was seen in `boot`
+or `SCRUB`.
 
 ## Raw captures
 

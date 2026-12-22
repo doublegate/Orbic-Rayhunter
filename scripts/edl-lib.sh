@@ -3,6 +3,8 @@
 # Source it; do not execute it. See docs/EDL-NAND-RECOVERY.md.
 # shellcheck disable=SC2034  # the constants are used by the scripts that source this file
 
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then echo "source this file; do not run it" >&2; exit 2; fi
+
 EDL_PAGE_BYTES=4096
 EDL_PAGES_PER_BLOCK=64
 EDL_BLOCK_BYTES=$((EDL_PAGE_BYTES * EDL_PAGES_PER_BLOCK))      # 262144 logical bytes per block
@@ -34,15 +36,19 @@ edl_verify_sha() {   # <file> <expected-sha256>
   [ "${got%% *}" = "$2" ] || edl_die "SHA256 mismatch for $1: got ${got%% *}, want $2"
 }
 
-# A complete backup directory: SHA256SUMS lists <partition>.bin (lowercase) for every partition in
-# the map, and every listed file verifies.
+# A complete backup directory: SHA256SUMS has a checksum record for <partition>.bin (lowercase) for
+# every partition in the map, each file has the partition's exact size, and every record verifies.
 edl_verify_full_backup() {   # <dir>
-  local name file
+  local name file size want
   [ -f "$1/SHA256SUMS" ] || edl_die "no SHA256SUMS in $1; a verified full backup is required"
   for name in "${!EDL_PART[@]}"; do
     file="${name,,}.bin"
-    awk -v f="$file" '{ n = $2; sub(/^[*]/, "", n); sub(/^[.]\//, "", n); if (n == f) found = 1 }
-      END { exit !found }' "$1/SHA256SUMS" || edl_die "backup is incomplete: $file is not in $1/SHA256SUMS"
+    grep -qE "^[0-9a-fA-F]{64} [ *](\./)?${file/./\\.}\$" "$1/SHA256SUMS" \
+      || edl_die "backup is incomplete: no checksum record for $file in $1/SHA256SUMS"
+    [ -f "$1/$file" ] || edl_die "backup is incomplete: $1/$file is missing"
+    size="$(stat -c%s "$1/$file")"
+    want=$((${EDL_PART[$name]#*:} * EDL_BLOCK_BYTES))
+    [ "$size" -eq "$want" ] || edl_die "$1/$file is $size B, expected $want B"
   done
-  (cd "$1" && sha256sum --strict --quiet -c SHA256SUMS >&2) || edl_die "backup failed verification: $1"
+  (cd -- "$1" && sha256sum --strict --quiet -c SHA256SUMS >&2) || edl_die "backup failed verification: $1"
 }
