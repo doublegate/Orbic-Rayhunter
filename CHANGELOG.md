@@ -2,6 +2,16 @@
 
 ### Added
 
+- EDL NAND **`boot` recovery** (T-OR-239, 2026-12-22). A T-OR-147 Step-3 `boot` write with the
+  streaming writer soft-bricked the primary (WELCOME hang): that writer produces **4-bit** BCH parity
+  on this chip, while boot-class partitions need **8-bit**. Writing the factory `boot.bin` with
+  **QFirehose + the firehose programmer** recovered it the same day (cold boot, stock UI and Rayhunter
+  intact). Adds `scripts/edl-restore.sh` (one partition, from a verified full backup),
+  `scripts/edl-backup-oob.sh` + `re/edl-nand-write/edl-streaming-rawoob-read.patch` (**experimental**
+  read-only raw capture; no restore from it yet, T-OR-240), `tests/edl-scripts.sh`,
+  `docs/EDL-NAND-RECOVERY.md` and `re/edl-nand-write/QFIREHOSE-AND-LOADERS.md`. This **corrects** the
+  Step-2 "proven" note below: the streaming write is valid only for partitions that nothing reads with
+  8-bit ECC (e.g. `scrub`).
 - EDL NAND write-restore path **proven** on the device (T-OR-147 Step 2, 2026-12-21): a direct,
   ECC-regenerating NAND write over EDL now round-trips byte-identically, via the HWID-matched
   streaming loader (`…_enprg_peek.bin`) plus a direct block program (ported from qtools `qwdirect`,

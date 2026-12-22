@@ -192,9 +192,10 @@ flowchart TD
     configuration you want to keep must be backed up again before you uninstall.
   - `alert set` snapshots the config it changes; `purge` deletes recordings for good, so keep a
     verified pull (it requires one unless you pass `--force`).
-  - That does not cover a corrupted flash: a read-only EDL backup of the partitions has been
-    taken, but restoring from one is not proven yet, so there is no proven software unbrick path.
-  - Boot images are signature-checked, so firmware-level changes are limited to spare units
+  - A corrupted `boot` partition has been recovered over EDL with QFirehose, from a verified full
+    backup ([docs/EDL-NAND-RECOVERY.md](docs/EDL-NAND-RECOVERY.md)). No other partition has been
+    restored this way, so do not count on it for general flash corruption.
+  - Boot images are signature-checked, so *modified* firmware stays limited to spare units
     ([docs/BACKUP-AND-RECOVERY.md](docs/BACKUP-AND-RECOVERY.md)).
 - See [ref-docs/legal-and-ethics.md](ref-docs/legal-and-ethics.md). This is not legal advice.
 
@@ -205,7 +206,7 @@ flowchart TD
 | Current state, risks, next steps | [PROJECT-STATUS.md](PROJECT-STATUS.md) |
 | Release history | [CHANGELOG.md](CHANGELOG.md) |
 | Plan and tickets (`T-OR-NNN`) | [ROADMAP.md](ROADMAP.md), [to-dos/](to-dos/) |
-| Install, backup and recovery | [docs/INSTALL.md](docs/INSTALL.md), [docs/BACKUP-AND-RECOVERY.md](docs/BACKUP-AND-RECOVERY.md), [docs/NAND-BACKUP.md](docs/NAND-BACKUP.md) |
+| Install, backup and recovery | [docs/INSTALL.md](docs/INSTALL.md), [docs/BACKUP-AND-RECOVERY.md](docs/BACKUP-AND-RECOVERY.md), [docs/NAND-BACKUP.md](docs/NAND-BACKUP.md), [docs/EDL-NAND-RECOVERY.md](docs/EDL-NAND-RECOVERY.md) |
 | Configuration | [docs/CONFIGURATION.md](docs/CONFIGURATION.md), [docs/DIAG-TAP.md](docs/DIAG-TAP.md) (raw DIAG stream for SCAT/QCSuper) |
 | Detectors | [docs/ANALYZERS.md](docs/ANALYZERS.md), [docs/DETECTION-HEURISTICS.md](docs/DETECTION-HEURISTICS.md), [docs/LAB-VALIDATION.md](docs/LAB-VALIDATION.md) |
 | Host tooling and data | [docs/HOST-PIPELINE.md](docs/HOST-PIPELINE.md), [docs/CELL-DATABASE.md](docs/CELL-DATABASE.md) |

@@ -5,12 +5,17 @@ Qualcomm MDM9207 (unblown secure-boot fuse) running Linux 3.18.48 on UBI-over-NA
 [DEVICE-PROFILE.md](DEVICE-PROFILE.md) and the RE corpus. Restore research:
 [../ref-docs/orbic-edl-write-restore-2026-12-06.md](../ref-docs/orbic-edl-write-restore-2026-12-06.md).
 
+> **EDL NAND recovery (2026-12-22, T-OR-239):** boot-class partitions
+> (`SBL`/`MIBIB`/`aboot`/`boot`/`recovery`) use **8-bit BCH** ECC; the streaming direct writer emits
+> **4-bit** and bricks them. Restore over EDL only with **QFirehose + the firehose programmer**, which
+> is proven on `boot`. Procedure and limits: [EDL-NAND-RECOVERY.md](EDL-NAND-RECOVERY.md).
+
 ## Hard rules (every firmware change)
 
 1. **Verified full backup first** (`orx backup` + `orx verify`, T-OR-017) -- no device write without
    it. `orx backup` covers the **filesystem archive**; a partition/boot/kernel-class write (T-OR-153)
-   additionally requires a verified **EDL dump of the exact partition(s) being written** (T-OR-098
-   path) -- the fs-archive gate alone is insufficient for those. See
+   additionally requires a verified **full logical EDL backup, all 17 partitions** (T-OR-098 path),
+   which `scripts/edl-restore.sh` enforces -- the fs-archive gate alone is insufficient for those. See
    [BACKUP-AND-RECOVERY.md](BACKUP-AND-RECOVERY.md), [NAND-BACKUP.md](NAND-BACKUP.md).
 2. **Every change is reversible** with a documented, tested reversal. Uninstall restores stock files
    byte-for-byte (verify `sha256sum` == stock backup). **Exception -- the proving drills on expendable
@@ -197,7 +202,13 @@ T-OR-147 (on a spare unit, as the proof; see the owner decision above) must:
    distinct images and a restore to the pristine original, but the ECC-enabled read can still mask a
    mis-written spare area, so the cold boot in step 3 remains the real proof that ECC is regenerated
    correctly.
-3. **Gating proof** -- the specific recovery the High tier depends on: with the spare powered off /
+3. > **SUPERSEDED 2026-12-22 -- do not follow this step.** It was run on the primary and bricked
+   > `boot`: the streaming writer it relies on, hardened or not, writes 4-bit parity. Recovery is
+   > [EDL-NAND-RECOVERY.md](EDL-NAND-RECOVERY.md). No procedure for writing *altered* `boot` content
+   > (including the induced failure below) is approved: `edl-restore.sh` writes only images from a
+   > verified backup. The text below is kept for the record.
+
+   **Gating proof** -- the specific recovery the High tier depends on: with the spare powered off /
    forced into EDL, write a RAW `boot`-class partition back over the **streaming-loader direct block
    program** (NOT the firehose `program`, which mis-commits on this chip) and **cold-boot from that
    non-booting state**.

@@ -1,0 +1,68 @@
+diff --git a/edlclient/Library/streaming_client.py b/edlclient/Library/streaming_client.py
+index 22600ff..c17d0e9 100644
+--- a/edlclient/Library/streaming_client.py
++++ b/edlclient/Library/streaming_client.py
+@@ -108,6 +108,63 @@ class streaming_client(metaclass=LogBase):
+             elif cmd == "r":
+                 partitionname = options["<partitionname>"]
+                 filename = options["<filename>"]
++                if os.environ.get("ORX_RAWOOB", "") == "1":
++                    # Read-only raw dump: every page as 8 codewords x 544 B = 4352 B, ECC DISABLED, so
++                    # the data and BCH parity are captured uncorrected. Bad blocks are included, not
++                    # skipped. The last 12 B of each 544-B codeword are NOT flash content (they are the
++                    # same constant everywhere). <partitionname> is "START:NBLOCKS" or a name.
++                    from edlclient.Library.nand_config import BadFlags
++                    if ":" in partitionname:
++                        try:
++                            o_s, l_s = partitionname.split(":"); off = int(o_s); length = int(l_s)
++                        except ValueError:
++                            self.error("ORX_RAWOOB: range must be START:NBLOCKS (integers)"); return False
++                        if off < 0 or length <= 0:
++                            self.error("ORX_RAWOOB: need START>=0 and NBLOCKS>0"); return False
++                    else:
++                        rparts = self.streaming.get_partitions()
++                        if not rparts or partitionname not in rparts:
++                            self.error(f"ORX_RAWOOB: unknown partition {partitionname}"); return False
++                        off = rparts[partitionname]["offset"]; length = rparts[partitionname]["length"]
++                    if off + length > self.streaming.settings.MAXBLOCK:
++                        self.error(f"ORX_RAWOOB: range ends past block {self.streaming.settings.MAXBLOCK}"); return False
++                    ss = self.streaming.settings.sectorsize
++                    spp = self.streaming.settings.sectors_per_page
++                    ppb = self.streaming.settings.num_pages_per_blk
++                    oob_cw = self.streaming.settings.OOBSIZE // spp
++                    cw = ss + oob_cw
++                    st = self.streaming
++                    cfg1bak = st.regs.NAND_DEV0_CFG1
++                    cfgeccbak = st.regs.NAND_DEV0_ECC_CFG
++                    # mempeek() returns -1 on a failed read; never write such a value back.
++                    if not all(type(v) is int and 0 < v < 0xFFFFFFFF for v in (cfg1bak, cfgeccbak)):
++                        self.error("ORX_RAWOOB: controller register read failed"); return False
++                    self.printer(f"RAWOOB {partitionname}: blocks [{off},{off+length}) ppb={ppb} "
++                                 f"cw={cw} ECC-off -> {filename}")
++                    badbak = st.settings.bad_processing_flag
++                    try:
++                        st.settings.bad_processing_flag = BadFlags.BAD_IGNORE.value
++                        # ECC DISABLED; do NOT hardware_bad_off() (it shifts the bad-block byte and
++                        # drops a data byte per page).
++                        st.regs.NAND_DEV0_ECC_CFG = cfgeccbak | 1
++                        st.regs.NAND_DEV0_CFG1 = cfg1bak | 1
++                        if not all(type(v) is int and 0 < v < 0xFFFFFFFF and v & 1 for v in (st.regs.NAND_DEV0_ECC_CFG, st.regs.NAND_DEV0_CFG1)):
++                            self.error("ORX_RAWOOB: could not turn ECC off"); return False
++                        with open(filename, "wb") as fw:
++                            for i_blk, blk in enumerate(range(off, off + length), 1):
++                                for pg in range(ppb):
++                                    data, spare = st.flash_read(blk, pg, spp, cw)
++                                    if len(data) + len(spare) != spp * cw:
++                                        self.error(f"ORX_RAWOOB: short read at block {blk} page {pg}"); return False
++                                    fw.write(bytes(data)); fw.write(bytes(spare))
++                                if i_blk % 16 == 0 or i_blk == length:
++                                    self.printer(f"  {i_blk}/{length} blocks")
++                    finally:
++                        st.settings.bad_processing_flag = badbak
++                        st.regs.NAND_DEV0_CFG1 = cfg1bak
++                        st.regs.NAND_DEV0_ECC_CFG = cfgeccbak
++                    self.printer(f"RAWOOB done: {filename}")
++                    return True
+                 filenames = filename.split(",")
+                 partitions = partitionname.split(",")
+                 if len(partitions) != len(filenames):
