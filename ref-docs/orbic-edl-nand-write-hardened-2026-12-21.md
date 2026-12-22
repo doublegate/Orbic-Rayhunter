@@ -9,8 +9,8 @@ satisfy that PR's review. The patch is `re/edl-nand-write/edl-streaming-direct-w
 ## Verification status — PENDING (a discriminating run of the committed patch)
 
 The Step-2 write path (minimal patch) is proven in the parent ref-doc. This hardened patch is the
-committed production writer, but it has **not** yet had a valid discriminating on-device run, for two
-reasons raised in review:
+intended production writer **once verified**, but it has **not** yet had a valid discriminating
+on-device run, for two reasons raised in review:
 
 - **Non-discriminating payload.** The earlier hardened runs wrote the *pristine* `scrub.bin`
   (`fa066df8…`) that SCRUB already held, so a matching read-back cannot distinguish
@@ -27,9 +27,11 @@ read-back **== pristine** → `edl reset` → cold-boot → `orx doctor`. Proced
 `backups/edl-loaders/RUNBOOK-hardened-verify.md`. **Where the result goes:** this ref-doc is PENDING
 only until that run; its PASSED results (marker SHA `822bfc0b…`, the raw `NAND_FLASH_STATUS` OR/AND,
 cold-boot) are filled into THIS file **before** the PR merges — after merge `ref-docs/` is immutable,
-so any later correction goes in a new dated supplement, never an edit here. The production path (abort on an `FS_ERR` bit, else
-continue) is control-flow-identical to the proven minimal writer; the hardened additions are exactly
-what this run validates. `edl.py` forces its logger to `ERROR` outside debug, so the status/verbose
+so any later correction goes in a new dated supplement, never an edit here. The production path runs
+the **same nominal erase/program sequence** as the proven minimal writer, but it adds materially new
+bus activity (the `check_block` pre-scan, per-block `nand_post`, thousands of extra
+`NAND_FLASH_STATUS` reads) and an **unverified `FS_ERR=0x10110` abort predicate** — all of which is
+exactly what this run validates. `edl.py` forces its logger to `ERROR` outside debug, so the status/verbose
 lines use `self.error` (prefixed "VERBOSE (not a failure)") / `self.printer` to stay visible.
 
 ## What the hardened version adds (over the merged minimal patch)
@@ -50,9 +52,11 @@ now restored in the hardened writer:
    `NAND_FLASH_STATUS & FS_ERR`. It must be per-codeword (not per-page): each `NAND_EXEC_CMD`
    overwrites the status, so a once-per-page check would lose the first 7 codewords' errors.
 
-`FS_ERR = 0x10110` = `OP_ERR (0x10) | MPU_ERR (0x100) | DEVICE_STS_ERR (0x10000`, bit 16 = the NAND
-die's ONFI program/erase FAIL bit, `0` on success`)`. Verbose mode OR-and-AND-accumulates every
-erase+program status (`cw_or`/`cw_and`) so a good write's real value — including stuck-low / active-low
+`FS_ERR = 0x10110` = `OP_ERR` (`0x10`) | `MPU_ERR` (`0x100`) | `DEVICE_STS_ERR` (`0x10000`, bit 16 =
+the NAND die's ONFI program/erase FAIL bit, `0` on success). A non-zero low nibble (`fs & 0xF`) after
+the op also aborts (controller still busy). Verbose mode OR-and-AND-accumulates every erase and
+program status **separately** (`er_or`/`er_and`, `cw_or`/`cw_and`) so a good write's real value —
+including stuck-low / active-low
 bits and bits outside the mask — is visible for characterization; raw status is logged on any failure.
 
 Kept from the minimal version (pure-Python, inert on a good write): empty-image reject, fail-closed
@@ -68,15 +72,20 @@ warning.
 1. Apply the EXACT committed hardened patch to a pristine `bkerler/edl` clone
    (@ `2ce7cf2d8e7767e0d7f1bba9b25905a5095f85c4`); verify the loader sha `8cd89982…`.
 2. **Backup gate:** read `SCRUB` → assert 786432 B and pristine sha `fa066df8…`.
-3. **Distinct-marker write + read-back (the discriminating step):** write the marker image
-   (`backups/edl-loaders/scrub.marker.bin`, sha `822bfc0b…`) with `ORX_EDL_STATUS_VERBOSE=1`; read
-   back and assert `cmp == marker` — this proves the flash actually **changed**, not a silent no-op.
-   An `FS_ERR` (`0x10110`) bit still aborts (no fail-open). Record the raw OR/AND `NAND_FLASH_STATUS`;
-   a clean write whose OR has no `FS_ERR` bit confirms the mask on this chip (narrow it if a bit shows).
+3. **Distinct-marker write + read-back (the discriminating step):** construct a full-partition marker
+   distinct from the pristine bytes — reproducibly, e.g.
+   `python3 -c "import sys;open('scrub.marker.bin','wb').write((b'ORX-EDL-MARKER!\n'*49152)[:786432])"`
+   (786432 B, sha `822bfc0b…`) — write it with `ORX_EDL_STATUS_VERBOSE=1`; read back and assert
+   `cmp == marker` — this proves the flash actually **changed**, not a silent no-op. An `FS_ERR`
+   (`0x10110`) bit or a busy `fs & 0xF` still aborts (no fail-open). Record the raw erase/program
+   OR/AND `NAND_FLASH_STATUS`; a clean write whose OR has no `FS_ERR` bit confirms the mask on this
+   chip (narrow it if a bit shows).
 4. **Restore + verify:** write the pristine image back; read back and assert `cmp == pristine`.
 5. `edl reset` → cold-boot (`05c6:f626`) → `orx doctor` healthy.
 
-Procedure script: `backups/edl-loaders/RUNBOOK-hardened-verify.md`. A `boot`-class write (Step 3) sets
+The operator's convenience copies of the loader, marker and runbook live under `backups/edl-loaders/`
+(gitignored — device/loader artifacts are not committed), but the marker is reproducible from the
+one-liner above, so this procedure stands on its own from the repo. A `boot`-class write (Step 3) sets
 the blast-radius guard via `ORX_EDL_ALLOWED_BLOCKS=START:END_EXCLUSIVE` (no source edit); SCRUB-only
 by default. **Only after this passes** may T-OR-147 Step 3 precondition (a) be marked satisfied and the
 parent docs (`docs/FIRMWARE-MODIFICATION.md`, etc.) updated from PENDING to proven.

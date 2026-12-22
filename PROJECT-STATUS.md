@@ -47,7 +47,8 @@ of restating status. Updated at every sprint and phase boundary.
     [ref-docs/orbic-edl-nand-write-2026-12-21.md](ref-docs/orbic-edl-nand-write-2026-12-21.md). The
     **full hardened writer** (bad-block pre-scan, per-codeword OP_ERR/MPU_ERR/DEVICE_STS_ERR +
     erase-status + `memwrite()`-return aborts, per-block ECC re-assert, try/finally ECC re-assert) is
-    the committed production writer, but its **discriminating on-device verification is PENDING** --
+    the committed hardened writer (the intended production writer once verified), but its
+    **discriminating on-device verification is PENDING** --
     the earlier hardened run wrote the pristine image back (non-discriminating) and ran a pre-review
     form, so **Step 3 precondition (a) is not yet satisfied** until the committed patch is run on
     `scrub` with a distinct marker image. Hardened patch

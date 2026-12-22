@@ -122,9 +122,11 @@ PENDING.** The hardened `program_linout` -- bad-block pre-scan before any erase,
 `NAND_FLASH_STATUS` OP_ERR/MPU_ERR/DEVICE_STS_ERR checks, erase-status and `memwrite()`-return aborts,
 per-block ECC re-assert -- has NOT yet had a valid on-device proof: the earlier hardened run wrote the
 *pristine* image back (non-discriminating — a matching read-back can't tell "erased+reprogrammed" from
-"both silently failed") and ran a pre-review form of the code. Its production path (abort on an
-`FS_ERR` bit, else continue) is control-flow-identical to the Step-2 minimal writer, but **Step 3
-precondition (a) is not satisfied until** the exact committed patch is run on `scrub` with a **distinct
+"both silently failed") and ran a pre-review form of the code. Its production path runs the same
+nominal erase/program sequence as the Step-2 minimal writer, but adds new bus activity (bad-block
+pre-scan, per-block `nand_post`, thousands of extra status reads) and an unverified `FS_ERR` abort
+predicate, so **Step 3 precondition (a) is not satisfied until** the exact committed patch is run on
+`scrub` with a **distinct
 marker image** (marker → read-back == marker → restore pristine → read-back == pristine → cold boot),
 ideally with `ORX_EDL_STATUS_VERBOSE=1`. Patch:
 `re/edl-nand-write/edl-streaming-direct-write-hardened.patch`; record (incl. honesty note):
@@ -132,9 +134,10 @@ ideally with `ORX_EDL_STATUS_VERBOSE=1`. Patch:
 
 **Operating the hardened `w` command (environment variables).** The writer always aborts on an
 `FS_ERR` = `0x10110` `NAND_FLASH_STATUS` bit — OP_ERR (`0x10`) | MPU_ERR (`0x100`) | DEVICE_STS_ERR
-(`0x10000`, the NAND die's ONFI program/erase FAIL bit) — there is no fail-open path. Three opt-in
-env vars tune only logging / acceptance / blast-radius, never the abort (each parsed strictly, value
-`1`):
+(`0x10000`, the NAND die's ONFI program/erase FAIL bit), and also on a busy controller (`fs & 0xF`
+non-zero after the op) — there is no fail-open path. Three opt-in env vars tune only logging /
+acceptance / blast-radius, never the abort. The two booleans are parsed strictly as `0`/`1` (any other
+value is rejected); `ORX_EDL_ALLOWED_BLOCKS` takes `START:END_EXCLUSIVE`:
 
 - `ORX_EDL_STATUS_VERBOSE=1` — log the raw per-erase `NAND_FLASH_STATUS` and the OR **and** AND of all
   erase+program statuses (OR shows any-set bits incl. `FS_ERR`; AND shows stuck-low/active-low bits),
@@ -203,8 +206,9 @@ T-OR-147 (on a spare unit, as the proof; see the owner decision above) must:
    `NAND_FLASH_STATUS` **OP_ERR/MPU_ERR/DEVICE_STS_ERR** checks, `memwrite()`-return and erase-status
    aborts -- added **and itself re-verified on-device** (on `SCRUB`) exactly as Step 2 was proven
    (distinct marker image). **PENDING (see the status block above):** the committed hardened patch's
-   discriminating marker run has not yet been done; until it is, use
-   `edl-streaming-direct-write-hardened.patch` (never the minimal patch) and treat (a) as unmet.
+   discriminating marker run has not yet been done, so treat (a) as **unmet** — do not perform a
+   `boot`-class write yet. Running the `SCRUB` marker gate (with the hardened patch, never the minimal
+   one) is itself the step that clears (a).
    And (b) the target unit's own `boot` block range read from **its** MIBIB (do not assume this unit's
    blocks 95-125), set via **`ORX_EDL_ALLOWED_BLOCKS=START:END_EXCLUSIVE`** (e.g. `95:126`) — the `w`
    command forwards it to `program_linout` as `allowed`, so no source edit is needed — **replaced**,
