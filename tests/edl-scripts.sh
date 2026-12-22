@@ -60,6 +60,7 @@ EOF
 cat > "$T/bin/lsusb" <<'EOF'
 #!/bin/sh
 echo "Bus 001 Device 002: ID ${STUB_USB:-05c6:9008} Qualcomm"
+[ -z "${STUB_TWO:-}" ] || echo "Bus 001 Device 003: ID 05c6:9008 Qualcomm"
 EOF
 cat > "$T/loaders/QFirehose_nippynetworks_fbbb4fee" <<'EOF'
 #!/bin/sh
@@ -71,15 +72,18 @@ EOF
 echo '# ORX_RAWOOB' > "$T/edl/edlclient/Library/streaming_client.py"
 cat > "$T/edl/edl.py" <<'EOF'
 import os, sys
+assert "--memory=nand" in sys.argv and any(a.startswith("--loader=") for a in sys.argv)
 if sys.argv[1] == "printgpt":
     print(open(os.environ["STUB_MAP"]).read())
     sys.exit(int(os.environ.get("STUB_GPT_RC", "0")))
 else:
     name = os.path.basename(sys.argv[3]).split(".")[0]
+    start = [int(l.split()[1], 16) // 262144 for l in open(os.environ["STUB_MAP"]) if l.split()[:1] == [name]]
+    assert sys.argv[1] == "r" and os.environ.get("ORX_RAWOOB") == "1" and sys.argv[2] == f"{start[0]}:1"
     short = name == os.environ.get("STUB_SHORT")
     open(sys.argv[3], "wb").write(bytes(278528 - short))
     if name != os.environ.get("STUB_NODONE"):
-        print("RAWOOB done")
+        print("RAWOOB done: " + sys.argv[3])
 EOF
 chmod +x "$T/bin/lsusb" "$T/loaders/QFirehose_nippynetworks_fbbb4fee"
 for n in "${!EDL_PART[@]}"; do
@@ -124,6 +128,7 @@ for p in "${!EDL_PART[@]}"; do
 done
 yes_prompt() { printf 'y\n' | "$R" scrub "$T/backup"; }
 check "confirmation at the prompt" 0 "reported success for SCRUB" yes_prompt
+refuse "two devices in EDL" 1 "2 devices are in EDL" env STUB_TWO=1 "$R" boot "$T/backup" --yes
 refuse "empty partition" 1 "unknown partition ''" "$R" "" "$T/backup" --yes
 refuse "unknown partition" 1 "unknown partition" "$R" ../x "$T/backup" --yes
 cp -R "$T/backup" "$T/b2"; echo x | dd of="$T/b2/sbl.bin" conv=notrunc status=none

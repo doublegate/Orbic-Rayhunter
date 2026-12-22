@@ -42,7 +42,7 @@ done
 case "$PART" in
   boot | SCRUB) ;;
   *)
-    [ -n "$PART" ] && [ -n "${EDL_PART[$PART]:-}" ] || edl_die "unknown partition '$PART'"
+    if [ -z "$PART" ] || [ -z "${EDL_PART[$PART]:-}" ]; then edl_die "unknown partition '$PART'"; fi
     edl_die "refusing $PART: only boot and SCRUB may be written (see docs/EDL-NAND-RECOVERY.md)" ;;
 esac
 
@@ -55,7 +55,7 @@ IMG="$BACKUP/${PART,,}.bin"
 edl_verify_sha "$PROGRAMMER" "$EDL_SHA_FIREHOSE"
 echo "verifying the full backup in $BACKUP ..."
 edl_verify_full_backup "$BACKUP"
-IMG_SHA="$(sha256sum "$IMG")"; IMG_SHA="${IMG_SHA%% *}"
+IMG_SHA="$(grep -E "[ *](\./)?${PART,,}\.bin\$" "$BACKUP/SHA256SUMS" | head -n 1 | cut -c1-64)"
 edl_require_edl
 
 echo "About to ERASE and write $PART: blocks $START_BLOCK..$((START_BLOCK + NBLOCKS - 1)) from $IMG"
@@ -67,8 +67,8 @@ if [ "$YES" -ne 1 ]; then
 fi
 
 PKG="$(mktemp -d)"
-LOG="$(mktemp --tmpdir edl-restore-XXXXXX.log)"   # kept, for diagnosis
 trap 'rm -rf "$PKG"' EXIT
+LOG="$(mktemp --tmpdir edl-restore-XXXXXX.log)"   # kept, for diagnosis
 FH="$PKG/update/firehose"
 mkdir -p "$FH"
 cp "$PROGRAMMER" "$FH/prog_nand_firehose_9x07.mbn"

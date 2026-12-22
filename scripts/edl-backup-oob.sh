@@ -51,7 +51,7 @@ for name in "${ORDER[@]}"; do
   # edl.py can exit 0 after a failed command, so also require its completion line and the exact size.
   if ORX_RAWOOB=1 python3 -u "$EDL/edl.py" r "$start:$count" "$file" --loader="$LOADER" --memory=nand 2>&1 \
       | tee "$OUT/$name.log" \
-    && grep -q 'RAWOOB done' "$OUT/$name.log" && [ -f "$file" ] && [ "$(stat -c%s "$file")" -eq "$want" ]; then
+    && grep -q '^RAWOOB done: ' "$OUT/$name.log" && [ -f "$file" ] && [ "$(stat -c%s "$file")" -eq "$want" ]; then
     echo "  $want B"
   else
     rm -f "$file"

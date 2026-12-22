@@ -23,10 +23,12 @@ EDL_SHA_FIREHOSE=5bfdaffeac9d308f02da146cf04e671e157ccfaf20875d4b702697cc0a3b3a3
 edl_die() { echo "error: $*" >&2; exit 1; }
 
 edl_require_edl() {
-  local usb
+  local usb count
   command -v lsusb >/dev/null 2>&1 || edl_die "lsusb not found (install usbutils)"
   usb="$(lsusb)" || edl_die "lsusb failed"
-  grep -qi '05c6:9008' <<<"$usb" || edl_die "device not in EDL (05c6:9008)"
+  count="$(grep -ci '05c6:9008' <<<"$usb" || true)"
+  [ "$count" -ne 0 ] || edl_die "device not in EDL (05c6:9008)"
+  [ "$count" -eq 1 ] || edl_die "$count devices are in EDL; attach only the one you mean"
 }
 
 edl_verify_sha() {   # <file> <expected-sha256>
