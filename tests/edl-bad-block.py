@@ -66,6 +66,7 @@ class Sim:
             "NAND_DEV0_ECC_CFG": ECC,
         } | regs
         self.start = dict(self.reg)
+        self.reg |= {"NAND_ADDR0": 0, "NAND_ADDR1": 0}
         self.settings = types.SimpleNamespace(
             sectorsize=512,
             sectors_per_page=8,
@@ -121,7 +122,10 @@ class Sim:
         pass
 
     def set_address(self, block, page):
-        self.addr = (block, page)
+        self.regs.NAND_ADDR0 = (block * 64 + page) << 16 & 0xFFFFFFFF
+        self.regs.NAND_ADDR1 = (block * 64 + page) >> 16 & 0xFF
+        addr = self.reg["NAND_ADDR1"] << 16 | self.reg["NAND_ADDR0"] >> 16
+        self.addr = divmod(addr, 64)
 
     def block_erase(self, block):
         self.reading = False
@@ -139,7 +143,7 @@ def main():
 
     def case(name, sim, good=False):
         ok = sim.program_linout(126, bytes(3 * 64 * 4096), (126, 129), False)
-        restored = all(sim.reg[k] == v for k, v in sim.start.items())
+        restored = all(sim.reg[k] == v for k, v in sim.start.items() if "DEV0" in k)
         if ok is not good or sim.erased != (SCRUB if good else []) or not restored:
             fails.append(
                 f"{name}: returned {ok}, erased {sim.erased}, registers restored {restored}"
@@ -171,6 +175,16 @@ def main():
 
     for reg in ("NAND_DEV0_CFG1", "NAND_DEV0_ECC_CFG"):
         case(f"{reg} does not accept writes", Sim(stuck=(reg,)))
+    case("address does not accept writes", Sim(stuck=("NAND_ADDR0",)))
+    case("CFG0 with 512 data bytes", Sim(NAND_DEV0_CFG0=CFG0 & ~(4 << 9)))
+    case("ECC_CFG with 512 data bytes", Sim(NAND_DEV0_ECC_CFG=ECC & ~(4 << 16)))
+    if Sim(NAND_DEV0_CFG0=CFG0 | 3 << 19).block_is_bad(127) != 0:
+        fails.append("the unused Reed-Solomon size in CFG0 is not ignored")
+    for name, value in (("PAGESIZE", 2048), ("sectors_per_page", 4)):
+        sim = Sim()
+        setattr(sim.settings, name, value)
+        if sim.block_is_bad(127) is not None:
+            fails.append(f"{name}={value} is accepted")
     late = {"NAND_FLASH_STATUS": 0xE000B0}
     case(
         "read error in the last codeword of the last page",

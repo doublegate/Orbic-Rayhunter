@@ -1,8 +1,8 @@
 diff --git a/edlclient/Library/streaming.py b/edlclient/Library/streaming.py
-index 123d023..8a3621f 100755
+index 123d023..d84fa04 100755
 --- a/edlclient/Library/streaming.py
 +++ b/edlclient/Library/streaming.py
-@@ -694,6 +694,239 @@ class Streaming(metaclass=LogBase):
+@@ -694,6 +694,245 @@ class Streaming(metaclass=LogBase):
          self.nandwait()
          self.regs.NAND_DEV0_CFG0 = oldcfg
  
@@ -24,7 +24,7 @@ index 123d023..8a3621f 100755
 +        # 1 marker), 8-bit bus, marker at byte 373. Any other one would put the marker elsewhere.
 +        if not (valid(cfg0) and valid(cfg1) and valid(ecc)
 +                and self.settings.PAGESIZE == 4096 and self.settings.sectors_per_page == 8
-+                and cfg0 & 0x07FFFFC0 == 0x010409C0      # spare 2, UD 516, 8 codewords
++                and cfg0 & 0x0787FFC0 == 0x010409C0      # spare 2, UD 516, 8 codewords
 +                and cfg1 & 0x0801FFC2 == 0x08005D40      # BCH, marker byte 373, in the data area, x8
 +                and ecc & 0x03FF1F30 == 0x02040D10):     # 516 data bytes, 13 parity bytes, BCH-8
 +            self.error("block_is_bad: unsupported layout CFG0=%r CFG1=%r ECC_CFG=%r" % (cfg0, cfg1, ecc))
@@ -40,6 +40,12 @@ index 123d023..8a3621f 100755
 +                self.nand_reset()
 +                self.regs.NAND_FLASH_CMD = self.nanddevice.NAND_CMD_PAGE_READ_ALL
 +                self.set_address(block, page)
++                # A lost address write would leave the status of the previous, good block in place.
++                addr = block * self.settings.num_pages_per_blk + page
++                got = (self.regs.NAND_ADDR0, self.regs.NAND_ADDR1)
++                if got != (addr << 16 & 0xFFFFFFFF, addr >> 16 & 0xFF):
++                    self.error("block_is_bad: address of block %d page %d not accepted (%r)" % (block, page, got))
++                    return None
 +                for _ in range(8):
 +                    self.regs.NAND_EXEC_CMD = 1
 +                    self.nandwait()

@@ -28,7 +28,8 @@
   (`FS_ERR=0x10110`) checks, erase-status and `memwrite()`-return aborts, and a per-block ECC
   re-assert; the write loop is wrapped so `nand_post()` always re-asserts ECC on exit, and it also
   aborts on a busy controller (`fs & 0xF`). The **write mechanism is proven on-device (2026-12-21)**:
-  the patch as committed that day (its bad-block pre-scan has since been replaced, see Fixed) wrote a **distinct marker** to the primary's `scrub` that read back byte-identical (flash
+  the patch as committed that day (its bad-block pre-scan has since been replaced, see Fixed)
+  wrote a **distinct marker** to the primary's `scrub` that read back byte-identical (flash
   actually changed, not a silent no-op), `scrub` was restored to pristine, and the unit cold-booted
   healthy; verbose characterization showed `FS_ERR` never fires on a good write (erase `0x00E000A0`,
   program OR `0x00E070A0`). This satisfies precondition (a)'s write mechanism; before a `boot`-class
