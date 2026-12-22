@@ -140,10 +140,11 @@ check two things, and says so before asking for confirmation: that the unit runs
 dump skips a bad block, so the image then ends with data from beyond the partition while still having
 the right size.
 
-On the primary, `TZ`, `efs2_bak`, `modem` and `system` have blocks that read as all zeros in the raw
-capture, which looks like bad blocks. In `modem` the logical image is shifted by one block from that
-point. Do not write those images back whole with any tool. No zero-reading block was seen in `boot`
-or `SCRUB`.
+On the primary, `modem` (block 42) and `system` (blocks 695, 950, 951; all partition-relative) have
+blocks that read as all zeros in the raw capture, which looks like bad blocks. In `modem` the logical
+image is shifted by one block from that point. Do not write those images back whole with any tool. No
+such block was seen in the other partitions. (`TZ` and `efs2_bak` were listed here at first; that was
+wrong, their images match the raw capture exactly.)
 
 ## Raw captures
 
@@ -157,15 +158,22 @@ logical data and codeword 7 holds 484 B; spare and parity follow.
 
 Limits:
 
-- **Not the complete OOB.** The last 12 B of every codeword are the same constant in all 17 files, so
-  they are not flash content. About 532 B per codeword is real.
+- **Not the complete OOB.** The last 13 B of every codeword are the same constant, even on erased
+  pages, so they are not flash content. 531 B per codeword is real: 516 data, 13 parity, 2 spare. On
+  flash a codeword is 532 B: the controller strips one bad-block marker byte and reports it separately.
 - **Not ECC-corrected.** Expect scattered single-bit differences from the logical images.
+- **Checkable offline.** The parity is BCH-8 over the 516 data bytes: `data * x^104 mod g(x)`, GF(2^13)
+  with primitive polynomial `0x201b`, most significant bit first, no inversion.
 - **Bad blocks are included**, while logical dumps skip them, so offsets differ after a bad block.
 
 How the 2026-12-22 capture compares with the logical images of 2026-11-28:
 
+- Every codeword in all 17 files passes the parity check or is correctable (at most 2 wrong bits), or
+  is erased. All-zero codewords have all-zero parity, so the zero-reading blocks of `modem` and `system`
+  pass too: a pass does not show that a block is good.
+- `SBL`, `MIBIB`, `aboot`, `boot`, `SCRUB`, `recovery`, `sec`, `RPM`, `misc`, `dynamic_nv`, `efs2_bak`
+  and `TZ`: identical after ECC correction.
 - `modem` and `recoveryfs`: every UBI block matches to within 64 bits.
-- `recovery`: matches in all sampled pages of every block, to within one bit per page.
 - `system` and `usrdata`: UBI blocks have moved and been rewritten since November, so they must be
   compared by UBI block number. Nearly all blocks with an unchanged sequence number match; two in
   `system` do not, which later in-place UBIFS appends could explain (not confirmed). Rewritten blocks
@@ -173,9 +181,29 @@ How the 2026-12-22 capture compares with the logical images of 2026-11-28:
 - `boot`, `SCRUB`, `aboot`: identical data always has identical parity, apart from blank (all-FF)
   codewords in `aboot`, which occur both erased and programmed.
 
-A raw write/read round trip matched on `SCRUB`, but the ECC-on read that followed failed and no
-raw-written partition has been booted. Until a raw write passes a normal ECC-on read, use the
-logical images for any restore.
+Whether a raw write restores correctly is **untested**. A raw write/read round trip matched on `SCRUB`,
+but `SCRUB` held scrambled data by then, and the normal read that followed stopped at the partition
+table without reading `SCRUB`. The streaming loader could not have settled it anyway: its normal read
+only logs ECC errors at debug level. The deciding test is an 8-bit ECC read through the firehose
+programmer. Until that passes, use the logical images for any restore.
+
+### Bad-block check in the streaming writers
+
+`check_block()` in bkerler/edl never reads the flash: it sets `NAND_FLASH_EXEC`, which is not a mapped
+register (qtools, its origin, writes `nand_exec`). It would also look only at the first codeword, while
+the marker on this layout is in the last. The hardened patch used it until 2026-12-22, so its pre-scan
+could not detect anything. It now uses its own `block_is_bad()`, which works like the Linux driver for
+this controller: ECC off, the read's status checked, the marker of the last codeword, first and second
+page (where Linux expects markers on Toshiba SLC parts). It refuses to write if a register read fails or
+if the controller is not set to this chip's 8-bit layout. That layout is what the 2026-12-22 captures
+imply: they only decode with 532-byte codewords. If the check refuses on the device, the registers it
+prints show the actual setup.
+
+`tests/edl-bad-block.py` runs it against a simulated controller. It counts as proven once it flags a block
+that is really bad on a device (T-OR-240).
+
+The minimal `edl-streaming-direct-write.patch` is kept as it was run and still has the old check. Do not
+use it to write anything but `SCRUB`.
 
 ## Do not re-derive
 

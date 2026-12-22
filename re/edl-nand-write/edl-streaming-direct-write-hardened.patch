@@ -1,11 +1,72 @@
 diff --git a/edlclient/Library/streaming.py b/edlclient/Library/streaming.py
-index 123d023..db42e0e 100755
+index 123d023..d84fa04 100755
 --- a/edlclient/Library/streaming.py
 +++ b/edlclient/Library/streaming.py
-@@ -694,6 +694,184 @@ class Streaming(metaclass=LogBase):
+@@ -694,6 +694,245 @@ class Streaming(metaclass=LogBase):
          self.nandwait()
          self.regs.NAND_DEV0_CFG0 = oldcfg
  
++    def block_is_bad(self, block):
++        # 1 = marked bad, 0 = good, None = cannot tell (callers must treat that as bad).
++        # Used instead of check_block(), which sets NAND_FLASH_EXEC: that is not a mapped register, so
++        # it never reads the flash (qtools writes nand_exec there), and it looks at the first codeword.
++        # As in Linux (qcom_nandc_block_bad, nand_toshiba): ECC off, status checked, marker taken from
++        # the last codeword, first and second page. Unlike Linux, which finds the marker in the data
++        # buffer, and like qtools, it is read from NAND_BUFFER_STATUS[23:16]: in this layout the
++        # controller strips it (flash byte PAGESIZE) from the data.
++        def valid(v):   # mempeek() returns -1 on failure; all-ones is a dead bus
++            return type(v) is int and 0 <= v < 0xFFFFFFFF
++
++        cfg0 = self.regs.NAND_DEV0_CFG0
++        cfg1 = self.regs.NAND_DEV0_CFG1
++        ecc = self.regs.NAND_DEV0_ECC_CFG
++        # Only this layout is supported: 8 codewords of 532 B (516 data, 13 BCH-8 parity, 2 spare,
++        # 1 marker), 8-bit bus, marker at byte 373. Any other one would put the marker elsewhere.
++        if not (valid(cfg0) and valid(cfg1) and valid(ecc)
++                and self.settings.PAGESIZE == 4096 and self.settings.sectors_per_page == 8
++                and cfg0 & 0x0787FFC0 == 0x010409C0      # spare 2, UD 516, 8 codewords
++                and cfg1 & 0x0801FFC2 == 0x08005D40      # BCH, marker byte 373, in the data area, x8
++                and ecc & 0x03FF1F30 == 0x02040D10):     # 516 data bytes, 13 parity bytes, BCH-8
++            self.error("block_is_bad: unsupported layout CFG0=%r CFG1=%r ECC_CFG=%r" % (cfg0, cfg1, ecc))
++            return None
++        try:
++            self.regs.NAND_DEV0_ECC_CFG = ecc | 1
++            self.regs.NAND_DEV0_CFG1 = cfg1 | 1
++            off = (self.regs.NAND_DEV0_ECC_CFG, self.regs.NAND_DEV0_CFG1)
++            if off != (ecc | 1, cfg1 | 1):
++                self.error("block_is_bad: could not switch ECC off (ECC_CFG, CFG1 = %r)" % (off,))
++                return None
++            for page in (0, 1):
++                self.nand_reset()
++                self.regs.NAND_FLASH_CMD = self.nanddevice.NAND_CMD_PAGE_READ_ALL
++                self.set_address(block, page)
++                # A lost address write would leave the status of the previous, good block in place.
++                addr = block * self.settings.num_pages_per_blk + page
++                got = (self.regs.NAND_ADDR0, self.regs.NAND_ADDR1)
++                if got != (addr << 16 & 0xFFFFFFFF, addr >> 16 & 0xFF):
++                    self.error("block_is_bad: address of block %d page %d not accepted (%r)" % (block, page, got))
++                    return None
++                for _ in range(8):
++                    self.regs.NAND_EXEC_CMD = 1
++                    self.nandwait()
++                    fs = self.regs.NAND_FLASH_STATUS
++                    if not valid(fs) or fs & 0x11F:   # busy, OP_ERR or MPU_ERR
++                        self.error("block_is_bad: read of block %d page %d failed (NAND_FLASH_STATUS=%r)" %
++                                   (block, page, fs))
++                        return None
++                status = self.regs.NAND_BUFFER_STATUS
++                if not valid(status):
++                    self.error("block_is_bad: no marker status for block %d page %d (%r)" % (block, page, status))
++                    return None
++                if (status >> 16) & 0xFF != 0xFF:
++                    self.error("block_is_bad: block %d page %d is marked bad (NAND_BUFFER_STATUS=0x%08X)" %
++                               (block, page, status))
++                    return 1
++            return 0
++        finally:
++            self.regs.NAND_DEV0_CFG1 = cfg1
++            self.regs.NAND_DEV0_ECC_CFG = ecc
++
 +    def program_linout(self, start_block, data, allowed=(126, 129), info=True, verbose=False):
 +        # Direct ECC-regenerating NAND program of a logical (no-OOB) image to a block
 +        # range, mirroring qtools qwdirect w_linout. Addresses blocks directly (no
@@ -90,13 +151,13 @@ index 123d023..db42e0e 100755
 +        progbar = progress(1)
 +        try:
 +            # Pre-scan ALL target blocks for factory bad blocks BEFORE erasing anything, so a bad
-+            # block aborts before any destructive op. check_block() returns 1=bad, 0=good; a non-int
++            # block aborts before any destructive op. block_is_bad() returns 1=bad, 0=good; a non-int
 +            # (None/False from a transport/loader error) is treated as NOT-good (fail closed, since
 +            # `False != 0` is False in Python and would otherwise pass a bad/unreadable block).
 +            for b in range(nblocks):
-+                rc = self.check_block(start_block + b)
++                rc = self.block_is_bad(start_block + b)
 +                if type(rc) is not int or rc != 0:
-+                    self.error("program_linout: block %d bad or unreadable (check_block=%r); "
++                    self.error("program_linout: block %d bad or unreadable (block_is_bad=%r); "
 +                               "aborting before any erase" % (start_block + b, rc))
 +                    return False
 +            self.nand_post()  # ECC on (BCH + R-S)

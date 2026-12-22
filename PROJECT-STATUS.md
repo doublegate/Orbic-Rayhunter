@@ -46,10 +46,11 @@ of restating status. Updated at every sprint and phase boundary.
     style), block-bounded. Patch in `re/edl-nand-write/edl-streaming-direct-write.patch`; full record
     [ref-docs/orbic-edl-nand-write-2026-12-21.md](ref-docs/orbic-edl-nand-write-2026-12-21.md). The
     **full hardened writer** (bad-block pre-scan, per-codeword OP_ERR/MPU_ERR/DEVICE_STS_ERR +
-    erase-status + `memwrite()`-return aborts, per-block ECC re-assert, try/finally ECC re-assert) is
-    the production EDL writer, whose write mechanism was **PROVEN on-device 2026-12-21** by running
-    the committed patch's executable code (the tested file differed only in a since-removed comment) on
-    the primary's `scrub` with a **distinct marker image** -- the marker read back byte-identical
+    erase-status + `memwrite()`-return aborts, per-block ECC re-assert, try/finally ECC re-assert) was
+    the production EDL writer until 2026-12-22 (never use it for boot-class partitions); its write
+    mechanism was **PROVEN on-device 2026-12-21** by running
+    the patch as committed that day (its bad-block pre-scan never read the flash; it was replaced on
+    2026-12-22, and the replacement is simulated only) on the primary's `scrub` with a **distinct marker image** -- the marker read back byte-identical
     (flash actually changed, not a silent no-op), `scrub` was restored pristine, the unit cold-booted
     healthy, and verbose characterization showed `FS_ERR=0x10110` never fires on a good write; so
     **Step 3 precondition (a)'s write mechanism is satisfied** (two gaps remain before a `boot` write:
@@ -470,7 +471,7 @@ write-restore proof (T-OR-147). Phases 8-14 (v2.1.0-v3.0.0) are planned in
 
 | Risk | Impact | Mitigation |
 |---|---|---|
-| Offline unbrick is proven for `boot` only (T-OR-239, 2026-12-22): the streaming writer (4-bit BCH) bricked the primary's `boot`, and **QFirehose + the firehose programmer** (8-bit) recovered it | restoring any other partition is untested; `modem`, `TZ`, `efs2_bak` and `system` appear to have bad blocks, so their logical images must not be written whole; the streaming writer bricks boot-class partitions | `scripts/edl-restore.sh` needs a verified full backup and writes only `boot` or `SCRUB`; raw captures are experimental and not restorable yet (T-OR-240); [docs/EDL-NAND-RECOVERY.md](docs/EDL-NAND-RECOVERY.md) |
+| Offline unbrick is proven for `boot` only (T-OR-239, 2026-12-22): the streaming writer (4-bit BCH) bricked the primary's `boot`, and **QFirehose + the firehose programmer** (8-bit) recovered it | restoring any other partition is untested; `modem` and `system` appear to have bad blocks, so their logical images must not be written whole; the streaming writer bricks boot-class partitions | `scripts/edl-restore.sh` needs a verified full backup and writes only `boot` or `SCRUB`; raw captures are experimental and not restorable yet (T-OR-240); [docs/EDL-NAND-RECOVERY.md](docs/EDL-NAND-RECOVERY.md) |
 | No public report of the current network installer on V1.2.0 | install may fail; fallback `orbic-usb` has bricked units | Phase 2 rehearsal with restore; USB only with warnings |
 | A root shell is needed to take the backup | the first device action precedes the backup | use the least invasive network shell; check what it persists (T-OR-013) |
 | Verizon OTA (newer builds up to V1.3.2) with an active SIM | may remove the install or close the root path; not reversible | OTA block before the SIM goes in (T-OR-018) |
@@ -492,8 +493,8 @@ write-restore proof (T-OR-147). Phases 8-14 (v2.1.0-v3.0.0) are planned in
    preservation (T-OR-173).
 4. Active-SIM work as soon as a SIM is activated: T-OR-019 (0x11EB), T-OR-061 (true-positive
    calibration), T-OR-150 (OTA suppression under an active SIM).
-5. T-OR-240: prove a raw-OOB restore on `SCRUB` (raw write, then a normal ECC-on read) before any
-   raw write to another partition. T-OR-147 Step 3 closed on 2026-12-22 (`boot` recovered via
+5. T-OR-240: prove a raw-OOB restore on `SCRUB` (raw write, then an 8-bit ECC read through the
+   firehose programmer) before any raw write to another partition. T-OR-147 Step 3 closed on 2026-12-22 (`boot` recovered via
    QFirehose, T-OR-239).
 
 ## Next steps

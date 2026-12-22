@@ -28,8 +28,8 @@
   (`FS_ERR=0x10110`) checks, erase-status and `memwrite()`-return aborts, and a per-block ECC
   re-assert; the write loop is wrapped so `nand_post()` always re-asserts ECC on exit, and it also
   aborts on a busy controller (`fs & 0xF`). The **write mechanism is proven on-device (2026-12-21)**:
-  the committed patch's executable code (the tested file differed only in a since-removed status
-  comment) wrote a **distinct marker** to the primary's `scrub` that read back byte-identical (flash
+  the patch as committed that day (its bad-block pre-scan has since been replaced, see Fixed)
+  wrote a **distinct marker** to the primary's `scrub` that read back byte-identical (flash
   actually changed, not a silent no-op), `scrub` was restored to pristine, and the unit cold-booted
   healthy; verbose characterization showed `FS_ERR` never fires on a good write (erase `0x00E000A0`,
   program OR `0x00E070A0`). This satisfies precondition (a)'s write mechanism; before a `boot`-class
@@ -41,6 +41,16 @@
   negative/inverted range; SCRUB-only by default).
   Patch: `re/edl-nand-write/edl-streaming-direct-write-hardened.patch`; record:
   `ref-docs/orbic-edl-nand-write-hardened-2026-12-21.md`.
+
+### Fixed
+
+- The hardened EDL NAND writer's bad-block pre-scan never read the flash (a misnamed register in
+  bkerler/edl's `check_block()`), so a marked block would have been erased. It now uses its own check
+  that reads the marker and refuses to write when it cannot tell. Tested in simulation only
+  (`tests/edl-bad-block.py`, run in CI; T-OR-240).
+- EDL recovery docs: raw restore is untested, not failed; `TZ` and `efs2_bak` have no skipped blocks; the
+  8-bit parity can be checked offline. See
+  `ref-docs/orbic-edl-qfirehose-recovery-errata-2026-12-22.md`.
 
 ## [2.5.1] - 2026-12-21
 
