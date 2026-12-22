@@ -74,7 +74,7 @@ warning.
 2. **Backup gate:** read `SCRUB` → assert 786432 B and pristine sha `fa066df8…`.
 3. **Distinct-marker write + read-back (the discriminating step):** construct a full-partition marker
    distinct from the pristine bytes — reproducibly, e.g.
-   `python3 -c "import sys;open('scrub.marker.bin','wb').write((b'ORX-EDL-MARKER!\n'*49152)[:786432])"`
+   `python3 -c "open('scrub.marker.bin','wb').write(b'ORX-EDL-MARKER!\n'*49152)"` (16 B × 49152 = 786432 B)
    (786432 B, sha `822bfc0b…`) — write it with `ORX_EDL_STATUS_VERBOSE=1`; read back and assert
    `cmp == marker` — this proves the flash actually **changed**, not a silent no-op. An `FS_ERR`
    (`0x10110`) bit or a busy `fs & 0xF` still aborts (no fail-open). Record the raw erase/program
@@ -94,3 +94,27 @@ by default. This gate **passed** on 2026-12-21 (results above), so T-OR-147 Step
 Now verified, this writer is the prerequisite for **T-OR-147 Step 3** (the spare-first `boot`-class
 induce-failure → restore → cold-boot), which needs exactly these status/bad-block gates.
 See [orbic-edl-nand-write-2026-12-21.md](orbic-edl-nand-write-2026-12-21.md).
+
+## Known limitations / deferred hardening (before a `boot`-class Step-3 write)
+
+What the SCRUB marker run **did not** prove, and hardening deferred to the Step-3-spare cycle (which
+re-verifies on-device anyway). Until then, the **mandatory whole-partition read-back + `cmp`** is the
+real success oracle — it catches any write failure these gaps could miss:
+
+- **`check_block` bad-block DETECTION is unverified on this layout.** SCRUB's 3 blocks are healthy, so
+  the run proved no *false positive*, not that `check_block` *detects* a factory bad block on this
+  4 KiB-page / 516-B-codeword NAND (the BBM may sit in the last codeword, and some vendors also mark
+  page 1 / the last page). Verify the BBM offset/page coverage against the chip datasheet (or a known
+  bad block) before relying on the pre-scan for a `boot` write.
+- **Status checks are active-high only.** `FS_ERR=0x10110` + `fs & 0xF` would pass a zeroed read
+  (`0x0`) or a write-protected die (WP_N bit 23 low). Characterization showed bit 23 is **high**
+  (write-enabled) on this chip, so a future hardening should also require `fs & 0x800000` (and reject
+  `fs == 0`). `nandwait()` can also exit early on a transient `False` read; patching it to fail closed
+  on a non-`int` read would close the `block_erase` window.
+- **`ORX_EDL_ALLOWED_BLOCKS` is containment + exact-start, not exact-length.** Requiring
+  `(a0, a1) == (start_block, start_block + partition_length)` would also catch an oversized `END`
+  typo. The `allowed` guard also uses `isinstance` (accepts `bool`) for direct Python callers (inert
+  via the CLI, which parses `int`).
+- **Register setters discard `memwrite()`/`__setattr__` returns.** A dropped `NAND_EXEC_CMD` could
+  leave the previous codeword's passing status in place — which is exactly why the whole-partition
+  read-back is mandatory, not optional.
