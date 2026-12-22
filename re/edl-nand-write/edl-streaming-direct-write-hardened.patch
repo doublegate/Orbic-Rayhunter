@@ -1,8 +1,8 @@
 diff --git a/edlclient/Library/streaming.py b/edlclient/Library/streaming.py
-index 123d023..f7f117a 100755
+index 123d023..a6e15a4 100755
 --- a/edlclient/Library/streaming.py
 +++ b/edlclient/Library/streaming.py
-@@ -694,6 +694,135 @@ class Streaming(metaclass=LogBase):
+@@ -694,6 +694,159 @@ class Streaming(metaclass=LogBase):
          self.nandwait()
          self.regs.NAND_DEV0_CFG0 = oldcfg
  
@@ -26,27 +26,32 @@ index 123d023..f7f117a 100755
 +        # It keeps the minimal version's pure-Python guards (empty-image reject, fail-closed
 +        # geometry check, tightened `allowed` default, `ss+oobsize` buffer, clamped progress).
 +        #
-+        # ON-DEVICE PROVEN (2026-12-21, primary SCRUB): the production path here (abort on a
-+        # 0x110 bit, else continue) is control-flow-identical to the fatal-path write that
-+        # round-tripped byte-identically with no 0x110 bit and cold-booted healthy. The
-+        # review-added `verbose` logging and the caller's partial-image fail-closed are inert
-+        # on that proven path and were not separately re-run on hardware.
++        # VERIFICATION STATUS: the Step-2 write path (minimal patch) was proven on 2026-12-21 with a
++        # DISTINCT marker image. THIS hardened patch has NOT yet had a valid discriminating on-device
++        # run -- the earlier hardened run wrote the pristine image back (non-discriminating) and used a
++        # pre-review form of this code. The gate before this clears T-OR-147 Step 3 precondition (a) is
++        # a distinct-marker run of THIS committed patch on SCRUB (write marker -> read-back == marker
++        # -> restore pristine -> read-back == pristine -> cold boot), with ORX_EDL_STATUS_VERBOSE=1 to
++        # record the real NAND_FLASH_STATUS. The production path (abort on FS_ERR, else continue) is
++        # control-flow-identical to the proven minimal writer.
 +        #
-+        # `verbose` (default False): when True, logs the raw NAND_FLASH_STATUS per erase block and
-+        # the OR of all program-codeword statuses (`cw_status`, logged once at the end, or on the
-+        # codeword-abort path) -- via self.error, which survives edl.py's non-debug ERROR floor --
-+        # so a known-good write reveals this chip's real post-op status for characterization on a
-+        # new chip/partition. It does NOT change control flow: a 0x110 (OP_ERR|MPU_ERR) bit ALWAYS
-+        # aborts the write (returns False), verbose or not -- there is no fail-open mode. The
-+        # `w` command sets verbose from ORX_EDL_STATUS_VERBOSE=1. The 0x110 mask was
-+        # characterized on this chip's SCRUB by the production (non-verbose) write completing
-+        # with no error bit; read-back + SHA/cmp is the success oracle regardless.
++        # `verbose` (default False): when True, logs the raw NAND_FLASH_STATUS per erase block and the
++        # OR and AND of all erase+program statuses (at end-of-write, and on an abort) -- via self.error
++        # (prefixed "VERBOSE (not a failure)" so log scrapers do not mistake it for an error), which
++        # survives edl.py's non-debug ERROR floor -- so a known-good write reveals this chip's real
++        # post-op status: OR shows any-set bits (incl. the FS_ERR mask), AND shows stuck-low/active-low
++        # bits. It does NOT change control flow: an FS_ERR bit ALWAYS aborts (returns False), verbose
++        # or not -- there is no fail-open mode. The `w` command sets verbose from ORX_EDL_STATUS_VERBOSE=1.
 +        #
 +        # `allowed` defaults to SCRUB's exact blocks (126..128; end-exclusive 129) -- a hard
 +        # blast-radius guard. A caller writing a different partition (e.g. the spare-first
 +        # boot drill, T-OR-147 Step 3) MUST REPLACE this with that partition's exact
 +        # (start, end-exclusive) range read from the target unit's own MIBIB; never widen it.
-+        FS_ERR = 0x110  # NAND_FLASH_STATUS: OP_ERR (0x10) | MPU_ERR (0x100)
++        # NAND_FLASH_STATUS fatal mask: OP_ERR (0x10) | MPU_ERR (0x100) | DEVICE_STS_ERR (0x10000,
++        # bit 16 = the NAND die's ONFI program/erase FAIL bit, which is 0 after a successful op).
++        # ORX_EDL_STATUS_VERBOSE logs the full raw status (OR and AND) so these are confirmed clear
++        # on a good write for this chip.
++        FS_ERR = 0x10110
 +        if not data:
 +            self.error("program_linout: empty image, nothing to write")
 +            return False
@@ -70,28 +75,39 @@ index 123d023..f7f117a 100755
 +            self.error("program_linout: refusing blocks %d..%d outside allowed %r" %
 +                       (start_block, start_block + nblocks - 1, allowed))
 +            return False
-+        # Pre-scan ALL target blocks for factory bad blocks BEFORE erasing anything, so a
-+        # bad block aborts before any destructive op. check_block() returns 1=bad, 0=good.
-+        for b in range(nblocks):
-+            if self.check_block(start_block + b) != 0:
-+                self.error("program_linout: block %d is bad; aborting before any erase" %
-+                           (start_block + b))
-+                return False
-+        self.nand_post()  # ECC on (BCH + R-S)
 +        pos = 0
 +        total = len(data)
-+        cw_status = 0  # OR of every program-codeword NAND_FLASH_STATUS, for the verbose summary
++        cw_or = 0            # OR of every program-codeword NAND_FLASH_STATUS (any-set / stuck-high bits)
++        cw_and = 0xFFFFFFFF  # AND of the same (reveals active-low / stuck-low bits in verbose mode)
 +        progbar = progress(1)
 +        try:
++            # Pre-scan ALL target blocks for factory bad blocks BEFORE erasing anything, so a bad
++            # block aborts before any destructive op. check_block() returns 1=bad, 0=good; a non-int
++            # (None/False from a transport/loader error) is treated as NOT-good (fail closed, since
++            # `False != 0` is False in Python and would otherwise pass a bad/unreadable block).
++            for b in range(nblocks):
++                rc = self.check_block(start_block + b)
++                if type(rc) is not int or rc != 0:
++                    self.error("program_linout: block %d bad or unreadable (check_block=%r); "
++                               "aborting before any erase" % (start_block + b, rc))
++                    return False
++            self.nand_post()  # ECC on (BCH + R-S)
 +            for b in range(nblocks):
 +                block = start_block + b
 +                self.block_erase(block)
 +                fs = self.regs.NAND_FLASH_STATUS
-+                if verbose:
-+                    self.error("program_linout: erase block %d NAND_FLASH_STATUS=0x%08X" % (block, fs))
-+                if fs & FS_ERR:
-+                    self.error("program_linout: erase block %d FAILED NAND_FLASH_STATUS=0x%08X (OP_ERR|MPU_ERR)" %
++                if not isinstance(fs, int):
++                    self.error("program_linout: erase block %d -- NAND_FLASH_STATUS read failed (%r)" %
 +                               (block, fs))
++                    return False
++                cw_or |= fs
++                cw_and &= fs
++                if verbose:
++                    self.error("program_linout VERBOSE (not a failure): erase block %d NAND_FLASH_STATUS=0x%08X" %
++                               (block, fs))
++                if fs & FS_ERR:
++                    self.error("program_linout: erase block %d FAILED NAND_FLASH_STATUS=0x%08X "
++                               "(OP_ERR|MPU_ERR|DEVICE_STS_ERR)" % (block, fs))
 +                    return False
 +                self.nand_post()  # re-assert ECC config after erase, per block
 +                for page in range(ppb):
@@ -118,19 +134,27 @@ index 123d023..f7f117a 100755
 +                        self.regs.NAND_EXEC_CMD = 1
 +                        self.nandwait()
 +                        fs = self.regs.NAND_FLASH_STATUS  # per-codeword: each EXEC overwrites the status
-+                        cw_status |= fs  # OR-accumulate for the verbose characterization summary
++                        if not isinstance(fs, int):
++                            self.error("program_linout: block %d page %d codeword %d -- NAND_FLASH_STATUS "
++                                       "read failed (%r)" % (block, page, sector, fs))
++                            return False
++                        cw_or |= fs    # any-set bits across codewords
++                        cw_and &= fs   # stuck-low bits across codewords (active-low status)
 +                        if fs & FS_ERR:
-+                            self.error("program_linout: program block %d page %d codeword %d "
-+                                       "FAILED NAND_FLASH_STATUS=0x%08X (OP_ERR|MPU_ERR)" % (block, page, sector, fs))
++                            self.error("program_linout: program block %d page %d codeword %d FAILED "
++                                       "NAND_FLASH_STATUS=0x%08X (OP_ERR|MPU_ERR|DEVICE_STS_ERR)" %
++                                       (block, page, sector, fs))
 +                            if verbose:
-+                                self.error("program_linout: program-codeword status OR so far = 0x%08X" % cw_status)
++                                self.error("program_linout VERBOSE: codeword status OR=0x%08X AND=0x%08X so far" %
++                                           (cw_or, cw_and))
 +                            return False
 +                    progbar.show_progress(prefix="Write", pos=min(pos, total), total=total, display=info)
 +            progbar.show_progress(prefix="Write", pos=total, total=total, display=info)
 +            if verbose:
-+                self.error("program_linout: verbose characterization -- OR of all program-codeword "
-+                           "NAND_FLASH_STATUS over %d blocks = 0x%08X (0x110 bits => OP_ERR/MPU_ERR)" %
-+                           (nblocks, cw_status))
++                self.error("program_linout VERBOSE (not a failure): over %d blocks, erase+program "
++                           "NAND_FLASH_STATUS OR=0x%08X AND=0x%08X (OR & 0x10110 => a set OP_ERR/"
++                           "MPU_ERR/DEVICE_STS_ERR bit; bits clear in AND were low on some op)" %
++                           (nblocks, cw_or, cw_and))
 +        finally:
 +            self.nand_post()  # always re-assert ECC-on config on exit (success or early abort)
 +        return True
@@ -139,10 +163,10 @@ index 123d023..f7f117a 100755
          nandcstate = {}
          for i in range(0, 0xec, 4):
 diff --git a/edlclient/Library/streaming_client.py b/edlclient/Library/streaming_client.py
-index 22600ff..a4c8fab 100644
+index 22600ff..c0bdae5 100644
 --- a/edlclient/Library/streaming_client.py
 +++ b/edlclient/Library/streaming_client.py
-@@ -383,88 +383,85 @@ class streaming_client(metaclass=LogBase):
+@@ -383,88 +383,106 @@ class streaming_client(metaclass=LogBase):
                  else:
                  """
                  rpartitions = self.streaming.get_partitions(partitionfilename or "")
@@ -174,14 +198,16 @@ index 22600ff..a4c8fab 100644
 +                    spartition = rpartitions[partitionname]
 +                    offset = spartition["offset"]
 +                    length = spartition["length"]
-+                    blocksize = (self.streaming.settings.num_pages_per_blk *
-+                                 self.streaming.settings.PAGESIZE)
-+                    # Fail closed on non-positive geometry BEFORE any `length * blocksize`
-+                    # size math (a zero gives a confusing oversize error; a negative length
-+                    # from malformed metadata would pass a negative size to rf.read()).
-+                    if length <= 0 or blocksize <= 0 or offset < 0:
-+                        self.error(f"Refusing {partitionname}: bad geometry "
-+                                   f"(offset={offset}, length={length} blocks, blocksize={blocksize} B).")
++                    ppb_g = self.streaming.settings.num_pages_per_blk
++                    psize_g = self.streaming.settings.PAGESIZE
++                    blocksize = ppb_g * psize_g
++                    # Fail closed on non-positive geometry BEFORE any `length * blocksize` size math
++                    # (a zero gives a confusing oversize error; a negative value from malformed
++                    # metadata would pass a negative size to rf.read()). Check each factor > 0 so a
++                    # double-negative product can't slip through.
++                    if length <= 0 or ppb_g <= 0 or psize_g <= 0 or offset < 0:
++                        self.error(f"Refusing {partitionname}: bad geometry (offset={offset}, "
++                                   f"length={length} blocks, pages/blk={ppb_g}, pagesize={psize_g}).")
 +                        return False
 +                    start_block = offset  # streaming partition offset/length are in blocks
 +                    # Reject oversize before reading, so an accidentally huge file is not
@@ -203,6 +229,9 @@ index 22600ff..a4c8fab 100644
 +                    except OSError as err:
 +                        self.error(f"Failed to access {filename}: {err}")
 +                        return False
++                    if len(filedata) == 0:
++                        self.error(f"{filename} is empty; nothing to write to {partitionname}.")
++                        return False
 +                    if len(filedata) > length * blocksize:
 +                        self.error(f"Error: {filename} exceeds partition {partitionname} "
 +                                   f"({length * blocksize} B).")
@@ -211,7 +240,7 @@ index 22600ff..a4c8fab 100644
 +                        # Fail closed: a truncated image leaves trailing partition blocks
 +                        # unerased (stale) and a whole-partition read-back can't match. On a
 +                        # device with no software unbrick path, refuse unless explicitly opted in.
-+                        if os.environ.get("ORX_EDL_ALLOW_PARTIAL", "") in ("1", "true", "True"):
++                        if os.environ.get("ORX_EDL_ALLOW_PARTIAL", "").strip() == "1":
 +                            self.printer(f"WARNING: {filename} ({len(filedata)} B) < partition "
 +                                         f"{partitionname} ({length * blocksize} B); trailing blocks "
 +                                         f"left unerased (ORX_EDL_ALLOW_PARTIAL set).")
@@ -221,21 +250,37 @@ index 22600ff..a4c8fab 100644
 +                                       f"{partitionname} ({length * blocksize} B); refusing (trailing "
 +                                       f"blocks would be left unerased). Use a full-partition image, "
 +                                       f"or set ORX_EDL_ALLOW_PARTIAL=1 to override.")
-                             return False
-+                    verbose = os.environ.get("ORX_EDL_STATUS_VERBOSE", "") in ("1", "true", "True")
++                            return False
++                    verbose = os.environ.get("ORX_EDL_STATUS_VERBOSE", "").strip() == "1"
 +                    if verbose:
 +                        self.printer("ORX_EDL_STATUS_VERBOSE set: logging raw NAND_FLASH_STATUS for "
-+                                     "characterization; a 0x110 OP_ERR/MPU_ERR bit still aborts (fail-closed).")
++                                     "characterization; an OP_ERR/MPU_ERR/DEVICE_STS_ERR bit still "
++                                     "aborts (fail-closed).")
++                    # Blast-radius guard: by default program_linout refuses anything outside SCRUB
++                    # (blocks 126..128). For a boot-class write (T-OR-147 Step 3) set the target's
++                    # exact MIBIB range via ORX_EDL_ALLOWED_BLOCKS=START:END_EXCLUSIVE (e.g. 95:126)
++                    # -- no source edit needed, and it must be set deliberately for each such run.
++                    allowed_kw = {}
++                    ab = os.environ.get("ORX_EDL_ALLOWED_BLOCKS", "").strip()
++                    if ab:
++                        try:
++                            a0, a1 = (int(x) for x in ab.split(":"))
++                        except ValueError:
++                            self.error("ORX_EDL_ALLOWED_BLOCKS must be START:END_EXCLUSIVE block "
++                                       f"numbers (e.g. 95:126); got {ab!r}.")
+                             return False
++                        allowed_kw["allowed"] = (a0, a1)
++                        self.printer(f"ORX_EDL_ALLOWED_BLOCKS set: blast-radius guard = blocks [{a0}, {a1}).")
 +                    nblocks_write = (len(filedata) + blocksize - 1) // blocksize
 +                    self.printer(f"Direct ECC-regenerating write: {len(filedata)} B -> "
 +                                 f"{partitionname} @ block {start_block} "
 +                                 f"({nblocks_write} of {length} partition blocks)")
-+                    if self.streaming.program_linout(start_block, filedata, verbose=verbose):
++                    if self.streaming.program_linout(start_block, filedata, verbose=verbose, **allowed_kw):
 +                        self.printer(f"Wrote {filename} to {partitionname} (block {start_block}).")
 +                        return True
                      else:
 -                        self.error(f"Error: Couldn't detect partition: {partitionname}\nAvailable partitions:")
-+                        self.printer(f"Error writing {filename} to {partitionname}.")
++                        self.error(f"Error writing {filename} to {partitionname}.")
 +                        return False
 +                else:
 +                    self.error(f"Error: Couldn't detect partition: {partitionname}")

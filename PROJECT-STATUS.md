@@ -45,11 +45,13 @@ of restating status. Updated at every sprint and phase boundary.
     streaming write code is incomplete), not the device; the fix drives the loader's low-level controller directly (qtools-`qwdirect`
     style), block-bounded. Patch in `re/edl-nand-write/edl-streaming-direct-write.patch`; full record
     [ref-docs/orbic-edl-nand-write-2026-12-21.md](ref-docs/orbic-edl-nand-write-2026-12-21.md). The
-    **full hardened writer** (bad-block pre-scan, per-codeword OP_ERR/MPU_ERR + erase-status +
-    `memwrite()`-return aborts, per-block ECC re-assert) was then **re-verified on the primary's
-    `scrub` the same way (2026-12-21)** -- two full-partition writes round-tripped byte-identical, `0x110` mask
-    confirmed not to false-fire, cold-booted healthy; it is the production EDL writer and satisfies
-    Step 3 precondition (a). Hardened patch `re/edl-nand-write/edl-streaming-direct-write-hardened.patch`;
+    **full hardened writer** (bad-block pre-scan, per-codeword OP_ERR/MPU_ERR/DEVICE_STS_ERR +
+    erase-status + `memwrite()`-return aborts, per-block ECC re-assert, try/finally ECC re-assert) is
+    the committed production writer, but its **discriminating on-device verification is PENDING** --
+    the earlier hardened run wrote the pristine image back (non-discriminating) and ran a pre-review
+    form, so **Step 3 precondition (a) is not yet satisfied** until the committed patch is run on
+    `scrub` with a distinct marker image. Hardened patch
+    `re/edl-nand-write/edl-streaming-direct-write-hardened.patch`;
     record [ref-docs/orbic-edl-nand-write-hardened-2026-12-21.md](ref-docs/orbic-edl-nand-write-hardened-2026-12-21.md). Only
     **Step 3 (induce a `boot`-class failure -> restore -> cold-boot; T-OR-147/194/153/149)** now
     remains; it writes `boot` (can brick the unit) so it is **spare-first** -- rehearsed to success on

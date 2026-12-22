@@ -13,14 +13,16 @@
   failure -> restore -> cold-boot; rehearsed on a spare, then owner-gated primary). Research record:
   `ref-docs/orbic-edl-nand-write-2026-12-21.md`;
   reusable patch: `re/edl-nand-write/edl-streaming-direct-write.patch`.
-- EDL NAND write **hardened writer** proven on-device (2026-12-21): the full `program_linout` with a
-  bad-block pre-scan before any erase, per-codeword `NAND_FLASH_STATUS` OP_ERR/MPU_ERR checks,
-  erase-status and `memwrite()`-return aborts, and a per-block ECC re-assert -- re-verified on the
-  primary's `scrub` (two full-partition writes both round-tripped byte-identically with the per-op
-  `0x110` abort active, confirming the mask does **not** false-fire; `scrub` restored pristine;
-  cold-booted healthy). It is the production EDL writer and satisfies
-  T-OR-147 Step 3 precondition (a). It adds an `ORX_EDL_STATUS_VERBOSE` characterization mode (logs
-  the raw status unconditionally, never suppresses the abort) and fails closed on a truncated image.
+- EDL NAND write **hardened writer** added (2026-12-21): the full `program_linout` with a bad-block
+  pre-scan before any erase, per-codeword `NAND_FLASH_STATUS` OP_ERR/MPU_ERR/DEVICE_STS_ERR
+  (`FS_ERR=0x10110`) checks, erase-status and `memwrite()`-return aborts, and a per-block ECC
+  re-assert; the write loop is wrapped so `nand_post()` always re-asserts ECC on exit. Its production
+  path is control-flow-identical to the Step-2 minimal writer, but its own **discriminating on-device
+  verification is PENDING** (the earlier run wrote the pristine image back — non-discriminating — and
+  ran a pre-review form), so T-OR-147 Step 3 precondition (a) is **not yet satisfied**. Opt-in env
+  vars (strict `=1`): `ORX_EDL_STATUS_VERBOSE` (log raw status OR+AND for characterization),
+  `ORX_EDL_ALLOW_PARTIAL` (else a truncated image fails closed), `ORX_EDL_ALLOWED_BLOCKS=START:END`
+  (blast-radius guard for a `boot`-class write; SCRUB-only by default).
   Patch: `re/edl-nand-write/edl-streaming-direct-write-hardened.patch`; record:
   `ref-docs/orbic-edl-nand-write-hardened-2026-12-21.md`.
 
