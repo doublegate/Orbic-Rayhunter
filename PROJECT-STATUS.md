@@ -44,7 +44,19 @@ of restating status. Updated at every sprint and phase boundary.
     (the firehose loaders' NAND-program/ECC config is wrong for this chip *and* bkerler/edl's firehose/
     streaming write code is incomplete), not the device; the fix drives the loader's low-level controller directly (qtools-`qwdirect`
     style), block-bounded. Patch in `re/edl-nand-write/edl-streaming-direct-write.patch`; full record
-    [ref-docs/orbic-edl-nand-write-2026-12-21.md](ref-docs/orbic-edl-nand-write-2026-12-21.md). Only
+    [ref-docs/orbic-edl-nand-write-2026-12-21.md](ref-docs/orbic-edl-nand-write-2026-12-21.md). The
+    **full hardened writer** (bad-block pre-scan, per-codeword OP_ERR/MPU_ERR/DEVICE_STS_ERR +
+    erase-status + `memwrite()`-return aborts, per-block ECC re-assert, try/finally ECC re-assert) is
+    the production EDL writer, whose write mechanism was **PROVEN on-device 2026-12-21** by running
+    the committed patch's executable code (the tested file differed only in a since-removed comment) on
+    the primary's `scrub` with a **distinct marker image** -- the marker read back byte-identical
+    (flash actually changed, not a silent no-op), `scrub` was restored pristine, the unit cold-booted
+    healthy, and verbose characterization showed `FS_ERR=0x10110` never fires on a good write; so
+    **Step 3 precondition (a)'s write mechanism is satisfied** (two gaps remain before a `boot` write:
+    bad-block *detection* unverified on this layout + mandatory whole-partition read-back; see the
+    ref-doc "Known limitations"). Hardened patch
+    `re/edl-nand-write/edl-streaming-direct-write-hardened.patch`;
+    record [ref-docs/orbic-edl-nand-write-hardened-2026-12-21.md](ref-docs/orbic-edl-nand-write-hardened-2026-12-21.md). Only
     **Step 3 (induce a `boot`-class failure -> restore -> cold-boot; T-OR-147/194/153/149)** now
     remains; it writes `boot` (can brick the unit) so it is **spare-first** -- rehearsed to success on
     a spare, then per the 2026-12-21 owner decision repeated on the primary at an explicit gate;

@@ -13,6 +13,24 @@
   failure -> restore -> cold-boot; rehearsed on a spare, then owner-gated primary). Research record:
   `ref-docs/orbic-edl-nand-write-2026-12-21.md`;
   reusable patch: `re/edl-nand-write/edl-streaming-direct-write.patch`.
+- EDL NAND write **hardened writer** added (2026-12-21): the full `program_linout` with a bad-block
+  pre-scan before any erase, per-codeword `NAND_FLASH_STATUS` OP_ERR/MPU_ERR/DEVICE_STS_ERR
+  (`FS_ERR=0x10110`) checks, erase-status and `memwrite()`-return aborts, and a per-block ECC
+  re-assert; the write loop is wrapped so `nand_post()` always re-asserts ECC on exit, and it also
+  aborts on a busy controller (`fs & 0xF`). The **write mechanism is proven on-device (2026-12-21)**:
+  the committed patch's executable code (the tested file differed only in a since-removed status
+  comment) wrote a **distinct marker** to the primary's `scrub` that read back byte-identical (flash
+  actually changed, not a silent no-op), `scrub` was restored to pristine, and the unit cold-booted
+  healthy; verbose characterization showed `FS_ERR` never fires on a good write (erase `0x00E000A0`,
+  program OR `0x00E070A0`). This satisfies precondition (a)'s write mechanism; before a `boot`-class
+  write two gaps remain (bad-block *detection* unverified on this layout; a mandatory whole-partition
+  read-back oracle — see the ref-doc "Known limitations"). Opt-in
+  env vars: `ORX_EDL_STATUS_VERBOSE=1` (log raw status OR+AND for characterization),
+  `ORX_EDL_ALLOW_PARTIAL=1` (else a truncated image fails closed), and
+  `ORX_EDL_ALLOWED_BLOCKS=START:END_EXCLUSIVE` (blast-radius guard for a `boot`-class write; rejects a
+  negative/inverted range; SCRUB-only by default).
+  Patch: `re/edl-nand-write/edl-streaming-direct-write-hardened.patch`; record:
+  `ref-docs/orbic-edl-nand-write-hardened-2026-12-21.md`.
 
 ## [2.5.1] - 2026-12-21
 

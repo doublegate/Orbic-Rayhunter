@@ -116,6 +116,40 @@ pristine original and the unit cold-booted to normal service. (The exact MIBIB p
 loader (`…_enprg_peek.bin`, not firehose) plus a **direct block program** that drives the NAND
 controller directly, block-bounded, with no partition-table operation. Full record + exact loader,
 verbs, geometry and hashes: [../ref-docs/orbic-edl-nand-write-2026-12-21.md](../ref-docs/orbic-edl-nand-write-2026-12-21.md).
+
+**Update (2026-12-21): the full hardened writer is on-device-PROVEN (discriminating marker run).**
+The hardened `program_linout` -- bad-block pre-scan before any erase, per-codeword `NAND_FLASH_STATUS`
+OP_ERR/MPU_ERR/DEVICE_STS_ERR (`FS_ERR=0x10110`) + busy (`fs & 0xF`) checks, erase-status and
+`memwrite()`-return aborts, per-block ECC re-assert -- had its write mechanism verified by running the
+committed patch's executable code (the tested file differed only in a since-removed status comment)
+on the primary's `scrub` with a **distinct marker image**: the marker (`822bfc0b…`) read back
+byte-identical (proving the flash actually **changed** from the pristine bytes, not a silent no-op),
+then `scrub` was restored to pristine `fa066df8…` and the unit cold-booted healthy. Verbose
+characterization: erase `NAND_FLASH_STATUS=0x00E000A0`, program OR `0x00E070A0` — `& FS_ERR` = 0 on
+every op, so the mask (incl. the `0x10000` die-FAIL bit) does not false-fire. It is the **production
+writer**; this satisfies precondition (a)'s **write mechanism**, with two gaps still open before a
+`boot`-class write (bad-block *detection* unverified on this layout, and the mandatory read-back
+oracle — see precondition (a) and the ref-doc "Known limitations"). Patch:
+`re/edl-nand-write/edl-streaming-direct-write-hardened.patch`; full record:
+[../ref-docs/orbic-edl-nand-write-hardened-2026-12-21.md](../ref-docs/orbic-edl-nand-write-hardened-2026-12-21.md).
+
+**Operating the hardened `w` command (environment variables).** The writer always aborts on an
+`FS_ERR` = `0x10110` `NAND_FLASH_STATUS` bit — OP_ERR (`0x10`) | MPU_ERR (`0x100`) | DEVICE_STS_ERR
+(`0x10000`, the NAND die's ONFI program/erase FAIL bit), and also on a busy controller (`fs & 0xF`
+non-zero after the op) — there is no fail-open path. Three opt-in env vars tune only logging /
+acceptance / blast-radius, never the abort. The two booleans are parsed strictly as `0`/`1` (any other
+value is rejected); `ORX_EDL_ALLOWED_BLOCKS` takes `START:END_EXCLUSIVE`:
+
+- `ORX_EDL_STATUS_VERBOSE=1` — log the raw per-erase `NAND_FLASH_STATUS` and the OR **and** AND of all
+  erase+program statuses (OR shows any-set bits incl. `FS_ERR`; AND shows stuck-low/active-low bits),
+  for characterizing a new chip/partition. A set `FS_ERR` bit still aborts.
+- `ORX_EDL_ALLOW_PARTIAL=1` — allow an image smaller than the partition (trailing blocks stay
+  unerased). **Off by default the writer fails closed** on a truncated image, since a partial write
+  leaves stale blocks and no whole-partition read-back can match.
+- `ORX_EDL_ALLOWED_BLOCKS=START:END_EXCLUSIVE` — set the blast-radius guard to that exact block range
+  (e.g. `95:126` for `boot`); unset, it stays SCRUB-only (`126:129`). Set deliberately per run for a
+  `boot`-class write; it is **replaced**, never widened.
+
 **Step 3 (induce a `boot`-class failure -> restore -> cold-boot) remains.** It is **spare-first**:
 the induce-failure/restore/cold-boot must be rehearsed to success on a spare, and only then -- per the
 owner decision in the blockquote below, at an explicit gate -- repeated on the primary; it is never
@@ -170,11 +204,26 @@ T-OR-147 (on a spare unit, as the proof; see the owner decision above) must:
    **Hard preconditions -- ALL required before any `boot`-class write (the committed minimal
    `program_linout`, proven only on the unused `SCRUB`, must NOT be used to write `boot`):**
    (a) the **hardened** `program_linout` -- full bad-block **pre-scan** before erasing, per-codeword
-   `NAND_FLASH_STATUS` **OP_ERR/MPU_ERR** checks, `memwrite()`-return and erase-status aborts -- added
-   **and itself re-verified on-device** (on `SCRUB`) exactly as Step 2 was proven; and (b) the target
-   unit's own `boot` block range read from **its** MIBIB (do not assume this unit's blocks 95-125),
-   passed as an explicit `allowed=(start, end_exclusive)` that is **replaced**, never widened. Then the
-   recovery
+   `NAND_FLASH_STATUS` **OP_ERR/MPU_ERR/DEVICE_STS_ERR** checks, `memwrite()`-return and erase-status
+   aborts -- added **and itself re-verified on-device** (on `SCRUB`) exactly as Step 2 was proven
+   (distinct marker image). **The write mechanism is SATISFIED (2026-12-21, see the status block
+   above):** the committed hardened patch passed the discriminating marker run on `SCRUB` (marker read
+   back verbatim → restored pristine → cold-booted healthy; `FS_ERR` never fired). Use
+   `edl-streaming-direct-write-hardened.patch` (never the minimal patch) for a `boot`-class write.
+   **BUT two gaps remain open for a `boot`-class write (see the ref-doc "Known limitations"):** (i)
+   `check_block` bad-block **DETECTION** is **unverified** on this 4 KiB-page / 516-B-codeword layout
+   (the SCRUB run only proved no false-positive on healthy blocks); verify the BBM offset/page against
+   the NAND datasheet or a known bad block **before** trusting the pre-scan on a `boot` range — an
+   undetected factory bad block would be erased and programmed across; and (ii) the status checks are
+   active-high only (a `0x0` or write-protected read can pass), so a **mandatory whole-partition
+   read-back + `cmp`** after the write is the real success oracle and is required, not optional.
+   And (b) the target unit's own `boot` block range read from **its** MIBIB (do not assume this unit's
+   blocks 95-125), set via **`ORX_EDL_ALLOWED_BLOCKS=START:END_EXCLUSIVE`** (e.g. `95:126`) — the `w`
+   command forwards it to `program_linout` as `allowed`, so no source edit is needed — **replaced**,
+   never widened. Also: the bad-block **pre-scan aborts** (does not skip) on any **detected** factory
+   bad block (detection itself unverified on this layout, per (i)), so a spare whose `boot` MIBIB range
+   contains one cannot be written by this patch as-is (it would need skip handling verified against the
+   read side first). Then the recovery
   must succeed over pure EDL **without relying on a running on-device OS or tools** (that is the whole
   point: T-OR-153 can leave the device unable to boot Linux). **The drill must first INDUCE the
   failure** -- write altered content to the target partition and confirm the device no longer boots --
