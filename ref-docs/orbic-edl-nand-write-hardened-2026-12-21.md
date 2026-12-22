@@ -1,4 +1,4 @@
-# Orbic RC400L EDL NAND write — hardened writer (2026-12-21, discriminating verification PENDING)
+# Orbic RC400L EDL NAND write — hardened writer (2026-12-21, PROVEN on-device)
 
 Dated supplement to [orbic-edl-nand-write-2026-12-21.md](orbic-edl-nand-write-2026-12-21.md) (the
 Step-2 write-path proof). It records the **full hardened** `program_linout` built after PR #112
@@ -6,32 +6,29 @@ merged, which re-adds everything that was stripped back to the exact proven-mini
 satisfy that PR's review. The patch is `re/edl-nand-write/edl-streaming-direct-write-hardened.patch`
 (alongside, not replacing, the proven-minimal `edl-streaming-direct-write.patch`).
 
-## Verification status — PENDING (a discriminating run of the committed patch)
+## Verification — PASSED on-device (2026-12-21, primary SCRUB, discriminating marker run)
 
-The Step-2 write path (minimal patch) is proven in the parent ref-doc. This hardened patch is the
-intended production writer **once verified**, but it has **not** yet had a valid discriminating
-on-device run, for two reasons raised in review:
+The Step-2 write path (minimal patch) is proven in the parent ref-doc. This hardened patch was then
+verified by running the **EXACT committed patch** (`6279ec1`) on the primary in EDL (`05c6:9008`),
+streaming loader `enprg_peek.bin` (`8cd89982…`), with a **distinct marker image** — the discriminating
+test (an earlier run had written the pristine image back, which cannot prove the flash changed):
 
-- **Non-discriminating payload.** The earlier hardened runs wrote the *pristine* `scrub.bin`
-  (`fa066df8…`) that SCRUB already held, so a matching read-back cannot distinguish
-  "erased+reprogrammed identically" from "both erase and program silently failed, leaving flash
-  unchanged" — the erase-to-`0xFF` argument is circular without actually reading `0xFF` back.
-- **Pre-review code.** Those runs executed an earlier form (an `ORX_EDL_STATUS_OBSERVE`/`status_fatal`
-  mode since removed), not the committed patch (which added the hot-loop `cw_or`/`cw_and`, the
-  `try/finally` ECC re-assert, `FS_ERR=0x10110`, and the env-gated verbose/partial/allowed-blocks logic).
+- **Backup gate:** read SCRUB → 786432 B, sha `fa066df870e979ff8884f0e8b63e334a10c3340eea232c97ffe4693648f0ef7b` (pristine).
+- **Marker write** (`ORX_EDL_STATUS_VERBOSE=1`): wrote `scrub.marker.bin` (sha
+  `822bfc0bc487da1c7b65d792e3e67deaa94d8314ebf36b8183990b9b638e0c5b`); read-back **== marker** —
+  proving the flash actually **changed** from the pristine bytes (not a silent no-op).
+- **Status characterization** (real values on a good write): erase `NAND_FLASH_STATUS=0x00E000A0`;
+  program-codeword OR `0x00E070A0`, AND `0x00E000A0`. `& FS_ERR (0x10110)` = **0** on every op (so the
+  mask — including the `0x10000` die-FAIL bit — does **not** false-fire and need not be narrowed); low
+  nibble `fs & 0xF` = `0` (controller not busy). The high bits `0xE00000` (bits 21-23) are the device
+  ready/write-enable status, normal on this chip.
+- **Restore + verify:** wrote the pristine image back; read-back **== pristine** `fa066df8…`.
+- **Reset:** `edl reset` → **cold-booted to normal `05c6:f626`**; `orx doctor`: stock UI + **Rayhunter
+  0.13.0** both reachable (healthy).
 
-**The gate** (before T-OR-147 Step 3 precondition (a) may be marked satisfied): run the EXACT
-committed patch on SCRUB in EDL with a **distinct marker image** and `ORX_EDL_STATUS_VERBOSE=1` —
-write marker → read-back **== marker** (proves the flash actually changed) → restore pristine →
-read-back **== pristine** → `edl reset` → cold-boot → `orx doctor`. Procedure:
-`backups/edl-loaders/RUNBOOK-hardened-verify.md`. **Where the result goes:** this ref-doc is PENDING
-only until that run; its PASSED results (marker SHA `822bfc0b…`, the raw `NAND_FLASH_STATUS` OR/AND,
-cold-boot) are filled into THIS file **before** the PR merges — after merge `ref-docs/` is immutable,
-so any later correction goes in a new dated supplement, never an edit here. The production path runs
-the **same nominal erase/program sequence** as the proven minimal writer, but it adds materially new
-bus activity (the `check_block` pre-scan, per-block `nand_post`, thousands of extra
-`NAND_FLASH_STATUS` reads) and an **unverified `FS_ERR=0x10110` abort predicate** — all of which is
-exactly what this run validates. `edl.py` forces its logger to `ERROR` outside debug, so the status/verbose
+So the committed patch's nominal erase/program sequence **and** its added bus activity (the
+`check_block` pre-scan, per-block `nand_post`, per-op `NAND_FLASH_STATUS` reads) and `FS_ERR=0x10110`
+abort predicate are all confirmed on-device. `edl.py` forces its logger to `ERROR` outside debug, so the status/verbose
 lines use `self.error` (prefixed "VERBOSE (not a failure)") / `self.printer` to stay visible.
 
 ## What the hardened version adds (over the merged minimal patch)
@@ -67,7 +64,7 @@ non-empty `rpartitions` guard, and the `wl` disable. A truncated image now **fai
 (`self.error` + return) unless `ORX_EDL_ALLOW_PARTIAL=1` is set — stricter than the minimal patch's
 warning.
 
-## The gate (reproducible procedure — PENDING; run this to clear precondition (a))
+## The gate (reproducible procedure — PASSED 2026-12-21; results above)
 
 1. Apply the EXACT committed hardened patch to a pristine `bkerler/edl` clone
    (@ `2ce7cf2d8e7767e0d7f1bba9b25905a5095f85c4`); verify the loader sha `8cd89982…`.
@@ -87,8 +84,9 @@ The operator's convenience copies of the loader, marker and runbook live under `
 (gitignored — device/loader artifacts are not committed), but the marker is reproducible from the
 one-liner above, so this procedure stands on its own from the repo. A `boot`-class write (Step 3) sets
 the blast-radius guard via `ORX_EDL_ALLOWED_BLOCKS=START:END_EXCLUSIVE` (no source edit); SCRUB-only
-by default. **Only after this passes** may T-OR-147 Step 3 precondition (a) be marked satisfied and the
-parent docs (`docs/FIRMWARE-MODIFICATION.md`, etc.) updated from PENDING to proven.
+by default. This gate **passed** on 2026-12-21 (results above), so T-OR-147 Step 3 precondition (a)
+(a hardened writer re-verified on-device) is now **satisfied**, and the parent docs
+(`docs/FIRMWARE-MODIFICATION.md`, etc.) record it as proven.
 
 Once verified, this writer is also the prerequisite for **T-OR-147 Step 3** (the spare-first
 `boot`-class induce-failure → restore → cold-boot), which needs exactly these status/bad-block gates.

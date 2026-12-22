@@ -17,14 +17,15 @@
   pre-scan before any erase, per-codeword `NAND_FLASH_STATUS` OP_ERR/MPU_ERR/DEVICE_STS_ERR
   (`FS_ERR=0x10110`) checks, erase-status and `memwrite()`-return aborts, and a per-block ECC
   re-assert; the write loop is wrapped so `nand_post()` always re-asserts ECC on exit, and it also
-  aborts on a busy controller (`fs & 0xF`). It runs the same nominal erase/program sequence as the
-  Step-2 minimal writer but adds new register ops and an unverified `FS_ERR=0x10110` abort predicate,
-  and its own **discriminating on-device verification is PENDING** (the earlier run wrote the pristine
-  image back — non-discriminating — and ran a pre-review form), so T-OR-147 Step 3 precondition (a) is
-  **not yet satisfied**. Opt-in env
-  vars (strict `=1`): `ORX_EDL_STATUS_VERBOSE` (log raw status OR+AND for characterization),
-  `ORX_EDL_ALLOW_PARTIAL` (else a truncated image fails closed), `ORX_EDL_ALLOWED_BLOCKS=START:END`
-  (blast-radius guard for a `boot`-class write; SCRUB-only by default).
+  aborts on a busy controller (`fs & 0xF`). **Proven on-device (2026-12-21)** by running the exact
+  committed patch on the primary's `scrub` with a **distinct marker image**: the marker read back
+  byte-identical (flash actually changed, not a silent no-op), `scrub` was restored to pristine, and
+  the unit cold-booted healthy; verbose characterization showed `FS_ERR` never fires on a good write
+  (erase `0x00E000A0`, program OR `0x00E070A0`). It satisfies T-OR-147 Step 3 precondition (a). Opt-in
+  env vars: `ORX_EDL_STATUS_VERBOSE=1` (log raw status OR+AND for characterization),
+  `ORX_EDL_ALLOW_PARTIAL=1` (else a truncated image fails closed), and
+  `ORX_EDL_ALLOWED_BLOCKS=START:END_EXCLUSIVE` (blast-radius guard for a `boot`-class write; rejects a
+  negative/inverted range; SCRUB-only by default).
   Patch: `re/edl-nand-write/edl-streaming-direct-write-hardened.patch`; record:
   `ref-docs/orbic-edl-nand-write-hardened-2026-12-21.md`.
 

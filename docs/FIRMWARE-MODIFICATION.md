@@ -117,19 +117,17 @@ loader (`…_enprg_peek.bin`, not firehose) plus a **direct block program** that
 controller directly, block-bounded, with no partition-table operation. Full record + exact loader,
 verbs, geometry and hashes: [../ref-docs/orbic-edl-nand-write-2026-12-21.md](../ref-docs/orbic-edl-nand-write-2026-12-21.md).
 
-**Update (2026-12-21): the full hardened writer exists; its discriminating on-device verification is
-PENDING.** The hardened `program_linout` -- bad-block pre-scan before any erase, per-codeword
-`NAND_FLASH_STATUS` OP_ERR/MPU_ERR/DEVICE_STS_ERR checks, erase-status and `memwrite()`-return aborts,
-per-block ECC re-assert -- has NOT yet had a valid on-device proof: the earlier hardened run wrote the
-*pristine* image back (non-discriminating — a matching read-back can't tell "erased+reprogrammed" from
-"both silently failed") and ran a pre-review form of the code. Its production path runs the same
-nominal erase/program sequence as the Step-2 minimal writer, but adds new bus activity (bad-block
-pre-scan, per-block `nand_post`, thousands of extra status reads) and an unverified `FS_ERR` abort
-predicate, so **Step 3 precondition (a) is not satisfied until** the exact committed patch is run on
-`scrub` with a **distinct
-marker image** (marker → read-back == marker → restore pristine → read-back == pristine → cold boot),
-ideally with `ORX_EDL_STATUS_VERBOSE=1`. Patch:
-`re/edl-nand-write/edl-streaming-direct-write-hardened.patch`; record (incl. honesty note):
+**Update (2026-12-21): the full hardened writer is on-device-PROVEN (discriminating marker run).**
+The hardened `program_linout` -- bad-block pre-scan before any erase, per-codeword `NAND_FLASH_STATUS`
+OP_ERR/MPU_ERR/DEVICE_STS_ERR (`FS_ERR=0x10110`) + busy (`fs & 0xF`) checks, erase-status and
+`memwrite()`-return aborts, per-block ECC re-assert -- was verified by running the **exact committed
+patch** on the primary's `scrub` with a **distinct marker image**: the marker (`822bfc0b…`) read back
+byte-identical (proving the flash actually **changed** from the pristine bytes, not a silent no-op),
+then `scrub` was restored to pristine `fa066df8…` and the unit cold-booted healthy. Verbose
+characterization: erase `NAND_FLASH_STATUS=0x00E000A0`, program OR `0x00E070A0` — `& FS_ERR` = 0 on
+every op, so the mask (incl. the `0x10000` die-FAIL bit) does not false-fire. It is the **production
+writer** and **satisfies Step 3 precondition (a)**. Patch:
+`re/edl-nand-write/edl-streaming-direct-write-hardened.patch`; full record:
 [../ref-docs/orbic-edl-nand-write-hardened-2026-12-21.md](../ref-docs/orbic-edl-nand-write-hardened-2026-12-21.md).
 
 **Operating the hardened `w` command (environment variables).** The writer always aborts on an
@@ -205,10 +203,10 @@ T-OR-147 (on a spare unit, as the proof; see the owner decision above) must:
    (a) the **hardened** `program_linout` -- full bad-block **pre-scan** before erasing, per-codeword
    `NAND_FLASH_STATUS` **OP_ERR/MPU_ERR/DEVICE_STS_ERR** checks, `memwrite()`-return and erase-status
    aborts -- added **and itself re-verified on-device** (on `SCRUB`) exactly as Step 2 was proven
-   (distinct marker image). **PENDING (see the status block above):** the committed hardened patch's
-   discriminating marker run has not yet been done, so treat (a) as **unmet** — do not perform a
-   `boot`-class write yet. Running the `SCRUB` marker gate (with the hardened patch, never the minimal
-   one) is itself the step that clears (a).
+   (distinct marker image). **SATISFIED (2026-12-21, see the status block above):** the committed
+   hardened patch passed the discriminating marker run on `SCRUB` (marker read back verbatim →
+   restored pristine → cold-booted healthy; `FS_ERR` never fired). Use
+   `edl-streaming-direct-write-hardened.patch` (never the minimal patch) for a `boot`-class write.
    And (b) the target unit's own `boot` block range read from **its** MIBIB (do not assume this unit's
    blocks 95-125), set via **`ORX_EDL_ALLOWED_BLOCKS=START:END_EXCLUSIVE`** (e.g. `95:126`) — the `w`
    command forwards it to `program_linout` as `allowed`, so no source edit is needed — **replaced**,
