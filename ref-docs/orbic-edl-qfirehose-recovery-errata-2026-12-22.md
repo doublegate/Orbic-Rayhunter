@@ -9,7 +9,8 @@ which is immutable. Found the same day by re-reading the session log and checkin
   check. Raw restore is untested, not failed.
 - **The parity can be checked offline.** It is BCH-8 over 516 data bytes, `data * x^104 mod g(x)`,
   GF(2^13) with primitive polynomial `0x201b`, most significant bit first. The final 17-partition capture
-  has no uncorrectable codeword.
+  has no uncorrectable codeword. All-zero codewords pass trivially, so this does not show that the
+  zero-reading blocks of `modem` and `system` are good.
 - **`TZ` and `efs2_bak` have no skipped blocks.** After ECC correction their raw captures equal the
   2026-11-28 logical images. Only `modem` and `system` have blocks that read as all zeros.
 - **The bad-block pre-scan of the streaming writers did nothing**: `check_block()` sets

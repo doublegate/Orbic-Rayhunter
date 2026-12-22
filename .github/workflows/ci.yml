@@ -67,6 +67,7 @@ jobs:
             scripts:
               - 'scripts/**'
               - 'tests/**'
+              - 're/edl-nand-write/**'
               # a submodule bump must re-run orbic-open-shell's payload-drift check
               - 'upstream'
               - '.gitmodules'
@@ -147,6 +148,9 @@ jobs:
       # Offline: the EDL restore/backup scripts against stub lsusb, edl and QFirehose.
       - name: EDL script tests
         run: bash tests/edl-scripts.sh
+      # Offline: the bad-block check of the hardened EDL writer patch, on a simulated controller.
+      - name: EDL bad-block check test
+        run: python3 -I tests/edl-bad-block.py
       # Every host Python tool under scripts/ carries its own offline self-test
       # (no device, no network): the read-only command classifier and recon
       # lists (orbic-shell), the password encoding against upstream vectors and
