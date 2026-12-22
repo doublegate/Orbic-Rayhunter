@@ -9,7 +9,10 @@ satisfy that PR's review. The patch is `re/edl-nand-write/edl-streaming-direct-w
 ## Verification — PASSED on-device (2026-12-21, primary SCRUB, discriminating marker run)
 
 The Step-2 write path (minimal patch) is proven in the parent ref-doc. This hardened patch was then
-verified by running the **EXACT committed patch** (`6279ec1`) on the primary in EDL (`05c6:9008`),
+verified by running the **committed patch** (the on-device run executed patch sha256
+`911b966a28127bc6e9ad3e7f39bbf5ec7921c49d64f3437d660fa299890ed4b9`; the patch as it now stands in the
+repo, sha256 `e5fc7234277fc23f769eed33e7d9d81a9a6c8822a6c788d8df1df80f3fec8044`, differs only in this
+VERIFICATION-STATUS comment block — the executable code is byte-identical) on the primary in EDL (`05c6:9008`),
 streaming loader `enprg_peek.bin` (`8cd89982…`), with a **distinct marker image** — the discriminating
 test (an earlier run had written the pristine image back, which cannot prove the flash changed):
 
@@ -88,6 +91,6 @@ by default. This gate **passed** on 2026-12-21 (results above), so T-OR-147 Step
 (a hardened writer re-verified on-device) is now **satisfied**, and the parent docs
 (`docs/FIRMWARE-MODIFICATION.md`, etc.) record it as proven.
 
-Once verified, this writer is also the prerequisite for **T-OR-147 Step 3** (the spare-first
-`boot`-class induce-failure → restore → cold-boot), which needs exactly these status/bad-block gates.
+Now verified, this writer is the prerequisite for **T-OR-147 Step 3** (the spare-first `boot`-class
+induce-failure → restore → cold-boot), which needs exactly these status/bad-block gates.
 See [orbic-edl-nand-write-2026-12-21.md](orbic-edl-nand-write-2026-12-21.md).

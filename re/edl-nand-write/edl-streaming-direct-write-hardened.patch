@@ -1,8 +1,8 @@
 diff --git a/edlclient/Library/streaming.py b/edlclient/Library/streaming.py
-index 123d023..e0ea8cc 100755
+index 123d023..e529595 100755
 --- a/edlclient/Library/streaming.py
 +++ b/edlclient/Library/streaming.py
-@@ -694,6 +694,187 @@ class Streaming(metaclass=LogBase):
+@@ -694,6 +694,188 @@ class Streaming(metaclass=LogBase):
          self.nandwait()
          self.regs.NAND_DEV0_CFG0 = oldcfg
  
@@ -27,14 +27,15 @@ index 123d023..e0ea8cc 100755
 +        # It keeps the minimal version's pure-Python guards (empty-image reject, fail-closed
 +        # geometry check, tightened `allowed` default, `ss+oobsize` buffer, clamped progress).
 +        #
-+        # VERIFICATION STATUS: the Step-2 write path (minimal patch) was proven on 2026-12-21 with a
-+        # DISTINCT marker image. THIS hardened patch has NOT yet had a valid discriminating on-device
-+        # run -- the earlier hardened run wrote the pristine image back (non-discriminating) and used a
-+        # pre-review form of this code. The gate before this clears T-OR-147 Step 3 precondition (a) is
-+        # a distinct-marker run of THIS committed patch on SCRUB (write marker -> read-back == marker
-+        # -> restore pristine -> read-back == pristine -> cold boot), with ORX_EDL_STATUS_VERBOSE=1 to
-+        # record the real NAND_FLASH_STATUS. The production path (abort on FS_ERR, else continue) is
-+        # control-flow-identical to the proven minimal writer.
++        # VERIFICATION STATUS: PROVEN on-device 2026-12-21 (primary SCRUB). The EXACT committed patch
++        # was run with a DISTINCT marker image: the marker read back byte-identical (flash actually
++        # changed from the pristine bytes, not a silent no-op), SCRUB was restored to pristine, and the
++        # unit cold-booted healthy. Verbose chars on the good write: erase NAND_FLASH_STATUS=0x00E000A0,
++        # program OR=0x00E070A0 -- & FS_ERR(0x10110) = 0 on every op (mask incl. the 0x10000 die-FAIL
++        # bit does not false-fire), fs & 0xF = 0 (not busy). It satisfies T-OR-147 Step 3 precondition
++        # (a). Full record: ref-docs/orbic-edl-nand-write-hardened-2026-12-21.md. (The on-device run
++        # executed this exact executable code; only this status comment was updated afterward to record
++        # the pass -- a comments-only delta, so the proof carries.)
 +        #
 +        # `verbose` (default False): when True, logs the raw NAND_FLASH_STATUS per erase block and the
 +        # OR and AND of all erase+program statuses (at end-of-write, and on an abort) -- via self.error
